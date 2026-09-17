@@ -152,6 +152,9 @@ impl Follower {
         StepResult::stay(effects.with_message(resp))
     }
 
+    // RAFT-AUDIT-BEGIN[3.5][DONE][basicraft/consensus.tex:L244-L437][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L244-L437
+    // RAFT-AUDIT-END[3.5]
     fn handle_append_request(
         &mut self,
         core: &mut Core,
@@ -377,6 +380,9 @@ impl Follower {
         })
     }
 
+    // RAFT-AUDIT-BEGIN[4.availability][PARTIAL][membership/availability.tex:L172-L417][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/availability.tex#L172-L417
+    // RAFT-AUDIT-END[4.availability]
     fn recently_heard_from_leader(&self, core: &Core) -> bool {
         if self.leader.is_none() {
             return false;

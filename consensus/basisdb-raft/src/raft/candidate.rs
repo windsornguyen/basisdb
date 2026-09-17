@@ -22,6 +22,9 @@ use super::event::{
 };
 
 /// Candidate role state.
+// RAFT-AUDIT-BEGIN[3.4][DONE][basicraft/consensus.tex:L157-L243][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L157-L243
+// RAFT-AUDIT-END[3.4]
 #[derive(Debug, Clone)]
 pub struct Candidate {
     /// Set of peers who granted their vote (including self).

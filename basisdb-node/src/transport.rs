@@ -32,6 +32,9 @@ struct Peer {
     permits: Arc<Semaphore>,
 }
 
+// RAFT-AUDIT-BEGIN[3.7][PARTIAL][basicraft/consensus.tex:L650-L666][0de164c299a2cb41cdce846ee56c54bec4955d6a,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:none,#7]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L650-L666
+// RAFT-AUDIT-END[3.7]
 pub(crate) struct PeerTransport {
     peers: BTreeMap<NodeId, Peer>,
     key: RaftKey,

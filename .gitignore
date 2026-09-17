@@ -7,6 +7,9 @@ debug/
 # Rustup local state
 .rustup/
 
+# Lean build artifacts
+**/.lake/
+
 # Cargo config overrides
 .cargo/config.toml
 .cargo/config

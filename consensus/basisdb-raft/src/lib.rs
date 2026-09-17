@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(basisdb_verify, feature(register_tool), register_tool(verify))]
 #![cfg_attr(
     any(test, doctest),
     allow(
@@ -10,11 +11,10 @@
     )
 )]
 
-//! Consensus drivers for BasisDB clusters.
+//! A deterministic, I/O-free Raft state machine.
 //!
-//! This crate provides a library-style Raft implementation where the consensus
-//! state machine is pure (no I/O). The caller drives the state machine and
-//! handles all network and storage operations.
+//! The crate is standalone; BasisDB is one consumer. The caller drives the state
+//! machine and owns all network and storage operations.
 //!
 //! # Design
 //!

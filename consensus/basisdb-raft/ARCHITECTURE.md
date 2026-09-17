@@ -1,6 +1,9 @@
 # basisdb-raft Architecture
 
-Design decisions for our Raft implementation.
+Design decisions for the standalone Raft state machine. BasisDB is one consumer,
+not part of the consensus correctness boundary. See
+[`DISSERTATION_CHECKLIST.md`](DISSERTATION_CHECKLIST.md) for algorithm coverage
+and [`FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) for proofs.
 
 ## Philosophy
 

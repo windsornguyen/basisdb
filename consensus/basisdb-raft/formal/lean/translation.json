@@ -1,0 +1,212 @@
+{
+  "aeneas_version": "8f5c80b9",
+  "charon_version": "0.1.247",
+  "crate": "basisdb_raft",
+  "functions": [
+    {
+      "def_id": 4,
+      "lean_name": "core.slice.Slice.last",
+      "lean_file": "BasisdbRaft.Generated/FunsExternal_Template.lean",
+      "rust_name": "core::slice::{[T]}::last",
+      "is_local": false,
+      "source": {
+        "file": "/rustc/library/core/src/slice/mod.rs",
+        "begin_line": 281,
+        "end_line": 281
+      },
+      "is_opaque": true,
+      "can_fail": true,
+      "can_diverge": false,
+      "is_rec": false,
+      "reducible": false
+    },
+    {
+      "def_id": 1,
+      "lean_name": "basisdb_raft.raft.log.Log.last_term",
+      "lean_file": "BasisdbRaft.Generated/Funs.lean",
+      "rust_name": "basisdb_raft::raft::log::{basisdb_raft::raft::log::Log}::last_term",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/log.rs",
+        "begin_line": 105,
+        "end_line": 110
+      },
+      "is_opaque": false,
+      "can_fail": true,
+      "can_diverge": false,
+      "is_rec": false,
+      "reducible": false
+    },
+    {
+      "def_id": 2,
+      "lean_name": "basisdb_raft.raft.log.Log.last_index",
+      "lean_file": "BasisdbRaft.Generated/Funs.lean",
+      "rust_name": "basisdb_raft::raft::log::{basisdb_raft::raft::log::Log}::last_index",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/log.rs",
+        "begin_line": 96,
+        "end_line": 101
+      },
+      "is_opaque": false,
+      "can_fail": true,
+      "can_diverge": false,
+      "is_rec": false,
+      "reducible": false
+    },
+    {
+      "def_id": 0,
+      "lean_name": "basisdb_raft.raft.core.Core.log_is_up_to_date",
+      "lean_file": "BasisdbRaft.Generated/Funs.lean",
+      "rust_name": "basisdb_raft::raft::core::{basisdb_raft::raft::core::Core}::log_is_up_to_date",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/core.rs",
+        "begin_line": 306,
+        "end_line": 310
+      },
+      "is_opaque": false,
+      "can_fail": true,
+      "can_diverge": false,
+      "is_rec": false,
+      "reducible": false
+    }
+  ],
+  "types": [
+    {
+      "def_id": 12,
+      "lean_name": "alloc.collections.btree.set.BTreeSet",
+      "lean_file": "BasisdbRaft.Generated/TypesExternal_Template.lean",
+      "rust_name": "alloc::collections::btree::set::BTreeSet",
+      "is_local": false,
+      "source": {
+        "file": "/rustc/library/alloc/src/collections/btree/set.rs",
+        "begin_line": 78,
+        "end_line": 81
+      }
+    },
+    {
+      "def_id": 5,
+      "lean_name": "basisdb_raft.NodeId",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::NodeId",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/lib.rs",
+        "begin_line": 46,
+        "end_line": 46
+      }
+    },
+    {
+      "def_id": 14,
+      "lean_name": "basisdb_raft.Command",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::Command",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/lib.rs",
+        "begin_line": 62,
+        "end_line": 62
+      }
+    },
+    {
+      "def_id": 6,
+      "lean_name": "basisdb_raft.raft.membership.MembershipMode",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::membership::MembershipMode",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/membership.rs",
+        "begin_line": 28,
+        "end_line": 43
+      }
+    },
+    {
+      "def_id": 2,
+      "lean_name": "basisdb_raft.raft.core.Config",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::core::Config",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/core.rs",
+        "begin_line": 37,
+        "end_line": 83
+      }
+    },
+    {
+      "def_id": 8,
+      "lean_name": "basisdb_raft.raft.membership.Configuration",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::membership::Configuration",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/membership.rs",
+        "begin_line": 56,
+        "end_line": 80
+      }
+    },
+    {
+      "def_id": 13,
+      "lean_name": "basisdb_raft.raft.log.EntryPayload",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::log::EntryPayload",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/log.rs",
+        "begin_line": 18,
+        "end_line": 23
+      }
+    },
+    {
+      "def_id": 10,
+      "lean_name": "basisdb_raft.raft.log.Entry",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::log::Entry",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/log.rs",
+        "begin_line": 42,
+        "end_line": 46
+      }
+    },
+    {
+      "def_id": 4,
+      "lean_name": "basisdb_raft.raft.log.Log",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::log::Log",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/log.rs",
+        "begin_line": 59,
+        "end_line": 69
+      }
+    },
+    {
+      "def_id": 3,
+      "lean_name": "basisdb_raft.raft.core.Persistent",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::core::Persistent",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/core.rs",
+        "begin_line": 165,
+        "end_line": 172
+      }
+    },
+    {
+      "def_id": 1,
+      "lean_name": "basisdb_raft.raft.core.Core",
+      "lean_file": "BasisdbRaft.Generated/Types.lean",
+      "rust_name": "basisdb_raft::raft::core::Core",
+      "is_local": true,
+      "source": {
+        "file": "consensus/basisdb-raft/src/raft/core.rs",
+        "begin_line": 186,
+        "end_line": 200
+      }
+    }
+  ],
+  "globals": [],
+  "trait_decls": [],
+  "trait_impls": []
+}

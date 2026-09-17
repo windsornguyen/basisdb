@@ -42,6 +42,9 @@ struct PersistentDelta {
     entries: Vec<Entry>,
 }
 
+// RAFT-AUDIT-BEGIN[3.8][PARTIAL][basicraft/consensus.tex:L667-L702][9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810,811177956460ca7cdda91ddd50cb791bb4c5dc7a][PR:#7]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L667-L702
+// RAFT-AUDIT-END[3.8]
 pub(crate) struct RaftStore {
     wal: Wal,
     kind: RecordKind,

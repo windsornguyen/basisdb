@@ -330,6 +330,9 @@ fn lock_waiters(
     }
 }
 
+// RAFT-AUDIT-BEGIN[6.route][PARTIAL][clients/clients.tex:L88-L161][b5666358c845a24a3f7a46ffa698a1634c4938c1,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:#7]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L88-L161
+// RAFT-AUDIT-END[6.route]
 fn propose_error(error: &ProposeError) -> ConnectError {
     match error {
         ProposeError::NotLeader { leader_hint: Some(leader) } => {

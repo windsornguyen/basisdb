@@ -223,11 +223,9 @@ dependencies = [
 name = "basisdb-raft"
 version = "0.0.1"
 dependencies = [
- "basisdb-core",
  "proptest",
  "proptest-state-machine",
  "serde",
- "tracing",
 ]
 
 [[package]]

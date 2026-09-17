@@ -27,6 +27,9 @@ pub enum Event {
     /// 2. After disk write completes, inject this event with the last written index
     ///
     /// This updates the leader's own `match_index`, potentially allowing commit.
+    // RAFT-AUDIT-BEGIN[10.parallel-disk][PARTIAL][performance/performance.tex:L36-L96][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/performance.tex#L36-L96
+    // RAFT-AUDIT-END[10.parallel-disk]
     DiskWriteComplete(LogIndex),
 }
 

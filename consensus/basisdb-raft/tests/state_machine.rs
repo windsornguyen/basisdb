@@ -140,6 +140,9 @@ impl ReferenceStateMachine for RaftStateMachine {
 // --- System Under Test ---
 
 /// The actual Raft cluster being tested.
+// RAFT-AUDIT-BEGIN[8.testing][PARTIAL][correctness/correctness.tex:L201-L287][0de164c299a2cb41cdce846ee56c54bec4955d6a,4b0f4e88a992dab1ad49a95641f29bf4310be527,f4855fef117919f89a20cca6f8c4ea0a22582b02][PR:none,#7]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/correctness/correctness.tex#L201-L287
+// RAFT-AUDIT-END[8.testing]
 pub struct RaftClusterSUT {
     nodes: Vec<RaftNode>,
     pending_messages: Vec<Message>,

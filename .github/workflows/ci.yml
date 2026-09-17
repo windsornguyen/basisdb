@@ -113,6 +113,25 @@ jobs:
       - name: Test Jepsen harness
         run: lein test
 
+  formal:
+    name: Raft proofs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Check Lean proofs and axioms
+        uses: leanprover/lean-action@v1.6.0
+        with:
+          lake-package-directory: consensus/basisdb-raft/formal/lean
+          build: true
+          test: false
+          lint: false
+          leanchecker: true
+          leanchecker-args: BasisdbRaft
+          axiom-audit: true
+          axiom-audit-root: BasisdbRaft
+
   docs:
     name: Documentation
     runs-on: ubuntu-latest

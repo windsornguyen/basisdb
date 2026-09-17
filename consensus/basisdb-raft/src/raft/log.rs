@@ -52,6 +52,9 @@ pub struct Entry {
 /// - Entry at index i has `entry.index == i`
 /// - Append-only except for conflict resolution (truncate suffix, §3.5)
 /// - Prefix can be discarded after snapshotting (truncate prefix, §5)
+// RAFT-AUDIT-BEGIN[5.memory][PARTIAL][compaction/memsnapshot.tex:L1-L287][0de164c299a2cb41cdce846ee56c54bec4955d6a,941e9039c57538eb829242c7644a68f0ecd6df80][PR:none,#3]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/compaction/memsnapshot.tex#L1-L287
+// RAFT-AUDIT-END[5.memory]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Log {
     entries: Vec<Entry>,
@@ -91,13 +94,19 @@ impl Log {
     /// Index of the last entry, or `snapshot_index` if log is empty.
     #[inline]
     pub fn last_index(&self) -> LogIndex {
-        self.entries.last().map_or(self.snapshot_index, |e| e.index)
+        match self.entries.last() {
+            Some(entry) => entry.index,
+            None => self.snapshot_index,
+        }
     }
 
     /// Term of the last entry, or `snapshot_term` if log is empty.
     #[inline]
     pub fn last_term(&self) -> Term {
-        self.entries.last().map_or(self.snapshot_term, |e| e.term)
+        match self.entries.last() {
+            Some(entry) => entry.term,
+            None => self.snapshot_term,
+        }
     }
 
     /// Term at a given index, or 0 if index is 0 or entry is not available.

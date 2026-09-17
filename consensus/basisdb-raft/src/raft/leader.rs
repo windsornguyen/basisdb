@@ -125,6 +125,9 @@ impl Leader {
     }
 
     /// Start a read-index quorum round (§6.4).
+    // RAFT-AUDIT-BEGIN[6.read][PARTIAL][clients/clients.tex:L288-L378][094b8bbc98e8a5b1d078d1aa7ea06cb6a2a3d656,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:#4,#7]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L288-L378
+    // RAFT-AUDIT-END[6.read]
     pub fn request_read_index(
         &mut self,
         core: &Core,
@@ -716,6 +719,9 @@ impl Leader {
     ///
     /// When pipelining is enabled (§10.2.2), optimistically updates `next_index`
     /// after sending, allowing multiple in-flight requests.
+    // RAFT-AUDIT-BEGIN[10.batch-pipeline][PARTIAL][performance/performance.tex:L97-L185][0de164c299a2cb41cdce846ee56c54bec4955d6a,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:none,#7]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/performance.tex#L97-L185
+    // RAFT-AUDIT-END[10.batch-pipeline]
     fn send_append_to(&mut self, core: &Core, to: NodeId) -> Effects {
         let next = *self.next_index.get(&to).unwrap_or(&1);
         let snapshot_index = core.log().snapshot_index();

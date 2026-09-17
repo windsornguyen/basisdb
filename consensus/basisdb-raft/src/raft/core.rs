@@ -30,6 +30,9 @@ use super::membership::{Configuration, MembershipMode};
 /// - Election randomness: ≥50ms range to avoid split votes
 ///
 /// Default values assume 1 tick = 1ms. Adjust if your tick rate differs.
+// RAFT-AUDIT-BEGIN[3.9][PARTIAL][basicraft/consensus.tex:L703-L752][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L703-L752
+// RAFT-AUDIT-END[3.9]
 #[derive(Debug, Clone)]
 pub struct Config {
     /// This node's identity.
@@ -177,6 +180,9 @@ pub struct Persistent {
 ///
 /// Role-specific state (`leader_id`, votes, `next_index`, `match_index`)
 /// lives in the role structs.
+// RAFT-AUDIT-BEGIN[3.3][DONE][basicraft/consensus.tex:L69-L156][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L69-L156
+// RAFT-AUDIT-END[3.3]
 pub struct Core {
     // Identity and configuration
     pub config: Config,
@@ -293,10 +299,14 @@ impl Core {
     ///
     /// "Raft determines which of two logs is more up-to-date by comparing
     /// the index and term of the last entries in the logs."
+    // RAFT-AUDIT-BEGIN[3.6][DONE][basicraft/consensus.tex:L438-L649][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L438-L649
+    // RAFT-AUDIT-END[3.6]
+    #[cfg_attr(all(basisdb_verify, basisdb_verify_log_freshness), verify::start_from)]
     pub fn log_is_up_to_date(&self, last_term: Term, last_index: LogIndex) -> bool {
         let our_term = self.persistent.log.last_term();
         let our_index = self.persistent.log.last_index();
-        (last_term, last_index) >= (our_term, our_index)
+        last_term > our_term || (last_term == our_term && last_index >= our_index)
     }
 
     /// Generate a random election timeout in [min, max).

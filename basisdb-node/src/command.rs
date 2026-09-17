@@ -265,6 +265,9 @@ pub(crate) struct KvRecord {
     pub(crate) generation: u64,
 }
 
+// RAFT-AUDIT-BEGIN[6.sessions][PARTIAL][clients/clients.tex:L162-L287][9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810,49d76bc8d46aa5271bc871647e704eb4b4b454bf][PR:#7]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L162-L287
+// RAFT-AUDIT-END[6.sessions]
 #[derive(Clone, Default)]
 struct SessionState {
     sequence: u64,

@@ -22,6 +22,9 @@ use super::event::{
 };
 
 /// `PreCandidate` role state.
+// RAFT-AUDIT-BEGIN[9.prevote][DONE][leaderelection/prevote.tex:L1-L42][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/leaderelection/prevote.tex#L1-L42
+// RAFT-AUDIT-END[9.prevote]
 #[derive(Debug, Clone)]
 pub struct PreCandidate {
     /// Set of peers who granted their pre-vote (including self).

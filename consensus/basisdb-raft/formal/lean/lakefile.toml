@@ -1,0 +1,11 @@
+name = "basisdb-raft-formal"
+version = "0.1.0"
+defaultTargets = ["BasisdbRaft"]
+
+[[require]]
+name = "aeneas"
+git = { url = "https://github.com/AeneasVerif/aeneas", subDir = "backends/lean" }
+rev = "8f5c80b9152b1cc5bf4242408ebc59255f7f9ec1"
+
+[[lean_lib]]
+name = "BasisdbRaft"

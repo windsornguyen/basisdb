@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 use crate::NodeId;
 
 /// How to handle membership changes.
+// RAFT-AUDIT-BEGIN[4.safety][DONE][membership/safety.tex:L1-L193][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/safety.tex#L1-L193
+// RAFT-AUDIT-END[4.safety]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MembershipMode {
     /// Only allow adding or removing one server at a time (§4.1-4.2).
@@ -46,6 +49,9 @@ pub enum MembershipMode {
 ///
 /// Internally uses `BTreeSet` for O(log n) membership checks and zero-allocation
 /// iteration. Serializes as sorted vectors for determinism.
+// RAFT-AUDIT-BEGIN[4.joint][DONE][membership/arbitrary.tex:L1-L103][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/arbitrary.tex#L1-L103
+// RAFT-AUDIT-END[4.joint]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Configuration {
     /// Simple configuration with a single set of voters.
@@ -339,6 +345,9 @@ impl Members {
 }
 
 /// A proposed configuration change.
+// RAFT-AUDIT-BEGIN[4.catchup][PARTIAL][membership/availability.tex:L22-L171][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+// Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/availability.tex#L22-L171
+// RAFT-AUDIT-END[4.catchup]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigChange {
     /// Add a voter to the cluster.

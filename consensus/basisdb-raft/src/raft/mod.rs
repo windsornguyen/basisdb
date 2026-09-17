@@ -355,6 +355,9 @@ impl RaftNode {
     /// After calling this, the leader should stop accepting new proposals and
     /// wait for the target to win the election. Once the leader sees a higher
     /// term (from the target's election), it will step down automatically.
+    // RAFT-AUDIT-BEGIN[3.10][PARTIAL][basicraft/consensus.tex:L753-L826][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+    // Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L753-L826
+    // RAFT-AUDIT-END[3.10]
     pub fn transfer_leadership(&self, target: NodeId) -> Result<Effects, TransferError> {
         match &self.role {
             RoleState::Leader(leader) => leader.transfer_leadership(&self.core, target),
@@ -387,6 +390,7 @@ impl RaftNode {
         self.core.last_applied = applied_to;
     }
 
+    #[cfg_attr(all(basisdb_verify, basisdb_verify_step), verify::start_from)]
     fn step_event(&mut self, event: Event) -> Effects {
         let result = match &mut self.role {
             RoleState::Follower(f) => f.step(&mut self.core, event),

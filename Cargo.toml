@@ -17,6 +17,9 @@ unreachable_pub = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(loom)',
     'cfg(basisdb_unstable)',
+    'cfg(basisdb_verify)',
+    'cfg(basisdb_verify_log_freshness)',
+    'cfg(basisdb_verify_step)',
 ] }
 
 [workspace.lints.clippy]

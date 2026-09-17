@@ -1,352 +1,305 @@
-# Raft Dissertation Implementation Checklist
+# Raft Dissertation Audit
 
-Tracking implementation against Diego Ongaro's dissertation verbatim.
-Each section maps to specific tests.
+This ledger maps BasisDB to Diego Ongaro's dissertation. It pins the TeX source
+at [`ongardie/dissertation@0c10ea1`](https://github.com/ongardie/dissertation/tree/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a).
+Line ranges below refer to that commit and remain stable.
+
+Clone the source locally for side-by-side review:
+
+```sh
+git clone https://github.com/ongardie/dissertation.git references/ongaro-dissertation
+git -C references/ongaro-dissertation checkout --detach 0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a
+```
+
+`/references` is ignored. The GitHub URLs are the durable audit record.
+
+## Contract
+
+Every tracked section has a delimited marker:
+
+```text
+RAFT-AUDIT-BEGIN[id][status][TeX path:lines][commits][PRs]
+...
+RAFT-AUDIT-END[id]
+```
+
+- `DONE`: the stated scope is implemented, has focused tests, and has landing provenance.
+- `PARTIAL`: useful code exists, but a named thesis requirement or end-to-end test is absent.
+- `TODO`: no implementation satisfies the cited requirement.
+- `NA`: research, background, or an unselected alternative. A reason is mandatory.
+
+`DONE` is local to the section and scope. It is not a proof that the full Raft
+implementation is correct. `tests/dissertation_audit.rs` rejects incomplete or
+unanchored markers.
+
+An optional `Proof` anchor names a kernel-checked theorem for a narrower claim.
+Anything not named by that theorem remains unproved even when the implementation
+status is `DONE`.
+
+| Status | Sections |
+| --- | ---: |
+| `DONE` | 7 |
+| `PARTIAL` | 13 |
+| `TODO` | 7 |
+| `NA` | 9 |
+
+## Chapter 1: Introduction
+
+<!-- RAFT-AUDIT-BEGIN[1][NA][intro/intro.tex:L1-L190][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/intro/intro.tex#L1-L190
+- Reason: Problem framing and thesis contributions; no algorithm contract.
+RAFT-AUDIT-END[1] -->
+
+## Chapter 2: Motivation
+
+<!-- RAFT-AUDIT-BEGIN[2][NA][motivation/motivation.tex:L1-L18][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/motivation/motivation.tex#L1-L18
+- Reason: Replicated-state-machine and Paxos background; no Raft implementation requirement.
+RAFT-AUDIT-END[2] -->
 
 ## Chapter 3: Basic Raft Algorithm
 
-### §3.2 Safety Properties (Figure 3.2)
+<!-- RAFT-AUDIT-BEGIN[3.3][DONE][basicraft/consensus.tex:L69-L156][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L69-L156
+- Scope: Terms, roles, messages, persistent state, volatile state, and state transitions in the pure core.
+- Code: src/raft/core.rs::Core, src/raft/mod.rs::RaftNode
+- Tests: src/raft/mod.rs::starts_as_follower, tests/property.rs::term_never_decreases
+RAFT-AUDIT-END[3.3] -->
 
-- [x] **Election Safety**: At most one leader can be elected in a given term
-  - Test: `election_safety`, `cluster_election_safety` ✓
+<!-- RAFT-AUDIT-BEGIN[3.4][DONE][basicraft/consensus.tex:L157-L243][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L157-L243
+- Scope: Randomized elections, one vote per term, log freshness, majority election, and leader recognition.
+- Code: src/raft/candidate.rs::Candidate, src/raft/follower.rs::handle_vote_request
+- Tests: src/raft/mod.rs::election_safety, tests/efficiency.rs::simultaneous_elections_converge
+RAFT-AUDIT-END[3.4] -->
 
-- [x] **Leader Append-Only**: A leader never overwrites or deletes entries in its log; it only appends new entries
-  - Test: `log_entries_extended_not_conflicted` ✓
+<!-- RAFT-AUDIT-BEGIN[3.5][DONE][basicraft/consensus.tex:L244-L437][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L244-L437
+- Scope: AppendEntries consistency, conflict truncation, follower progress, majority commitment, and ordered application.
+- Code: src/raft/follower.rs::handle_append_request, src/raft/leader.rs::advance_commit_index
+- Tests: src/raft/leader.rs::commits_on_majority_ack, src/raft/log.rs::log_matching_invariant
+RAFT-AUDIT-END[3.5] -->
 
-- [x] **Log Matching**: If two logs contain an entry with the same index and term, then the logs are identical in all entries up through the given index
-  - Test: `log_matching_invariant` ✓
+<!-- RAFT-AUDIT-BEGIN[3.6][DONE][basicraft/consensus.tex:L438-L649][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L438-L649
+- Scope: Election restriction and the current-term-only commitment rule in the core.
+- Code: src/raft/core.rs::log_is_up_to_date, src/raft/leader.rs::advance_commit_index
+- Tests: src/raft/mod.rs::election_restriction_rejects_stale_candidates, src/raft/mod.rs::only_commit_current_term
+- Proof: formal/lean/BasisdbRaft/Proofs/LogFreshness.lean::extractedLogFreshnessMatchesThesis
+- Proof scope: Log freshness only; RequestVote integration and current-term commitment remain unproved.
+RAFT-AUDIT-END[3.6] -->
 
-- [x] **Leader Completeness**: If a log entry is committed in a given term, then that entry will be present in the logs of the leaders for all higher-numbered terms
-  - Test: `log_entries_extended_not_conflicted` (new leader must extend committed entries) ✓
+<!-- RAFT-AUDIT-BEGIN[3.7][PARTIAL][basicraft/consensus.tex:L650-L666][0de164c299a2cb41cdce846ee56c54bec4955d6a,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:none,#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L650-L666
+- Scope: Idempotent RPC handling and eventual retransmission after follower or candidate crashes.
+- Code: src/raft/follower.rs::handle_append_request, ../../basisdb-node/src/transport.rs::PeerTransport
+- Tests: src/raft/mod.rs::idempotent_append_entries
+- Gap: The transport drops saturated and failed sends; retries are indirect heartbeat retries and lack a fault-injected liveness test.
+RAFT-AUDIT-END[3.7] -->
 
-- [x] **State Machine Safety**: If a server has applied a log entry at a given index to its state machine, no other server will ever apply a different log entry for the same index
-  - Guaranteed by: Log Matching + Leader Completeness + commit rules ✓
+<!-- RAFT-AUDIT-BEGIN[3.8][PARTIAL][basicraft/consensus.tex:L667-L702][9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810,811177956460ca7cdda91ddd50cb791bb4c5dc7a][PR:#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L667-L702
+- Scope: Durable term, vote, and log state; persistence before messages; replay after restart.
+- Code: ../../basisdb-node/src/store.rs::RaftStore, ../../basisdb-node/src/runtime.rs::handle_effects
+- Tests: ../../basisdb-node/src/tests.rs::invariant_restart_recovers_committed_state
+- Gap: No crash-at-every-write-boundary test or multi-node restart/overwrite campaign exists.
+RAFT-AUDIT-END[3.8] -->
 
-### §3.3 Raft Basics
+<!-- RAFT-AUDIT-BEGIN[3.9][PARTIAL][basicraft/consensus.tex:L703-L752][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L703-L752
+- Scope: Randomized election deadlines and heartbeat timing controls.
+- Code: src/raft/core.rs::Config, src/raft/core.rs::random_election_timeout
+- Tests: src/raft/mod.rs::randomized_timeouts_differ_across_nodes
+- Gap: Configuration does not validate broadcastTime much less than electionTimeout, and no measured MTBF or latency evidence exists.
+RAFT-AUDIT-END[3.9] -->
 
-- [x] Server states: follower, candidate, leader
-  - Test: `starts_as_follower`, `initial_state` ✓
-
-- [x] Terms are numbered with consecutive integers, increase monotonically
-  - Test: `term_monotonicity`, `term_never_decreases` ✓
-
-- [x] Each term begins with an election
-  - Structural: Candidate increments term when starting election ✓
-  - Test: `new_candidate_increments_term` ✓
-
-- [x] At most one leader per term (some terms have no leader due to split vote)
-  - Test: `election_safety`, `cluster_election_safety` ✓
-
-- [x] Terms act as logical clock; servers exchange current term on every RPC
-  - Structural: All `Message` structs contain `term` field ✓
-
-- [x] If one server's term < other's, it updates to larger value
-  - Test: `steps_down_on_higher_term` (in candidate, leader, precandidate) ✓
-
-- [x] If candidate/leader discovers term is out of date, immediately reverts to follower
-  - Test: `steps_down_on_higher_term` ✓
-
-- [x] Server rejects request with stale term number
-  - Test: `stale_messages_rejected_efficiently`, `stale_messages_no_persistence` ✓
-
-### §3.4 Leader Election
-
-- [x] Servers start as followers
-  - Test: `starts_as_follower`, `initial_state` ✓
-
-- [x] Follower remains follower while receiving valid RPCs from leader/candidate
-  - Test: `heartbeat_resets_deadline` ✓
-
-- [x] Leaders send periodic heartbeats (empty AppendEntries)
-  - Test: `heartbeat_on_tick`, `new_leader_sends_heartbeats`, `exactly_one_broadcast_per_heartbeat` ✓
-
-- [x] Election timeout triggers candidacy
-  - Test: `election_timeout_triggers_candidacy` ✓
-
-- [x] To begin election: increment term, vote for self, send RequestVote to all
-  - Test: `new_candidate_increments_term`, `new_candidate_votes_for_self`, `new_candidate_sends_vote_requests` ✓
-
-- [x] Candidate wins with majority votes for same term
-  - Test: `wins_with_majority`, `candidate_wins_with_majority` ✓
-
-- [x] Each server votes for at most one candidate per term (first-come-first-served)
-  - Test: `votes_only_once_per_term`, `vote_once_per_term` ✓
-
-- [x] Candidate receiving AppendEntries from leader with term >= current: recognize leader, become follower
-  - Test: `steps_down_on_append_from_leader`, `candidate_steps_down_on_leader_heartbeat` ✓
-
-- [x] Split vote: no winner, new election after timeout
-  - Test: `election_timeout_restarts_election`, `split_vote_resolves_with_randomization` ✓
-
-- [x] Randomized election timeouts prevent repeated split votes
-  - Test: `randomized_timeouts_differ_across_nodes`, `simultaneous_elections_converge` ✓
-
-### §3.5 Log Replication
-
-- [x] Leader appends command to log, issues AppendEntries to all
-  - Test: `propose_appends_and_replicates`, `leader_can_propose` ✓
-
-- [x] Entry committed once replicated on majority
-  - Test: `commits_on_majority_ack`, `single_node_commits_immediately` ✓
-
-- [x] Commit also commits all preceding entries
-  - Structural: `commit_index` is monotonic; advancing it commits all prior entries ✓
-
-- [x] Leader tracks commitIndex, includes in AppendEntries
-  - Structural: `AppendRequest.leader_commit` field ✓
-  - Test: `log_entries_extended_not_conflicted` (verifies commit propagation) ✓
-
-- [x] Follower applies committed entries in log order
-  - Test: `committed_entries_iteration` ✓
-
-- [x] Log Matching Property part 1: Same index+term → same command
-  - Structural: `Entry` contains `(term, index, payload)` - uniquely identified ✓
-
-- [x] Log Matching Property part 2: Same index+term → identical prefix
-  - Test: `log_matching_invariant` ✓
-
-- [x] AppendEntries consistency check: prevLogIndex + prevLogTerm
-  - Test: `rejects_append_with_wrong_prev` ✓
-
-- [x] Leader maintains nextIndex per follower
-  - Test: `leader_initializes_indices` ✓
-
-- [x] On rejection, leader decrements nextIndex and retries
-  - Test: `retries_on_rejection`, `rejection_hint_avoids_linear_backoff` ✓
-
-- [x] Leader never overwrites/deletes own log entries
-  - Structural: Leader only appends; `log_entries_extended_not_conflicted` verifies ✓
-
-### §3.6 Safety
-
-#### §3.6.1 Election Restriction
-
-- [x] Voter denies vote if own log is more up-to-date than candidate's
-  - Test: `test_voter_denies_if_own_log_more_up_to_date` ✓
-
-- [x] "More up-to-date" = higher last term, or same term + longer
-  - Test: `test_log_up_to_date_comparison` ✓
-
-#### §3.6.2 Committing Entries from Previous Terms
-
-- [x] Leader cannot conclude old entry committed just by counting replicas
-  - Test: `test_only_commit_current_term_by_counting` ✓
-
-- [x] Only commit current-term entries by counting; prior entries commit indirectly
-  - Test: `test_only_commit_current_term_by_counting` ✓
-
-### §3.7 Follower and Candidate Crashes
-
-- [ ] RPCs retried indefinitely on failure
-  - (Implementation detail, not directly testable in pure state machine)
-
-- [x] RPCs are idempotent (repeated RPC causes no harm)
-  - Test: `test_append_entries_idempotent` ✓
-
-### §3.8 Persisted State and Server Restarts
-
-- [x] Must persist: currentTerm, votedFor, log[]
-  - Impl: `Effects.persist` flag signals when persistence required ✓
-  - Test: `persistence_only_on_state_change`, `no_persist_for_readonly_operations` ✓
-
-- [x] commitIndex can be reinitialized to zero on restart
-  - Impl: `commit_index` is volatile; recovered from log scan after restart ✓
-
-### §3.9 Timing and Availability
-
-- [x] broadcastTime << electionTimeout << MTBF
-  - Impl: Configurable via `Config::with_election_timeout()`, `with_heartbeat_interval()` ✓
-  - Default: heartbeat=75ms, election=150-300ms (2:1 ratio minimum) ✓
-
-### §3.10 Leadership Transfer (Extension)
-
-- [x] TimeoutNow causes target to start election immediately
-  - Test: `test_timeout_now_triggers_immediate_election` ✓
-
----
+<!-- RAFT-AUDIT-BEGIN[3.10][PARTIAL][basicraft/consensus.tex:L753-L826][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/basicraft/consensus.tex#L753-L826
+- Scope: Transfer only to a caught-up voter using TimeoutNow.
+- Code: src/raft/mod.rs::transfer_leadership, src/raft/leader.rs::transfer_leadership
+- Tests: src/raft/mod.rs::leadership_transfer_full_flow
+- Gap: Transfer does not fence new proposals or wait for the target election before returning control.
+RAFT-AUDIT-END[3.10] -->
 
 ## Chapter 4: Cluster Membership Changes
 
-### §4.1-4.2 Single-Server Changes
+<!-- RAFT-AUDIT-BEGIN[4.safety][DONE][membership/safety.tex:L1-L193][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/safety.tex#L1-L193
+- Scope: One-at-a-time voter changes, immediate configuration effect, and one pending change in the pure core.
+- Code: src/raft/membership.rs::MembershipMode, src/raft/leader.rs::propose_config_change
+- Tests: src/raft/mod.rs::single_server_add_voter, src/raft/mod.rs::rejects_concurrent_config_changes
+RAFT-AUDIT-END[4.safety] -->
 
-- [x] Add one server at a time, guaranteeing overlapping majorities
-  - Impl: `MembershipMode::SingleServer` in `membership.rs`
-  - Test: `test_single_server_add_voter`, `test_single_server_remove_voter`
+<!-- RAFT-AUDIT-BEGIN[4.catchup][PARTIAL][membership/availability.tex:L22-L171][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/availability.tex#L22-L171
+- Scope: Learners replicate without voting and must precede voter promotion.
+- Code: src/raft/membership.rs::AddLearner, src/raft/membership.rs::PromoteRequiresLearner
+- Tests: src/raft/membership.rs::learners_can_be_added_and_promoted
+- Gap: Promotion does not enforce the dissertation's catch-up rounds, election-timeout bound, or slow-server abort.
+RAFT-AUDIT-END[4.catchup] -->
 
-- [x] Configuration takes effect when appended (not committed)
-  - Impl: `effective_config()` returns latest config from log
+<!-- RAFT-AUDIT-BEGIN[4.availability][PARTIAL][membership/availability.tex:L172-L417][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/availability.tex#L172-L417
+- Scope: Removed-leader step-down, nonmember voting rules, and disruptive-server PreVote guards in the core.
+- Code: src/raft/leader.rs::process_committed_configs, src/raft/follower.rs::recently_heard_from_leader
+- Tests: src/raft/mod.rs::leader_steps_down_when_removed, tests/prevote.rs::follower_denies_prevote_if_recently_heard_from_leader
+- Gap: These paths have no runtime membership API or partitioned membership-change test.
+RAFT-AUDIT-END[4.availability] -->
 
-- [x] Only one configuration change pending at a time
-  - Impl: `has_pending_config()` check in `propose_config_change()`
-  - Test: `test_rejects_change_during_joint`
+<!-- RAFT-AUDIT-BEGIN[4.joint][DONE][membership/arbitrary.tex:L1-L103][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/arbitrary.tex#L1-L103
+- Scope: Joint old/new quorums and automatic transition to the final configuration in the pure core.
+- Code: src/raft/membership.rs::Configuration, src/raft/leader.rs::append_transition_target
+- Tests: src/raft/mod.rs::joint_consensus_requires_dual_majorities, src/raft/mod.rs::joint_consensus_auto_completes
+RAFT-AUDIT-END[4.joint] -->
 
-### §4.3 Joint Consensus (Arbitrary Changes)
-
-- [x] C_{old,new} requires majorities from both old and new configs
-  - Impl: `Configuration::Joint` variant, `has_quorum()` checks both
-  - Test: `test_joint_config_quorum`
-
-- [x] Automatically append C_new when C_{old,new} commits
-  - Impl: `process_committed_configs()` → `append_transition_target()`
-
-- [x] Leader not in new config steps down after committing change
-  - Impl: `try_auto_transfer()` sends TimeoutNow before stepping down
-
-### §4.2.2 Learner Replicas
-
-- [x] Non-voting learners receive log but don't count in quorum
-  - Impl: `Configuration::learners`, `is_learner()`, `replication_peers()`
-  - Test: `test_learners_can_be_added_and_promoted`
-
-- [x] Must be learner before becoming voter (catch-up requirement)
-  - Impl: `ConfigChangeError::PromoteRequiresLearner`
-  - Test: `test_add_voter_rejects_non_learner`
-
----
+<!-- RAFT-AUDIT-BEGIN[4.system][TODO][membership/membership.tex:L53-L98][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/membership/membership.tex#L53-L98
+- Gap: BasisDB has static peer configuration, no membership administration API, no one-node logged bootstrap, and no dynamic client discovery.
+RAFT-AUDIT-END[4.system] -->
 
 ## Chapter 5: Log Compaction
 
-### §5 Snapshotting
+<!-- RAFT-AUDIT-BEGIN[5.memory][PARTIAL][compaction/memsnapshot.tex:L1-L287][0de164c299a2cb41cdce846ee56c54bec4955d6a,941e9039c57538eb829242c7644a68f0ecd6df80][PR:none,#3]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/compaction/memsnapshot.tex#L1-L287
+- Scope: Snapshot index, term, configuration, suffix retention, and slow-follower detection in the pure core.
+- Code: src/raft/log.rs::install_snapshot, src/raft/leader.rs::send_append_to
+- Tests: src/raft/log.rs::install_snapshot_retains_matching_suffix, src/raft/leader.rs::detects_slow_follower_needing_snapshot
+- Gap: Snapshot bytes, state-machine/session serialization, transport, atomic installation, durable metadata, and restart are absent.
+RAFT-AUDIT-END[5.memory] -->
 
-- [x] Snapshot includes last included index and term
-  - Impl: `Log::snapshot_index`, `Log::snapshot_term`
+<!-- RAFT-AUDIT-BEGIN[5.disk][TODO][compaction/disksnapshot.tex:L1-L77][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/compaction/disksnapshot.tex#L1-L77
+- Gap: The durable state machine and its snapshot consistency mechanism have not been designed.
+RAFT-AUDIT-END[5.disk] -->
 
-- [x] Log entries before snapshot can be discarded
-  - Impl: `Log::truncate_prefix()`
-  - Test: `test_truncate_prefix_discards_entries`
+<!-- RAFT-AUDIT-BEGIN[5.incremental][TODO][compaction/incremental.tex:L1-L208][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/compaction/incremental.tex#L1-L208
+- Gap: BasisDB has no selected or implemented incremental cleaning strategy.
+RAFT-AUDIT-END[5.incremental] -->
 
-- [x] InstallSnapshot RPC for slow followers (Figure 5.3)
-  - Impl: `InstallSnapshotRequest`, `InstallSnapshotResponse` in `event.rs`
-  - Impl: `Follower::handle_install_snapshot()`
-
-- [x] Leader detects follower needing snapshot (next_index <= snapshot_index)
-  - Impl: `Leader::send_append_to()` emits `SendSnapshot` effect
-  - Test: `test_detects_slow_follower_needing_snapshot`
-
-- [x] Follower accepts snapshot if more recent than current state
-  - Impl: `Log::install_snapshot()`
-  - Test: `test_follower_accepts_newer_snapshot`
-
----
+<!-- RAFT-AUDIT-BEGIN[5.leader-alternative][NA][compaction/leader.tex:L1-L106][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/compaction/leader.tex#L1-L106
+- Reason: Alternative design; BasisDB selected follower-local snapshot coordination.
+RAFT-AUDIT-END[5.leader-alternative] -->
 
 ## Chapter 6: Client Interaction
 
-### §6.3 Implementing Linearizable Semantics (Client Sessions)
+<!-- RAFT-AUDIT-BEGIN[6.find][TODO][clients/clients.tex:L50-L87][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L50-L87
+- Gap: No client library maintains an inclusive, dynamically discoverable server set.
+RAFT-AUDIT-END[6.find] -->
 
-- [x] Clients assigned unique identifiers
-  - Impl: `ClientId` type in `basisdb-raft-io/session.rs`
-  - Test: `test_register_client_returns_unique_ids`
+<!-- RAFT-AUDIT-BEGIN[6.route][PARTIAL][clients/clients.tex:L88-L161][b5666358c845a24a3f7a46ffa698a1634c4938c1,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L88-L161
+- Scope: Followers reject writes with an optional leader ID; the Jepsen client rediscovers leaders.
+- Code: src/raft/mod.rs::ProposeError, ../../jepsen/src/basisdb/jepsen.clj::with-leader-retry!
+- Tests: ../../basisdb-node/src/tests.rs::invariant_three_nodes_replicate_and_fail_over
+- Gap: The public API returns an ID rather than a routable address, and no general client SDK implements randomized retry.
+RAFT-AUDIT-END[6.route] -->
 
-- [x] Requests carry client_id and sequence number
-  - Impl: `SessionRequest<T>` struct
-  - Test: `test_session_request_creation`
+<!-- RAFT-AUDIT-BEGIN[6.sessions][PARTIAL][clients/clients.tex:L162-L287][9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810,49d76bc8d46aa5271bc871647e704eb4b4b454bf][PR:#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L162-L287
+- Scope: Replicated registration, sequential request IDs, exact duplicate results, and unknown-session rejection in the KV state machine.
+- Code: ../../basisdb-node/src/command.rs::SessionState, ../../basisdb-node/src/command.rs::cached_mutation
+- Tests: ../../basisdb-node/src/tests.rs::invariant_mutation_sequence_identifies_exact_request, ../../basisdb-node/src/tests.rs::invariant_committed_failure_is_idempotent
+- Gap: Concurrent requests per client and deterministic bounded session expiry are absent; basisdb-raft-io's generic helper still accepts unknown sessions.
+RAFT-AUDIT-END[6.sessions] -->
 
-- [x] Track last completed sequence per client
-  - Impl: `SessionTracker`, `ClientSession`
-  - Test: `test_record_completion_ignores_lower_sequence`
+<!-- RAFT-AUDIT-BEGIN[6.read][PARTIAL][clients/clients.tex:L288-L378][094b8bbc98e8a5b1d078d1aa7ea06cb6a2a3d656,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:#4,#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L288-L378
+- Scope: The core fences read indexes by current-term commit, quorum confirmation, and state-machine application; the service uses a safe logged barrier.
+- Code: src/raft/leader.rs::request_read_index, ../../basisdb-node/src/runtime.rs::read_barrier
+- Tests: src/raft/leader.rs::read_index_waits_for_heartbeat_quorum, ../../basisdb-node/src/tests.rs::invariant_three_nodes_replicate_and_fail_over
+- Gap: The node does not wire the optimized read-index path or append an automatic no-op on leadership.
+RAFT-AUDIT-END[6.read] -->
 
-- [x] Duplicate requests return cached response
-  - Impl: `SessionTracker::check_duplicate()` → `DuplicateCheck::Duplicate`
-  - Test: `test_duplicate_request_returns_cached_response`
+<!-- RAFT-AUDIT-BEGIN[6.lease][TODO][clients/clients.tex:L379-L444][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/clients/clients.tex#L379-L444
+- Gap: Clock-backed read leases and client-observed-index fencing are not implemented.
+RAFT-AUDIT-END[6.lease] -->
 
-- [x] Session state serializable for replication
-  - Impl: `SessionTracker` derives `Serialize, Deserialize`
-  - Test: `test_tracker_serialization`
+## Chapter 7: Raft User Study
 
-### §6.4 Processing Read-Only Queries
+<!-- RAFT-AUDIT-BEGIN[7][NA][userstudy/userstudy.tex:L1-L1592][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/userstudy/userstudy.tex#L1-L1592
+- Reason: Human-subject evaluation of understandability; no algorithm contract.
+RAFT-AUDIT-END[7] -->
 
-- [x] Leader must have committed entry from current term before serving reads
-  - Impl: `Leader::can_serve_reads()` in `basisdb-raft/leader.rs`
-  - Test: `test_cannot_serve_reads_without_current_term_commit`
+## Chapter 8: Correctness
 
-- [x] Read index = commit index at time of request
-  - Impl: `Leader::read_index()`
-  - Test: `test_read_index_returns_commit_index`
+<!-- RAFT-AUDIT-BEGIN[8.formal][TODO][correctness/correctness.tex:L32-L140][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/correctness/correctness.tex#L32-L140
+- Gap: No checked refinement maps the Rust state and transitions to the dissertation's TLA+ specification.
+RAFT-AUDIT-END[8.formal] -->
 
-- [x] Heartbeat round confirms leadership before serving read
-  - Impl: `ReadIndexCoordinator` in `basisdb-raft-io/read_index.rs`
-  - Test: `test_read_completes_on_quorum`
-
-- [x] Read completes when majority acknowledges heartbeat
-  - Impl: `ReadIndexCoordinator::record_ack()`, `check_quorum()`
-  - Test: `test_five_node_cluster_requires_three_acks`
-
----
+<!-- RAFT-AUDIT-BEGIN[8.testing][PARTIAL][correctness/correctness.tex:L201-L287][0de164c299a2cb41cdce846ee56c54bec4955d6a,4b0f4e88a992dab1ad49a95641f29bf4310be527,f4855fef117919f89a20cca6f8c4ea0a22582b02][PR:none,#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/correctness/correctness.tex#L201-L287
+- Scope: Pure transitions, focused invariant tests, bounded randomized tests, and a fail-closed Jepsen harness.
+- Code: tests/state_machine.rs::RaftClusterSUT, ../../jepsen/src/basisdb/jepsen.clj::kv-workload
+- Tests: tests/state_machine.rs::raft_state_machine_test, ../../jepsen/test/basisdb/jepsen_test.clj::failure-only-history-is-not-green
+- Gap: The randomized reference model does not generate network delivery or proposals, and CI does not execute Jepsen against a live cluster.
+RAFT-AUDIT-END[8.testing] -->
 
 ## Chapter 9: Leader Election Evaluation
 
-### §9.4 PreVote (Extension)
+<!-- RAFT-AUDIT-BEGIN[9.evaluation][NA][leaderelection/leaderelection.tex:L1-L86][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/leaderelection/leaderelection.tex#L1-L86
+- Reason: Experimental evaluation; BasisDB tracks mechanism coverage separately from reproducing LogCabin's benchmark results.
+RAFT-AUDIT-END[9.evaluation] -->
 
-Core PreVote mechanics tested in `src/raft/precandidate.rs` and `src/raft/mod.rs`:
-- [x] PreCandidate does NOT increment term until majority grants prevote
-- [x] PreCandidate sends PreVoteRequest (not VoteRequest)
-- [x] PreCandidate proceeds to Candidate on majority prevotes
-- [x] PreCandidate steps down on receiving heartbeat from leader
-- [x] Partitioned node term stays constant (no inflation)
+<!-- RAFT-AUDIT-BEGIN[9.prevote][DONE][leaderelection/prevote.tex:L1-L42][0de164c299a2cb41cdce846ee56c54bec4955d6a,c64e06b2059cfda7394146b17fc0ca1903713bf4][PR:none,#2]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/leaderelection/prevote.tex#L1-L42
+- Scope: PreVote without term inflation, leader-contact rejection, log freshness, and direct election after TimeoutNow.
+- Code: src/raft/precandidate.rs::PreCandidate, src/raft/follower.rs::handle_prevote_request
+- Tests: tests/efficiency.rs::prevote_prevents_term_inflation_during_partition, tests/prevote.rs::follower_denies_prevote_if_recently_heard_from_leader
+RAFT-AUDIT-END[9.prevote] -->
 
-Additional §9.4 behaviors tested in `tests/prevote.rs`:
-- [x] Voters deny prevote if they've recently heard from a leader
-  - Test: `follower_denies_prevote_if_recently_heard_from_leader` ✓
+## Chapter 10: Implementation and Performance
 
-- [x] Voters grant prevote after leader contact timeout expires
-  - Test: `follower_grants_prevote_after_leader_timeout` ✓
+<!-- RAFT-AUDIT-BEGIN[10.architecture][NA][performance/implementation.tex:L1-L96][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/implementation.tex#L1-L96
+- Reason: LogCabin-specific thread and RPC architecture; BasisDB intentionally uses a pure state machine.
+RAFT-AUDIT-END[10.architecture] -->
 
-- [x] Voters deny prevote if candidate's log is not up-to-date
-  - Test: `prevote_denied_if_log_not_up_to_date` ✓
+<!-- RAFT-AUDIT-BEGIN[10.parallel-disk][PARTIAL][performance/performance.tex:L36-L96][0de164c299a2cb41cdce846ee56c54bec4955d6a][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/performance.tex#L36-L96
+- Scope: The core delays its own match index until DiskWriteComplete.
+- Code: src/raft/event.rs::DiskWriteComplete, src/raft/leader.rs::handle_disk_write_complete
+- Tests: tests/optimizations.rs::parallel_disk_write_correctness
+- Gap: basisdb-node disables this mode and persists synchronously before network effects.
+RAFT-AUDIT-END[10.parallel-disk] -->
 
-- [x] Voters grant prevote if candidate's log is up-to-date
-  - Test: `prevote_granted_if_log_up_to_date` ✓
+<!-- RAFT-AUDIT-BEGIN[10.batch-pipeline][PARTIAL][performance/performance.tex:L97-L185][0de164c299a2cb41cdce846ee56c54bec4955d6a,9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810][PR:none,#7]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/performance.tex#L97-L185
+- Scope: AppendEntries supports batches and optimistic next indexes; the transport permits multiple in-flight requests.
+- Code: src/raft/leader.rs::send_append_to, ../../basisdb-node/src/transport.rs::MAX_IN_FLIGHT_PER_PEER
+- Tests: tests/optimizations.rs::pipelining_sends_without_waiting, tests/optimizations.rs::pipelining_handles_rejection
+- Gap: The runtime forces one entry per message, has no adaptive batching, and does not report transport timeouts to the core.
+RAFT-AUDIT-END[10.batch-pipeline] -->
 
-- [x] Leaders deny all prevotes (they are valid leaders)
-  - Test: `leader_denies_all_prevotes` ✓
+<!-- RAFT-AUDIT-BEGIN[10.results][NA][performance/performance.tex:L186-L273][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/performance/performance.tex#L186-L273
+- Reason: LogCabin benchmark results, not an algorithm requirement.
+RAFT-AUDIT-END[10.results] -->
 
-- [x] PreVote next_term must be greater than voter's term
-  - Test: `prevote_requires_higher_next_term` ✓
+## Chapter 11: Related Work
 
----
+<!-- RAFT-AUDIT-BEGIN[11][NA][related/related.tex:L1-L23][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/related/related.tex#L1-L23
+- Reason: Survey and comparison material; alternatives are not cumulative implementation requirements.
+RAFT-AUDIT-END[11] -->
 
-## Chapter 10: Performance Optimizations
+## Chapter 12: Conclusion
 
-### §10.2.1 Parallel Disk Write
+<!-- RAFT-AUDIT-BEGIN[12][NA][conclusion/conclusion.tex:L1-L207][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/conclusion/conclusion.tex#L1-L207
+- Reason: Conclusions and lessons learned; no additional algorithm contract.
+RAFT-AUDIT-END[12] -->
 
-- [x] Leader writes to disk while simultaneously sending AppendEntries
-  - Impl: `Config::parallel_disk_write` toggle (default: true)
-  - Impl: `RaftNode::disk_write_complete()` for IO layer callback
-  - Test: `parallel_disk_write_correctness` ✓
-  - Test: `single_node_parallel_disk_write` ✓
+## Appendix: Safety Proof and Formal Specification
 
-- [x] Leader's match_index updates on disk completion (not on append)
-  - Impl: `Leader::propose()` conditionally updates match_index
-  - Impl: `Event::DiskWriteComplete` handler updates leader's match_index
-  - Test: `naive_disk_write_blocks_until_self_written` (control) ✓
-
-### §10.2.2 Pipelining
-
-- [x] Leader updates next_index optimistically after sending
-  - Impl: `Config::pipelining` toggle (default: true)
-  - Impl: `Leader::send_append_to()` advances next_index without ACK
-  - Test: `pipelining_sends_without_waiting` ✓
-
-- [x] Multiple in-flight AppendEntries per follower
-  - Test: `pipelining_sends_without_waiting` (5 entries sent in parallel) ✓
-
-- [x] Rejection handling with pipelining
-  - Impl: `Leader::handle_append_response()` uses hint for next_index
-  - Test: `pipelining_handles_rejection` ✓
-
-### §10.2 Performance Comparison
-
-- [x] Optimized vs naive round-trip efficiency
-  - Test: `optimized_commit_efficiency` ✓
-  - Test: `naive_commit_efficiency` ✓
-  - Test: `optimization_provides_benefit` ✓
-
----
-
-## Test Status
-
-Run: `cargo test --package basisdb-raft --package basisdb-raft-io`
-
-Legend:
-- [ ] Not implemented
-- [x] Implemented and passing
+<!-- RAFT-AUDIT-BEGIN[A][TODO][proof/proof.tex:L1-L834][none][PR:none]
+- Source: https://github.com/ongardie/dissertation/blob/0c10ea1b53d73bf6d163bdde8e4141a1cbd8f36a/proof/proof.tex#L1-L834
+- Gap: BasisDB has not checked a refinement from Rust transitions to the TLA+ variables or mechanically proved State Machine Safety.
+RAFT-AUDIT-END[A] -->
