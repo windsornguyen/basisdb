@@ -12,7 +12,6 @@ guide doesn't answer, add the answer here with a BasisDB example.
 ## Give every script its own file
 
 A script lives in a `.sh` file next to what it serves:
-- `tests/cluster/` holds the scripts that build and exercise the Compose cluster.
 - `jepsen/scripts/` holds the Jepsen build steps.
 - A skill's checks sit under its own `scripts/` directory.
 
@@ -34,7 +33,7 @@ Every script opens the same way:
 ```bash
 #!/usr/bin/env bash
 # Launch the cluster workload on Antithesis under the bdb source. Run it by
-# hand from any directory after build.sh.
+# hand from any directory after building the cluster images.
 #
 #   $1   Compute hours for the run. Setup comes out of the same budget, and
 #        the standard tier refuses less than 12.
@@ -111,25 +110,21 @@ returns. Its comment says the same in one sentence. Its variables are `local`
 and lowercase.
 
 ```bash
-# Bad: the reader must decode awk to learn what this prunes.
-docker buildx du --verbose \
-  | awk '/^ID:/ {id = $2} /^Description:/ && /with id "\/*basisdb-cargo-/ {print id}' \
-  | while read -r id; do docker builder prune --force --filter "id=$id"; done
+# Bad: the reader must decode jq to learn which node this names.
+writer=$(jq -er '.writer | select(. == 1 or . == 2 or . == 3)' <<< "$acknowledged")
 ```
 
 ```bash
 # Good: a named question, answered in one place.
 
-# Print the build cache record of every cargo cache mount BasisDB's
-# Dockerfile owns, one per line.
-basisdb_cache_mounts() {
-  docker buildx du --verbose \
-    | awk '/^ID:/ {id = $2} /^Description:/ && /with id "\/*basisdb-cargo-/ {print id}'
+# Print the replica that acknowledged the write described by the JSON in $1.
+# The cluster has three replicas, so any other value is an error.
+writer_of() {
+  jq -er '.writer | select(. == 1 or . == 2 or . == 3)' <<< "$1"
 }
 
-basisdb_cache_mounts | while read -r mount; do
-  docker builder prune --force --filter "id=$mount"
-done
+WRITER=$(writer_of "$ACKNOWLEDGED")
+readonly WRITER
 ```
 
 A function that answers yes or no returns its answer as its exit status, and
@@ -142,7 +137,7 @@ script of straight steps needs no functions.
 Split the body into blocks separated by blank lines, and open each block with a
 comment saying what it does and why. The comment names the outcome, never the
 mechanism. "Kill the leader so a new one must serve the read" says what
-`stop -t 0 "node-$writer"` is for. "Stop the container" only repeats the code.
+`stop -t 0 "node-$WRITER"` is for. "Stop the container" only repeats the code.
 
 - Indent with two spaces.
 - Put `then` and `do` on the same line as their `if`, `for` or `while`.
@@ -189,9 +184,14 @@ trap cleanup EXIT
 
 Clean up only what the script owns. Build hosts are shared, and a blanket
 `docker builder prune` deletes other projects' caches. Give each resource a
-name the script can find again, such as a BuildKit cache mount `id=`, and
-remove it by that name. `tests/cluster/build.sh` does this for the cargo
-registry and target directories.
+name the script can find again, and remove it by that name. For a BuildKit
+cache mount, set `id=basisdb-cargo-target` in the Dockerfile's
+`--mount=type=cache`, then prune by that name with BuildKit's own filter:
+
+```bash
+docker buildx prune --force \
+  --filter type=exec.cachemount --filter 'description~=basisdb-cargo-'
+```
 
 ## Check
 
