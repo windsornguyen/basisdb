@@ -6,15 +6,16 @@ use anyhow::{Context, Result};
 use axum::Router as AxumRouter;
 use axum::routing::get;
 use basisdb_proto::generated::basisdb::kv::v1::{
-    DeleteResponse, GetResponse, HeadResponse, KvService, KvServiceExt, OwnedDeleteRequestView,
-    OwnedGetRequestView, OwnedHeadRequestView, OwnedPutRequestView,
-    OwnedRegisterSessionRequestView, OwnedStatusRequestView, PutResponse, RegisterSessionResponse,
-    StatusResponse,
+    DeleteRequest, DeleteResponse, GetRequest, GetResponse, HeadRequest, HeadResponse, KvService,
+    KvServiceExt, PutRequest, PutResponse, RegisterSessionRequest, RegisterSessionResponse,
+    StatusRequest, StatusResponse,
 };
 use basisdb_proto::generated::basisdb::kv::v1::{
-    ListNamespacesResponse, ListResponse, OwnedListNamespacesRequestView, OwnedListRequestView,
+    ListNamespacesRequest, ListNamespacesResponse, ListRequest, ListResponse,
 };
-use connectrpc::{ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceResult};
+use connectrpc::{
+    ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceRequest, ServiceResult,
+};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tracing::{info, instrument};
@@ -87,7 +88,7 @@ impl KvService for KvApi {
     async fn list_namespaces(
         &self,
         _ctx: RequestContext,
-        request: OwnedListNamespacesRequestView,
+        request: ServiceRequest<'_, ListNamespacesRequest>,
     ) -> ServiceResult<ListNamespacesResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_namespace_cursor(request.start_after)?;
@@ -99,7 +100,7 @@ impl KvService for KvApi {
     async fn list(
         &self,
         _ctx: RequestContext,
-        request: OwnedListRequestView,
+        request: ServiceRequest<'_, ListRequest>,
     ) -> ServiceResult<ListResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_list(request.namespace, request.prefix, request.start_after)?;
@@ -117,7 +118,7 @@ impl KvService for KvApi {
     async fn register_session(
         &self,
         _ctx: RequestContext,
-        _request: OwnedRegisterSessionRequestView,
+        _request: ServiceRequest<'_, RegisterSessionRequest>,
     ) -> ServiceResult<RegisterSessionResponse> {
         match self.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
@@ -130,7 +131,7 @@ impl KvService for KvApi {
     async fn head(
         &self,
         _ctx: RequestContext,
-        request: OwnedHeadRequestView,
+        request: ServiceRequest<'_, HeadRequest>,
     ) -> ServiceResult<HeadResponse> {
         let name = KvName::new(request.namespace, request.key)?;
         self.runtime.read_barrier().await?;
@@ -149,7 +150,7 @@ impl KvService for KvApi {
     async fn get(
         &self,
         _ctx: RequestContext,
-        request: OwnedGetRequestView,
+        request: ServiceRequest<'_, GetRequest>,
     ) -> ServiceResult<GetResponse> {
         let name = KvName::new(request.namespace, request.key)?;
         self.runtime.read_barrier().await?;
@@ -169,7 +170,7 @@ impl KvService for KvApi {
     async fn put(
         &self,
         _ctx: RequestContext,
-        request: OwnedPutRequestView,
+        request: ServiceRequest<'_, PutRequest>,
     ) -> ServiceResult<PutResponse> {
         validate_mutation_request(request.client_id, request.sequence)?;
         validate_put_preconditions(request.if_match, request.if_none_match)?;
@@ -198,7 +199,7 @@ impl KvService for KvApi {
     async fn delete(
         &self,
         _ctx: RequestContext,
-        request: OwnedDeleteRequestView,
+        request: ServiceRequest<'_, DeleteRequest>,
     ) -> ServiceResult<DeleteResponse> {
         validate_mutation_request(request.client_id, request.sequence)?;
         validate_etag(request.if_match)?;
@@ -224,7 +225,7 @@ impl KvService for KvApi {
     async fn status(
         &self,
         _ctx: RequestContext,
-        _request: OwnedStatusRequestView,
+        _request: ServiceRequest<'_, StatusRequest>,
     ) -> ServiceResult<StatusResponse> {
         let mode = self.runtime.mode().await;
         let state = self.state.read().await;

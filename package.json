@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ci:generate": "hollywood generate --source-root ci --workflows-dir .github/workflows \"ci/*.ts\"",
+    "check:workflows": "hollywood check --generated --workflow-security --source-root ci --workflows-dir .github/workflows"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "@dedalus-labs/hollywood": "0.0.6"
+  }
+}

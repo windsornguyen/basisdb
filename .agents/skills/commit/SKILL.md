@@ -18,9 +18,9 @@ Use a Conventional Commit subject under 72 characters, for example:
 Inspect `git status -sb`, `git diff`, and `git diff --staged`. Stage explicit
 files or hunks for one coherent change. Preserve unrelated working changes.
 
-Install the validator locally when it is missing:
+Install the validator from the repository root when it is missing:
 
-    npm install --prefix "$(git rev-parse --show-toplevel)" --no-save --package-lock=false @commitlint/cli @commitlint/config-conventional
+    npm ci
 
 Validate the exact message before committing:
 

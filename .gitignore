@@ -38,10 +38,8 @@ Thumbs.db
 /site
 /references
 
-# Node (commitlint)
+# Node
 node_modules/
-package-lock.json
-!/console/package-lock.json
 /console/dist/
 /console/test-results/
 /console/playwright-report/

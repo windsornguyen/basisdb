@@ -13,7 +13,7 @@ readonly VALIDATOR=$ROOT/node_modules/.bin/commitlint
 
 # Stop and name the missing validator rather than look for another one.
 if [[ ! -x "$VALIDATOR" ]]; then
-  printf 'error: install @commitlint/cli and @commitlint/config-conventional locally\n' >&2
+  printf 'error: run npm ci at the repository root to install commitlint\n' >&2
   exit 127
 fi
 

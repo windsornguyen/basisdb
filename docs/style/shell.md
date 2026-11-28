@@ -153,7 +153,7 @@ exits with status 1. A missing tool exits with 127, the shell's own status for
 
 ```bash
 if [[ ! -x "$VALIDATOR" ]]; then
-  printf 'error: install @commitlint/cli and @commitlint/config-conventional locally\n' >&2
+  printf 'error: run npm ci at the repository root to install commitlint\n' >&2
   exit 127
 fi
 ```
