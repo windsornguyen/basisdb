@@ -34,7 +34,7 @@ is `basisdb.toml`.
 | `basisdb-wal/` | Segmented write-ahead log and recovery |
 | `consensus/basisdb-raft/` | I/O-free Raft state machine |
 | `consensus/basisdb-raft-io/` | Consensus I/O contracts and client helpers |
-| `jepsen/` | Clojure harness for testing the public KV service |
+| `tests/` | Public-API tests, containerized fault tests, and the Jepsen harness |
 | `console/` | TypeScript developer console and generated API client |
 | `spec/` | Target architecture and implementation order |
 
@@ -53,7 +53,7 @@ For Raft changes, the property and state-machine suites exercise generated
 event sequences through the public API:
 
 ```bash
-cargo test -p basisdb-raft --test property --test state_machine --locked
+cargo test -p basisdb-tests --test property --test state_machine --locked
 ```
 
 Cross-reference Raft changes with the
@@ -65,14 +65,14 @@ Keep source citations and focused tests current when changing consensus code.
 With Java and Leiningen installed:
 
 ```bash
-cd jepsen
+cd tests/jepsen
 lein check
 lein test
 ```
 
 These check the harness. A distributed correctness result requires running a
 cluster and checking its execution history. Follow the
-[Jepsen instructions](jepsen/README.md) to build the Linux binary and run a test.
+[Jepsen instructions](tests/jepsen/README.md) to build the Linux binary and run a test.
 
 ## Changes and Review
 

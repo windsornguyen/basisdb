@@ -1,0 +1,44 @@
+name: basisdb-test
+
+x-node: &node
+  image: basisdb-test/node:local
+  platform: linux/amd64
+  build:
+    context: ../../..
+    dockerfile: tests/cluster/Dockerfile
+  restart: unless-stopped
+
+services:
+  node-1:
+    <<: *node
+    networks:
+      default: {ipv4_address: 172.30.237.11}
+    volumes: [./node-1.toml:/etc/basisdb.toml:ro, node-1:/data]
+  node-2:
+    <<: *node
+    networks:
+      default: {ipv4_address: 172.30.237.12}
+    volumes: [./node-2.toml:/etc/basisdb.toml:ro, node-2:/data]
+  node-3:
+    <<: *node
+    networks:
+      default: {ipv4_address: 172.30.237.13}
+    volumes: [./node-3.toml:/etc/basisdb.toml:ro, node-3:/data]
+  driver:
+    image: basisdb-test/driver:local
+    platform: linux/amd64
+    container_name: driver
+    build: ../driver
+    environment:
+      BASISDB_NODES: http://node-1:19090,http://node-2:19090,http://node-3:19090
+
+volumes:
+  node-1:
+  node-2:
+  node-3:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.237.0/24

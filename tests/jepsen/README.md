@@ -26,12 +26,12 @@ nodes. The helper rejects host-native macOS builds because Jepsen uploads this
 binary directly to Debian.
 
 ```bash
-./jepsen/scripts/build-target.sh
+./tests/jepsen/scripts/build-target.sh
 ```
 
 ## Run
 
-From `jepsen/`, with SSH-reachable Jepsen DB nodes:
+From `tests/jepsen/`, with SSH-reachable Jepsen DB nodes:
 
 ```bash
 lein run test \
@@ -40,7 +40,7 @@ lein run test \
   --time-limit 60 \
   --concurrency 5n \
   --stagger 0.01 \
-  --binary ../target/release/bdb
+  --binary ../../target/release/bdb
 ```
 
 Useful knobs:

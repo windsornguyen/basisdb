@@ -284,7 +284,7 @@ Core PreVote mechanics tested in `src/raft/precandidate.rs` and `src/raft/mod.rs
 - [x] PreCandidate steps down on receiving heartbeat from leader
 - [x] Partitioned node term stays constant (no inflation)
 
-Additional §9.4 behaviors tested in `tests/prevote.rs`:
+Additional §9.4 behaviors tested in [the pre-vote suite](../../tests/raft/prevote.rs):
 - [x] Voters deny prevote if they've recently heard from a leader
   - Test: `follower_denies_prevote_if_recently_heard_from_leader` ✓
 

@@ -62,6 +62,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "antithesis-instrumentation"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009bd9354d773dea6b85c08fa0d929ff6c52003cbe3cf496614eff79d2895eb5"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -167,6 +176,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "basisdb"
 version = "0.0.1"
 dependencies = [
+ "antithesis-instrumentation",
  "basisdb-core",
  "basisdb-node",
  "basisdb-proto",
@@ -235,8 +245,6 @@ name = "basisdb-raft"
 version = "0.0.1"
 dependencies = [
  "basisdb-core",
- "proptest",
- "proptest-state-machine",
  "serde",
  "tracing",
 ]
@@ -263,6 +271,14 @@ dependencies = [
  "basisdb-core",
  "serde",
  "tracing",
+]
+
+[[package]]
+name = "basisdb-tests"
+version = "0.0.1"
+dependencies = [
+ "basisdb-raft",
+ "proptest",
 ]
 
 [[package]]
@@ -1176,15 +1192,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "proptest-state-machine"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eba9bfb050fa950d84cff5135a6c455610e03defc124cea67059515cd8293df"
-dependencies = [
- "proptest",
 ]
 
 [[package]]

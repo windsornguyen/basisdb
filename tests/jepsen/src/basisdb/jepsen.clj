@@ -469,7 +469,7 @@
 
 (def cli-opts
   [[nil "--binary PATH" "Local bdb binary to upload"
-    :default "../target/release/bdb"
+    :default "../../target/release/bdb"
     :parse-fn canonical-path]
    [nil "--client-port PORT" "BasisDB client port on each node"
     :default 19090

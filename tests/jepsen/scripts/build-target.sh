@@ -5,7 +5,7 @@ set -euo pipefail
 
 # The repository root, found from this script so the caller's directory
 # doesn't matter.
-REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 readonly REPO
 
 # The DB nodes run Linux, so a binary built anywhere else won't run there.

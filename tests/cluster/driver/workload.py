@@ -1,0 +1,229 @@
+"""Check that acknowledged immutable keys remain readable across Raft leaders."""
+
+import base64
+import http.client
+import json
+import os
+import sys
+import time
+from collections import deque
+from itertools import count
+from pathlib import Path
+from threading import Lock
+from typing import NamedTuple
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+import hegel
+from antithesis import assertions, lifecycle
+from hegel import generators
+
+SERVICE = "basisdb.kv.v1.KvService"
+NAMESPACE = "fault-test"
+WORKLOAD_ACTIVE = Path("/workload-active")
+REQUEST_TIMEOUT_SECONDS = 1
+TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
+
+
+class Replica(NamedTuple):
+    url: str
+    node_id: int
+
+
+class AcknowledgedWrite(NamedTuple):
+    key: str
+    body: str
+    writer: int
+
+
+class Unavailable(Exception):
+    """The request never obtained a definitive response."""
+
+
+class MissingKey(Exception):
+    """A serving leader reported that the key does not exist."""
+
+
+def rpc(url: str, method: str, request: dict[str, str | bool]) -> dict[str, str]:
+    message = Request(
+        f"{url}/{SERVICE}/{method}",
+        data=json.dumps(request).encode(),
+        headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1"},
+    )
+    try:
+        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            return json.load(response)
+    except HTTPError as error:
+        try:
+            details = json.load(error)
+        except ValueError as undecodable:
+            raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
+        code = details.get("code", "")
+        if code in TRANSIENT_CODES:
+            raise Unavailable(str(details)) from error
+        if code == "failed_precondition" and details.get("message", "").lower().startswith(
+            "not leader"
+        ):
+            raise Unavailable(str(details)) from error
+        if code == "not_found" and method == "Get":
+            raise MissingKey(str(details)) from error
+        assertions.unreachable(
+            "KV API returns only expected error codes",
+            {"url": url, "method": method, "details": details},
+        )
+        raise Unavailable(str(details)) from error
+    except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+        raise Unavailable(str(error)) from error
+
+
+def replicas() -> list[str]:
+    return os.environ["BASISDB_NODES"].split(",")
+
+
+def leader(start: int = 0) -> Replica:
+    urls = replicas()
+    for url in urls[start:] + urls[:start]:
+        try:
+            status = rpc(url, "Status", {})
+        except Unavailable:
+            continue
+        if status["mode"] == "leader":
+            return Replica(url, int(status["nodeId"]))
+    raise Unavailable("no replica reports leadership")
+
+
+def write(replica: Replica, key: str, value: int) -> AcknowledgedWrite:
+    client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
+    body = base64.b64encode(str(value).encode()).decode()
+    rpc(
+        replica.url,
+        "Put",
+        {
+            "clientId": client_id,
+            "sequence": "1",
+            "namespace": NAMESPACE,
+            "key": key,
+            "body": body,
+            "ifNoneMatch": True,
+        },
+    )
+    return AcknowledgedWrite(key, body, replica.node_id)
+
+
+def read(replica: Replica, key: str) -> str | None:
+    try:
+        response = rpc(replica.url, "Get", {"namespace": NAMESPACE, "key": key})
+        return response["body"]
+    except MissingKey:
+        return None
+
+
+def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
+    actual = read(replica, acknowledged.key)
+    agrees = actual == acknowledged.body
+    details = {
+        "key": acknowledged.key,
+        "expected": acknowledged.body,
+        "actual": actual,
+        "writer": acknowledged.writer,
+        "reader": replica.node_id,
+    }
+    assertions.always(
+        agrees, "Acknowledged immutable key returns the written value", details
+    )
+    assertions.sometimes(
+        agrees and replica.node_id != acknowledged.writer,
+        "Acknowledged key is read from another leader",
+        details,
+    )
+    return agrees
+
+
+class Workload(hegel.StateMachine):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lock = Lock()
+        self.keys = count()
+        self.acknowledged: deque[AcknowledgedWrite] = deque(maxlen=256)
+
+    @hegel.rule(weight=2)
+    def put(self, case: hegel.TestCase) -> None:
+        value = case.draw(generators.integers(min_value=0, max_value=1_000_000))
+        with self.lock:
+            key = f"generated/{next(self.keys)}"
+        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            acknowledged = write(leader(first_replica), key, value)
+        except Unavailable:
+            # An ambiguous write may land. The key is never reused.
+            return
+        with self.lock:
+            self.acknowledged.append(acknowledged)
+        assertions.reachable("A Put is acknowledged")
+
+    @hegel.rule(weight=3)
+    def get(self, case: hegel.TestCase) -> None:
+        with self.lock:
+            writes = list(self.acknowledged)
+        if not writes:
+            return
+        acknowledged = case.draw(generators.sampled_from(writes))
+        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            matches(leader(first_replica), acknowledged)
+        except Unavailable:
+            return
+
+
+@hegel.main(phases=[hegel.Phase.generate])
+def exercise(case: hegel.TestCase) -> None:
+    hegel.run_state_machine(case, Workload(), steps=2**63 - 1, max_concurrency=4)
+
+
+def wait_for_cluster() -> None:
+    print("Waiting for three responsive replicas and a serving leader", flush=True)
+    while True:
+        try:
+            for url in replicas():
+                rpc(url, "Status", {})
+            read(leader(), "readiness-check")
+            return
+        except Unavailable:
+            time.sleep(0.1)
+
+
+def smoke(arguments: list[str]) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            replica = leader()
+            if arguments == ["write"]:
+                print(json.dumps(write(replica, "smoke", 42)._asdict()), flush=True)
+                return
+            acknowledged = AcknowledgedWrite(**json.loads(arguments[1]))
+            if arguments[0] == "read-other" and replica.node_id == acknowledged.writer:
+                time.sleep(0.1)
+                continue
+            if not matches(replica, acknowledged):
+                raise SystemExit("a serving leader lost the acknowledged smoke write")
+            print(
+                f"Replica {replica.node_id} returned the acknowledged write", flush=True
+            )
+            return
+        except Unavailable:
+            time.sleep(0.1)
+    raise SystemExit(
+        f"{arguments[0]} did not find a serving leader before the deadline"
+    )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        smoke(sys.argv[1:])
+    else:
+        wait_for_cluster()
+        lifecycle.setup_complete({"replicas": replicas()})
+        while not WORKLOAD_ACTIVE.exists():
+            time.sleep(0.1)
+        assertions.reachable("The workload starts")
+        exercise()

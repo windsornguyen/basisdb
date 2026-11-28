@@ -3,7 +3,7 @@
 //!
 //! Uses proptest to verify invariants hold under random event sequences.
 //!
-//! Run with: `cargo test --test property`
+//! Run with: `cargo test -p basisdb-tests --test property`
 
 use std::collections::BTreeMap;
 

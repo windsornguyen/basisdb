@@ -12,7 +12,8 @@ guide doesn't answer, add the answer here with a BasisDB example.
 ## Give every script its own file
 
 A script lives in a `.sh` file next to what it serves:
-- `jepsen/scripts/` holds the Jepsen build steps.
+- `tests/cluster/` holds the scripts that build and exercise the Compose cluster.
+- `tests/jepsen/scripts/` holds the Jepsen build steps.
 - A skill's checks sit under its own `scripts/` directory.
 
 A command long enough to need quoting rules gets a file, even if it is only a
@@ -192,6 +193,9 @@ cache mount, set `id=basisdb-cargo-target` in the Dockerfile's
 docker buildx prune --force \
   --filter type=exec.cachemount --filter 'description~=basisdb-cargo-'
 ```
+
+`tests/cluster/build.sh` does this for the cargo registry and target
+directories.
 
 ## Check
 

@@ -109,11 +109,11 @@ jobs:
         shell: bash
       - name: Check
         run: lein check
-        working-directory: jepsen
+        working-directory: tests/jepsen
         shell: bash
       - name: Test
         run: lein test
-        working-directory: jepsen
+        working-directory: tests/jepsen
         shell: bash
   release:
     name: Release

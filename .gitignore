@@ -43,11 +43,11 @@ node_modules/
 /console/dist/
 /console/test-results/
 /console/playwright-report/
-jepsen/store/
-jepsen/target/
-jepsen/bdb-linux-*
-jepsen/.lein-failures
-jepsen/.nrepl-port
+/tests/jepsen/store/
+/tests/jepsen/target/
+/tests/jepsen/bdb-linux-*
+/tests/jepsen/.lein-failures
+/tests/jepsen/.nrepl-port
 
 # LLM tooling
 **/.agent/

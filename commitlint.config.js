@@ -16,6 +16,8 @@ export default {
         "deps",
         // Documentation
         "docs",
+        // Tests
+        "tests",
       ],
     ],
     "scope-empty": [1, "never"], // Warn if no scope

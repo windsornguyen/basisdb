@@ -1,0 +1,38 @@
+[package]
+name = "basisdb-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+basisdb-raft.workspace = true
+proptest.workspace = true
+
+[[test]]
+name = "admission"
+path = "raft/admission.rs"
+
+[[test]]
+name = "efficiency"
+path = "raft/efficiency.rs"
+
+[[test]]
+name = "optimizations"
+path = "raft/optimizations.rs"
+
+[[test]]
+name = "prevote"
+path = "raft/prevote.rs"
+
+[[test]]
+name = "property"
+path = "raft/property.rs"
+
+[[test]]
+name = "state_machine"
+path = "raft/state_machine.rs"

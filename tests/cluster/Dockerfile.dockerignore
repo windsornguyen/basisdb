@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!basisdb*/
+!basisdb*/**
+!consensus/
+!consensus/**
+!tests/
+!tests/Cargo.toml
+!tests/raft/
+!tests/raft/**

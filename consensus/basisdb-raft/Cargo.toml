@@ -15,7 +15,3 @@ workspace = true
 basisdb-core = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
-
-[dev-dependencies]
-proptest = { workspace = true }
-proptest-state-machine = { workspace = true }

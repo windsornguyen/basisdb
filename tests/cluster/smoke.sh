@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Check that an acknowledged write survives a leader kill and a full cluster
+# restart. Run it by hand from any directory, one instance per Docker engine:
+# the cluster's fixed subnet admits only one.
+set -euo pipefail
+
+# The directory that holds this script, build.sh and the Compose config.
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+readonly HERE
+
+# Compose scoped to a project of its own, so cleanup removes only this run.
+readonly -a COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docker-compose.yaml")
+
+# The replicas, and a driver invocation that talks to them once.
+readonly -a REPLICAS=(node-1 node-2 node-3)
+readonly -a DRIVER=("${COMPOSE[@]}" run --rm --no-deps -T driver)
+
+# Print the replica that acknowledged the write described by the JSON in $1.
+# The cluster has three replicas, so any other value is an error.
+writer_of() {
+  jq -er '.writer | select(. == 1 or . == 2 or . == 3)' <<< "$1"
+}
+
+# Remove the run's containers and volumes on any exit, and show the logs
+# first when the run failed.
+cleanup() {
+  local status=$?
+  if (( status != 0 )); then
+    "${COMPOSE[@]}" logs >&2
+  fi
+  "${COMPOSE[@]}" down --volumes
+}
+trap cleanup EXIT
+
+# Build the images and start the cluster.
+"$HERE/build.sh"
+"${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}"
+
+# Write one key and learn which replica led when it was acknowledged.
+ACKNOWLEDGED=$("${DRIVER[@]}" write)
+readonly ACKNOWLEDGED
+WRITER=$(writer_of "$ACKNOWLEDGED")
+readonly WRITER
+
+# Kill that leader, so a new one must serve the read.
+"${COMPOSE[@]}" stop -t 0 "node-$WRITER"
+"${DRIVER[@]}" read-other "$ACKNOWLEDGED"
+
+# Restart every replica at once, so the key must come back from the WALs.
+"${COMPOSE[@]}" stop -t 0 "${REPLICAS[@]}"
+"${COMPOSE[@]}" start "${REPLICAS[@]}"
+"${DRIVER[@]}" read "$ACKNOWLEDGED"

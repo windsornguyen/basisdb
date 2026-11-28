@@ -1,5 +1,5 @@
 [workspace]
-members = ["basisdb", "basisdb-core", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "consensus/basisdb-raft-io"]
+members = ["basisdb", "basisdb-core", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "consensus/basisdb-raft-io", "tests"]
 resolver = "2"
 
 [workspace.package]
@@ -80,7 +80,6 @@ loom = "0.7.2"
 
 # Testing - property-based & state machine
 proptest = "1.5"
-proptest-state-machine = "0.6"
 
 # Testing - concurrency (randomized)
 shuttle = "0.8"
