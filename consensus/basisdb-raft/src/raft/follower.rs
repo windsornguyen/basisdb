@@ -163,7 +163,10 @@ impl Follower {
         self.reset_deadline(core);
 
         // Consistency check (§3.5)
-        if req.prev_log_index > 0 && core.log().term_at(req.prev_log_index) != req.prev_log_term {
+        if req.prev_log_index > 0
+            && (req.prev_log_index > core.log().last_index()
+                || core.log().term_at(req.prev_log_index) != req.prev_log_term)
+        {
             let resp = Message {
                 from: core.id(),
                 to: from,
@@ -196,8 +199,9 @@ impl Follower {
         }
 
         // Update commit index
+        let last_new = req.entries.last().map_or(req.prev_log_index, |entry| entry.index);
         if req.leader_commit > core.commit_index {
-            core.commit_index = req.leader_commit.min(core.log().last_index());
+            core.commit_index = req.leader_commit.min(last_new);
         }
 
         let mut effects = Effects::none();
@@ -211,7 +215,7 @@ impl Follower {
             term: core.term(),
             payload: Payload::AppendResponse(AppendResponse {
                 success: true,
-                last_log_index: core.log().last_index(),
+                last_log_index: last_new,
             }),
         };
         StepResult::stay(effects.with_message(resp))
@@ -589,6 +593,40 @@ mod tests {
         assert!(effects.persist);
         assert_eq!(core.log().last_index(), 1);
         assert_eq!(follower.leader, Some(NodeId(1)));
+    }
+
+    #[test]
+    fn append_acks_only_the_entries_it_covers() {
+        // A stale tail from term 1 must not count as matching a term 2 leader whose
+        // heartbeat covers only index 1 (Figure 3.1, AppendEntries rule 5).
+        let (mut core, mut follower) = test_setup();
+        for index in 1..=3 {
+            core.log_mut().append(Entry {
+                term: 1,
+                index,
+                payload: EntryPayload::Command(Command(vec![])),
+            });
+        }
+        core.persistent.term = 2;
+        let msg = Message {
+            from: NodeId(1),
+            to: NodeId(0),
+            term: 2,
+            payload: Payload::AppendRequest(AppendRequest {
+                prev_log_index: 1,
+                prev_log_term: 1,
+                entries: vec![],
+                leader_commit: 3,
+            }),
+        };
+
+        let StepResult { effects, .. } = follower.step(&mut core, Event::Message(msg));
+        let Payload::AppendResponse(resp) = &effects.messages[0].payload else {
+            panic!("expected AppendResponse");
+        };
+        assert!(resp.success);
+        assert_eq!(resp.last_log_index, 1);
+        assert_eq!(core.commit_index, 1);
     }
 
     #[test]
