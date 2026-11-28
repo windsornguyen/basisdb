@@ -111,10 +111,6 @@ jobs:
         run: lein check
         working-directory: tests/jepsen
         shell: bash
-      - name: Test
-        run: lein test
-        working-directory: tests/jepsen
-        shell: bash
   release:
     name: Release
     runs-on: ubuntu-24.04

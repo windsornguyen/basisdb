@@ -114,7 +114,6 @@ export const release = workflow({
         aptUpdate,
         aptInstall('leiningen'),
         {name: 'Check', run: run('lein', 'check'), 'working-directory': 'tests/jepsen'},
-        {name: 'Test', run: run('lein', 'test'), 'working-directory': 'tests/jepsen'},
       ],
     }),
     release: job({

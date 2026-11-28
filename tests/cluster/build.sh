@@ -9,8 +9,9 @@ CONFIG=$(cd "$(dirname "${BASH_SOURCE[0]}")/config" && pwd)
 readonly CONFIG
 readonly COMPOSE_FILE=$CONFIG/docker-compose.yaml
 
-# The images a run needs. node-2 and node-3 share node-1's image.
-readonly -a IMAGES=(node-1 driver)
+# The images a run needs: the replicas, the Hegel driver and Jepsen.
+# node-2 and node-3 share node-1's image.
+readonly -a IMAGES=(node-1 driver jepsen)
 
 docker compose -f "$COMPOSE_FILE" build "${IMAGES[@]}"
 

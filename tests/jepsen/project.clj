@@ -3,6 +3,9 @@
   :license {:name "MIT"
             :url "https://opensource.org/licenses/MIT"}
   :main basisdb.jepsen
+  :uberjar-name "basisdb-jepsen.jar"
+  :jvm-opts ["-Djava.awt.headless=true"]
+  :profiles {:uberjar {:aot :all}}
   :dependencies [[org.clojure/clojure "1.12.4"]
                  [jepsen "0.3.11"]
                  [cheshire "6.1.0"]

@@ -13,8 +13,9 @@ Each replica has a stable address and a separate persistent WAL volume. The
 driver writes immutable keys and checks that acknowledged values remain
 readable through the public KV API, including after a leader change.
 
-`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md)
-against SSH-managed Linux nodes.
+`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md),
+either against SSH-managed Linux nodes or, in its own container, against the
+Compose cluster.
 
 ## Local cluster
 
@@ -25,26 +26,39 @@ tests/cluster/smoke.sh
 ```
 
 It writes a key, kills its leader, reads from a replacement leader, restarts
-all three replicas, and checks the key again. The smoke test removes its
-containers and volumes on exit. Run one instance per Docker engine because
-the cluster uses a fixed subnet.
+all three replicas, and checks the key again.
+
+Run Jepsen against the same cluster while a random replica is killed and
+restarted every five seconds:
+
+```sh
+tests/cluster/jepsen.sh 60
+```
+
+Its exit status is Jepsen's verdict. Both scripts remove their containers and
+volumes on exit. Run one instance per Docker engine because the cluster uses a
+fixed subnet and fixed container names.
 
 ## Antithesis
 
-Use the same Compose topology to validate setup:
+Build the images and validate setup on a Linux x86-64 host:
 
 ```sh
 tests/cluster/build.sh
-snouty validate tests/cluster/config --timeout 2m
+snouty validate tests/cluster/config --timeout 3m
 ```
 
 The driver reports setup complete after all three replicas answer Status
-and a leader serves a read. The test template starts Hegel when the
-simulation starts injecting faults. Launching uploads the two images and
-the Compose config to the configured Antithesis registry.
+and a leader serves a read. Each timeline then runs one of two test
+templates: `main` starts the Hegel driver, and `jepsen` runs one Jepsen
+history with Antithesis injecting the faults, failing when Jepsen finds the
+history invalid.
+
+Launch from a machine where snouty is logged in and `DOCKER_HOST` reaches the
+images:
 
 ```sh
-snouty launch --launcher basic_test --config tests/cluster/config \
-  --test-name basisdb-raft-durability --max-compute-hours 4 \
-  --fault-tolerance high_availability --fault-exclusions '^driver$' --no-vcs
+tests/cluster/launch.sh 48 bdb-jepsen-v1 'one-line description'
 ```
+
+Runs share the `bdb` source, so reports compare their property history.

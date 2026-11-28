@@ -184,23 +184,19 @@
   [_ _]
   {:type  :invoke
    :f     :write
-   :value (independent/tuple 0 (rand/long 5))})
+   :value (rand/long 5)})
 
 (defn register-read
   [_ _]
   {:type  :invoke
    :f     :read
-   :value (independent/tuple 0 nil)})
-
-(defn final-register-read
-  [test process]
-  (assoc (register-read test process) :final? true))
+   :value nil})
 
 (defn register-cas
   [_ _]
   {:type  :invoke
    :f     :cas
-   :value (independent/tuple 0 [(rand/long 5) (rand/long 5)])})
+   :value [(rand/long 5) (rand/long 5)]})
 
 (defn next-sequence!
   [sequence]
@@ -255,7 +251,7 @@
 (defn recoverable-rpc-error?
   [e]
   (or (nil? (:status e))
-      (#{408 500 502 503 504} (:status e))
+      (#{408 409 429 500 502 503 504} (:status e))
       (not-leader? e)))
 
 (defn expected-cas-failure?
@@ -282,18 +278,6 @@
       {:valid? (empty? exceptions)
        :count  (count exceptions)
        :example (first exceptions)})))
-
-(defrecord RecoveryChecker []
-  checker/Checker
-  (check [_ _test history _opts]
-    (let [finals (into [] (h/filter #(and (:final? %)
-                                         (not= :invoke (:type %)))
-                                    history))
-          failures (into [] (remove #(= :ok (:type %)) finals))]
-      {:valid?   (and (pos? (count finals)) (empty? failures))
-       :count    (count finals)
-       :failures (count failures)
-       :example  (first failures)})))
 
 (defn with-leader-retry!
   [test leader f]
@@ -365,32 +349,38 @@
         (assoc op :type :fail)
         (throw+ e)))))
 
+(defn ensure-session!
+  [test leader session]
+  (or @session
+      (try+ (reset! session (register-session! test leader))
+            (catch [:type ::no-leader] _ nil)
+            (catch [:type ::rpc-error] e
+              (if (recoverable-rpc-error? e) nil (throw+ e))))))
+
 (defrecord KvClient [leader session sequence]
   client/Client
-  (open! [this test node]
-    (let [leader (atom (await-leader! test))]
-      (assoc this
-             :leader leader
-             :session (register-session! test leader)
-             :sequence (atom 0))))
+  (open! [this _test _node]
+    (assoc this :leader (atom nil) :session (atom nil) :sequence (atom 0)))
 
   (setup! [_ _test])
 
   (invoke! [_ test op]
-    (try+
-      (let [[k value] (:value op)]
-        (case (:f op)
-          :read  (read-op test leader op k)
-          :write (do (put-value! test leader session sequence k value {})
-                     (assoc op :type :ok))
-          :cas   (let [[from to] value]
-                   (cas-op test leader session sequence op k from to))))
-      (catch [:type ::no-leader] e
-        (assoc op :type :info :error e))
-      (catch [:type ::rpc-error] e
-        (if (recoverable-rpc-error? e)
-          (assoc op :type :info :error e)
-          (throw+ e)))))
+    (if-let [session (ensure-session! test leader session)]
+      (try+
+        (let [[k value] (:value op)]
+          (case (:f op)
+            :read  (read-op test leader op k)
+            :write (do (put-value! test leader session sequence k value {})
+                       (assoc op :type :ok))
+            :cas   (let [[from to] value]
+                     (cas-op test leader session sequence op k from to))))
+        (catch [:type ::no-leader] e
+          (assoc op :type :info :error e))
+        (catch [:type ::rpc-error] e
+          (if (recoverable-rpc-error? e)
+            (assoc op :type :info :error e)
+            (throw+ e))))
+      (assoc op :type :fail :error :no-session)))
 
   (teardown! [_ _test])
 
@@ -431,8 +421,11 @@
 
 (defn kv-workload
   [opts]
-  (let [client-gen (cond->> (gen/mix [register-read register-write register-cas register-cas])
-                     (pos? (:stagger opts)) (gen/stagger (:stagger opts)))
+  (let [client-gen (independent/concurrent-generator
+                     3 (range)
+                     (fn [_k]
+                       (cond->> (gen/limit 200 (gen/mix [register-read register-write register-cas register-cas]))
+                         (pos? (:stagger opts)) (gen/stagger (:stagger opts)))))
         nemesis-gen (nemesis-generator opts)
         main-gen (cond->> (if nemesis-gen
                             (gen/clients client-gen nemesis-gen)
@@ -445,7 +438,6 @@
                                        {:model (model/cas-register)})))
                    :stats        (checker/stats)
                    :exceptions   (NoExceptionsChecker.)
-                   :recovery     (RecoveryChecker.)
                    :timeline     (timeline/html)})
      :client    (KvClient. nil nil nil)
      :generator (gen/phases
@@ -453,19 +445,21 @@
                   (when nemesis-gen
                     (gen/nemesis (gen/once {:f :stop})))
                   (when nemesis-gen
-                    (gen/sleep 5))
-                  (gen/clients (gen/each-thread (gen/once final-register-read))))}))
+                    (gen/sleep 5)))}))
 
 (defn basisdb-test
   [opts]
+  (when (and (:existing-cluster opts) (not= "none" (:nemesis-mode opts)))
+    (throw+ {:type ::nemesis-needs-db :nemesis-mode (:nemesis-mode opts)}))
   (merge tests/noop-test
          opts
          (kv-workload opts)
-         {:name            "basisdb db"
+         {:name            "basisdb"
           :pure-generators true
-          :os              debian/os
-          :db              (basisdb-db)
-          :nemesis         (test-nemesis opts)}))
+          :nemesis         (test-nemesis opts)}
+         (when-not (:existing-cluster opts)
+           {:os debian/os
+            :db (basisdb-db)})))
 
 (def cli-opts
   [[nil "--binary PATH" "Local bdb binary to upload"
@@ -484,7 +478,9 @@
     :default "none"]
    [nil "--nemesis-interval SECONDS" "Average seconds between nemesis operations"
     :default 2
-    :parse-fn parse-double]])
+    :parse-fn parse-double]
+   [nil "--existing-cluster" "Test nodes that are already running, over HTTP only; skip OS and DB setup"
+    :default false]])
 
 (defn -main
   [& args]

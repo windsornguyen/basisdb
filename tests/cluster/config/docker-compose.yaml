@@ -31,6 +31,12 @@ services:
     build: ../driver
     environment:
       BASISDB_NODES: http://node-1:19090,http://node-2:19090,http://node-3:19090
+  jepsen:
+    image: basisdb-test/jepsen:local
+    platform: linux/amd64
+    container_name: jepsen
+    hostname: jepsen
+    build: ../../jepsen
 
 volumes:
   node-1:

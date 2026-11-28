@@ -1,10 +1,14 @@
 # BasisDB Jepsen
 
-This harness is a Jepsen `db/DB` wrapper for the real BasisDB `bdb` binary. It
-uploads `target/release/bdb` to every DB node, writes a per-node `basisdb.toml`,
-starts `bdb start --config /opt/basisdb/basisdb.toml` with Jepsen's
-`start-daemon!`, and drives BasisDB's public KV API with a shared
-linearizable register workload.
+This harness drives BasisDB's public KV API with a linearizable register
+workload and checks every history with Knossos. It runs in one of two modes:
+
+- **SSH nodes.** A Jepsen `db/DB` wrapper uploads `target/release/bdb` to
+  every DB node, writes a per-node `basisdb.toml` and starts it with Jepsen's
+  `start-daemon!`.
+- **Existing cluster.** `--existing-cluster --no-ssh` skips OS and DB setup
+  and talks to running nodes over HTTP only. The Compose cluster in
+  `tests/cluster` runs it this way, and Antithesis injects the faults.
 
 Each node requires the same 256-bit `cluster.raft_key`; peer RPC bodies are
 authenticated with HMAC-SHA256 before deserialization. The checked-in example
@@ -14,8 +18,11 @@ BasisDB treats SQL, key-value, document, object, and analytical APIs as source
 dialects. The KV API is the first implemented dialect and the smallest
 interface Jepsen can drive today. It does not define the final storage model.
 
-The workload maps one shared register to `namespace/key`, writes JSON values as
-value bodies, and implements CAS with S3-style ETag preconditions. The target
+The workload maps each register to `namespace/key`, writes JSON values as
+value bodies, and implements CAS with S3-style ETag preconditions. Three
+client threads share each key, and a key takes at most 200 operations before
+the workload moves to the next, so the linearizability search stays small as
+runs get longer, and `--concurrency` must be a multiple of 3. The target
 architecture lowers this request through the shared transaction IR into a
 point-operation physical dialect.
 
@@ -38,7 +45,7 @@ lein run test \
   --nodes-file ~/nodes \
   --username root \
   --time-limit 60 \
-  --concurrency 5n \
+  --concurrency 3n \
   --stagger 0.01 \
   --binary ../../target/release/bdb
 ```
@@ -47,13 +54,23 @@ Useful knobs:
 
 ```bash
 lein run test --help
-lein run test --nodes-file ~/nodes --username root --time-limit 60 --concurrency 5n --nemesis-mode kill-leader
+lein run test --nodes-file ~/nodes --username root --time-limit 60 --concurrency 3n --nemesis-mode kill-leader
 lein run serve
 ```
 
-The harness discovers the current Raft leader before opening client sessions,
-rediscovers it after failover, then heals the final fault and reads from every
-client thread before checking the history. Followers reject KV RPCs rather than
+Against the Compose cluster, build the container and use the script in
+`tests/cluster`:
+
+```bash
+tests/cluster/jepsen.sh 60
+```
+
+Each client registers its session on its first operation, so a client opened
+while the cluster has no leader fails that operation instead of the run. The
+harness finds the leader through Status, rediscovers it after failover, and
+retries timeouts, 409 and 429 responses with the same session sequence, so the
+server's deduplication keeps each write exactly-once. An operation that still
+fails is recorded as indeterminate. Followers reject KV RPCs rather than
 serving node-local state.
 
 ## Current Limit
