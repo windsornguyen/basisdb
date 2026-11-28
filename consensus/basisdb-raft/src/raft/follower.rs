@@ -200,9 +200,7 @@ impl Follower {
 
         // Update commit index
         let last_new = req.entries.last().map_or(req.prev_log_index, |entry| entry.index);
-        if req.leader_commit > core.commit_index {
-            core.commit_index = req.leader_commit.min(last_new);
-        }
+        core.commit_index = core.commit_index.max(req.leader_commit.min(last_new));
 
         let mut effects = Effects::none();
         if persist {
@@ -627,6 +625,40 @@ mod tests {
         assert!(resp.success);
         assert_eq!(resp.last_log_index, 1);
         assert_eq!(core.commit_index, 1);
+    }
+
+    #[test]
+    fn stale_append_does_not_lower_commit_index() {
+        // A delayed duplicate of an earlier append must not move the commit index back.
+        let (mut core, mut follower) = test_setup();
+        for index in 1..=3 {
+            core.log_mut().append(Entry {
+                term: 1,
+                index,
+                payload: EntryPayload::Command(Command(vec![])),
+            });
+        }
+        core.persistent.term = 2;
+        core.commit_index = 3;
+        let msg = Message {
+            from: NodeId(1),
+            to: NodeId(0),
+            term: 2,
+            payload: Payload::AppendRequest(AppendRequest {
+                prev_log_index: 1,
+                prev_log_term: 1,
+                entries: vec![],
+                leader_commit: 5,
+            }),
+        };
+
+        let StepResult { effects, .. } = follower.step(&mut core, Event::Message(msg));
+        let Payload::AppendResponse(resp) = &effects.messages[0].payload else {
+            panic!("expected AppendResponse");
+        };
+        assert!(resp.success);
+        assert_eq!(resp.last_log_index, 1);
+        assert_eq!(core.commit_index, 3);
     }
 
     #[test]
