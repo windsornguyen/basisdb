@@ -21,8 +21,11 @@ use super::Leader;
 /// Whether to send an append that carries no entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Heartbeat {
+    /// Send one, or a `Heartbeat` in its place behind appends still in flight.
     Send,
     Skip,
+    /// Send one even behind appends in flight, where it follows them and so probes for a lost one.
+    Append,
 }
 
 impl Leader {
@@ -83,6 +86,18 @@ impl Leader {
         let entries = if window_open { Self::batch(core, progress.next_index) } else { Vec::new() };
         if entries.is_empty() && heartbeat == Heartbeat::Skip {
             return Effects::none();
+        }
+        // An empty append that overtook one in flight would be refused, and a heartbeat never is.
+        if entries.is_empty()
+            && heartbeat == Heartbeat::Send
+            && matches!(&progress.state, ProgressState::Replicate { inflight } if !inflight.is_empty())
+        {
+            return Effects::none().with_message(Message {
+                from: core.id(),
+                to,
+                term: core.term(),
+                payload: Payload::Heartbeat { commit: core.commit_index.min(progress.match_index) },
+            });
         }
         match &mut progress.state {
             ProgressState::Probe { paused } => *paused = true,
@@ -153,6 +168,17 @@ impl Leader {
         }
         let effects = effects.merge(self.send_append_to(core, from, Heartbeat::Skip));
         StepResult::stay(effects.merge(self.timeout_now_if_caught_up(core)))
+    }
+
+    /// Probe a follower with appends in flight by an empty append behind them, as etcd's `handleHeartbeatResponse` does.
+    pub(super) fn handle_heartbeat_response(&mut self, core: &Core, from: NodeId) -> StepResult {
+        let in_flight = self.progress.get(&from).is_some_and(|progress| {
+            matches!(&progress.state, ProgressState::Replicate { inflight } if !inflight.is_empty())
+        });
+        if !in_flight {
+            return StepResult::none();
+        }
+        StepResult::stay(self.send_append_to(core, from, Heartbeat::Append))
     }
 
     /// Move a follower out of snapshot state once its transfer ends (§5.1.3:

@@ -312,6 +312,7 @@ impl Leader {
                         self.handle_read_index_response(core, msg.from, resp)
                     }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
+                    Payload::HeartbeatResponse => self.handle_heartbeat_response(core, msg.from),
                     _ => StepResult::none(),
                 }
             }

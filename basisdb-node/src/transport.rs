@@ -4,8 +4,9 @@
 //===----------------------------------------------------------------------===//
 
 //! Raft peer transport: the `basisdb.raft.v1.RaftService` Connect service.
-//! Each peer gets one long-lived message stream and, on a connection of its
-//! own, the snapshot transfers, so a large transfer never delays heartbeats.
+//! Each peer gets two long-lived message streams, one for appends and one for
+//! every other message, and, on a connection of its own, each snapshot
+//! transfer, so neither a large append nor a transfer delays heartbeats or votes.
 
 mod snapshot;
 
@@ -62,8 +63,10 @@ type RaftClient = RaftServiceClient<SharedHttp2Connection>;
 
 struct Peer {
     addr: SocketAddr,
-    /// Dropping it ends the peer's stream task.
-    queue: mpsc::Sender<Message>,
+    /// Appends, in order. Dropping a sender ends its stream task.
+    appends: mpsc::Sender<Message>,
+    /// Every other message, so none waits behind an append, as etcd's rafthttp streams `MsgApp` apart.
+    control: mpsc::Sender<Message>,
 }
 
 /// Routes by slot, so a member's messages reach whichever incarnation serves its slot.
@@ -97,9 +100,11 @@ impl PeerTransport {
 
     /// Route messages for `slot` to `addr`, replacing any earlier address.
     pub(crate) fn add(&self, slot: Slot, addr: SocketAddr) {
-        let (queue, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
+        let (appends, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
         tokio::spawn(stream_messages(addr, self.key.clone(), outbox));
-        let peer = Peer { addr, queue };
+        let (control, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
+        tokio::spawn(stream_messages(addr, self.key.clone(), outbox));
+        let peer = Peer { addr, appends, control };
         write_peers(&self.peers).insert(slot, peer);
     }
 
@@ -115,7 +120,11 @@ impl PeerTransport {
             warn!(to = to.0, "dropping Raft message for a node with no known address");
             return;
         };
-        if peer.queue.try_send(message).is_err() {
+        let lane = match message.payload {
+            Payload::AppendRequest(_) => &peer.appends,
+            _ => &peer.control,
+        };
+        if lane.try_send(message).is_err() {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             debug!(to = to.0, dropped, "dropping Raft message at a full peer queue");
         }
