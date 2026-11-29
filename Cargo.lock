@@ -207,6 +207,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "basisdb-mvcc"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "basisdb-node"
 version = "0.0.1"
 dependencies = [

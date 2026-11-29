@@ -1,5 +1,5 @@
 [workspace]
-members = ["basisdb", "basisdb-core", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
+members = ["basisdb", "basisdb-core", "basisdb-mvcc", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
 resolver = "2"
 
 [workspace.package]

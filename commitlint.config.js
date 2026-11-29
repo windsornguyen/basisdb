@@ -7,6 +7,7 @@ export default {
       [
         // Crates
         "core",
+        "mvcc",
         "consensus",
         "storage",
         "node",
