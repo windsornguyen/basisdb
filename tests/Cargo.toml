@@ -39,6 +39,10 @@ name = "prevote"
 path = "raft/prevote.rs"
 
 [[test]]
+name = "progress"
+path = "raft/progress.rs"
+
+[[test]]
 name = "property"
 path = "raft/property.rs"
 
