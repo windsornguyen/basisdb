@@ -7,28 +7,31 @@
 //!
 //! Each segment binds the plan to its columns. Every segment's morsels of
 //! `MORSEL_ROWS` rows then run on rayon together. A morsel evaluates its
-//! filter with Arrow kernels and groups the selected rows in a hash map whose
-//! keys borrow from the segment. Its groups then become owned and split into
-//! `PARTITIONS` partitions by the top bits of their key hash, `ClickHouse`'s
-//! two-level aggregation, so the partitions merge in parallel and no merge
-//! runs on one thread.
+//! filter with Arrow kernels and groups the selected rows in a `GroupTable`,
+//! whose keys are bytes in one arena and whose states sit in one flat vector,
+//! so a group costs no heap allocation. Its keys then resolve dictionary keys
+//! to strings and sort into `PARTITIONS` partitions by the top bits of their
+//! hash, `ClickHouse`'s two-level aggregation, so the partitions merge in
+//! parallel and no merge runs on one thread.
 
 mod bind;
 mod group;
+mod table;
 
+use std::hash::BuildHasher;
 use std::ops::Range;
 
 use ahash::RandomState;
 use arrow_array::{Array, StringArray};
 use arrow_schema::ArrowError;
-use hashbrown::{HashMap, HashTable};
 use rayon::prelude::*;
 
 use crate::output::{Group, finish};
 use crate::plan::{Agg, Plan, PlanError, Table};
 use crate::segment::{ScalarType, Segment};
 use bind::{Bound, Want, bind, boolean, int, string_dictionary};
-use group::{Acc, Input, KeyPart, OwnedPart, Reader, fixed_hasher, own};
+use group::{Acc, Input, Reader, fixed_hasher};
+use table::{GroupTable, KeyRef, decode, encode, key_hasher, resolve};
 
 /// Rows per morsel, the unit of parallel work within a segment.
 pub const MORSEL_ROWS: usize = 1 << 16;
@@ -46,13 +49,14 @@ pub enum ExecError {
 const PARTITION_BITS: u32 = 8;
 const PARTITIONS: usize = 1 << PARTITION_BITS;
 
-type Groups<K> = HashMap<Vec<K>, Vec<Acc>>;
-
-/// One morsel's group, with owned keys and the hash that places it.
-struct Entry {
-    hash: u64,
-    keys: Vec<OwnedPart>,
+/// A morsel's groups: keys resolved and sorted by partition, with the
+/// states of group `i` at `states[i * aggs..(i + 1) * aggs]`.
+struct Partitioned {
+    arena: Vec<u8>,
+    keys: Vec<KeyRef>,
     states: Vec<Acc>,
+    /// Partition `p` holds groups `bounds[p]..bounds[p + 1]`.
+    bounds: Vec<usize>,
 }
 
 /// Runs `plan` over `segments`.
@@ -70,27 +74,21 @@ pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
                 .map(move |start| (segment, start..rows.min(start + MORSEL_ROWS)))
         })
         .collect();
-    let partitioned: Vec<Vec<Vec<Entry>>> = morsels
+    let partitioned: Vec<Partitioned> = morsels
         .into_par_iter()
         .map(|(segment, rows)| {
-            segment.run(&rows, &hasher).map(|groups| segment.partition(groups, &hasher))
+            segment.run(&rows, &hasher).map(|(table, states)| segment.partition(&table, states))
         })
         .collect::<Result<_, _>>()?;
-    let mut by_partition: Vec<Vec<Vec<Entry>>> =
-        (0..PARTITIONS).map(|_| Vec::with_capacity(partitioned.len())).collect();
-    for morsel in partitioned {
-        for (partition, entries) in by_partition.iter_mut().zip(morsel) {
-            if !entries.is_empty() {
-                partition.push(entries);
-            }
-        }
-    }
-    let mut groups: Vec<Group> =
-        by_partition.into_par_iter().flat_map_iter(merge_partition).collect();
+    let aggs = plan.aggs.len();
+    let mut groups: Vec<Group> = (0..PARTITIONS)
+        .into_par_iter()
+        .flat_map_iter(|partition| merge_partition(&partitioned, partition, aggs))
+        .collect();
     if plan.group_by.is_empty() && groups.is_empty() {
         groups.push(Group {
             keys: Vec::new(),
-            aggs: new_states(plan).into_iter().map(Acc::finish).collect(),
+            aggs: new_states(plan).iter().map(Acc::finish).collect(),
         });
     }
     Ok(finish(plan, groups))
@@ -108,23 +106,29 @@ fn new_states(plan: &Plan) -> Vec<Acc> {
         .collect()
 }
 
-/// Merges every morsel's entries for one partition into finished groups.
-fn merge_partition(lists: Vec<Vec<Entry>>) -> impl Iterator<Item = Group> {
-    let mut table: HashTable<Entry> = HashTable::new();
-    for entry in lists.into_iter().flatten() {
-        match table.find_mut(entry.hash, |existing| existing.keys == entry.keys) {
-            Some(existing) => {
-                existing.states.iter_mut().zip(entry.states).for_each(|(a, b)| a.merge(b));
-            }
-            None => {
-                table.insert_unique(entry.hash, entry, |entry| entry.hash);
+/// Merges one partition of every morsel into finished groups.
+fn merge_partition(morsels: &[Partitioned], partition: usize, aggs: usize) -> Vec<Group> {
+    let mut table = GroupTable::default();
+    let mut states: Vec<Acc> = Vec::new();
+    for morsel in morsels {
+        for index in morsel.bounds[partition]..morsel.bounds[partition + 1] {
+            let key = morsel.keys[index];
+            let incoming = &morsel.states[index * aggs..(index + 1) * aggs];
+            let (group, created) = table.find_or_insert(key.bytes(&morsel.arena), key.hash);
+            if created {
+                states.extend_from_slice(incoming);
+            } else {
+                let existing = &mut states[group * aggs..(group + 1) * aggs];
+                existing.iter_mut().zip(incoming).for_each(|(a, b)| a.merge(b));
             }
         }
     }
-    table.into_iter().map(|entry| Group {
-        keys: entry.keys.into_iter().map(OwnedPart::into_scalar).collect(),
-        aggs: entry.states.into_iter().map(Acc::finish).collect(),
-    })
+    (0..table.len())
+        .map(|group| Group {
+            keys: decode(table.key(group)),
+            aggs: states[group * aggs..(group + 1) * aggs].iter().map(Acc::finish).collect(),
+        })
+        .collect()
 }
 
 /// The plan bound to one segment.
@@ -175,27 +179,51 @@ impl<'a> SegmentPlan<'a> {
         }
     }
 
-    /// Owns a morsel's keys and splits its groups by the top bits of the key hash.
-    fn partition(&self, groups: Groups<KeyPart<'a>>, hasher: &RandomState) -> Vec<Vec<Entry>> {
-        let mut partitions: Vec<Vec<Entry>> = (0..PARTITIONS).map(|_| Vec::new()).collect();
-        for (keys, states) in groups {
-            let keys: Vec<OwnedPart> = keys
-                .into_iter()
-                .zip(&self.dictionaries)
-                .map(|(part, dictionary)| own(part, *dictionary))
-                .collect();
-            let hash = hasher.hash_one(&keys);
-            let partition = usize::try_from(hash >> (u64::BITS - PARTITION_BITS)).unwrap_or(0);
-            partitions[partition].push(Entry { hash, keys, states });
+    /// Resolves a morsel's keys and sorts its groups by the top bits of
+    /// their hash.
+    fn partition(&self, table: &GroupTable, mut states: Vec<Acc>) -> Partitioned {
+        let hasher = key_hasher();
+        let aggs = self.plan.aggs.len();
+        let mut arena = Vec::with_capacity(table.arena_len());
+        let mut placed: Vec<(usize, KeyRef)> = Vec::with_capacity(table.len());
+        for group in 0..table.len() {
+            let start = arena.len();
+            resolve(table.key(group), &self.dictionaries, &mut arena);
+            let key = KeyRef::new(hasher.hash_one(&arena[start..]), start, arena.len() - start);
+            let partition = usize::try_from(key.hash >> (u64::BITS - PARTITION_BITS)).unwrap_or(0);
+            placed.push((partition, key));
         }
-        partitions
+        let mut bounds = vec![0; PARTITIONS + 1];
+        for &(partition, _) in &placed {
+            bounds[partition + 1] += 1;
+        }
+        for partition in 0..PARTITIONS {
+            bounds[partition + 1] += bounds[partition];
+        }
+        let mut order = vec![0; placed.len()];
+        let mut next = bounds.clone();
+        for (group, &(partition, _)) in placed.iter().enumerate() {
+            order[next[partition]] = group;
+            next[partition] += 1;
+        }
+        let keys = order.iter().map(|&group| placed[group].1).collect();
+        let states = order
+            .iter()
+            .flat_map(|&group| {
+                states[group * aggs..(group + 1) * aggs]
+                    .iter_mut()
+                    .map(|state| std::mem::replace(state, Acc::Count(0)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Partitioned { arena, keys, states, bounds }
     }
 
     fn run(
         &self,
         rows: &Range<usize>,
         hasher: &RandomState,
-    ) -> Result<Groups<KeyPart<'a>>, ArrowError> {
+    ) -> Result<(GroupTable, Vec<Acc>), ArrowError> {
         let selected: Vec<usize> = match &self.filter {
             None => (0..rows.len()).collect(),
             Some(filter) => {
@@ -211,17 +239,27 @@ impl<'a> SegmentPlan<'a> {
             self.group_by.iter().map(|bound| Reader::new(bound, rows)).collect::<Result<_, _>>()?;
         let inputs: Vec<Input<'a>> =
             self.aggs.iter().map(|agg| input(agg, rows)).collect::<Result<_, _>>()?;
-        let mut groups = Groups::new();
-        let mut key = Vec::with_capacity(keys.len());
+        let key_hasher = key_hasher();
+        let aggs = inputs.len();
+        let empty = new_states(self.plan);
+        let mut table = GroupTable::default();
+        let mut states: Vec<Acc> = Vec::new();
+        let mut key = Vec::new();
         for row in selected {
             key.clear();
-            key.extend(keys.iter().map(|reader| reader.part(row)));
-            let states = groups.entry_ref(key.as_slice()).or_insert_with(|| new_states(self.plan));
-            for (state, input) in states.iter_mut().zip(&inputs) {
+            for reader in &keys {
+                encode(reader.part(row), &mut key);
+            }
+            let (group, created) = table.find_or_insert(&key, key_hasher.hash_one(key.as_slice()));
+            if created {
+                states.extend_from_slice(&empty);
+            }
+            let group_states = &mut states[group * aggs..(group + 1) * aggs];
+            for (state, input) in group_states.iter_mut().zip(&inputs) {
                 state.add(input, row, hasher);
             }
         }
-        Ok(groups)
+        Ok((table, states))
     }
 }
 

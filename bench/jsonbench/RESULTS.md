@@ -108,22 +108,26 @@ group 895,614 filtered rows into 327,190 groups by `did`.
 ## Performance ladder
 
 Each `perf(columnar)` commit removes the top cost of the last profile. Hot
-seconds at 10M, pinned and interleaved as above, with ClickHouse no-hints in
-the last row.
+seconds at 10M, pinned and interleaved as above. Each step's run times
+ClickHouse no-hints alongside, and the host's load changes between runs, so
+the ratio to no-hints in the same run is the comparable number.
 
-| Step | Q1 | Q2 | Q3 | Q4 | Q5 |
-|---|---|---|---|---|---|
-| Before the ladder (`f84a374`) | 0.198 | 0.322 | 0.237 | 0.794 | 0.826 |
-| 1. Read only the projected columns | 0.030 | 0.171 | 0.056 | 0.650 | 0.725 |
-| 2. Partitioned merge and top-K | 0.027 | 0.150 | 0.058 | 0.238 | 0.278 |
-| ClickHouse no-hints | 1.067 | 1.036 | 0.653 | 0.042 | 0.050 |
+| Step | Q1 | Q2 | Q3 | Q4 | Q5 | no-hints Q4, Q5 | Q4, Q5 ratio |
+|---|---|---|---|---|---|---|---|
+| Before the ladder (`f84a374`) | 0.198 | 0.322 | 0.237 | 0.794 | 0.826 | 0.043, 0.046 | 18.5x, 18.0x |
+| 1. Read only the projected columns | 0.030 | 0.171 | 0.056 | 0.650 | 0.725 | 0.044, 0.048 | 14.8x, 15.1x |
+| 2. Partitioned merge and top-K | 0.027 | 0.150 | 0.058 | 0.238 | 0.278 | 0.042, 0.050 | 5.7x, 5.6x |
+| 3. Byte keys in one arena per table | 0.037 | 0.150 | 0.068 | 0.197 | 0.218 | 0.073, 0.074 | 2.7x, 2.9x |
 
-After step 2, Q5's profile has no serial tail: the busiest threads hold 390
-samples each. The kernel holds 61% of the samples, and 32% sits in
-`osq_lock` and `native_queued_spin_lock_slowpath`, reached from `malloc` and
-`realloc` through `mprotect`. glibc grows each thread's arena under the
-process's mmap lock, so the per-group key, string and state allocations
-contend on one lock.
+After step 2, Q5's profile had no serial tail, and the busiest threads held
+390 samples each. The kernel held 61% of the samples, 32% in `osq_lock` and
+`native_queued_spin_lock_slowpath`, reached from `malloc` and `realloc`
+through `mprotect`: glibc grows each thread's arena under the process's mmap
+lock, so the per-group key, string and state allocations contended on one
+lock. Step 3 encodes keys as bytes in one arena per table, with states in one
+flat vector, so a group costs no allocation. The kernel's share fell to 32%.
+The top cost is now zstd decompression of the needed columns, 25% of the
+samples, then the kernel's page faults on freshly decompressed buffers, 15%.
 
 ## Where Q5 spends its time
 

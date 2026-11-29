@@ -27,6 +27,7 @@ arrow-schema = "60.2"
 arrow-select = "60.2"
 clap = { workspace = true }
 flate2 = "1"
+foldhash = "0.2"
 fs-err = { version = "3", default-features = false }
 hashbrown = "0.17"
 miette = { workspace = true }

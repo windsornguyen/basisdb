@@ -51,7 +51,6 @@ pub(crate) enum OwnedPart {
     Bool(bool),
     Int(i64),
     Float(u64),
-    Str(String),
 }
 
 impl OwnedPart {
@@ -61,7 +60,6 @@ impl OwnedPart {
             Self::Bool(value) => Scalar::Bool(value),
             Self::Int(value) => Scalar::Int(value),
             Self::Float(bits) => Scalar::Float(f64::from_bits(bits)),
-            Self::Str(value) => Scalar::Str(value),
         }
     }
 }
@@ -183,19 +181,6 @@ pub(crate) fn resolve(dictionary: &StringArray, key: i32) -> &str {
     dictionary.value(usize::try_from(key).unwrap_or(usize::MAX))
 }
 
-pub(crate) fn own(part: KeyPart<'_>, dictionary: Option<&StringArray>) -> OwnedPart {
-    match (part, dictionary) {
-        (KeyPart::Null, _) | (KeyPart::Dict(_), None) => OwnedPart::Null,
-        (KeyPart::Bool(value), _) => OwnedPart::Bool(value),
-        (KeyPart::Int(value), _) => OwnedPart::Int(value),
-        (KeyPart::Float(bits), _) => OwnedPart::Float(bits),
-        (KeyPart::Str(value), _) => OwnedPart::Str(value.to_owned()),
-        (KeyPart::Dict(key), Some(dictionary)) => {
-            OwnedPart::Str(resolve(dictionary, key).to_owned())
-        }
-    }
-}
-
 /// An aggregate's input over one morsel.
 pub(crate) enum Input<'a> {
     CountStar,
@@ -240,30 +225,23 @@ impl Acc {
         }
     }
 
-    pub(crate) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         match (self, other) {
             (Self::Count(count), Self::Count(other)) => *count += other,
-            (Self::Distinct(set), Self::Distinct(other)) => {
-                if set.len() < other.len() {
-                    let smaller = std::mem::replace(set, other);
-                    set.extend(smaller);
-                } else {
-                    set.extend(other);
-                }
-            }
+            (Self::Distinct(set), Self::Distinct(other)) => set.extend(other),
             (Self::Min(least), Self::Min(other)) => {
-                *least = (*least).into_iter().chain(other).min();
+                *least = (*least).into_iter().chain(*other).min();
             }
             (Self::Max(greatest), Self::Max(other)) => {
-                *greatest = (*greatest).into_iter().chain(other).max();
+                *greatest = (*greatest).into_iter().chain(*other).max();
             }
             _ => unreachable!("states are built from the same aggregates"),
         }
     }
 
-    pub(crate) fn finish(self) -> Scalar {
+    pub(crate) fn finish(&self) -> Scalar {
         match self {
-            Self::Count(count) => Scalar::Int(count),
+            Self::Count(count) => Scalar::Int(*count),
             Self::Distinct(set) => Scalar::Int(i64::try_from(set.len()).unwrap_or(i64::MAX)),
             Self::Min(value) | Self::Max(value) => value.map_or(Scalar::Null, Scalar::Int),
         }

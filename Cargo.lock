@@ -391,6 +391,7 @@ dependencies = [
  "arrow-select",
  "clap",
  "flate2",
+ "foldhash 0.2.0",
  "fs-err",
  "hashbrown 0.17.1",
  "miette",
