@@ -444,6 +444,7 @@ dependencies = [
  "basisdb-wal",
  "connectrpc",
  "fs-err",
+ "futures-util",
  "hmac",
  "http-body-util",
  "object_store",

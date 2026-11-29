@@ -1,0 +1,45 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+syntax = "proto3";
+
+package basisdb.raft.v1;
+
+// RaftService carries traffic between the replicas of one Raft group. Raft is
+// message passing: a reply is just another message the other way, so neither
+// RPC answers anything but the end of its stream.
+service RaftService {
+  // One long-lived client stream per peer carries every Raft message in order.
+  rpc Stream(stream Envelope) returns (Ack);
+
+  // Snapshots travel on their own connection so a large transfer never delays
+  // heartbeats.
+  rpc InstallSnapshot(stream SnapshotChunk) returns (Ack);
+}
+
+// Envelope carries one or more Raft messages from one sender.
+message Envelope {
+  // A JSON array of basisdb_raft Message values, in send order.
+  bytes messages = 1;
+
+  // HMAC-SHA256 of messages under the cluster's Raft key, in lowercase hex,
+  // so every envelope is verified on its own.
+  string signature = 2;
+}
+
+// SnapshotChunk carries one piece of a snapshot transfer.
+message SnapshotChunk {
+  // First chunk only: the JSON sender and term the transfer runs under.
+  bytes header = 1;
+
+  // The next bytes of the leader's snapshot file.
+  bytes data = 2;
+
+  // Last chunk only: HMAC-SHA256, in lowercase hex, of every chunk's header
+  // then data, in order, under the cluster's Raft key.
+  string signature = 3;
+}
+
+message Ack {}

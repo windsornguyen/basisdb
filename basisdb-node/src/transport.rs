@@ -3,48 +3,67 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Raft peer HTTP transport.
+//! Raft peer transport: the `basisdb.raft.v1.RaftService` Connect service.
+//! Each peer gets one long-lived message stream and, on a connection of its
+//! own, the snapshot transfers, so a large transfer never delays heartbeats.
 
 mod snapshot;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use axum::Router as AxumRouter;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
+use axum::http::Uri;
+use basisdb_proto::generated::basisdb::raft::v1::{
+    Ack, Envelope, EnvelopeView, RAFT_SERVICE_INSTALL_SNAPSHOT_SPEC, RAFT_SERVICE_STREAM_SPEC,
+    RaftService, RaftServiceClient, RaftServiceExt, SnapshotChunk,
+};
 use basisdb_raft::raft::{Message, Payload};
 use basisdb_raft::{NodeId, SnapshotOutcome};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::{Duration, timeout};
-use tracing::warn;
+use connectrpc::client::{ClientConfig, Http2Connection, SharedHttp2Connection};
+use connectrpc::{
+    ConnectError, InboundStream, Limits, RequestContext, Response, Router as ConnectRouter,
+    ServiceResult,
+};
+use futures_util::StreamExt;
+use serde_json::value::RawValue;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Duration, Instant, sleep};
+use tracing::{debug, warn};
 
 use crate::RaftKey;
 use crate::incarnation::{MemberId, Slot};
 use crate::runtime::RaftRuntime;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a peer may leave an HTTP/2 ping unanswered before its message stream is torn down.
 const RAFT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_RESPONSE_BYTES: u64 = 8 * 1024;
 const MAX_RAFT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+/// Room in an `Envelope` for its signature and protobuf framing.
+const ENVELOPE_OVERHEAD_BYTES: usize = 1024;
 /// The largest command one message carries: base64 grows it by a third, and
 /// 64 KiB stays free for the message around it.
 pub(crate) const MAX_COMMAND_BYTES: usize = (MAX_RAFT_MESSAGE_BYTES - 64 * 1024) / 4 * 3;
 pub(crate) const MAX_IN_FLIGHT_PER_PEER: usize = 16;
-const SIGNATURE_HEADER: &str = "x-basisdb-raft-signature";
+/// Messages waiting for a peer's stream, as etcd bounds its stream channel.
+const MAX_QUEUED_MESSAGES: usize = 4096;
+/// Each connection carries one call: a peer's message stream, or one snapshot transfer.
+const CALLS_PER_CONNECTION: usize = 1;
+const MIN_BACKOFF: Duration = Duration::from_millis(50);
+const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
 /// How a snapshot transfer to a follower ended.
 pub(crate) type SnapshotReport = (NodeId, SnapshotOutcome);
 
+type RaftClient = RaftServiceClient<SharedHttp2Connection>;
+
 struct Peer {
     addr: SocketAddr,
-    permits: Arc<Semaphore>,
+    /// Dropping it ends the peer's stream task.
+    queue: mpsc::Sender<Message>,
 }
 
 /// Routes by slot, so a member's messages reach whichever incarnation serves its slot.
@@ -53,21 +72,34 @@ pub(crate) struct PeerTransport {
     key: RaftKey,
     snapshot_chunk_delay: Duration,
     /// Where each snapshot transfer's outcome goes, for the runtime to report to Raft.
-    snapshot_reports: UnboundedSender<SnapshotReport>,
+    snapshot_reports: mpsc::UnboundedSender<SnapshotReport>,
+    /// Messages dropped at a full peer queue since boot.
+    dropped: AtomicU64,
+    /// Set once the node stops serving, so inbound streams end and the server can drain.
+    stopping: watch::Sender<bool>,
 }
 
 impl PeerTransport {
     pub(crate) fn new(
         key: RaftKey,
         snapshot_chunk_delay: Duration,
-        snapshot_reports: UnboundedSender<SnapshotReport>,
+        snapshot_reports: mpsc::UnboundedSender<SnapshotReport>,
     ) -> Self {
-        Self { peers: RwLock::new(BTreeMap::new()), key, snapshot_chunk_delay, snapshot_reports }
+        Self {
+            peers: RwLock::new(BTreeMap::new()),
+            key,
+            snapshot_chunk_delay,
+            snapshot_reports,
+            dropped: AtomicU64::new(0),
+            stopping: watch::Sender::new(false),
+        }
     }
 
     /// Route messages for `slot` to `addr`, replacing any earlier address.
     pub(crate) fn add(&self, slot: Slot, addr: SocketAddr) {
-        let peer = Peer { addr, permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)) };
+        let (queue, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
+        tokio::spawn(stream_messages(addr, self.key.clone(), outbox));
+        let peer = Peer { addr, queue };
         write_peers(&self.peers).insert(slot, peer);
     }
 
@@ -75,32 +107,23 @@ impl PeerTransport {
         read_peers(&self.peers).contains_key(&MemberId::from(id).slot())
     }
 
-    /// Send without waiting; Raft treats a dropped message as loss and retries.
+    /// Queue without waiting; Raft treats a dropped message as loss and retries.
     pub(crate) fn send(&self, message: Message) {
-        let Some((addr, permit)) = self.reserve(message.to) else {
-            return;
-        };
-        let key = self.key.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = post_raft_message(addr, &key, &message).await {
-                warn!(%error, to = message.to.0, "failed to send Raft message");
-            }
-        });
-    }
-
-    /// Take a send slot for `to`, or log why the send is dropped.
-    fn reserve(&self, to: NodeId) -> Option<(SocketAddr, OwnedSemaphorePermit)> {
+        let to = message.to;
         let peers = read_peers(&self.peers);
         let Some(peer) = peers.get(&MemberId::from(to).slot()) else {
             warn!(to = to.0, "dropping Raft message for a node with no known address");
-            return None;
+            return;
         };
-        let Ok(permit) = peer.permits.clone().try_acquire_owned() else {
-            warn!(to = to.0, "dropping Raft message at peer concurrency limit");
-            return None;
-        };
-        Some((peer.addr, permit))
+        if peer.queue.try_send(message).is_err() {
+            let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+            debug!(to = to.0, dropped, "dropping Raft message at a full peer queue");
+        }
+    }
+
+    /// End every inbound stream, which peers would otherwise hold open through a drain.
+    pub(crate) fn stop(&self) {
+        self.stopping.send_replace(true);
     }
 
     fn address(&self, to: NodeId) -> Option<SocketAddr> {
@@ -122,159 +145,212 @@ fn write_peers(peers: &RwLock<BTreeMap<Slot, Peer>>) -> RwLockWriteGuard<'_, BTr
     }
 }
 
-pub(crate) fn raft_app(runtime: Arc<RaftRuntime>) -> AxumRouter {
-    // The snapshot route sits outside the message size limit and counts its own bytes.
-    let snapshots = AxumRouter::new().route("/raft/snapshot", post(snapshot::receive));
-    AxumRouter::new()
-        .route("/raft/message", post(receive_raft))
-        .layer(DefaultBodyLimit::max(MAX_RAFT_MESSAGE_BYTES))
-        .merge(snapshots)
-        .with_state(runtime)
+/// A client over one HTTP/2 connection, dialed on its first call.
+fn client(addr: SocketAddr, keep_alive_timeout: Duration) -> RaftClient {
+    let uri = peer_uri(addr);
+    let connection = Http2Connection::builder()
+        .tcp_connect_timeout(CONNECT_TIMEOUT)
+        .establishment_timeout(CONNECT_TIMEOUT)
+        .keep_alive_interval(RAFT_RPC_TIMEOUT)
+        .keep_alive_timeout(keep_alive_timeout)
+        .keep_alive_while_idle(true)
+        .lazy_plaintext(uri.clone())
+        .shared(CALLS_PER_CONNECTION);
+    RaftServiceClient::new(connection, ClientConfig::new(uri))
 }
 
-type Rejection = (StatusCode, String);
-
-fn signature_header(headers: &HeaderMap) -> Result<&str, Rejection> {
-    headers
-        .get(SIGNATURE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .ok_or((StatusCode::UNAUTHORIZED, "missing Raft signature".to_owned()))
-}
-
-async fn receive_raft(
-    State(runtime): State<Arc<RaftRuntime>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<StatusCode, Rejection> {
-    let signature = signature_header(&headers)?;
-    if !runtime.verify_signature(&body, signature) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid Raft signature".to_owned()));
+fn peer_uri(addr: SocketAddr) -> Uri {
+    match format!("http://{addr}").parse() {
+        Ok(uri) => uri,
+        // Every socket address prints as a valid URI authority.
+        Err(_) => std::process::abort(),
     }
-    let message: Message = serde_json::from_slice(&body)
-        .map_err(|error| (StatusCode::BAD_REQUEST, format!("invalid Raft message: {error}")))?;
-    // The request is only valid beside the snapshot bytes it describes.
-    if matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "InstallSnapshotRequest is accepted only on /raft/snapshot".to_owned(),
-        ));
-    }
-    runtime
-        .validate_message(&message)
-        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
-    runtime
-        .step(message)
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn post_raft_message(
-    addr: SocketAddr,
-    key: &RaftKey,
-    message: &Message,
-) -> Result<()> {
-    timeout(RAFT_RPC_TIMEOUT, post_raft_message_inner(addr, key, message))
-        .await
-        .with_context(|| format!("Raft RPC to {addr} timed out"))?
-}
-
-async fn post_raft_message_inner(addr: SocketAddr, key: &RaftKey, message: &Message) -> Result<()> {
-    let body = serde_json::to_vec(message).context("encoding Raft message")?;
-    if body.len() > MAX_RAFT_MESSAGE_BYTES {
-        anyhow::bail!("encoded Raft message exceeds {MAX_RAFT_MESSAGE_BYTES}-byte limit");
-    }
-    let signature = key.signature(&body).context("signing Raft message")?;
-    let length = u64::try_from(body.len()).context("Raft message length overflows u64")?;
-    let mut stream = connect(addr, "/raft/message", &signature, length).await?;
-    stream.write_all(&body).await.context("writing Raft message body")?;
-    expect_no_content(stream, addr).await
-}
-
-/// Open a connection to `addr` and write the head of a signed POST to `route`.
-async fn connect(addr: SocketAddr, route: &str, signature: &str, length: u64) -> Result<TcpStream> {
-    let mut stream = TcpStream::connect(addr)
-        .await
-        .with_context(|| format!("connecting to Raft peer {addr}"))?;
-    let request = format!(
-        "POST {route} HTTP/1.1\r\n\
-         Host: {addr}\r\n\
-         Content-Type: application/json\r\n\
-         {SIGNATURE_HEADER}: {signature}\r\n\
-         Content-Length: {length}\r\n\
-         Connection: close\r\n\
-         \r\n"
-    );
-    stream.write_all(request.as_bytes()).await.context("writing Raft request headers")?;
-    Ok(stream)
-}
-
-async fn expect_no_content(stream: TcpStream, addr: SocketAddr) -> Result<()> {
-    let mut response = Vec::new();
-    stream
-        .take(MAX_RESPONSE_BYTES)
-        .read_to_end(&mut response)
-        .await
-        .context("reading Raft message response")?;
-    if response.starts_with(b"HTTP/1.1 204") {
-        return Ok(());
-    }
-
-    let response = String::from_utf8_lossy(&response);
-    anyhow::bail!("Raft peer {addr} rejected message: {response}");
-}
-
-#[cfg(test)]
-mod tests {
-    use basisdb_raft::raft::{AppendRequest, Entry, EntryPayload, Payload};
-    use basisdb_raft::{Command, NodeId};
-
-    use super::*;
-    use crate::command::{
-        KvCommand, KvEntry, MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES,
-    };
-
-    #[test]
-    fn invariant_largest_command_fits_one_raft_message() {
-        let put = KvCommand::Put {
-            client_id: u64::MAX,
-            sequence: u64::MAX,
-            namespace: "\u{1}".repeat(MAX_NAMESPACE_BYTES),
-            key: "\u{1}".repeat(MAX_KEY_BYTES),
-            body: vec![u8::MAX; MAX_VALUE_BYTES],
-            if_match: "\u{1}".repeat(MAX_ETAG_BYTES),
-            if_none_match: false,
+/// Keep one `Stream` call open to `addr`, reconnecting with backoff, until the queue closes.
+/// Each attempt dials afresh, so a broken connection is never reused.
+async fn stream_messages(addr: SocketAddr, key: RaftKey, mut outbox: mpsc::Receiver<Message>) {
+    let mut backoff = MIN_BACKOFF;
+    loop {
+        let started = Instant::now();
+        let Err(error) = carry(&client(addr, RAFT_RPC_TIMEOUT), &key, &mut outbox).await else {
+            return;
         };
-        let table = "a".repeat(63);
-        let empty = KvCommand::Ingest { table: table.clone(), lines: vec![String::new()] };
-        let padding = MAX_COMMAND_BYTES - serde_json::to_vec(&empty).unwrap().len();
-        let ingest = KvCommand::Ingest { table, lines: vec!["a".repeat(padding)] };
-        assert_eq!(MAX_COMMAND_BYTES, serde_json::to_vec(&ingest).unwrap().len());
-        for command in [put, ingest] {
-            let entry = KvEntry { at_ms: u64::MAX, command };
-            assert_fits(Command(serde_json::to_vec(&entry).unwrap()));
+        warn!(error = %format!("{error:#}"), %addr, "Raft message stream to a peer ended");
+        // What was queued for the broken stream is in flight; Raft retransmits it.
+        while outbox.try_recv().is_ok() {}
+        if started.elapsed() > MAX_BACKOFF {
+            backoff = MIN_BACKOFF;
+        }
+        sleep(backoff).await;
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// Carry queued messages over one `Stream` call until the queue closes, or
+/// fail when either side ends the call first.
+async fn carry(
+    client: &RaftClient,
+    key: &RaftKey,
+    outbox: &mut mpsc::Receiver<Message>,
+) -> Result<()> {
+    let mut held = None;
+    // Dial only once there is something to send, so a node never dials itself.
+    let Some(mut batch) = next_batch(outbox, &mut held).await else {
+        return Ok(());
+    };
+    let (frames, mut body) = mpsc::channel::<Envelope>(1);
+    let call = client.stream(futures_util::stream::poll_fn(move |cx| body.poll_recv(cx)));
+    let pump = async {
+        loop {
+            frames.send(seal(key, &batch)?).await.context("the request body closed")?;
+            let Some(next) = next_batch(outbox, &mut held).await else {
+                return Ok(());
+            };
+            batch = next;
+        }
+    };
+    tokio::select! {
+        pumped = pump => pumped,
+        called = call => match called {
+            Ok(_) => Err(anyhow!("the peer ended the stream")),
+            Err(error) => Err(error.into()),
+        },
+    }
+}
+
+/// Wait for one message, then take whatever else is queued that fits one envelope.
+/// A message that does not fit waits in `held` for the next envelope.
+async fn next_batch(
+    outbox: &mut mpsc::Receiver<Message>,
+    held: &mut Option<Box<RawValue>>,
+) -> Option<Vec<Box<RawValue>>> {
+    let mut batch = Vec::from_iter(held.take());
+    while batch.is_empty() {
+        batch.extend(encode(&outbox.recv().await?));
+    }
+    // A JSON array's brackets, then each element and its comma.
+    let mut len = 1 + batch.iter().map(|message| message.get().len() + 1).sum::<usize>();
+    while let Ok(message) = outbox.try_recv() {
+        let Some(encoded) = encode(&message) else {
+            continue;
+        };
+        len += encoded.get().len() + 1;
+        if len > MAX_RAFT_MESSAGE_BYTES {
+            *held = Some(encoded);
+            break;
+        }
+        batch.push(encoded);
+    }
+    Some(batch)
+}
+
+fn encode(message: &Message) -> Option<Box<RawValue>> {
+    let encoded = match serde_json::value::to_raw_value(message) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            warn!(%error, to = message.to.0, "failed to encode Raft message");
+            return None;
+        }
+    };
+    if encoded.get().len() + 2 > MAX_RAFT_MESSAGE_BYTES {
+        warn!(
+            to = message.to.0,
+            "dropping Raft message over the {MAX_RAFT_MESSAGE_BYTES}-byte limit"
+        );
+        return None;
+    }
+    Some(encoded)
+}
+
+fn seal(key: &RaftKey, batch: &[Box<RawValue>]) -> Result<Envelope> {
+    let messages = serde_json::to_vec(batch).context("encoding Raft messages")?;
+    let signature = key.signature(&messages).context("signing Raft messages")?;
+    Ok(Envelope { messages, signature, ..Default::default() })
+}
+
+/// Verify an envelope's signature, then decode the messages it carries.
+fn open(
+    envelope: &EnvelopeView<'_>,
+    verify: impl FnOnce(&[u8], &str) -> bool,
+) -> Result<Vec<Message>, ConnectError> {
+    if !verify(envelope.messages, envelope.signature) {
+        return Err(ConnectError::unauthenticated("invalid Raft signature"));
+    }
+    serde_json::from_slice(envelope.messages)
+        .map_err(|error| ConnectError::invalid_argument(format!("invalid Raft messages: {error}")))
+}
+
+struct RaftServer {
+    runtime: Arc<RaftRuntime>,
+}
+
+pub(crate) fn raft_app(runtime: Arc<RaftRuntime>) -> AxumRouter {
+    let envelope =
+        Limits::default().with_max_message_size(MAX_RAFT_MESSAGE_BYTES + ENVELOPE_OVERHEAD_BYTES);
+    let chunk = Limits::default().with_max_message_size(snapshot::MAX_CHUNK_BYTES);
+    let connect = RaftServiceExt::register(Arc::new(RaftServer { runtime }), ConnectRouter::new())
+        .with_route_limits(RAFT_SERVICE_STREAM_SPEC.procedure, envelope)
+        .with_route_limits(RAFT_SERVICE_INSTALL_SNAPSHOT_SPEC.procedure, chunk);
+    AxumRouter::new().fallback_service(connect.into_axum_service())
+}
+
+impl RaftServer {
+    async fn step(&self, message: Message) -> Result<(), ConnectError> {
+        // The request is only valid beside the snapshot bytes it describes.
+        if matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
+            return Err(ConnectError::invalid_argument(
+                "InstallSnapshotRequest is accepted only by InstallSnapshot",
+            ));
+        }
+        // A stream carries messages for every incarnation of this slot, so one
+        // for a retired incarnation is lost alone rather than ending the stream.
+        if let Err(error) = self.runtime.validate_message(&message) {
+            debug!(%error, from = message.from.0, "dropping invalid Raft message");
+            return Ok(());
+        }
+        self.runtime.step(message).await.map_err(|error| ConnectError::internal(error.to_string()))
+    }
+}
+
+#[allow(refining_impl_trait)]
+impl RaftService for RaftServer {
+    /// Step each message of each envelope in the order the peer sent them,
+    /// until the peer ends the stream or this node stops serving.
+    async fn stream(
+        &self,
+        _ctx: RequestContext,
+        mut envelopes: InboundStream<Envelope>,
+    ) -> ServiceResult<Ack> {
+        let mut stopping = self.runtime.transport().stopping.subscribe();
+        loop {
+            // Only the wait for the next envelope is cut short, never a step.
+            let envelope = tokio::select! {
+                envelope = envelopes.next() => envelope,
+                _ = stopping.wait_for(|stopping| *stopping) => None,
+            };
+            let Some(envelope) = envelope else {
+                return Response::ok(Ack::default());
+            };
+            let envelope = envelope?;
+            let messages = open(envelope.view(), |body, signature| {
+                self.runtime.verify_signature(body, signature)
+            })?;
+            for message in messages {
+                self.step(message).await?;
+            }
         }
     }
 
-    fn assert_fits(command: Command) {
-        let message = Message {
-            from: NodeId(u64::MAX),
-            to: NodeId(u64::MAX),
-            term: u64::MAX,
-            payload: Payload::AppendRequest(AppendRequest {
-                prev_log_index: u64::MAX,
-                prev_log_term: u64::MAX,
-                entries: vec![Entry {
-                    term: u64::MAX,
-                    index: u64::MAX,
-                    payload: EntryPayload::Command(command),
-                }],
-                leader_commit: u64::MAX,
-            }),
-        };
-
-        let encoded = serde_json::to_vec(&message).unwrap();
-
-        assert!(encoded.len() <= MAX_RAFT_MESSAGE_BYTES, "encoded {} bytes", encoded.len());
+    async fn install_snapshot(
+        &self,
+        _ctx: RequestContext,
+        chunks: InboundStream<SnapshotChunk>,
+    ) -> ServiceResult<Ack> {
+        snapshot::receive(&self.runtime, chunks).await?;
+        Response::ok(Ack::default())
     }
 }
+
+#[cfg(test)]
+mod tests;

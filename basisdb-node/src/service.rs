@@ -125,6 +125,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     }
     info!("stopping: draining RPCs");
     let _ = stop.send(());
+    runtime.transport().stop();
     // The driver keeps stepping while in-flight RPCs finish, then stops with the select.
     tokio::select! {
         served = &mut serving => served.map(|_| ())?,

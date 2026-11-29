@@ -3,39 +3,42 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Snapshot transfer (dissertation chapter 5). The body is one JSON line
-//! naming the sender and its term, then the bytes of the leader's
-//! `snapshot/current`, so the receiver installs exactly the file that was sent.
+//! Snapshot transfer (dissertation chapter 5). The first chunk's header is
+//! one JSON line naming the sender and its term; the chunks' data are the
+//! bytes of the leader's `snapshot/current`, so the receiver installs exactly
+//! the file that was sent; the last chunk carries the signature over both.
 
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::body::Body;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use basisdb_proto::generated::basisdb::raft::v1::SnapshotChunk;
 use basisdb_raft::raft::{InstallSnapshotRequest, Message, Payload};
 use basisdb_raft::{NodeId, SnapshotOutcome, Term};
+use connectrpc::{ConnectError, ErrorCode, InboundStream};
 use fs_err::tokio::File;
-use http_body_util::BodyExt;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 use tracing::{info, warn};
 
-use super::{PeerTransport, Rejection, connect, expect_no_content, signature_header};
+use super::{PeerTransport, client};
 use crate::RaftKey;
 use crate::auth::RaftSigner;
 use crate::runtime::RaftRuntime;
 use crate::snapshot;
 
-// A transfer has no overall deadline, since a large snapshot may take minutes; only a stall fails it.
-const SNAPSHOT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// A transfer has no overall deadline, since a large snapshot may take minutes; only a stall fails it.
+const SNAPSHOT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SNAPSHOT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES: usize = 1024;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
+/// The largest chunk: a header, a full read or a signature, and protobuf framing.
+pub(super) const MAX_CHUNK_BYTES: usize = READ_CHUNK_BYTES + MAX_ENVELOPE_BYTES;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Envelope {
@@ -45,36 +48,39 @@ struct Envelope {
 
 #[derive(Debug, Error)]
 enum IncomingError {
-    #[error("snapshot body could not be read")]
-    Body(#[source] axum::Error),
+    #[error("snapshot stream could not be read")]
+    Stream(#[source] ConnectError),
     #[error("snapshot file I/O failed")]
     Io(#[from] io::Error),
     #[error("snapshot body exceeds {MAX_SNAPSHOT_BYTES} bytes")]
     TooLarge,
     #[error("snapshot header line exceeds {MAX_ENVELOPE_BYTES} bytes")]
     EnvelopeTooLarge,
-    #[error("snapshot body has no header line")]
+    #[error("snapshot stream does not open with a header line")]
     MissingEnvelope,
     #[error("snapshot header line is not a sender and term")]
     InvalidEnvelope(#[source] serde_json::Error),
+    #[error("snapshot stream carries a chunk after its signature or a second header")]
+    Misordered,
     #[error("invalid Raft signature")]
     InvalidSignature,
     #[error("Raft key could not start a signature")]
     Signer,
 }
 
-impl IncomingError {
-    fn rejection(&self) -> Rejection {
-        let status = match self {
-            Self::Io(_) | Self::Signer => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::InvalidSignature => StatusCode::UNAUTHORIZED,
-            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Body(_)
-            | Self::EnvelopeTooLarge
-            | Self::MissingEnvelope
-            | Self::InvalidEnvelope(_) => StatusCode::BAD_REQUEST,
+impl From<IncomingError> for ConnectError {
+    fn from(error: IncomingError) -> Self {
+        let code = match &error {
+            IncomingError::Io(_) | IncomingError::Signer => ErrorCode::Internal,
+            IncomingError::InvalidSignature => ErrorCode::Unauthenticated,
+            IncomingError::TooLarge => ErrorCode::ResourceExhausted,
+            IncomingError::Stream(_)
+            | IncomingError::EnvelopeTooLarge
+            | IncomingError::MissingEnvelope
+            | IncomingError::InvalidEnvelope(_)
+            | IncomingError::Misordered => ErrorCode::InvalidArgument,
         };
-        (status, self.to_string())
+        Self::new(code, format!("{:#}", anyhow::Error::new(error)))
     }
 }
 
@@ -107,81 +113,66 @@ impl PeerTransport {
     }
 }
 
+/// Each transfer dials its own connection, so it never queues behind the message stream.
 async fn post_snapshot(
-    addr: std::net::SocketAddr,
+    addr: SocketAddr,
     key: &RaftKey,
     envelope: &Envelope,
     path: &Path,
     delay: Duration,
 ) -> Result<()> {
-    let mut head = serde_json::to_vec(envelope).context("encoding snapshot header")?;
-    head.push(b'\n');
-    // One open handle serves both passes, so a newer snapshot renamed in meanwhile cannot mix in.
+    let mut header = serde_json::to_vec(envelope).context("encoding snapshot header")?;
+    header.push(b'\n');
     let mut file = File::open(path).await.context("opening snapshot")?;
     let mut signer = key.signer().context("signing Raft snapshot")?;
-    signer.update(&head);
-    let mut chunk = vec![0; READ_CHUNK_BYTES];
-    let mut file_len = 0_u64;
-    loop {
-        let read = file.read(&mut chunk).await.context("reading snapshot")?;
-        if read == 0 {
-            break;
+    let (chunks, mut body) = mpsc::channel(1);
+    let upload = async move {
+        signer.update(&header);
+        offer(&chunks, SnapshotChunk { header, ..Default::default() }).await?;
+        let mut piece = vec![0; READ_CHUNK_BYTES];
+        loop {
+            let read = file.read(&mut piece).await.context("reading snapshot")?;
+            if read == 0 {
+                break;
+            }
+            tokio::time::sleep(delay).await;
+            let data = piece[..read].to_vec();
+            signer.update(&data);
+            offer(&chunks, SnapshotChunk { data, ..Default::default() }).await?;
         }
-        signer.update(&chunk[..read]);
-        file_len += u64::try_from(read).context("snapshot chunk length overflows u64")?;
-    }
-    file.rewind().await.context("rewinding snapshot")?;
-    let head_len = u64::try_from(head.len()).context("snapshot header length overflows u64")?;
-    let signature = signer.finish();
-    let mut stream =
-        within_stall_timeout(connect(addr, "/raft/snapshot", &signature, head_len + file_len))
-            .await?;
-    within_stall_timeout(async {
-        stream.write_all(&head).await.context("writing snapshot header")
-    })
-    .await?;
-    let mut copied = 0_u64;
-    loop {
-        let read = file.read(&mut chunk).await.context("reading snapshot")?;
-        if read == 0 {
-            break;
-        }
-        tokio::time::sleep(delay).await;
-        let piece = &chunk[..read];
-        within_stall_timeout(async {
-            stream.write_all(piece).await.context("writing snapshot body")
-        })
-        .await?;
-        copied += u64::try_from(read).context("snapshot chunk length overflows u64")?;
-    }
-    anyhow::ensure!(
-        copied == file_len,
-        "snapshot changed from {file_len} to {copied} bytes while sending"
-    );
-    within_stall_timeout(expect_no_content(stream, addr)).await
+        let signature = signer.finish();
+        offer(&chunks, SnapshotChunk { signature, ..Default::default() }).await
+    };
+    let call = async {
+        let chunks = futures_util::stream::poll_fn(move |cx| body.poll_recv(cx));
+        let client = client(addr, SNAPSHOT_IDLE_TIMEOUT);
+        client.install_snapshot(chunks).await.context("installing snapshot on the peer")
+    };
+    tokio::try_join!(upload, call)?;
+    Ok(())
 }
 
-/// Fail a step of the transfer that makes no progress for `SNAPSHOT_STALL_TIMEOUT`.
-async fn within_stall_timeout<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
-    timeout(SNAPSHOT_STALL_TIMEOUT, step)
+/// Hand `chunk` to the request body, failing a transfer that makes no progress
+/// for `SNAPSHOT_IDLE_TIMEOUT`.
+async fn offer(chunks: &mpsc::Sender<SnapshotChunk>, chunk: SnapshotChunk) -> Result<()> {
+    timeout(SNAPSHOT_IDLE_TIMEOUT, chunks.send(chunk))
         .await
-        .with_context(|| format!("snapshot transfer stalled for {SNAPSHOT_STALL_TIMEOUT:?}"))?
+        .with_context(|| format!("snapshot transfer stalled for {SNAPSHOT_IDLE_TIMEOUT:?}"))?
+        .context("the peer ended the snapshot transfer")
 }
 
 pub(super) async fn receive(
-    State(runtime): State<Arc<RaftRuntime>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<StatusCode, Rejection> {
-    let signature = signature_header(&headers)?;
+    runtime: &RaftRuntime,
+    chunks: InboundStream<SnapshotChunk>,
+) -> Result<(), ConnectError> {
     let _incoming = runtime.lock_incoming().await;
     let dir = snapshot::create_dir(&runtime.snapshot_dir()).map_err(internal)?;
     let path = snapshot::incoming_path(&dir);
-    let signer = runtime.signer().ok_or_else(|| IncomingError::Signer.rejection())?;
-    let envelope =
-        stream_incoming(signer, body, &path, signature).await.map_err(|error| error.rejection())?;
-    let meta = snapshot::read_meta(&path)
-        .map_err(|error| (StatusCode::BAD_REQUEST, format!("{:#}", anyhow::Error::new(error))))?;
+    let signer = runtime.signer().ok_or(IncomingError::Signer)?;
+    let envelope = stream_incoming(signer, chunks, &path).await?;
+    let meta = snapshot::read_meta(&path).map_err(|error| {
+        ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error)))
+    })?;
     let message = Message {
         from: envelope.from,
         to: runtime.node_id(),
@@ -190,49 +181,47 @@ pub(super) async fn receive(
     };
     runtime
         .validate_message(&message)
-        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
-    runtime.install_snapshot(message).await.map_err(internal)?;
-    Ok(StatusCode::NO_CONTENT)
+        .map_err(|error| ConnectError::invalid_argument(error.to_string()))?;
+    runtime.install_snapshot(message).await.map_err(internal)
 }
 
-/// Write the body after its header line to `path`, verifying the signature over all of it.
+/// Write the chunks' data to `path`, verifying the signature over every header and data.
 /// Figure 5.3 steps 2 to 4 as one stream: Raft sees the request, and checks its term
 /// (step 1), only after the whole file is on disk.
 async fn stream_incoming(
     mut signer: RaftSigner,
-    mut body: Body,
+    mut chunks: InboundStream<SnapshotChunk>,
     path: &Path,
-    signature: &str,
 ) -> Result<Envelope, IncomingError> {
     let mut file = File::create(path).await?;
-    let mut head = Vec::new();
     let mut envelope = None;
+    let mut signature = None;
     let mut received = 0_u64;
-    while let Some(frame) = body.frame().await {
-        let Ok(data) = frame.map_err(IncomingError::Body)?.into_data() else {
-            continue;
-        };
-        received += u64::try_from(data.len()).map_err(|_| IncomingError::TooLarge)?;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(IncomingError::Stream)?;
+        let chunk = chunk.view();
+        if signature.is_some() {
+            return Err(IncomingError::Misordered);
+        }
+        let bytes = chunk.header.len() + chunk.data.len();
+        received += u64::try_from(bytes).map_err(|_| IncomingError::TooLarge)?;
         if received > MAX_SNAPSHOT_BYTES {
             return Err(IncomingError::TooLarge);
         }
-        signer.update(&data);
-        if envelope.is_some() {
-            file.write_all(&data).await?;
-            continue;
+        match (&envelope, chunk.header.is_empty()) {
+            (None, false) => envelope = Some(parse_envelope(chunk.header)?),
+            (None, true) => return Err(IncomingError::MissingEnvelope),
+            (Some(_), false) => return Err(IncomingError::Misordered),
+            (Some(_), true) => {}
         }
-        let Some(newline) = data.iter().position(|byte| *byte == b'\n') else {
-            head.extend_from_slice(&data);
-            if head.len() > MAX_ENVELOPE_BYTES {
-                return Err(IncomingError::EnvelopeTooLarge);
-            }
-            continue;
-        };
-        head.extend_from_slice(&data[..newline]);
-        envelope = Some(serde_json::from_slice(&head).map_err(IncomingError::InvalidEnvelope)?);
-        file.write_all(&data[newline + 1..]).await?;
+        signer.update(chunk.header);
+        signer.update(chunk.data);
+        file.write_all(chunk.data).await?;
+        if !chunk.signature.is_empty() {
+            signature = Some(chunk.signature.to_owned());
+        }
     }
-    if !signer.verify(signature) {
+    if !signer.verify(signature.as_deref().unwrap_or_default()) {
         return Err(IncomingError::InvalidSignature);
     }
     let envelope = envelope.ok_or(IncomingError::MissingEnvelope)?;
@@ -241,6 +230,17 @@ async fn stream_incoming(
     Ok(envelope)
 }
 
-fn internal(error: impl std::error::Error + Send + Sync + 'static) -> Rejection {
-    (StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", anyhow::Error::new(error)))
+/// The header is one JSON line; its newline keeps it from running into the data under the signature.
+fn parse_envelope(header: &[u8]) -> Result<Envelope, IncomingError> {
+    if header.len() > MAX_ENVELOPE_BYTES {
+        return Err(IncomingError::EnvelopeTooLarge);
+    }
+    let Some(line) = header.strip_suffix(b"\n") else {
+        return Err(IncomingError::MissingEnvelope);
+    };
+    serde_json::from_slice(line).map_err(IncomingError::InvalidEnvelope)
+}
+
+fn internal(error: impl std::error::Error + Send + Sync + 'static) -> ConnectError {
+    ConnectError::internal(format!("{:#}", anyhow::Error::new(error)))
 }

@@ -231,6 +231,10 @@ impl RaftRuntime {
         Ok(())
     }
 
+    pub(crate) fn transport(&self) -> &PeerTransport {
+        &self.transport
+    }
+
     pub(crate) fn verify_signature(&self, body: &[u8], signature: &str) -> bool {
         self.config.raft_key.verify(body, signature)
     }
