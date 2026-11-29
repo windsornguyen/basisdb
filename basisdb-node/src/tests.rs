@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use crate::RaftKey;
-use crate::command::{KvApplyResult, KvCommand, KvName, KvState, MAX_VALUE_BYTES};
+use crate::command::{KvApplyResult, KvCommand, KvEntry, KvName, KvState, MAX_VALUE_BYTES};
 use crate::config::NodeConfig;
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
@@ -23,18 +23,18 @@ fn invariant_committed_failure_is_idempotent() -> Result<()> {
     let mut state = KvState::new();
     let client_one = registered_client(&mut state)?;
     let client_two = registered_client(&mut state)?;
-    state.apply(put_command(client_one, 1, false))?;
+    state.apply(entry(put_command(client_one, 1, false)))?;
 
-    assert!(state.apply(put_command(client_one, 2, true)).is_err());
-    state.apply(KvCommand::Delete {
+    assert!(state.apply(entry(put_command(client_one, 2, true))).is_err());
+    state.apply(entry(KvCommand::Delete {
         client_id: client_two,
         sequence: 1,
         namespace: "test".to_owned(),
         key: "key".to_owned(),
         if_match: String::new(),
-    })?;
+    }))?;
 
-    assert!(state.apply(put_command(client_one, 2, true)).is_err());
+    assert!(state.apply(entry(put_command(client_one, 2, true))).is_err());
     assert!(!state.entries.contains_key(&KvName::new("test", "key")?));
     Ok(())
 }
@@ -48,7 +48,7 @@ fn invariant_oversized_values_never_enter_the_state_machine() -> Result<()> {
         *body = vec![0; MAX_VALUE_BYTES + 1];
     }
 
-    assert!(state.apply(command).is_err());
+    assert!(state.apply(entry(command)).is_err());
     assert!(state.entries.is_empty());
     Ok(())
 }
@@ -118,7 +118,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let client_id = match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => response.client_id,
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
             bail!("session proposal returned the wrong result")
         }
     };
@@ -255,10 +255,14 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
     }
 }
 
+fn entry(command: KvCommand) -> KvEntry {
+    KvEntry { at_ms: 0, command }
+}
+
 fn registered_client(state: &mut KvState) -> Result<u64> {
-    match state.apply(KvCommand::RegisterSession)? {
+    match state.apply(entry(KvCommand::RegisterSession))? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
             bail!("session command returned the wrong result")
         }
     }
@@ -267,7 +271,7 @@ fn registered_client(state: &mut KvState) -> Result<u64> {
 async fn registered_session(runtime: &RaftRuntime) -> Result<u64> {
     match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
             bail!("session proposal returned the wrong result")
         }
     }

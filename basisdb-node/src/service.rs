@@ -124,7 +124,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<RegisterSessionResponse> {
         match self.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
-            KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
+            KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
                 Err(ConnectError::internal("Raft session command mismatch"))
             }
         }
@@ -190,9 +190,9 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Put(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_) | KvApplyResult::Delete(_) => {
-                Err(ConnectError::internal("Raft put command mismatch"))
-            }
+            KvApplyResult::RegisterSession(_)
+            | KvApplyResult::Delete(_)
+            | KvApplyResult::SetPeer => Err(ConnectError::internal("Raft put command mismatch")),
         }
     }
 
@@ -214,7 +214,7 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Delete(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_) | KvApplyResult::Put(_) => {
+            KvApplyResult::RegisterSession(_) | KvApplyResult::Put(_) | KvApplyResult::SetPeer => {
                 Err(ConnectError::internal("Raft delete command mismatch"))
             }
         }

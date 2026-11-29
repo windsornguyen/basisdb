@@ -2,10 +2,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 
 use basisdb_proto::generated::basisdb::kv::v1::{
     DeleteResponse, PutResponse, RegisterSessionResponse,
 };
+use basisdb_raft::NodeId;
 use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +15,16 @@ pub(crate) const MAX_VALUE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_NAMESPACE_BYTES: usize = 255;
 pub(crate) const MAX_KEY_BYTES: usize = 1024;
 pub(crate) const MAX_ETAG_BYTES: usize = 128;
+// Every replica must expire the same sessions, so the timeout is not configurable.
+const SESSION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+const SESSION_SWEEP_INTERVAL_MS: u64 = SESSION_TIMEOUT_MS / 10;
+
+/// One log entry: a command and the leader's wall-clock time when it was proposed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct KvEntry {
+    pub(crate) at_ms: u64,
+    pub(crate) command: KvCommand,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum KvCommand {
@@ -33,12 +45,17 @@ pub(crate) enum KvCommand {
         key: String,
         if_match: String,
     },
+    SetPeer {
+        id: NodeId,
+        raft_addr: SocketAddr,
+    },
 }
 
 pub(crate) enum KvApplyResult {
     RegisterSession(RegisterSessionResponse),
     Put(PutResponse),
     Delete(DeleteResponse),
+    SetPeer,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -48,6 +65,9 @@ pub(crate) struct KvState {
     #[serde(with = "crate::snapshot::entries")]
     pub(crate) entries: BTreeMap<KvName, KvRecord>,
     sessions: HashMap<u64, SessionState>,
+    clock_ms: u64,
+    last_sweep_ms: u64,
+    pub(crate) peers: BTreeMap<NodeId, SocketAddr>,
 }
 
 impl KvState {
@@ -55,8 +75,11 @@ impl KvState {
         Self { next_client_id: 1, next_generation: 1, ..Self::default() }
     }
 
-    pub(crate) fn apply(&mut self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
-        match command {
+    pub(crate) fn apply(&mut self, entry: KvEntry) -> Result<KvApplyResult, ConnectError> {
+        // Log time only moves forward, even when a new leader's clock lags the old one's.
+        self.clock_ms = self.clock_ms.max(entry.at_ms);
+        self.expire_sessions();
+        match entry.command {
             KvCommand::RegisterSession => {
                 let client_id = self.next_client_id()?;
                 Ok(KvApplyResult::RegisterSession(RegisterSessionResponse {
@@ -84,7 +107,21 @@ impl KvState {
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
                 self.apply_delete(client_id, sequence, &namespace, &key, &if_match)
             }
+            KvCommand::SetPeer { id, raft_addr } => {
+                self.peers.insert(id, raft_addr);
+                Ok(KvApplyResult::SetPeer)
+            }
         }
+    }
+
+    fn expire_sessions(&mut self) {
+        if self.clock_ms.saturating_sub(self.last_sweep_ms) < SESSION_SWEEP_INTERVAL_MS {
+            return;
+        }
+        self.last_sweep_ms = self.clock_ms;
+        let now = self.clock_ms;
+        self.sessions
+            .retain(|_, session| now.saturating_sub(session.last_active_ms) <= SESSION_TIMEOUT_MS);
     }
 
     fn apply_put(
@@ -132,11 +169,7 @@ impl KvState {
             ..Default::default()
         };
         self.entries.insert(name, KvRecord { body, etag, generation });
-        self.session_mut(client_id)?.record(
-            sequence,
-            request,
-            MutationResult::Put(response.clone()),
-        );
+        self.record(client_id, sequence, request, MutationResult::Put(response.clone()))?;
         Ok(KvApplyResult::Put(response))
     }
 
@@ -183,11 +216,7 @@ impl KvState {
                 ..Default::default()
             }
         };
-        self.session_mut(client_id)?.record(
-            sequence,
-            request,
-            MutationResult::Delete(response.clone()),
-        );
+        self.record(client_id, sequence, request, MutationResult::Delete(response.clone()))?;
         Ok(KvApplyResult::Delete(response))
     }
 
@@ -197,7 +226,10 @@ impl KvState {
             .next_client_id
             .checked_add(1)
             .ok_or_else(|| ConnectError::resource_exhausted("client id space exhausted"))?;
-        self.sessions.insert(client_id, SessionState::default());
+        self.sessions.insert(
+            client_id,
+            SessionState { last_active_ms: self.clock_ms, ..Default::default() },
+        );
         Ok(client_id)
     }
 
@@ -215,7 +247,7 @@ impl KvState {
         request: MutationRequest,
         rejection: MutationRejection,
     ) -> Result<KvApplyResult, ConnectError> {
-        self.session_mut(client_id)?.record(sequence, request, MutationResult::Rejected(rejection));
+        self.record(client_id, sequence, request, MutationResult::Rejected(rejection))?;
         Err(rejection.connect_error())
     }
 
@@ -225,10 +257,23 @@ impl KvState {
             .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))
     }
 
-    fn session_mut(&mut self, client_id: u64) -> Result<&mut SessionState, ConnectError> {
-        self.sessions
+    fn record(
+        &mut self,
+        client_id: u64,
+        sequence: u64,
+        request: MutationRequest,
+        result: MutationResult,
+    ) -> Result<(), ConnectError> {
+        let now = self.clock_ms;
+        let session = self
+            .sessions
             .get_mut(&client_id)
-            .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))
+            .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))?;
+        session.sequence = sequence;
+        session.request = Some(request);
+        session.result = Some(result);
+        session.last_active_ms = now;
+        Ok(())
     }
 }
 
@@ -268,6 +313,7 @@ struct SessionState {
     sequence: u64,
     request: Option<MutationRequest>,
     result: Option<MutationResult>,
+    last_active_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,14 +345,6 @@ impl MutationRejection {
                 ConnectError::resource_exhausted("kv generation space exhausted")
             }
         }
-    }
-}
-
-impl SessionState {
-    fn record(&mut self, sequence: u64, request: MutationRequest, result: MutationResult) {
-        self.sequence = sequence;
-        self.request = Some(request);
-        self.result = Some(result);
     }
 }
 

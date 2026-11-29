@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock, oneshot};
 use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
 
-use crate::command::{KvApplyResult, KvCommand, KvState};
+use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
@@ -173,7 +173,8 @@ impl RaftRuntime {
             .next_proposal_id
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
-        let bytes = serde_json::to_vec(&command)
+        let entry = KvEntry { at_ms: unix_time_ms()?, command };
+        let bytes = serde_json::to_vec(&entry)
             .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
         let (receiver, cleanup) = {
             let mut machine = self.machine.lock().await;
@@ -360,9 +361,9 @@ impl RaftRuntime {
     }
 
     async fn apply_command(&self, command: &Command) -> Result<KvApplyResult, ConnectError> {
-        let command = serde_json::from_slice(&command.0)
+        let entry = serde_json::from_slice(&command.0)
             .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
-        self.state.write().await.apply(command)
+        self.state.write().await.apply(entry)
     }
 
     fn complete_waiter(
@@ -408,6 +409,16 @@ fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
         return Err(RuntimeError::DuplicatePeerAddress { address: *address });
     }
     Ok(())
+}
+
+// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock.
+#[expect(clippy::disallowed_types, reason = "the leader stamps proposals with wall-clock time")]
+fn unix_time_ms() -> Result<u64, ConnectError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ConnectError::internal("system clock is before the Unix epoch"))?;
+    u64::try_from(elapsed.as_millis())
+        .map_err(|_| ConnectError::internal("system clock is past the u64 millisecond range"))
 }
 
 fn remove_pending(
