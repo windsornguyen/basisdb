@@ -1,7 +1,9 @@
 name: basisdb-test
+# Set BASISDB_IMAGE_TAG to build and run images that no other tree on a shared
+# host overwrites. Antithesis runs use the default tag.
 
 x-node: &node
-  image: basisdb-test/node:local
+  image: basisdb-test/node:${BASISDB_IMAGE_TAG:-local}
   platform: linux/amd64
   build:
     context: ../../..
@@ -30,14 +32,14 @@ services:
       default: {ipv4_address: 10.237.0.14}
     volumes: [./node-4.toml:/etc/basisdb.toml:ro, node-4:/data]
   driver:
-    image: basisdb-test/driver:local
+    image: basisdb-test/driver:${BASISDB_IMAGE_TAG:-local}
     platform: linux/amd64
     container_name: bdb-driver
     build: ../driver
     environment:
       BASISDB_NODES: http://10.237.0.11:19090,http://10.237.0.12:19090,http://10.237.0.13:19090,http://10.237.0.14:19090
   jepsen:
-    image: basisdb-test/jepsen:local
+    image: basisdb-test/jepsen:${BASISDB_IMAGE_TAG:-local}
     platform: linux/amd64
     container_name: bdb-jepsen
     hostname: jepsen
