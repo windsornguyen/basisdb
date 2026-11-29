@@ -210,6 +210,7 @@ dependencies = [
 name = "basisdb-mvcc"
 version = "0.0.1"
 dependencies = [
+ "hegeltest",
  "serde",
  "serde_json",
  "thiserror",
