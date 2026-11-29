@@ -12,6 +12,7 @@ import {
   job,
   matrix,
   needsOutput,
+  secret,
   stepOutput,
   unsafeShell,
   workflow,
@@ -27,6 +28,8 @@ const rustCacheV2 = 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e
 const installActionV2 = 'taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83';
 const typosV1 = 'crate-ci/typos@53821664afd79bb88fcdd22fdc2f49d8d3f6cac9';
 const setupUvV10 = 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d';
+const createAppTokenV3 =
+  'actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1';
 const releasePleaseV4 =
   'googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071';
 const uploadArtifactV7 = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
@@ -232,12 +235,35 @@ export const release = workflow({
       'runs-on': ubuntu,
       needs: ['rust', 'console', 'jepsen'],
       if: and(eq(github.eventName, 'push'), eq(github.ref, 'refs/heads/main')),
+      // The environment admits only main and holds the cind-bot key, so a fork or a
+      // pull request can never mint a token from it.
+      environment: 'release',
       permissions: {contents: 'write', 'pull-requests': 'write'},
       outputs: {
         created: stepOutput('release-please', 'release_created'),
         tag: stepOutput('release-please', 'tag_name'),
       },
-      steps: [{id: 'release-please', uses: releasePleaseV4}],
+      steps: [
+        // A release PR opened with the workflow's own token starts no workflows, so
+        // release-please acts as cind-bot and its release PRs run CI before they merge.
+        {
+          id: 'cind-token',
+          uses: createAppTokenV3,
+          with: {
+            'app-id': '2516169',
+            'private-key': secret('CIND_BOT_APP_PRIVATE_KEY'),
+            'permission-contents': 'write',
+            'permission-issues': 'write',
+            'permission-metadata': 'read',
+            'permission-pull-requests': 'write',
+          },
+        },
+        {
+          id: 'release-please',
+          uses: releasePleaseV4,
+          with: {token: stepOutput('cind-token', 'token')},
+        },
+      ],
     }),
     binaries,
     installer,
