@@ -62,6 +62,9 @@ pos = "pos"
 # File formats
 edn = "edn"
 
+# Crate names
+writeable = "writeable"
+
 [type.rust]
 extend-glob = ["*.rs"]
 
