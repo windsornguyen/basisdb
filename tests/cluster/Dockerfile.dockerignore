@@ -9,3 +9,4 @@
 !tests/Cargo.toml
 !tests/raft/
 !tests/raft/**
+!tests/cluster/start-node.sh
