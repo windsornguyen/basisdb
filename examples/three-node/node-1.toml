@@ -17,3 +17,10 @@ peers = [
   { id = 2, host = "127.0.0.1", raft_port = 19093 },
   { id = 3, host = "127.0.0.1", raft_port = 19095 },
 ]
+
+[auth]
+mode = "token"
+# Digests of the example tokens in docs/quickstart.md. Make your own with
+# `bdb token new` before the node leaves this machine.
+client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
+admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"

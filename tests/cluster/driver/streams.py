@@ -22,7 +22,15 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from antithesis import assertions
-from kv import REQUEST_TIMEOUT_SECONDS, SERVICE, Refused, Replica, Unavailable, rpc
+from kv import (
+    CLIENT_TOKEN,
+    REQUEST_TIMEOUT_SECONDS,
+    SERVICE,
+    Refused,
+    Replica,
+    Unavailable,
+    rpc,
+)
 
 HEAD = base64.b64encode(b"s/head").decode()
 RECORDS = base64.b64encode(b"s/r/").decode()
@@ -68,7 +76,11 @@ def watch(url: str, start: int) -> tuple[list[int], dict[str, str] | None]:
     message = Request(
         f"{url}/{SERVICE}/Watch",
         data=framed,
-        headers={"Content-Type": "application/connect+json", "Connect-Protocol-Version": "1"},
+        headers={
+            "Authorization": f"Bearer {CLIENT_TOKEN}",
+            "Content-Type": "application/connect+json",
+            "Connect-Protocol-Version": "1",
+        },
     )
     revisions: list[int] = []
     try:

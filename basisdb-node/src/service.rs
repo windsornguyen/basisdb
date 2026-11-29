@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use axum::Router as AxumRouter;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
 use basisdb_proto::generated::basisdb::admin::v1::AdminServiceExt;
 use basisdb_proto::generated::basisdb::kv::v1::{
@@ -110,7 +111,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
                     return Ok(());
                 };
                 tokio::select! {
-                    served = basisdb_sql::serve::serve(listener, api) => {
+                    served = basisdb_sql::serve::serve(listener, api, config.auth.sql_login()) => {
                         served.context("serving SQL")
                     }
                     () = drained(stopping.clone()) => Ok(()),
@@ -149,12 +150,15 @@ async fn shutdown_signal() -> Result<()> {
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
+    let auth = Arc::new(api.runtime.client_auth().clone());
+    // Routes added after the layer, only the health probe, need no token.
     AxumRouter::new()
-        .route("/healthz", get(|| async { "ok" }))
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
         .route("/v1/tables/{name}/count", get(crate::ingest::count))
         .with_state(api)
         .fallback_service(connect.into_axum_service())
+        .layer(from_fn_with_state(auth, crate::token::require_token))
+        .route("/healthz", get(|| async { "ok" }))
 }
 
 #[allow(refining_impl_trait)]

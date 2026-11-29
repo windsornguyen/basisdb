@@ -34,6 +34,9 @@ readonly -a COMPOSE=(docker compose -p "basisdb-soak-$$" -f "$HERE/config/docker
 readonly -a REPLICAS=(node-1 node-2 node-3)
 readonly PROBE=node-1
 
+# The fixed test client token, whose SHA-256 digest is in config/node-*.toml.
+readonly AUTHORIZATION="Authorization: Bearer 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
 # Seconds between samples.
 readonly INTERVAL=60
 
@@ -70,7 +73,7 @@ trap cleanup EXIT
 # Print the response to the KV method $2 called with the JSON body $3 on
 # replica $1, or fail when the call fails.
 rpc() {
-  "${COMPOSE[@]}" exec -T "$PROBE" curl -fsS --max-time 2 \
+  "${COMPOSE[@]}" exec -T "$PROBE" curl -fsS --max-time 2 -H "$AUTHORIZATION" \
     -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' \
     --data "$3" "http://$1:19090/basisdb.kv.v1.KvService/$2" </dev/null
 }
@@ -102,7 +105,7 @@ put_latency_us() {
     '{clientId: $client, sequence: "1", namespace: "soak", key: $key,
       body: "MQ==", ifNoneMatch: true}')
   seconds=$("${COMPOSE[@]}" exec -T "$PROBE" curl -fsS --max-time 2 -o /dev/null \
-    -w '%{time_total}' -H 'Content-Type: application/json' \
+    -w '%{time_total}' -H "$AUTHORIZATION" -H 'Content-Type: application/json' \
     -H 'Connect-Protocol-Version: 1' --data "$request" \
     "http://$1:19090/basisdb.kv.v1.KvService/Put" </dev/null)
   printf '%d\n' "$((10#${seconds/./}))"

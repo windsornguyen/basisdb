@@ -15,6 +15,7 @@ use basisdb_storage::StorageOptions;
 
 use crate::RaftKey;
 use crate::incarnation::{Durability, MemberId, Slot};
+use crate::token::ClientAuth;
 use crate::transport::MAX_IN_FLIGHT_PER_PEER;
 
 /// Command bytes per append, so the largest one stays under the transport's message limit.
@@ -43,6 +44,8 @@ pub struct NodeConfig {
     pub join: bool,
     /// Applied entries past the last snapshot that trigger the next one.
     pub snapshot_entries: u64,
+    /// Who may call the client API and the SQL listener.
+    pub auth: ClientAuth,
     /// Address for SQL over the Postgres wire protocol, if served.
     pub sql_addr: Option<SocketAddr>,
     /// Pause before each snapshot chunk sent; zero outside tests, which use it to slow transfers.

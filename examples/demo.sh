@@ -135,6 +135,11 @@ data_dir = "$WORK/data-$node"
 [durability]
 disk = "stable"
 
+[auth]
+mode = "token"
+client_token_sha256 = "$CLIENT_SHA256"
+admin_token_sha256 = "$ADMIN_SHA256"
+
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
@@ -145,7 +150,7 @@ CONFIG
 
 # Print the Raft mode node $1 reports, or nothing if it does not answer.
 mode_of() {
-  curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' \
+  curl -fsS -X POST -H "$AUTHORIZATION" -H 'Content-Type: application/json' -d '{}' \
     "http://127.0.0.1:$((CLIENT_PORT + $1))/basisdb.kv.v1.KvService/Status" 2>/dev/null \
     | jq -r .mode || true
 }
@@ -175,7 +180,8 @@ leader() {
 sql() {
   local node=$1
   shift
-  psql -X -q -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $((SQL_PORT + node)) -U demo -d demo "$@"
+  PGPASSWORD=$CLIENT_TOKEN psql -X -q -A -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $((SQL_PORT + node)) \
+    -U demo -d demo "$@"
 }
 
 # Run the queries against node $1, writing the answers to $2 and printing
@@ -255,7 +261,7 @@ deliver() {
     fi
     if (( ! unknown )); then
       sends=$((sends + 1))
-      code=$(curl -sS -o "$WORK/reply" -w '%{http_code}' --data-binary @"$chunk" \
+      code=$(curl -sS -o "$WORK/reply" -w '%{http_code}' -H "$AUTHORIZATION" --data-binary @"$chunk" \
         "http://127.0.0.1:$((CLIENT_PORT + node))/v1/tables/$TABLE2/ingest" 2>/dev/null) \
         || code=000
       if [[ "$code" == 200 ]]; then
@@ -302,9 +308,14 @@ if ! split --version >/dev/null 2>&1; then
   exit 127
 fi
 
-# Build or locate bdb, then start three nodes that elect a leader.
+# Build or locate bdb, make the run's tokens, then start three nodes that
+# elect a leader.
 BDB_PATH=$(bdb_binary)
 readonly BDB_PATH
+{ read -r _ CLIENT_TOKEN; read -r _ CLIENT_SHA256; } < <("$BDB_PATH" token new)
+{ read -r _ _; read -r _ ADMIN_SHA256; } < <("$BDB_PATH" token new)
+readonly CLIENT_TOKEN CLIENT_SHA256 ADMIN_SHA256
+readonly AUTHORIZATION="Authorization: Bearer $CLIENT_TOKEN"
 for node in "${NODES[@]}"; do
   "$BDB_PATH" start --config "$(write_config "$node")" > "$WORK/node-$node.log" 2>&1 &
   PIDS[$node]=$!
@@ -322,10 +333,10 @@ INGEST_URL=http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/ingest
 readonly INGEST_URL
 START=$EPOCHREALTIME
 gzip -dc "$DATA" | split -C "$CHUNK_BYTES" \
-  --filter="curl -fsS --data-binary @- '$INGEST_URL' > /dev/null"
+  --filter="curl -fsS -H '$AUTHORIZATION' --data-binary @- '$INGEST_URL' > /dev/null"
 INGEST_SECONDS=$(seconds_since "$START")
 readonly INGEST_SECONDS
-ROWS=$(curl -fsS "http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/count" | jq -er .rows)
+ROWS=$(curl -fsS -H "$AUTHORIZATION" "http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/count" | jq -er .rows)
 readonly ROWS
 printf 'Ingested %s rows in %s s.\n' "$ROWS" "$INGEST_SECONDS"
 

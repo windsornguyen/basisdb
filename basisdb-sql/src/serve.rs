@@ -17,12 +17,17 @@ use basisdb_columnar::exec::{ExecError, execute};
 use basisdb_columnar::plan::{Scalar, Table};
 use basisdb_columnar::segment::Segment;
 use futures::{Sink, stream};
+use pgwire::api::auth::cleartext::CleartextPasswordAuthStartupHandler;
+use pgwire::api::auth::{
+    AuthSource, DefaultServerParameterProvider, LoginInfo, Password as StoredPassword,
+    StartupHandler,
+};
 use pgwire::api::query::SimpleQueryHandler;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::store::PortalStore;
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type};
+use pgwire::api::{ClientInfo, ClientPortalStore, NoopHandler, PgWireServerHandlers, Type};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
-use pgwire::messages::PgWireBackendMessage;
+use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use sqlparser::ast::Statement;
 use tokio::net::TcpListener;
 
@@ -79,14 +84,31 @@ impl ServeError {
     }
 }
 
+/// Checks the password a client presents at startup.
+pub trait Password: Send + Sync + 'static {
+    /// Whether `presented` is the password.
+    fn verify(&self, presented: &[u8]) -> bool;
+}
+
+/// How a connection proves itself before its first query.
+#[derive(Clone)]
+pub enum Login {
+    /// Every connection is trusted.
+    Trust,
+    /// A cleartext password of any user name, which a refusal answers with
+    /// SQLSTATE 28P01.
+    Password(Arc<dyn Password>),
+}
+
 /// Answers every connection from one catalog.
 pub struct Handler<C> {
     catalog: Arc<C>,
+    login: Login,
 }
 
 impl<C: Catalog> Handler<C> {
-    pub fn new(catalog: Arc<C>) -> Self {
-        Self { catalog }
+    pub fn new(catalog: Arc<C>, login: Login) -> Self {
+        Self { catalog, login }
     }
 
     async fn run(&self, statement: &Statement) -> Result<Response, ServeError> {
@@ -130,14 +152,84 @@ impl<C: Catalog> SimpleQueryHandler for Handler<C> {
 
 impl<C: Catalog> PgWireServerHandlers for Handler<C> {
     fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
-        Arc::new(Self { catalog: Arc::clone(&self.catalog) })
+        Arc::new(Self { catalog: Arc::clone(&self.catalog), login: self.login.clone() })
+    }
+
+    fn startup_handler(&self) -> Arc<impl StartupHandler> {
+        Arc::new(match &self.login {
+            Login::Trust => Startup::Trust(NoopHandler),
+            Login::Password(password) => {
+                Startup::Password(Box::new(CleartextPasswordAuthStartupHandler::new(
+                    Verifier(Arc::clone(password)),
+                    DefaultServerParameterProvider::default(),
+                )))
+            }
+        })
     }
 }
 
-/// Answers every connection on `listener` from `catalog`, until accepting
-/// fails.
-pub async fn serve<C: Catalog>(listener: TcpListener, catalog: Arc<C>) -> std::io::Result<()> {
-    let handler = Arc::new(Handler::new(catalog));
+/// The startup flow a [`Login`] selects.
+enum Startup {
+    Trust(NoopHandler),
+    Password(Box<CleartextPasswordAuthStartupHandler<Verifier, DefaultServerParameterProvider>>),
+}
+
+#[async_trait]
+impl StartupHandler for Startup {
+    async fn on_startup<CI>(
+        &self,
+        client: &mut CI,
+        message: PgWireFrontendMessage,
+    ) -> PgWireResult<()>
+    where
+        CI: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        CI::Error: Debug,
+        PgWireError: From<<CI as Sink<PgWireBackendMessage>>::Error>,
+    {
+        match self {
+            Self::Trust(handler) => handler.on_startup(client, message).await,
+            Self::Password(handler) => handler.on_startup(client, message).await,
+        }
+    }
+}
+
+/// Adapts a [`Password`] to pgwire, whose cleartext flow asks it to verify.
+struct Verifier(Arc<dyn Password>);
+
+impl Debug for Verifier {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Verifier")
+    }
+}
+
+#[async_trait]
+impl AuthSource for Verifier {
+    async fn get_password(&self, login: &LoginInfo) -> PgWireResult<StoredPassword> {
+        // The password is kept only as a digest, so there is none to return.
+        Err(PgWireError::InvalidPassword(login.user().unwrap_or_default().to_owned()))
+    }
+
+    async fn verify_password(
+        &self,
+        login: &LoginInfo,
+        presented_password: &[u8],
+    ) -> PgWireResult<Option<()>> {
+        if self.0.verify(presented_password) {
+            Ok(None)
+        } else {
+            Err(PgWireError::InvalidPassword(login.user().unwrap_or_default().to_owned()))
+        }
+    }
+}
+
+/// Answers every connection on `listener` from `catalog` once it passes
+/// `login`, until accepting fails.
+pub async fn serve<C: Catalog>(
+    listener: TcpListener,
+    catalog: Arc<C>,
+    login: Login,
+) -> std::io::Result<()> {
+    let handler = Arc::new(Handler::new(catalog, login));
     loop {
         let (socket, peer) = listener.accept().await?;
         let handler = Arc::clone(&handler);

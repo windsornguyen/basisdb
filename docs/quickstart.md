@@ -64,11 +64,36 @@ raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
   { id = 1, host = "127.0.0.1", raft_port = 19091 },
 ]
+
+[auth]
+mode = "token"
+client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
+admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"
 ```
 
 Nodes sign Raft messages with `raft_key`. Replace the example key with a fresh one from
 `openssl rand -hex 32` for anything but a local trial. `client_port` serves the API and
-`raft_port` serves other nodes. Check the file, then start the node:
+`raft_port` serves other nodes.
+
+Callers send a bearer token. The client token grants the KV, table and SQL calls, and the admin
+token grants `AdminService`. The node stores only their SHA-256 digests. The example digests
+belong to these tokens, for a local trial only:
+
+```sh
+export CLIENT_TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+export ADMIN_TOKEN=ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100
+```
+
+Make your own pair with `bdb token new`, once per token, and put each `sha256` line in the config:
+
+```console
+$ bdb token new
+token: 62c163226ee6644a81aee99eb73321ec179b447bfd5cd21ca0e7cc709125ab59
+sha256: 12f73c732fc1005034b58737baf0a416ecba76644876ddecd55b70874a566c85
+```
+
+`mode = "none"` trusts every caller, and a node accepts it only when its addresses are loopback,
+as in [`basisdb.example.toml`](../basisdb.example.toml). Check the file, then start the node:
 
 ```console
 $ bdb check-config --config examples/single-node.toml
@@ -83,14 +108,15 @@ In another terminal, open a session, write a key and read it back. Values are ba
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
-    -H 'Content-Type: application/json' -d '{}'
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'
 {"clientId":"1"}
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
-    -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"1","namespace":"flume","key":"stream/a","body":"aGVsbG8="}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-1\"","generation":"1","size":"5"}
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
-    -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"namespace":"flume","key":"stream/a"}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-1\"","generation":"1","size":"5","body":"aGVsbG8="}
 ```
 
@@ -100,7 +126,7 @@ Delete `data_dir` to start over.
 ## Run three nodes
 
 [`examples/three-node`](../examples/three-node) holds one file per node. All three list the same
-peers and the same `raft_key`, and each has its own ports and `data_dir`. Start each node in its own
+peers, the same `raft_key` and the same token digests, and each has its own ports and `data_dir`. Start each node in its own
 terminal:
 
 ```sh
@@ -114,7 +140,7 @@ The nodes elect a leader within a few seconds. Ask each node for its role:
 ```console
 $ for port in 19090 19092 19094; do
     curl -sS http://127.0.0.1:$port/basisdb.kv.v1.KvService/Status \
-      -H 'Content-Type: application/json' -d '{}'; echo
+      -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'; echo
   done
 {"nodeId":"1","mode":"follower"}
 {"nodeId":"2","mode":"follower"}
@@ -125,10 +151,10 @@ Send KV calls to the leader. A follower refuses them and names the leader:
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
-    -H 'Content-Type: application/json' -d '{}'
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'
 {"code":"failed_precondition","message":"not leader; leader is 3"}
 $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
-    -H 'Content-Type: application/json' -d '{}'
+    -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{}'
 {"voters":["1","2","3"]}
 ```
 
@@ -163,11 +189,12 @@ smaller. A table name matches
 `^[a-z][a-z0-9_]{0,62}$`.
 
 ```bash
-curl --data-binary @events.ndjson http://127.0.0.1:19090/v1/tables/events/ingest
+curl -H "Authorization: Bearer $CLIENT_TOKEN" \
+  --data-binary @events.ndjson http://127.0.0.1:19090/v1/tables/events/ingest
 # {"index":42,"rows":1830}
-curl http://127.0.0.1:19090/v1/tables/events/count
+curl -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
 # {"rows":1830}
-psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
+PGPASSWORD=$CLIENT_TOKEN psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
 ```
 
 Each table has one column, `data`, the document. Read fields with the Postgres

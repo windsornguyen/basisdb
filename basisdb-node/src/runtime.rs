@@ -371,6 +371,10 @@ impl RaftRuntime {
         }
     }
 
+    pub(crate) fn client_auth(&self) -> &crate::token::ClientAuth {
+        &self.config.auth
+    }
+
     pub(crate) fn knows_peer(&self, id: NodeId) -> bool {
         self.transport.contains(id)
     }

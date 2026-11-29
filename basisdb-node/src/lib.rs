@@ -24,6 +24,7 @@ mod store;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod token;
 mod transport;
 mod txn;
 mod v1;
@@ -33,6 +34,9 @@ mod watch;
 pub use auth::RaftKey;
 pub use config::{NodeConfig, STALE_PREFIX, StoreConfig, raft_config};
 pub use incarnation::{Durability, IncarnationError, IncarnationStore, MemberId, Rollback, Slot};
+pub use token::{
+    AdminToken, ClientAuth, InvalidAdminToken, InvalidTokenDigest, TokenDigest, new_token,
+};
 
 /// Launch the node's public KV API and Raft peer API.
 pub async fn launch(config: NodeConfig) -> anyhow::Result<()> {

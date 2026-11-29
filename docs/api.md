@@ -9,7 +9,8 @@ output except where a section names another configuration.
 ## Conventions
 
 Every call is an HTTP `POST` to `/<package>.<Service>/<Method>` with
-`Content-Type: application/json` and a JSON request body. Requests and responses use the
+`Content-Type: application/json`, an `Authorization: Bearer <token>` header and a JSON request
+body. Requests and responses use the
 [protobuf JSON mapping](https://protobuf.dev/programming-guides/json/):
 
 - Field names are lowerCamelCase. `client_id` is `clientId`.
@@ -27,12 +28,44 @@ A failed call returns a non-200 status and a Connect error body:
 | Code | HTTP status | Meaning |
 |---|---|---|
 | `invalid_argument` | 400 | The request is malformed. Retrying it unchanged fails again. |
+| `unauthenticated` | 401 | The call has no bearer token. |
+| `permission_denied` | 403 | The bearer token does not grant this method. |
 | `failed_precondition` | 400 | The node is not the leader, or a condition in the request does not hold. |
 | `not_found` | 404 | The key does not exist. |
 | `aborted` | 409 | The request lost a race with another request or a leader change. |
 | `resource_exhausted` | 429 | A limit was reached, such as the value size or the proposal queue. |
 | `unavailable` | 503 | The node could not commit or confirm in time. The outcome of a write is unknown. |
 | `internal` | 500 | A bug. Report it with the node's log. |
+
+### Tokens
+
+The `[auth]` section of a node's config decides who may call it, and has no default:
+
+```toml
+[auth]
+mode = "token"
+client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
+admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"
+```
+
+The node keeps only the SHA-256 of each token. `bdb token new` prints a random 32-byte token as
+hex and its digest. The admin token grants every `AdminService` method, and the client token grants
+everything else: `KvService`, the table routes and SQL. Neither grants the other's routes. The
+examples below export the tokens whose digests are above:
+
+```sh
+export CLIENT_TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+export ADMIN_TOKEN=ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100
+```
+
+A call without a bearer token fails with `unauthenticated`, and a call with any other token fails
+with `permission_denied`. The table routes answer the same cases with a plain 401 or 403. SQL
+clients log in with the client token as a cleartext password under any user name, such as
+`PGPASSWORD=$CLIENT_TOKEN psql`, and a wrong password fails with SQLSTATE `28P01`.
+`GET /healthz` needs no token. Raft traffic on `raft_port` is signed with `raft_key` instead.
+
+`mode = "none"` trusts every caller. A node accepts it only when `[node] host` is a loopback
+address, so it serves the API and SQL to this machine alone.
 
 ### Leaders and followers
 
@@ -43,6 +76,7 @@ Only the leader serves KV calls, except three that any node answers from its own
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
 {"code":"failed_precondition","message":"not leader; leader is 3"}
 ```
@@ -80,6 +114,7 @@ Allocates a `clientId` for mutating calls. It goes through Raft, so it needs the
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
 {"clientId":"1"}
 ```
@@ -97,21 +132,25 @@ Creates or replaces a value. `ifMatch` applies the write only if the current ETa
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"1","namespace":"flume","key":"stream/a","body":"aGVsbG8="}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"2","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-3\""}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-4\"","generation":"4","size":"5"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"3","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-3\""}'
 {"code":"failed_precondition","message":"ETag precondition failed"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"4","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifNoneMatch":true}'
 {"code":"failed_precondition","message":"key already exists"}
@@ -131,6 +170,7 @@ Returns a key's metadata without its value.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Head \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5"}
 ```
@@ -148,14 +188,17 @@ Returns a key's metadata and value.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
 {"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5","body":"aGVsbG8="}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/b"}'
 {"code":"not_found","message":"key not found"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"","key":"stream/b"}'
 {"code":"invalid_argument","message":"namespace must not be empty"}
 ```
@@ -169,11 +212,13 @@ Deletes a key, with an optional `ifMatch`. Deleting an absent key succeeds and r
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Delete \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"6","namespace":"flume","key":"stream/b"}'
 {"namespace":"flume","key":"stream/b","etag":"\"c9-7\"","generation":"7","deleted":true}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Delete \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"7","namespace":"flume","key":"stream/b"}'
 {"namespace":"flume","key":"stream/b"}
@@ -190,14 +235,17 @@ pin a snapshot.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","prefix":"stream/","limit":1}'
 {"entries":[{"namespace":"flume","key":"stream/a","etag":"\"c9-4\"","generation":"4","size":"5"}],"nextStartAfter":"stream/a"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","prefix":"stream/","startAfter":"stream/a"}'
 {"entries":[{"namespace":"flume","key":"stream/b","etag":"\"c9-7\"","generation":"7","size":"5"}]}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","limit":101}'
 {"code":"invalid_argument","message":"page limit must not exceed 100"}
 ```
@@ -216,6 +264,7 @@ name and belongs to no namespace.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/ListNamespaces \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
 {"namespaces":[{"name":"flume","keyCount":"2"}]}
 ```
@@ -237,6 +286,7 @@ state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
 {"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"71","limitBytes":"4294967296"}
 ```
@@ -254,6 +304,7 @@ Returns the configuration this node follows. `joint` is true between two configu
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Membership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
 {"voters":["1"],"learners":["2"]}
 ```
@@ -269,19 +320,23 @@ address and port, then promote it with `ADD_VOTER` once it has caught up.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"2","raftAddr":"127.0.0.1:19093"}'
 {"index":"16"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"change":"MEMBERSHIP_CHANGE_REMOVE_LEARNER","nodeId":"2"}'
 {"index":"17"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4"}'
 {"code":"invalid_argument","message":"unknown node needs raft_addr"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' \
     -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4","raftAddr":"localhost:19097"}'
 {"code":"invalid_argument","message":"raft_addr is not an IP address and port"}
@@ -301,10 +356,12 @@ joint consensus (§4.3). Every named node must already have a Raft address.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/SetMembers \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"voters":["1"]}'
 {"code":"failed_precondition","message":"configuration unchanged"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/SetMembers \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"voters":["1","7"]}'
 {"code":"invalid_argument","message":"node 7 has no Raft address; add it with ADD_LEARNER and raft_addr first"}
 ```
@@ -323,10 +380,12 @@ Hands leadership to a caught-up voter (§3.10) and returns once this node has st
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/TransferLeadership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"nodeId":"1"}'
 {"code":"invalid_argument","message":"cannot transfer to self"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/TransferLeadership \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"nodeId":"2"}'
 {"code":"failed_precondition","message":"target is not a voter"}
 ```
@@ -337,6 +396,32 @@ $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/TransferLeadersh
 | `failed_precondition` | The node is not the leader, or the target is not a voter. |
 | `aborted` | Another transfer is in progress. |
 | `unavailable` | The transfer did not finish in time. |
+
+### Rejoin
+
+Replaces a member whose disk rolled back with a new incarnation of the same slot (§4.3). A node
+with `durability.disk = "rollback"` calls it on its peers when it boots without proof that its state
+is current. The leader adds the new member as a learner, waits until it catches up, then swaps it in
+for the slot's old member. `memberId` is `(slot << 32) | incarnation`.
+
+The caller presents the admin token, so a rollback-mode node whose peers require tokens needs the
+plaintext token in its own config. Only rollback-mode nodes take this key, and its digest must equal
+`admin_token_sha256`:
+
+```toml
+[auth]
+mode = "token"
+client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
+admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"
+admin_token = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+```
+
+| Code | When |
+|---|---|
+| `invalid_argument` | `memberId` is not an incarnation of `slot`, or `raftAddr` is not an IP address and port. |
+| `failed_precondition` | The node is not the leader, or the slot already has this incarnation or a newer one. |
+| `aborted` | Another configuration change or a leadership transfer is in progress. |
+| `unavailable` | The new member did not catch up in time. |
 
 ## Versioned KV
 
@@ -371,11 +456,13 @@ An append compares the head's `modRevision` with the one the writer last read, w
 stream with no head:
 
 ```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"0"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"MQ=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
 {"revision":"2","succeeded":true,"responses":[{"responsePut":{}},{"responsePut":{}}]}
 
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"2"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"Mg=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
 {"revision":"3","succeeded":true,"responses":[{"responsePut":{}},{"responsePut":{}}]}
 ```
@@ -383,7 +470,8 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: 
 The same append again finds the head moved to revision 3, so the failure branch reads it:
 
 ```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"2"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"Mg=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
 {"revision":"4","responses":[{"responseRange":{"revision":"4","kvs":[{"key":"cy9oZWFk","value":"Mg==","createRevision":"2","modRevision":"3","version":"2"}],"count":"1"}}]}
 ```
@@ -416,19 +504,23 @@ out. `count` is every key in the range at the revision. `keysOnly` leaves out va
 `countOnly` returns only `count`.
 
 ```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA="}'
 {"revision":"4","kvs":[{"key":"cy9oZWFk","value":"Mg==","createRevision":"2","modRevision":"3","version":"2"},{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg==","createRevision":"3","modRevision":"3","version":"1"}],"count":"3"}
 
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2"}'
 {"revision":"2","kvs":[{"key":"cy9oZWFk","value":"MQ==","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"}],"count":"2"}
 
-$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA="}'
 {"code":"failed_precondition","message":"not leader; leader is 4294967297"}
 
-$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2","keysOnly":true}'
 {"revision":"2","kvs":[{"key":"cy9oZWFk","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAx","createRevision":"2","modRevision":"2","version":"1"}],"count":"2"}
 ```
@@ -455,7 +547,7 @@ revision 2 on the follower while a third append commits at revision 5:
 ```console
 $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9yMA==","startRevision":"2"}' \
     | curl -sN --max-time 3 http://127.0.0.1:19092/basisdb.kv.v1.KvService/Watch \
-        -H 'Content-Type: application/connect+json' --data-binary @- \
+        -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/connect+json' --data-binary @- \
     | perl -0777 -ne 'while (length) { my ($f, $n) = unpack "CN"; print substr($_, 5, $n), "\n"; substr($_, 0, 5 + $n) = "" }'
 {"revision":"2","events":[{"kv":{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"}}]}
 {"revision":"3","events":[{"kv":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg==","createRevision":"3","modRevision":"3","version":"1"}}]}
@@ -482,17 +574,19 @@ also compacts on its own: each time the store passes another tenth of `[storage]
 admitted even when the store is full, since it frees the space that history holds.
 
 ```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Compact -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Compact \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"revision":"3"}'
 {"revision":"3"}
 
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2"}'
 {"code":"out_of_range","message":"revision 2 is compacted; the compaction watermark is 3"}
 
 $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9yMA==","startRevision":"2"}' \
     | curl -sN --max-time 2 http://127.0.0.1:19090/basisdb.kv.v1.KvService/Watch \
-        -H 'Content-Type: application/connect+json' --data-binary @- \
+        -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/connect+json' --data-binary @- \
     | perl -0777 -ne 'while (length) { my ($f, $n) = unpack "CN"; print substr($_, 5, $n), "\n"; substr($_, 0, 5 + $n) = "" }'
 {"error":{"code":"out_of_range","message":"revision 2 is compacted; the compaction watermark is 3"}}
 ```

@@ -39,6 +39,10 @@
 (def kv-service "basisdb.kv.v1.KvService")
 (def kv-namespace "jepsen")
 (def raft-key "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+;; Fixed test tokens; the generated config holds only their SHA-256 digests.
+(def client-token "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+(def client-token-sha256 "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737")
+(def admin-token-sha256 "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad")
 (def rpc-timeouts {:timeout         5000
                    :connect-timeout 5000
                    :idle-timeout    5000})
@@ -75,6 +79,11 @@
        "\n"
        "[durability]\n"
        "disk = \"stable\"\n"
+       "\n"
+       "[auth]\n"
+       "mode = \"token\"\n"
+       "client_token_sha256 = \"" client-token-sha256 "\"\n"
+       "admin_token_sha256 = \"" admin-token-sha256 "\"\n"
        "\n"
        "[cluster]\n"
        "raft_key = \"" raft-key "\"\n"
@@ -155,7 +164,8 @@
   [test node method body]
   (let [{:keys [status body error]} @(http/post (rpc-url test node method)
                                                 (merge rpc-timeouts
-                                                       {:headers {"content-type" "application/json"}
+                                                       {:headers {"content-type"  "application/json"
+                                                                  "authorization" (str "Bearer " client-token)}
                                                         :body    (json/generate-string body)}))
         decoded (when-not (str/blank? body)
                   (json/parse-string body true))]

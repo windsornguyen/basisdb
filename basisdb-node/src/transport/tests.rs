@@ -202,6 +202,7 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
         durability: Durability::Stable,
         join: false,
         snapshot_entries: 8192,
+        auth: crate::ClientAuth::Open,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,
         store: crate::config::StoreConfig::default(),

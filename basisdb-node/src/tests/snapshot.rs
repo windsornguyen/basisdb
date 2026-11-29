@@ -68,6 +68,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
             snapshot_entries: SNAPSHOT_ENTRIES,
             snapshot_chunk_delay: CHUNK_DELAY,
             store: StoreConfig::default(),
+            auth: crate::ClientAuth::Open,
             sql_addr: None,
         })
     };

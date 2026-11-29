@@ -24,6 +24,7 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 use crate::v1::{KvName, MAX_VALUE_BYTES};
 
+mod auth;
 mod cluster;
 mod incarnation;
 mod snapshot;
@@ -225,6 +226,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             durability: Durability::Stable,
             join: false,
             snapshot_entries: 8192,
+            auth: crate::ClientAuth::Open,
             sql_addr: None,
             snapshot_chunk_delay: Duration::ZERO,
             store: StoreConfig::default(),
@@ -282,6 +284,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         durability: Durability::Stable,
         join: false,
         snapshot_entries: 8192,
+        auth: crate::ClientAuth::Open,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,
         store: StoreConfig::default(),
@@ -380,11 +383,23 @@ fn post_json(addr: SocketAddr, method: &str, body: &str) -> Result<(u16, String)
 }
 
 fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> Result<(u16, String)> {
+    request_with(addr, method, path, "", body)
+}
+
+/// `headers` is empty or CRLF-terminated header lines.
+fn request_with(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\n\
          Host: {addr}\r\n\
+         {headers}\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\

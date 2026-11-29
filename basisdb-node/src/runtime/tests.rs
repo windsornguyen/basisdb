@@ -117,6 +117,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         durability: Durability::Stable,
         join: false,
         snapshot_entries: 8192,
+        auth: crate::ClientAuth::Open,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,
         store: StoreConfig::default(),

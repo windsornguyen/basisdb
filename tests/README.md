@@ -60,10 +60,12 @@ the leader answers every change once it commits:
 - `TransferLeadership` hands leadership to a caught-up voter and returns the
   leader the old one knows of afterwards.
 
-Node 4 joins the Compose cluster like this, sent to the leader:
+Node 4 joins the Compose cluster like this, sent to the leader with the fixed
+test admin token from `driver/workload.py`:
 
 ```sh
 curl -s -X POST -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100' \
   -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4","raftAddr":"10.237.0.14:19091"}' \
   http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
 ```

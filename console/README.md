@@ -22,7 +22,9 @@ npm run dev
 The dev server listens on `127.0.0.1:4173` and forwards KV RPCs to
 `http://127.0.0.1:19090`. Start `bdb` with the repository's example configuration
 in another terminal. Set `BASISDB_API_URL` to change the proxy destination. Point
-it at the leader; automatic leader routing is not implemented.
+it at the leader; automatic leader routing is not implemented. For a node with
+`[auth] mode = "token"`, set `BASISDB_TOKEN` to the client token and the dev
+server sends it with every forwarded call.
 
 The console uses the existing API's access model. It is a local development
 tool; the database's public API does not yet provide production user

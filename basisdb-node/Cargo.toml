@@ -26,6 +26,7 @@ basisdb-sql = { workspace = true }
 connectrpc = { workspace = true, features = ["axum", "client"] }
 fs-err = { workspace = true }
 futures-util = { workspace = true }
+getrandom = { version = "0.3.4", features = ["std"] }
 hmac = { workspace = true }
 http-body-util = { workspace = true }
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
@@ -34,6 +35,7 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
+subtle = "2.6.1"
 tokio = { workspace = true }
 url = "2.5.9"
 

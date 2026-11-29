@@ -28,10 +28,13 @@ path when you copy it into another repository.
 ## Call the service
 
 `examples/go-client/main.go` registers a session, writes one key and reads it
-back:
+back. An interceptor sends the client token from `BASISDB_TOKEN` as a bearer
+credential on every call:
 
 ```go
-client := kvv1connect.NewKvServiceClient(http.DefaultClient, "http://127.0.0.1:19090")
+client := kvv1connect.NewKvServiceClient(
+	http.DefaultClient, "http://127.0.0.1:19090", connect.WithInterceptors(bearer(token)),
+)
 session, err := client.RegisterSession(ctx, connect.NewRequest(&kvv1.RegisterSessionRequest{}))
 put, err := client.Put(ctx, connect.NewRequest(&kvv1.PutRequest{
 	ClientId: session.Msg.ClientId, Sequence: 1,
@@ -44,6 +47,7 @@ Run it against a single node:
 
 ```sh
 bdb start --config examples/single-node.toml &
+export BASISDB_TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 go run ./examples/go-client
 # put etag "c9-1", read "hello from Go"
 ```

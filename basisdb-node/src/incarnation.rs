@@ -28,6 +28,7 @@ use thiserror::Error;
 use tracing::info;
 
 use crate::auth::encode_hex;
+use crate::token::AdminToken;
 
 const INCARNATION_BITS: u32 = 32;
 const INCARNATION_MASK: u64 = (1 << INCARNATION_BITS) - 1;
@@ -108,6 +109,8 @@ pub struct Rollback {
     pub counter: IncarnationStore,
     /// Client API addresses of the other slots, where `Rejoin` is served.
     pub client_peers: BTreeMap<Slot, SocketAddr>,
+    /// Presented to `Rejoin` when the peers require tokens.
+    pub admin_token: Option<AdminToken>,
 }
 
 /// How this boot joins the Raft group.

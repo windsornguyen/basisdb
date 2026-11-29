@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
 use axum::http::Uri;
+use axum::http::header::AUTHORIZATION;
 use basisdb_proto::generated::basisdb::admin::v1::{AdminServiceClient, RejoinRequest};
 use basisdb_raft::{ConfigChange, LogIndex, NodeId};
 use connectrpc::ConnectError;
@@ -28,6 +29,7 @@ use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, STALE_PREFIX};
 use crate::incarnation::{Durability, MemberId, Rollback, Slot, digest};
 use crate::store::sync_dir;
+use crate::token::AdminToken;
 
 const REJOIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Long enough for the leader to add the learner, catch it up and swap it in.
@@ -105,7 +107,7 @@ impl RaftRuntime {
         for (slot, addr) in
             rollback.client_peers.iter().filter(|(slot, _)| **slot != self.config.slot)
         {
-            match call_rejoin(*addr, request.clone()).await {
+            match call_rejoin(*addr, request.clone(), rollback.admin_token.as_ref()).await {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     warn!(%slot, %error, "peer did not admit this member");
@@ -204,11 +206,18 @@ impl RaftRuntime {
     }
 }
 
-async fn call_rejoin(addr: SocketAddr, request: RejoinRequest) -> Result<(), ConnectError> {
+async fn call_rejoin(
+    addr: SocketAddr,
+    request: RejoinRequest,
+    admin_token: Option<&AdminToken>,
+) -> Result<(), ConnectError> {
     let uri = format!("http://{addr}")
         .parse::<Uri>()
         .map_err(|_| ConnectError::invalid_argument(format!("{addr} is not a client address")))?;
-    let config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
+    let mut config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
+    if let Some(token) = admin_token {
+        config = config.with_default_header(AUTHORIZATION, token.header());
+    }
     AdminServiceClient::new(HttpClient::plaintext(), config).rejoin(request).await?;
     Ok(())
 }

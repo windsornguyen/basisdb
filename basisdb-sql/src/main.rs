@@ -14,7 +14,7 @@ use std::sync::Arc;
 use basisdb_columnar::segment::Segment;
 use basisdb_columnar::store::read_table;
 use basisdb_sql::JSONBENCH_TABLE;
-use basisdb_sql::serve::{Catalog, CatalogError, serve};
+use basisdb_sql::serve::{Catalog, CatalogError, Login, serve};
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result};
 use tokio::net::TcpListener;
@@ -33,6 +33,7 @@ enum Command {
         /// A directory of columnar segments.
         #[arg(long)]
         data: PathBuf,
+        /// A loopback address, because every connection is trusted.
         #[arg(long, default_value = "127.0.0.1:5433")]
         listen: SocketAddr,
     },
@@ -56,8 +57,13 @@ impl Catalog for Directory {
 #[tokio::main]
 async fn main() -> Result<()> {
     let Command::Serve { data, listen } = Cli::parse().command;
+    if !listen.ip().is_loopback() {
+        return Err(miette::miette!(
+            "bdb-sql trusts every connection, so --listen must be a loopback address"
+        ));
+    }
     let segments = read_table(&data, None).into_diagnostic()?;
     let listener = TcpListener::bind(listen).await.into_diagnostic()?;
     eprintln!("bdb-sql listening on {listen}");
-    serve(listener, Arc::new(Directory { segments })).await.into_diagnostic()
+    serve(listener, Arc::new(Directory { segments }), Login::Trust).await.into_diagnostic()
 }

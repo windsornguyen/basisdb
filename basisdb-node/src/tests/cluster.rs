@@ -86,6 +86,7 @@ impl Cluster {
                 durability: Durability::Stable,
                 join: false,
                 snapshot_entries,
+                auth: crate::ClientAuth::Open,
                 sql_addr: None,
                 snapshot_chunk_delay: Duration::ZERO,
                 store,

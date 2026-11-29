@@ -16,6 +16,10 @@ from antithesis import assertions
 
 SERVICE = "basisdb.kv.v1.KvService"
 ADMIN = "basisdb.admin.v1.AdminService"
+# Fixed test tokens, whose SHA-256 digests are in config/node-*.toml.
+CLIENT_TOKEN = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+ADMIN_TOKEN = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+TOKENS = {SERVICE: CLIENT_TOKEN, ADMIN: ADMIN_TOKEN}
 REQUEST_TIMEOUT_SECONDS = 1
 TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
 
@@ -51,7 +55,8 @@ def rpc(
     refused: tuple[str, ...] = (),
 ) -> dict[str, str]:
     target = f"{url}/{service}/{method}"
-    return call(target, method, json.dumps(request).encode(), transient, refused)
+    body = json.dumps(request).encode()
+    return call(target, method, body, transient, refused, TOKENS[service])
 
 
 def call(
@@ -60,13 +65,18 @@ def call(
     data: bytes | None,
     transient: set[str] = TRANSIENT_CODES,
     refused: tuple[str, ...] = (),
+    token: str = CLIENT_TOKEN,
 ) -> dict[str, str]:
-    """POST data to target, or GET it when data is None, and classify a
-    refusal by its Connect error code."""
+    """POST data to target, or GET it when data is None, with token as the
+    bearer credential, and classify a refusal by its Connect error code."""
     message = Request(
         target,
         data=data,
-        headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+        },
     )
     try:
         with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:

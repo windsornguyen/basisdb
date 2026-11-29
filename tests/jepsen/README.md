@@ -12,7 +12,9 @@ workload and checks every history with Knossos. It runs in one of two modes:
 
 Each node requires the same 256-bit `cluster.raft_key`; peer RPC bodies are
 authenticated with HMAC-SHA256 before deserialization. The checked-in example
-key is only for local and Jepsen testing.
+key is only for local and Jepsen testing. The client sends a fixed test client
+token as its bearer credential, and each node's config holds only the token's
+SHA-256 digest.
 
 BasisDB treats SQL, key-value, document, object, and analytical APIs as source
 dialects. The KV API is the first implemented dialect and the smallest

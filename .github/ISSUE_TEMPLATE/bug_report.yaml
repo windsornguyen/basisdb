@@ -33,7 +33,7 @@ body:
   - type: textarea
     attributes:
       label: Configuration
-      description: The TOML file each node started with. Replace `raft_key` with a placeholder.
+      description: The TOML file each node started with. Replace `raft_key` and any `auth.admin_token` with placeholders.
       render: toml
     validations:
       required: true

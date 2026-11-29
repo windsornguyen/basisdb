@@ -158,6 +158,7 @@ async fn rollback_configs(
     let rollback = Rollback {
         counter: IncarnationStore::new(store.clone(), "counters".into(), "test".to_owned()),
         client_peers,
+        admin_token: None,
     };
     let mut configs = Vec::new();
     for (slot, (raft_addr, client_addr)) in (0..size).map(Slot).zip(addrs) {

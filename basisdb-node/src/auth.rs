@@ -77,7 +77,7 @@ impl fmt::Debug for RaftKey {
     }
 }
 
-fn decode_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
+pub(crate) fn decode_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
     if value.len() != N * 2 {
         return None;
     }
