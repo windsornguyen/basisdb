@@ -116,8 +116,11 @@ impl PreCandidate {
                 // and converts to follower (§3.3).
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
-                    let leader =
-                        matches!(msg.payload, Payload::AppendRequest(_)).then_some(msg.from);
+                    let leader = matches!(
+                        msg.payload,
+                        Payload::AppendRequest(_) | Payload::Heartbeat { .. }
+                    )
+                    .then_some(msg.from);
                     return StepResult::to_follower(leader, Effects::none().with_persist());
                 }
 
@@ -127,9 +130,9 @@ impl PreCandidate {
                     }
                     // §9.6: a heartbeat from the leader returns the server to
                     // follower in the same term.
-                    Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
-                        self.handle_leader_contact(core, msg.from)
-                    }
+                    Payload::AppendRequest(_)
+                    | Payload::InstallSnapshotRequest(_)
+                    | Payload::Heartbeat { .. } => self.handle_leader_contact(core, msg.from),
                     Payload::PreVoteRequest(req) => {
                         Self::handle_prevote_request(core, msg.from, msg.term, req)
                     }

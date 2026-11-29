@@ -37,7 +37,8 @@ impl Leader {
     /// Send the next append the follower's progress allows, or a snapshot
     /// when the entries it needs are compacted (Chapter 5: "Raft detects this
     /// when the next entry needed in `AppendEntries` has already been discarded
-    /// in the leader's log").
+    /// in the leader's log"). A follower receiving a snapshot gets a heartbeat
+    /// in place of an empty append.
     pub(super) fn send_append_to(
         &mut self,
         core: &Core,
@@ -49,6 +50,16 @@ impl Leader {
         // A follower in snapshot state gets no heartbeat until the transfer
         // ends, though Figure 5.3's chunks would reset its election timer.
         let window_open = match &progress.state {
+            ProgressState::Snapshot { .. } if heartbeat == Heartbeat::Send => {
+                return Effects::none().with_message(Message {
+                    from: core.id(),
+                    to,
+                    term: core.term(),
+                    payload: Payload::Heartbeat {
+                        commit: core.commit_index.min(progress.match_index),
+                    },
+                });
+            }
             ProgressState::Snapshot { .. } => return Effects::none(),
             ProgressState::Probe { paused } => !paused,
             ProgressState::Replicate { inflight } => inflight.len() < core.config.max_inflight_msgs,

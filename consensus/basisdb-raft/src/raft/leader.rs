@@ -276,8 +276,11 @@ impl Leader {
                 // apply the §4.2.3 guard.
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
-                    let leader =
-                        matches!(msg.payload, Payload::AppendRequest(_)).then_some(msg.from);
+                    let leader = matches!(
+                        msg.payload,
+                        Payload::AppendRequest(_) | Payload::Heartbeat { .. }
+                    )
+                    .then_some(msg.from);
                     return StepResult::to_follower(leader, Effects::none().with_persist());
                 }
 
@@ -383,6 +386,7 @@ impl Leader {
                 success: false,
                 last_log_index: core.log().last_index(),
             }),
+            Payload::Heartbeat { .. } => Payload::HeartbeatResponse,
             _ => return Effects::none(),
         };
         Effects::none().with_message(Message {

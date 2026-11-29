@@ -336,8 +336,12 @@ impl RaftNode {
     pub fn step(&mut self, msg: Message) -> Effects {
         // A candidate or leader steps down on a leader's message unhandled; the follower handles it.
         // Figure 3.1, Candidates: AppendEntries from a new leader converts to follower (§3.4).
-        let from_leader =
-            matches!(msg.payload, Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_));
+        let from_leader = matches!(
+            msg.payload,
+            Payload::AppendRequest(_)
+                | Payload::InstallSnapshotRequest(_)
+                | Payload::Heartbeat { .. }
+        );
         let replay = (from_leader && !self.is_follower()).then(|| msg.clone());
         let effects = self.step_event(Event::Message(msg));
         match replay {

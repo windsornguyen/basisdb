@@ -14,7 +14,7 @@
 //! - `leader`: the current known leader (if any)
 //! - `election_deadline`: when to start an election
 
-use crate::NodeId;
+use crate::{LogIndex, NodeId};
 
 use super::StepResult;
 use super::core::Core;
@@ -101,7 +101,9 @@ impl Follower {
                     self.reset_deadline(core);
                     if matches!(
                         msg.payload,
-                        Payload::AppendRequest(_) | Payload::ReadIndexRequest(_)
+                        Payload::AppendRequest(_)
+                            | Payload::ReadIndexRequest(_)
+                            | Payload::Heartbeat { .. }
                     ) {
                         self.leader = Some(msg.from);
                     }
@@ -115,6 +117,7 @@ impl Follower {
                 let StepResult { transition, mut effects } = match msg.payload {
                     Payload::VoteRequest(req) => self.handle_vote_request(core, msg.from, req),
                     Payload::AppendRequest(req) => self.handle_append_request(core, msg.from, &req),
+                    Payload::Heartbeat { commit } => self.handle_heartbeat(core, msg.from, commit),
                     Payload::ReadIndexRequest(req) => {
                         self.handle_read_index_request(core, msg.from, req)
                     }
@@ -263,6 +266,23 @@ impl Follower {
         StepResult::stay(effects.with_message(resp))
     }
 
+    /// Record the leader's contact. A heartbeat carries no entries, so it
+    /// commits only what this log already holds and never changes the log.
+    fn handle_heartbeat(&mut self, core: &mut Core, from: NodeId, commit: LogIndex) -> StepResult {
+        self.leader = Some(from);
+        self.record_contact(core);
+        self.reset_deadline(core);
+        core.commit_index = core.commit_index.max(commit.min(core.log().last_index()));
+
+        let resp = Message {
+            from: core.id(),
+            to: from,
+            term: core.term(),
+            payload: Payload::HeartbeatResponse,
+        };
+        StepResult::stay(Effects::none().with_message(resp))
+    }
+
     /// Handle read-index heartbeat request (§6.4 step 3: acknowledge the
     /// leader's new round of heartbeats).
     fn handle_read_index_request(
@@ -356,6 +376,7 @@ impl Follower {
                 id: req.id,
                 read_index: req.read_index,
             }),
+            Payload::Heartbeat { .. } => Payload::HeartbeatResponse,
             _ => return Effects::none(),
         };
         Effects::none().with_message(Message {

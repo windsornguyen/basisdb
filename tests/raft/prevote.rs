@@ -4,7 +4,7 @@
 //===----------------------------------------------------------------------===//
 
 //! `PreVote` extension tests (Dissertation §9.4).
-#![allow(clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic)]
 //!
 //! These tests cover §9.4-specific behaviors NOT tested elsewhere:
 //! - Leader contact timeout (`recently_heard_from_leader` guard)
@@ -15,9 +15,11 @@
 //! Note: Basic `PreVote` mechanics (term not incremented, `PreCandidate` transitions)
 //! are tested in src/raft/precandidate.rs and src/raft/mod.rs.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use basisdb_raft::raft::{
-    AppendRequest, Config, Entry, EntryPayload, Message, Payload, PreVoteRequest, PreVoteResponse,
-    RaftNode, VoteResponse,
+    AppendRequest, Config, Effects, Entry, EntryPayload, Message, Payload, PreVoteRequest,
+    PreVoteResponse, RaftNode, VoteResponse,
 };
 use basisdb_raft::{Command, NodeId};
 
@@ -26,6 +28,9 @@ fn prevote_config(id: NodeId) -> Config {
 }
 
 const THREE_VOTERS: &[NodeId] = &[NodeId(0), NodeId(1), NodeId(2)];
+
+// Three maximum election timeouts of `prevote_config`.
+const SLOW_TRANSFER_TICKS: u64 = 3 * 20;
 
 // =============================================================================
 // §9.4: Voters deny PreVote if they've recently heard from leader
@@ -336,4 +341,102 @@ fn prevote_requires_higher_next_term() {
     } else {
         panic!("expected PreVoteResponse");
     }
+}
+
+// =============================================================================
+// §9.4: Leader contact while a follower receives a snapshot
+// =============================================================================
+
+/// Three nodes on a network whose cut links drop every message, and whose
+/// snapshot transfers never finish, the slowest transfer there is.
+struct SlowSnapshots {
+    nodes: BTreeMap<NodeId, RaftNode>,
+    network: Vec<Message>,
+    cut: BTreeSet<NodeId>,
+    transfers: Vec<NodeId>,
+}
+
+impl SlowSnapshots {
+    fn new() -> Self {
+        let config = |id| prevote_config(id).with_parallel_disk_write(false);
+        let nodes = THREE_VOTERS.iter().map(|&id| (id, RaftNode::new(config(id), THREE_VOTERS)));
+        Self {
+            nodes: nodes.collect(),
+            network: Vec::new(),
+            cut: BTreeSet::new(),
+            transfers: Vec::new(),
+        }
+    }
+
+    fn absorb(&mut self, id: NodeId, effects: Effects) {
+        let cut = &self.cut;
+        let sent =
+            effects.messages.into_iter().filter(|m| !cut.contains(&m.from) && !cut.contains(&m.to));
+        self.network.extend(sent);
+        self.transfers.extend(effects.send_snapshots.into_iter().map(|snapshot| snapshot.to));
+        let node = self.nodes.get_mut(&id).expect("node exists");
+        let commit = node.commit_index();
+        node.advance(commit);
+    }
+
+    fn tick(&mut self) {
+        for &id in THREE_VOTERS {
+            let effects = self.nodes.get_mut(&id).expect("node exists").tick();
+            self.absorb(id, effects);
+        }
+    }
+
+    fn deliver_all(&mut self) {
+        while let Some(message) = self.network.pop() {
+            let to = message.to;
+            let effects = self.nodes.get_mut(&to).expect("node exists").step(message);
+            self.absorb(to, effects);
+        }
+    }
+
+    fn leader(&self) -> Option<NodeId> {
+        self.nodes
+            .values()
+            .find(|node| node.is_leader() && node.commit_index() > 0)
+            .map(RaftNode::id)
+    }
+}
+
+/// While a leader holds a follower in snapshot state it sends it no
+/// appends. Heartbeats still reach it, as etcd's `MsgHeartbeat` does, so a
+/// transfer that outlasts the election timeout leaves it a follower rather
+/// than a pre-candidate that the transfer's arrival must step down.
+#[test]
+fn follower_receiving_a_slow_snapshot_stays_a_follower() {
+    let mut cluster = SlowSnapshots::new();
+    let leader = loop {
+        cluster.tick();
+        cluster.deliver_all();
+        if let Some(leader) = cluster.leader() {
+            break leader;
+        }
+    };
+    let lagging = THREE_VOTERS.iter().copied().find(|&id| id != leader).expect("three nodes");
+
+    // The leader commits and compacts past what the cut-off follower holds.
+    cluster.cut.insert(lagging);
+    for byte in 0..3 {
+        let node = cluster.nodes.get_mut(&leader).expect("node exists");
+        let (_, effects) = node.propose(Command(vec![byte])).expect("leader accepts");
+        cluster.absorb(leader, effects);
+        cluster.deliver_all();
+    }
+    let node = cluster.nodes.get_mut(&leader).expect("node exists");
+    let effects = node.compact(node.commit_index()).expect("applied entries compact");
+    cluster.absorb(leader, effects);
+    cluster.cut.clear();
+
+    for _ in 0..SLOW_TRANSFER_TICKS {
+        cluster.tick();
+        cluster.deliver_all();
+        let node = &cluster.nodes[&lagging];
+        assert!(node.is_follower(), "{lagging} left follower while its snapshot was in flight");
+    }
+    assert_eq!(cluster.transfers, vec![lagging], "the leader sent the follower one snapshot");
+    assert!(cluster.nodes[&leader].is_leader(), "{leader} still leads");
 }

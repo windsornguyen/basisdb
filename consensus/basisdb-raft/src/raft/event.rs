@@ -63,6 +63,12 @@ pub enum Payload {
     InstallSnapshotRequest(InstallSnapshotRequest),
     /// `InstallSnapshot` response
     InstallSnapshotResponse(InstallSnapshotResponse),
+    /// Leader contact for a follower in snapshot state, which gets no appends
+    /// until its transfer ends, as etcd's `MsgHeartbeat`. It carries the
+    /// leader's commit index capped at the follower's match index.
+    Heartbeat { commit: LogIndex },
+    /// Heartbeat response, which counts the follower active for check-quorum.
+    HeartbeatResponse,
     /// Read-index heartbeat request (§6.4).
     ReadIndexRequest(ReadIndexRequest),
     /// Read-index heartbeat response (§6.4).

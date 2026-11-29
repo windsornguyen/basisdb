@@ -131,8 +131,11 @@ impl Candidate {
                 // and converts to follower (§3.3).
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
-                    let leader =
-                        matches!(msg.payload, Payload::AppendRequest(_)).then_some(msg.from);
+                    let leader = matches!(
+                        msg.payload,
+                        Payload::AppendRequest(_) | Payload::Heartbeat { .. }
+                    )
+                    .then_some(msg.from);
                     return StepResult::to_follower(leader, Effects::none().with_persist());
                 }
 
@@ -145,9 +148,9 @@ impl Candidate {
                     Payload::VoteResponse(resp) => self.handle_vote_response(core, msg.from, resp),
                     // Figure 3.1, Candidates: AppendEntries from the new leader of
                     // this term converts to follower (§3.4).
-                    Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
-                        self.handle_leader_contact(core, msg.from)
-                    }
+                    Payload::AppendRequest(_)
+                    | Payload::InstallSnapshotRequest(_)
+                    | Payload::Heartbeat { .. } => self.handle_leader_contact(core, msg.from),
                     // Figure 3.1, RequestVote receiver step 2: this term's vote went to self.
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
                     _ => StepResult::none(),
@@ -261,6 +264,7 @@ impl Candidate {
                 success: false,
                 last_log_index: core.log().last_index(),
             }),
+            Payload::Heartbeat { .. } => Payload::HeartbeatResponse,
             _ => return Effects::none(),
         };
         Effects::none().with_message(Message {
