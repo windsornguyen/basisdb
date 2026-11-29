@@ -1,12 +1,14 @@
-FROM --platform=$BUILDPLATFORM rust:1.95.0-bookworm AS build
+FROM --platform=$BUILDPLATFORM rust:1.100-bookworm AS build
 ARG BUILDARCH
 RUN set -eu; \
     set -- protobuf-compiler; \
     if [ "$BUILDARCH" != amd64 ]; then set -- "$@" g++-x86-64-linux-gnu; fi; \
     apt-get update && apt-get install -y --no-install-recommends "$@" \
-    && rm -rf /var/lib/apt/lists/* \
-    && rustup target add x86_64-unknown-linux-gnu
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# The toolchain rust-toolchain.toml pins, in its own layer so source edits reuse it.
+COPY rust-toolchain.toml .
+RUN rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
 COPY . .
 # No target cache mount: cargo trusts file mtimes, and trees synced from different
 # worktrees share mtimes, so a shared target served one tree's build to another.
@@ -17,7 +19,7 @@ RUN --mount=type=cache,id=basisdb-cargo-registry,target=/usr/local/cargo/registr
         linker=x86_64-linux-gnu-gcc; strip_binary=x86_64-linux-gnu-strip; \
     fi; \
     target=x86_64-unknown-linux-gnu; \
-    cargo +1.95.0 build --locked --release --bin bdb --features antithesis \
+    cargo build --locked --release --bin bdb --features antithesis \
         --target "$target" --config 'profile.release.debug = true' \
         --config "target.$target.linker = \"$linker\"" \
         --config "target.$target.rustflags = [\

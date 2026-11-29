@@ -17,8 +17,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use basisdb_raft::raft::{Entry, EntryPayload, Persistent};
-use basisdb_raft::{Configuration, LogIndex, Term};
+use dedalus_raft::raft::{Entry, EntryPayload, Persistent};
+use dedalus_raft::{Configuration, LogIndex, Term};
 use fs_err as fs;
 use thiserror::Error;
 use tracing::{info, warn};

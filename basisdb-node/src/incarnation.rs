@@ -15,8 +15,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use basisdb_raft::raft::Persistent;
-use basisdb_raft::{Configuration, NodeId};
+use dedalus_raft::raft::Persistent;
+use dedalus_raft::{Configuration, NodeId};
 use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
 use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, ObjectStore, PutMode, PutOptions, PutPayload, UpdateVersion};

@@ -13,7 +13,7 @@
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use basisdb_raft::SnapshotMeta;
+use dedalus_raft::SnapshotMeta;
 use fs_err::{self as fs, File};
 use thiserror::Error;
 

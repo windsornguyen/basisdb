@@ -12,8 +12,8 @@ use basisdb_mvcc::{Conflict, Store, VersionError};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactResponse, DeleteResponse, PutResponse, RegisterSessionResponse, TxnResponse,
 };
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::incarnation::{MemberId, Slot};

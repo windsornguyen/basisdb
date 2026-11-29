@@ -79,6 +79,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
+allow-git = ["https://github.com/dedalus-labs/raft"]
 unknown-registry = "deny"
 unknown-git = "deny"
 

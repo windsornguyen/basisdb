@@ -13,9 +13,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use basisdb_raft::raft::{Entry, Persistent};
-use basisdb_raft::{LogIndex, NodeId};
 use basisdb_wal::{RecordKind, Wal, WalError, WalOptions};
+use dedalus_raft::raft::{Entry, Persistent};
+use dedalus_raft::{LogIndex, NodeId};
 use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -51,7 +51,7 @@ pub(crate) enum StoreError {
 pub(crate) struct PersistentDelta {
     term: u64,
     voted_for: Option<NodeId>,
-    bootstrap_config: basisdb_raft::Configuration,
+    bootstrap_config: dedalus_raft::Configuration,
     truncate_after: LogIndex,
     entries: Vec<Entry>,
 }

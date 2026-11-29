@@ -7,7 +7,7 @@ identifies what is implemented.
 
 ## Build and Run
 
-Install Rust 1.95 with rustfmt and clippy, plus `protoc` for generated RPC types.
+Install Rust 1.100 with rustfmt and clippy, plus `protoc` for generated RPC types.
 The repository pins the Rust toolchain in `rust-toolchain.toml`.
 
 ```bash
@@ -32,7 +32,7 @@ is `basisdb.toml`.
 | `basisdb-proto/` | Protobuf definitions and generated Connect RPC types |
 | `basisdb-storage/` | Storage configuration |
 | `basisdb-wal/` | Segmented write-ahead log and recovery |
-| `consensus/basisdb-raft/` | I/O-free Raft state machine |
+| [`dedalus-labs/raft`](https://github.com/dedalus-labs/raft) | I/O-free Raft state machine, its own repository |
 | `tests/` | Public-API tests, containerized fault tests, and the Jepsen harness |
 | `console/` | TypeScript developer console and generated API client |
 | `spec/` | Target architecture and implementation order |
@@ -48,15 +48,11 @@ cargo test --workspace --locked
 cargo doc --workspace --no-deps --locked
 ```
 
-For Raft changes, the property suite and the simulation exercise generated
-event sequences through the public API:
-
-```bash
-cargo test -p basisdb-tests --test property --test simulation --locked
-```
-
-Cross-reference Raft changes with the
-[dissertation checklist](consensus/basisdb-raft/DISSERTATION_CHECKLIST.md).
+Raft changes go to [dedalus-labs/raft](https://github.com/dedalus-labs/raft),
+whose simulator and property suite check them, then BasisDB pins the new
+revision. To work on both, add a `[patch."https://github.com/dedalus-labs/raft"]`
+entry pointing at a local checkout. Cross-reference Raft changes with the
+[dissertation checklist](https://github.com/dedalus-labs/raft/blob/main/DISSERTATION_CHECKLIST.md).
 Keep source citations and focused tests current when changing consensus code.
 
 ### Jepsen

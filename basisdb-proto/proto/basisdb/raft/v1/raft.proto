@@ -21,7 +21,7 @@ service RaftService {
 
 // Envelope carries one or more Raft messages from one sender.
 message Envelope {
-  // A JSON array of basisdb_raft Message values, in send order.
+  // A JSON array of dedalus_raft Message values, in send order.
   bytes messages = 1;
 
   // HMAC-SHA256 of messages under the cluster's Raft key, in lowercase hex,

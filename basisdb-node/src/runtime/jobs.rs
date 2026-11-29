@@ -10,8 +10,8 @@
 
 use std::sync::Arc;
 
-use basisdb_raft::raft::{Effects, EntryPayload, Message};
-use basisdb_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
+use dedalus_raft::raft::{Effects, EntryPayload, Message};
+use dedalus_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
 
 use super::identity::lock_std;
 use super::propose::lock_waiters;

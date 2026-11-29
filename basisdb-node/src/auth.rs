@@ -82,7 +82,7 @@ pub(crate) fn decode_hex<const N: usize>(value: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut decoded = [0; N];
-    for (output, pair) in decoded.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+    for (output, pair) in decoded.iter_mut().zip(value.as_bytes().as_chunks::<2>().0) {
         *output = nibble(pair[0])?.checked_mul(16)?.checked_add(nibble(pair[1])?)?;
     }
     Some(decoded)

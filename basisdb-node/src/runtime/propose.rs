@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
-use basisdb_raft::{Command, LogIndex, ProposeError};
 use connectrpc::ConnectError;
+use dedalus_raft::{Command, LogIndex, ProposeError};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing::warn;
@@ -78,7 +78,7 @@ impl RaftRuntime {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
         let proposal_id = self
             .next_proposal_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
         let entry = KvEntry { at_ms: unix_time_ms()?, command };
         let command = serde_json::to_vec(&entry)

@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use basisdb_proto::generated::basisdb::raft::v1::SnapshotChunk;
-use basisdb_raft::raft::{InstallSnapshotRequest, Message, Payload};
-use basisdb_raft::{NodeId, SnapshotOutcome, Term};
 use connectrpc::{ConnectError, ErrorCode, InboundStream};
+use dedalus_raft::raft::{InstallSnapshotRequest, Message, Payload};
+use dedalus_raft::{NodeId, SnapshotOutcome, Term};
 use fs_err::tokio::File;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};

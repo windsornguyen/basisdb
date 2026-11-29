@@ -8,8 +8,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use basisdb_core::SharedString;
 use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
-use basisdb_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 use basisdb_storage::StorageOptions;
+use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 

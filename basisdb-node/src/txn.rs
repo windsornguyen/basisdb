@@ -20,8 +20,8 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult, PutOpResult, TxnRequest,
     TxnResponse, compare,
 };
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, version_error};
