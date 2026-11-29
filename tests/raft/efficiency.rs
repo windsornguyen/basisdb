@@ -163,6 +163,32 @@ fn prevote_prevents_term_inflation_during_partition() {
     assert_eq!(vote_count, 0, "should NOT send VoteRequests without PreVote success");
 }
 
+/// A leader cut off from every follower steps down within an election timeout
+/// (check-quorum, §6.2), so clients stop sending it requests it cannot commit.
+#[test]
+fn isolated_leader_steps_down() {
+    let ids: Vec<_> = (0..3).map(NodeId).collect();
+    let mut cluster = TestCluster::new(&ids);
+    for _ in 0..50 {
+        cluster.tick_all();
+        cluster.deliver_all();
+    }
+    let leader = cluster.leader().expect("a leader is elected");
+
+    // Tick only the leader and deliver nothing: it hears from no follower.
+    cluster.pending_messages.clear();
+    let (_, election_timeout_max) = test_config(leader).election_timeout;
+    for _ in 0..2 * election_timeout_max {
+        cluster.tick_node(leader);
+    }
+    cluster.pending_messages.clear();
+
+    assert!(
+        !cluster.nodes[&leader].is_leader(),
+        "a leader that hears from no quorum for an election timeout steps down"
+    );
+}
+
 /// When a partitioned server rejoins, it doesn't disrupt the existing leader.
 ///
 /// This is a key `PreVote` invariant: a partitioned node shouldn't be able to
@@ -171,6 +197,10 @@ fn prevote_prevents_term_inflation_during_partition() {
 fn partitioned_server_rejoin_no_disruption() {
     let ids: Vec<_> = (0..3).map(NodeId).collect();
     let mut cluster = TestCluster::new(&ids);
+    // The partitioned node may be the leader; check-quorum would depose it.
+    for &id in &ids {
+        cluster.nodes.insert(id, RaftNode::new(test_config(id).with_check_quorum(false), &ids));
+    }
 
     // Elect a leader
     for _ in 0..50 {
@@ -485,14 +515,14 @@ fn heartbeat_ack_minimal_work() {
     }
     let leader = cluster.leader().expect("should have leader");
 
-    // Verify precondition: leader has empty log (commit_index = 0)
-    // This ensures follower claiming index 0 is actually "caught up"
+    // Verify precondition: leader's log holds only its committed no-op (commit_index = 1)
+    // This ensures follower claiming index 1 is actually "caught up"
     let leader_commit = cluster.nodes[&leader].commit_index();
-    assert_eq!(leader_commit, 0, "precondition: leader should have empty log for this test");
+    assert_eq!(leader_commit, 1, "precondition: leader should have only its no-op for this test");
 
     cluster.reset_message_counts();
 
-    // Send heartbeat ack from follower claiming to be at index 0 (caught up)
+    // Send heartbeat ack from follower claiming to be at index 1 (caught up)
     let follower = if leader == NodeId(0) { NodeId(1) } else { NodeId(0) };
     let ack = Message {
         from: follower,
@@ -500,7 +530,7 @@ fn heartbeat_ack_minimal_work() {
         term: cluster.term(leader),
         payload: Payload::AppendResponse(AppendResponse {
             success: true,
-            last_log_index: 0, // Same as leader - fully caught up
+            last_log_index: 1, // Same as leader - fully caught up
         }),
     };
 

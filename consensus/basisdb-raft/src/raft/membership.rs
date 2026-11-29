@@ -510,6 +510,9 @@ pub enum ConfigChangeError {
     NotSingleChange { added: usize, removed: usize },
     /// This node is not the leader.
     NotLeader,
+    /// The leader has not committed an entry in its current term, so a new
+    /// configuration could disagree with one an earlier leader appended.
+    CurrentTermNotCommitted,
 }
 
 impl std::fmt::Display for ConfigChangeError {
@@ -536,6 +539,9 @@ impl std::fmt::Display for ConfigChangeError {
                 )
             }
             Self::NotLeader => write!(f, "not the leader"),
+            Self::CurrentTermNotCommitted => {
+                write!(f, "leader has not committed an entry in its current term")
+            }
         }
     }
 }

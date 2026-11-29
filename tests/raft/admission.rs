@@ -1,4 +1,6 @@
-use basisdb_raft::raft::{Configuration, Message, Payload, Persistent, VoteResponse};
+use basisdb_raft::raft::{
+    AppendResponse, Configuration, Message, Payload, Persistent, VoteResponse,
+};
 use basisdb_raft::{Command, ConsensusConfig, NodeId, ProposeError, RaftNode};
 
 const VOTERS: &[NodeId] = &[NodeId(0), NodeId(1), NodeId(2)];
@@ -22,6 +24,19 @@ fn elect(mut node: RaftNode) -> RaftNode {
         payload: Payload::VoteResponse(VoteResponse { granted: true }),
     });
     assert!(node.is_leader());
+
+    // Commit the leader's no-op so it does not hold admission capacity.
+    let noop_index = node.persistent().log.last_index();
+    node.step(Message {
+        from: NodeId(1),
+        to: NodeId(0),
+        term: node.term(),
+        payload: Payload::AppendResponse(AppendResponse {
+            success: true,
+            last_log_index: noop_index,
+        }),
+    });
+    assert_eq!(node.commit_index(), noop_index);
     node
 }
 

@@ -15,10 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use hegel::TestCase;
 use hegel::generators as gs;
 
-use basisdb_raft::raft::{Config, Effects, Entry, Message, Persistent, RaftNode};
+use basisdb_raft::raft::{Config, ConfigChange, Effects, Entry, Message, Persistent, RaftNode};
 use basisdb_raft::{Command, LogIndex, NodeId, Term};
 
-const NODES: usize = 3;
+// Four nodes: the smallest cluster in which two single-server changes can
+// yield configurations with disjoint quorums (Ongaro's 2015 raft-dev bug).
+const NODES: usize = 4;
 
 // Mirrors basisdb_node::raft_config, so the simulation runs the production policy.
 fn config(id: NodeId) -> Config {
@@ -38,6 +40,15 @@ struct Committed {
     entry: Entry,
 }
 
+/// A read-index request a leader accepted, and the highest index committed
+/// anywhere when it was made. A linearizable read must cover that index.
+struct PendingRead {
+    node: usize,
+    term: Term,
+    read_index: LogIndex,
+    floor: LogIndex,
+}
+
 struct Cluster {
     nodes: Vec<Option<RaftNode>>,
     disks: Vec<Persistent>,
@@ -47,6 +58,7 @@ struct Cluster {
     committed: BTreeMap<LogIndex, Committed>,
     commit_floor: Vec<LogIndex>,
     leader_logs: Vec<Option<(Term, Vec<Entry>)>>,
+    reads: Vec<PendingRead>,
     next_command: u64,
 }
 
@@ -64,6 +76,7 @@ impl Cluster {
             committed: BTreeMap::new(),
             commit_floor: vec![0; NODES],
             leader_logs: vec![None; NODES],
+            reads: Vec::new(),
             next_command: 0,
         }
     }
@@ -91,6 +104,11 @@ impl Cluster {
         if let Some(index) = applied {
             node.advance(index);
         }
+        // Config and no-op entries carry no command, so the iterator skips
+        // them. Advancing past them is what lets read_index_ready see them
+        // applied.
+        let commit = node.commit_index();
+        node.advance(commit);
         self.check();
     }
 
@@ -99,6 +117,31 @@ impl Cluster {
             self.check_node(index);
         }
         self.check_log_matching();
+        self.check_reads();
+    }
+
+    /// Read Index Safety (§6.4): a read the leader serves at its read index
+    /// reflects every entry committed before the read began.
+    fn check_reads(&mut self) {
+        let nodes = &self.nodes;
+        self.reads.retain(|read| {
+            let Some(node) = nodes[read.node].as_ref() else { return false };
+            if !node.is_leader() || node.term() != read.term {
+                return false;
+            }
+            if !node.read_index_ready(read.read_index) {
+                return true;
+            }
+            assert!(
+                read.read_index >= read.floor,
+                "Read Index Safety: read at {} misses committed index {} on {} in term {}",
+                read.read_index,
+                read.floor,
+                node.id(),
+                read.term
+            );
+            false
+        });
     }
 
     fn check_node(&mut self, index: usize) {
@@ -274,10 +317,50 @@ impl Cluster {
         }
     }
 
+    /// Change membership one server at a time, within the four node ids:
+    /// promote a learner, else shrink a full cluster, else add a learner.
+    #[rule(weight = 0.5)]
+    fn reconfigure(&mut self, tc: TestCase) {
+        let index = Self::draw_node(&tc);
+        let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
+        tc.assume(node.is_leader());
+        let configuration = node.configuration();
+        let voters: Vec<NodeId> = configuration.voters().collect();
+        let change = if let Some(learner) = configuration.learners().next() {
+            ConfigChange::AddVoter(learner)
+        } else if voters.len() == NODES {
+            let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(voters.len() - 1));
+            ConfigChange::RemoveVoter(voters[at])
+        } else {
+            let missing: Vec<NodeId> =
+                (0..NODES).map(node_id).filter(|id| !configuration.is_member(*id)).collect();
+            tc.assume(!missing.is_empty());
+            let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(missing.len() - 1));
+            ConfigChange::AddLearner(missing[at])
+        };
+        if let Ok((_, effects)) = node.propose_config_change(&change) {
+            self.absorb(index, effects);
+        }
+    }
+
+    #[rule(weight = 1.0)]
+    fn read(&mut self, tc: TestCase) {
+        let index = Self::draw_node(&tc);
+        let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
+        tc.assume(node.is_leader());
+        let term = node.term();
+        if let Ok((read_index, effects)) = node.request_read_index() {
+            let floor = self.committed.keys().max().copied().unwrap_or(0);
+            self.reads.push(PendingRead { node: index, term, read_index, floor });
+            self.absorb(index, effects);
+        }
+    }
+
     #[rule(weight = 0.3)]
     fn crash(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_some());
+        self.reads.retain(|read| read.node != index);
         self.nodes[index] = None;
         self.commit_floor[index] = 0;
         self.leader_logs[index] = None;

@@ -20,6 +20,9 @@ pub enum EntryPayload {
     Command(Command),
     /// A configuration change (takes effect on append, not commit).
     Config(Configuration),
+    /// The empty entry a new leader appends to commit an entry in its own
+    /// term (§6.4); it carries nothing for the state machine.
+    Noop,
 }
 
 impl EntryPayload {
@@ -32,7 +35,7 @@ impl EntryPayload {
     pub fn as_config(&self) -> Option<&Configuration> {
         match self {
             Self::Config(c) => Some(c),
-            Self::Command(_) => None,
+            Self::Command(_) | Self::Noop => None,
         }
     }
 }

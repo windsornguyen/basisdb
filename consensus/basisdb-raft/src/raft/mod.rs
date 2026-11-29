@@ -148,7 +148,8 @@ pub enum RoleState {
     Follower(Follower),
     PreCandidate(PreCandidate),
     Candidate(Candidate),
-    Leader(Leader),
+    // Boxed: a leader carries per-peer progress, far larger than the other roles.
+    Leader(Box<Leader>),
 }
 
 impl RoleState {
@@ -238,6 +239,11 @@ impl RaftNode {
             RoleState::Follower(f) => f.leader,
             RoleState::PreCandidate(_) | RoleState::Candidate(_) => None,
         }
+    }
+
+    /// The configuration in effect: the latest one in the log (§4.1).
+    pub fn configuration(&self) -> Configuration {
+        self.core.effective_config()
     }
 
     /// Current commit index.
@@ -377,7 +383,7 @@ impl RaftNode {
                     term: entry.term,
                     command: cmd.clone(),
                 }),
-                EntryPayload::Config(_) => None,
+                EntryPayload::Config(_) | EntryPayload::Noop => None,
             })
         })
     }
@@ -425,7 +431,7 @@ impl RaftNode {
                     let (candidate, candidate_effects) = Candidate::new(&mut self.core);
                     if candidate.has_quorum(&self.core) {
                         let (leader, leader_effects) = Leader::new(&mut self.core);
-                        self.role = RoleState::Leader(leader);
+                        self.role = RoleState::Leader(Box::new(leader));
                         effects.merge(candidate_effects).merge(leader_effects)
                     } else {
                         self.role = RoleState::Candidate(candidate);
@@ -441,7 +447,7 @@ impl RaftNode {
                 // Check for immediate win (single-node cluster or joint consensus)
                 if candidate.has_quorum(&self.core) {
                     let (leader, leader_effects) = Leader::new(&mut self.core);
-                    self.role = RoleState::Leader(leader);
+                    self.role = RoleState::Leader(Box::new(leader));
                     effects.merge(leader_effects)
                 } else {
                     self.role = RoleState::Candidate(candidate);
@@ -450,7 +456,7 @@ impl RaftNode {
             }
             Transition::ToLeader => {
                 let (leader, effects) = Leader::new(&mut self.core);
-                self.role = RoleState::Leader(leader);
+                self.role = RoleState::Leader(Box::new(leader));
                 effects
             }
         }
@@ -476,6 +482,22 @@ mod tests {
     fn three_node_cluster() -> RaftNode {
         let config = test_config(NodeId(0));
         RaftNode::new(config, THREE_VOTERS)
+    }
+
+    /// Commit the new leader's no-op with an ack from `NodeId(1)`, so
+    /// membership changes are admitted (§6.4, Ongaro 2015).
+    fn commit_noop(node: &mut RaftNode) {
+        let noop_index = node.core.log().last_index();
+        node.step(Message {
+            from: NodeId(1),
+            to: NodeId(0),
+            term: node.term(),
+            payload: Payload::AppendResponse(AppendResponse {
+                success: true,
+                last_log_index: noop_index,
+            }),
+        });
+        assert_eq!(node.commit_index(), noop_index);
     }
 
     // --- Dissertation safety properties ----------------------------------------
@@ -535,7 +557,7 @@ mod tests {
         assert!(result.is_ok());
 
         let (index, effects) = result.unwrap();
-        assert_eq!(index, 2); // second config entry (first was learner)
+        assert_eq!(index, 3); // second config entry (first was learner, after the no-op)
         assert!(effects.persist);
 
         // New voter should be in the cluster
@@ -560,6 +582,7 @@ mod tests {
         };
         node.step(vote);
         assert!(node.is_leader());
+        commit_noop(&mut node);
 
         // Remove a voter
         let result = node.propose_config_change(&ConfigChange::RemoveVoter(NodeId(2)));
@@ -610,6 +633,7 @@ mod tests {
         };
         node.step(vote);
         assert!(node.is_leader());
+        commit_noop(&mut node);
 
         // Remove self from config - new config is [1, 2]
         let _ = node.propose_config_change(&ConfigChange::RemoveVoter(NodeId(0)));
@@ -666,6 +690,7 @@ mod tests {
         };
         node.step(vote);
         assert!(node.is_leader());
+        commit_noop(&mut node);
 
         // Change to a completely different set of voters (joint consensus)
         let members = Members::new([NodeId(0), NodeId(3), NodeId(4)], []).unwrap();
@@ -716,6 +741,7 @@ mod tests {
         };
         node.step(vote);
         assert!(node.is_leader());
+        commit_noop(&mut node);
 
         // Change config to remove NodeId(2): [0,1,2] → [0,1]
         // Creates Joint{[0,1,2], [0,1]}
@@ -740,13 +766,13 @@ mod tests {
         node.step(ack);
 
         // Joint config should have committed and auto-completed to Simple{[0,1]}
-        // Log should now have: entry 1 = Joint, entry 2 = Simple (auto-appended)
-        assert_eq!(node.core.log().last_index(), 2);
+        // Log should now have: entry 1 = no-op, entry 2 = Joint, entry 3 = Simple (auto-appended)
+        assert_eq!(node.core.log().last_index(), 3);
 
         // Config should be Simple after auto-completion
         // (but may still be Joint if C_new hasn't committed yet)
         // Let's check that C_new was appended
-        let final_config = node.core.log().config_at(2);
+        let final_config = node.core.log().config_at(3);
         assert!(final_config.is_some());
         assert!(!final_config.unwrap().is_joint());
     }
@@ -817,6 +843,7 @@ mod tests {
         };
         node.step(vote);
         assert!(node.is_leader());
+        commit_noop(&mut node);
 
         // Start joint config: old=[0,1,2], new=[0,3,4]
         let members = Members::new([NodeId(0), NodeId(3), NodeId(4)], []).unwrap();
@@ -878,12 +905,12 @@ mod tests {
         node.step(vote);
         assert!(node.is_leader());
 
-        // Simulate follower catching up (empty log, so match_index 0 is caught up)
+        // Simulate follower catching up (log holds only the no-op at index 1)
         let ack = Message {
             from: NodeId(1),
             to: NodeId(0),
             term: node.term(),
-            payload: Payload::AppendResponse(AppendResponse { success: true, last_log_index: 0 }),
+            payload: Payload::AppendResponse(AppendResponse { success: true, last_log_index: 1 }),
         };
         node.step(ack);
 
@@ -924,7 +951,7 @@ mod tests {
         let result = node.transfer_leadership(NodeId(1));
         assert!(matches!(
             result,
-            Err(TransferError::TargetLagging { match_index: 0, last_index: 2 })
+            Err(TransferError::TargetLagging { match_index: 0, last_index: 3 })
         ));
     }
 
@@ -1010,12 +1037,12 @@ mod tests {
         assert!(node0.is_leader());
         let leader_term = node0.term();
 
-        // Node 1 acknowledges (catches up)
+        // Node 1 acknowledges the no-op (catches up)
         let ack = Message {
             from: NodeId(1),
             to: NodeId(0),
             term: leader_term,
-            payload: Payload::AppendResponse(AppendResponse { success: true, last_log_index: 0 }),
+            payload: Payload::AppendResponse(AppendResponse { success: true, last_log_index: 1 }),
         };
         node0.step(ack);
 

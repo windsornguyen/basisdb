@@ -61,19 +61,29 @@ pub struct Leader {
     pending_read_index: Option<PendingReadIndex>,
     /// Highest read index confirmed by a quorum after the read was requested.
     confirmed_read_index: LogIndex,
+    /// Peers heard from in the current check-quorum window (§6.2).
+    active: BTreeSet<NodeId>,
+    /// Tick at which the current check-quorum window closes.
+    quorum_deadline: u64,
 }
 
 impl Leader {
     /// Create a new leader, sending initial heartbeats.
     pub fn new(core: &mut Core) -> (Self, Effects) {
-        let last_index = core.log().last_index();
+        // Commit an entry in this term at once (§6.4): reads and membership
+        // changes wait on it, and an idle cluster would otherwise never
+        // provide one.
+        let prev_last = core.log().last_index();
+        let last_index = prev_last + 1;
+        let term = core.term();
+        core.log_mut().append(Entry { term, index: last_index, payload: EntryPayload::Noop });
         let mut next_index = std::collections::BTreeMap::new();
         let mut match_index = std::collections::BTreeMap::new();
         let mut sent_index = std::collections::BTreeMap::new();
 
         // Initialize replication state for all peers
         for id in core.effective_config().all_nodes() {
-            next_index.insert(id, last_index + 1);
+            next_index.insert(id, last_index);
             match_index.insert(id, 0);
             sent_index.insert(id, 0);
         }
@@ -93,10 +103,12 @@ impl Leader {
             next_read_id: 1,
             pending_read_index: None,
             confirmed_read_index: 0,
+            active: BTreeSet::new(),
+            quorum_deadline: core.ticks + core.config.election_timeout.0,
         };
 
-        // Send initial heartbeats
-        let effects = leader.broadcast_append(core);
+        let (commit_effects, _) = leader.maybe_commit(core);
+        let effects = leader.broadcast_append(core).with_persist().merge(commit_effects);
 
         (leader, effects)
     }
@@ -249,6 +261,14 @@ impl Leader {
             return Err(ConfigChangeError::ChangeInProgress);
         }
 
+        // Ongaro's 2015 correction to single-server changes: until this
+        // leader commits an entry in its term, an uncommitted configuration
+        // from an earlier leader may still win, and two configurations could
+        // have disjoint quorums.
+        if Self::current_term_commit_index(core).is_none() {
+            return Err(ConfigChangeError::CurrentTermNotCommitted);
+        }
+
         // Apply the change to get new configuration
         let new_config = change.apply(&current, core.config.membership_mode);
 
@@ -358,6 +378,7 @@ impl Leader {
                     return StepResult::stay(Self::reject_stale(core, &msg));
                 }
 
+                self.active.insert(msg.from);
                 match msg.payload {
                     Payload::AppendResponse(resp) => {
                         self.handle_append_response(core, msg.from, resp)
@@ -397,6 +418,14 @@ impl Leader {
 
     fn handle_tick(&mut self, core: &mut Core) -> StepResult {
         core.ticks += 1;
+        if core.config.check_quorum && core.ticks >= self.quorum_deadline {
+            self.active.insert(core.id());
+            let active = std::mem::take(&mut self.active);
+            if !core.effective_config().has_quorum(|voter| active.contains(&voter)) {
+                return StepResult::to_follower(None, Effects::none());
+            }
+            self.quorum_deadline = core.ticks + core.config.election_timeout.0;
+        }
         if core.ticks >= self.heartbeat_deadline {
             self.heartbeat_deadline = core.ticks + core.config.heartbeat_interval;
             let mut effects = self.broadcast_append(core);
@@ -792,8 +821,8 @@ mod tests {
     fn detects_slow_follower_needing_snapshot() {
         let (mut core, mut leader, _) = test_setup();
 
-        // Add entries and take a snapshot
-        for i in 1..=5 {
+        // Add entries after the no-op at index 1 and take a snapshot
+        for i in 2..=5 {
             core.log_mut().append(Entry {
                 term: 1,
                 index: i,
@@ -872,17 +901,25 @@ mod tests {
 
     #[test]
     fn cannot_serve_reads_without_current_term_commit() {
-        let (mut core, leader, _) = test_setup();
+        let config = Config::new(NodeId(0))
+            .with_heartbeat_interval(5)
+            .with_parallel_disk_write(false)
+            .with_pipelining(false);
+        let mut core = Core::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
-        // No entries committed yet
-        assert!(!leader.can_serve_reads(&core));
-
-        // Add entry from previous term and "commit" it
+        // Entry from previous term, ahead of the new leader's no-op
         core.log_mut().append(Entry {
             term: 0, // Old term
             index: 1,
             payload: EntryPayload::Command(Command(vec![])),
         });
+        core.persistent.term = 1;
+        let (leader, _) = Leader::new(&mut core);
+
+        // No entries committed yet
+        assert!(!leader.can_serve_reads(&core));
+
+        // "Commit" the previous-term entry
         core.commit_index = 1;
 
         // Still can't serve reads - no current term entry committed
@@ -907,13 +944,13 @@ mod tests {
 
         // Propose commits immediately in single-node cluster
         single_leader.propose(&mut single_core, Command(vec![42]));
-        single_core.last_applied = 1;
+        single_core.last_applied = 2;
 
         let (read_index, effects) = single_leader.request_read_index(&single_core).unwrap();
-        assert_eq!(read_index, 1);
+        assert_eq!(read_index, 2);
         assert!(effects.messages.is_empty());
         assert!(single_leader.can_serve_reads(&single_core));
-        assert_eq!(single_leader.read_index(&single_core), 1);
+        assert_eq!(single_leader.read_index(&single_core), 2);
     }
 
     #[test]
@@ -921,20 +958,20 @@ mod tests {
         let (mut core, mut leader, _) = test_setup();
         core.log_mut().append(Entry {
             term: 1,
-            index: 1,
+            index: 2,
             payload: EntryPayload::Command(Command(vec![1])),
         });
-        core.commit_index = 1;
-        core.last_applied = 1;
+        core.commit_index = 2;
+        core.last_applied = 2;
 
         assert!(!leader.can_serve_reads(&core));
         let (read_index, effects) = leader.request_read_index(&core).unwrap();
 
-        assert_eq!(read_index, 1);
+        assert_eq!(read_index, 2);
         assert_eq!(effects.messages.len(), 2);
         assert!(matches!(
             effects.messages[0].payload,
-            Payload::ReadIndexRequest(ReadIndexRequest { id: 1, read_index: 1 })
+            Payload::ReadIndexRequest(ReadIndexRequest { id: 1, read_index: 2 })
         ));
         assert!(!leader.read_index_ready(&core, read_index));
 
@@ -955,11 +992,11 @@ mod tests {
         let (mut core, mut leader, _) = test_setup();
         core.log_mut().append(Entry {
             term: 1,
-            index: 1,
+            index: 2,
             payload: EntryPayload::Command(Command(vec![1])),
         });
-        core.commit_index = 1;
-        core.last_applied = 1;
+        core.commit_index = 2;
+        core.last_applied = 2;
 
         let (read_index, _) = leader.request_read_index(&core).unwrap();
         let stale = Message {
@@ -978,11 +1015,11 @@ mod tests {
         let (mut core, mut leader, _) = test_setup();
         core.log_mut().append(Entry {
             term: 1,
-            index: 1,
+            index: 2,
             payload: EntryPayload::Command(Command(vec![1])),
         });
-        core.commit_index = 1;
-        core.last_applied = 1;
+        core.commit_index = 2;
+        core.last_applied = 2;
 
         let (read_index, _) = leader.request_read_index(&core).unwrap();
         leader.heartbeat_deadline = core.ticks;
@@ -1012,16 +1049,16 @@ mod tests {
         let (mut core, mut leader, _) = test_setup();
         core.log_mut().append(Entry {
             term: 1,
-            index: 1,
+            index: 2,
             payload: EntryPayload::Command(Command(vec![1])),
         });
-        core.commit_index = 1;
-        core.last_applied = 1;
+        core.commit_index = 2;
+        core.last_applied = 2;
 
         let (read_index, _) = leader.request_read_index(&core).unwrap();
         core.log_mut().append(Entry {
             term: 1,
-            index: 2,
+            index: 3,
             payload: EntryPayload::Config(Configuration::simple([
                 NodeId(0),
                 NodeId(1),
@@ -1055,11 +1092,11 @@ mod tests {
         leader.propose(&mut core, Command(vec![1]));
         leader.propose(&mut core, Command(vec![2]));
         leader.propose(&mut core, Command(vec![3]));
-        core.last_applied = 3;
+        core.last_applied = 4;
 
-        assert_eq!(core.commit_index, 3);
+        assert_eq!(core.commit_index, 4);
         let (read_index, _) = leader.request_read_index(&core).unwrap();
-        assert_eq!(read_index, 3);
-        assert_eq!(leader.read_index(&core), 3);
+        assert_eq!(read_index, 4);
+        assert_eq!(leader.read_index(&core), 4);
     }
 }

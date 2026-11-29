@@ -30,6 +30,8 @@ use super::membership::{Configuration, MembershipMode};
 /// - Election randomness: ≥50ms range to avoid split votes
 ///
 /// Default values assume 1 tick = 1ms. Adjust if your tick rate differs.
+// Each flag toggles an independent dissertation feature or optimization.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct Config {
     /// This node's identity.
@@ -77,6 +79,9 @@ pub struct Config {
     ///
     /// On timeout or rejection, `next_index` is reverted to `match_index + 1`.
     pub pipelining: bool,
+    /// Step down as leader when an election timeout passes without hearing
+    /// from a quorum (§6.2), so a partitioned leader stops claiming the role.
+    pub check_quorum: bool,
 }
 
 impl Config {
@@ -100,6 +105,7 @@ impl Config {
             prevote: true,
             parallel_disk_write: true,
             pipelining: true,
+            check_quorum: true,
         }
     }
 
@@ -128,6 +134,13 @@ impl Config {
     #[must_use]
     pub fn with_prevote(mut self, enabled: bool) -> Self {
         self.prevote = enabled;
+        self
+    }
+
+    /// Enable or disable check-quorum leader step-down (§6.2).
+    #[must_use]
+    pub fn with_check_quorum(mut self, enabled: bool) -> Self {
+        self.check_quorum = enabled;
         self
     }
 
@@ -245,7 +258,7 @@ impl Core {
             .iter()
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Command(command) => Some(command.0.len()),
-                EntryPayload::Config(_) => None,
+                EntryPayload::Config(_) | EntryPayload::Noop => None,
             })
             .chain([command.0.len()])
             .try_fold(0_u64, |total, bytes| total.checked_add(u64::try_from(bytes).ok()?))

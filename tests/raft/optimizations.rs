@@ -131,10 +131,10 @@ fn parallel_disk_write_correctness() {
     // 2. Send to followers (match_index[leader] NOT updated yet)
     // 3. Wait for disk write completion
     let (index, _) = cluster.propose(leader, vec![42]).unwrap();
-    assert_eq!(index, 1);
+    assert_eq!(index, 2);
 
-    // Leader's commit_index should be 0 - leader hasn't acked its own write
-    assert_eq!(cluster.commit_index(leader), 0);
+    // Leader's commit_index should be 1 (the no-op) - leader hasn't acked its own write
+    assert_eq!(cluster.commit_index(leader), 1);
 
     // Deliver to followers - they'll ack
     cluster.deliver_all();
@@ -154,7 +154,7 @@ fn parallel_disk_write_correctness() {
     // The leader's disk is ONE vote, followers are TWO votes = majority without leader disk
     assert_eq!(
         cluster.commit_index(leader),
-        1,
+        2,
         "should commit with follower majority even before leader disk completes"
     );
 }
@@ -174,11 +174,11 @@ fn naive_disk_write_blocks_until_self_written() {
 
     // With parallel disk write DISABLED, leader immediately updates match_index[self]
     let (index, _) = cluster.propose(leader, vec![42]).unwrap();
-    assert_eq!(index, 1);
+    assert_eq!(index, 2);
 
     // In naive mode, leader's match_index is updated immediately
-    // But still need followers for quorum
-    assert_eq!(cluster.commit_index(leader), 0);
+    // But still need followers for quorum (only the no-op at 1 is committed)
+    assert_eq!(cluster.commit_index(leader), 1);
 
     // Deliver to ONE follower
     let messages = std::mem::take(&mut cluster.pending_messages);
@@ -192,7 +192,7 @@ fn naive_disk_write_blocks_until_self_written() {
     // With naive mode: leader(1) + follower(1) = 2/3 = majority
     assert_eq!(
         cluster.commit_index(leader),
-        1,
+        2,
         "naive mode: should commit with leader + 1 follower"
     );
 }
@@ -211,12 +211,12 @@ fn single_node_parallel_disk_write() {
 
     // Propose - should NOT commit immediately (waiting for disk)
     let (index, _) = node.propose(Command(vec![1])).unwrap();
-    assert_eq!(index, 1);
+    assert_eq!(index, 2);
     assert_eq!(node.commit_index(), 0, "single node should wait for disk write");
 
     // Signal disk write complete
-    node.disk_write_complete(1);
-    assert_eq!(node.commit_index(), 1, "should commit after disk write completes");
+    node.disk_write_complete(2);
+    assert_eq!(node.commit_index(), 2, "should commit after disk write completes");
 }
 
 /// Single-node cluster without parallel disk write commits immediately.
@@ -233,8 +233,8 @@ fn single_node_naive_commits_immediately() {
 
     // Propose - commits immediately in naive mode
     let (index, _) = node.propose(Command(vec![1])).unwrap();
-    assert_eq!(index, 1);
-    assert_eq!(node.commit_index(), 1, "naive mode commits immediately");
+    assert_eq!(index, 2);
+    assert_eq!(node.commit_index(), 2, "naive mode commits immediately");
 }
 
 // =============================================================================
@@ -387,7 +387,7 @@ fn optimized_commit_efficiency() {
         cluster.round_trips
     );
 
-    assert_eq!(cluster.commit_index(leader), 10, "all entries should be committed");
+    assert_eq!(cluster.commit_index(leader), 11, "all entries should be committed");
 }
 
 /// Measures round-trips needed to commit N entries with optimizations disabled.
@@ -416,7 +416,7 @@ fn naive_commit_efficiency() {
     // Record for comparison (no strict assertion - just documenting behavior)
     let naive_trips = cluster.round_trips;
 
-    assert_eq!(cluster.commit_index(leader), 10, "all entries should be committed");
+    assert_eq!(cluster.commit_index(leader), 11, "all entries should be committed");
 
     // Sanity check: should complete eventually
     assert!(naive_trips < 50, "naive should complete in bounded time, took {naive_trips}");
@@ -458,8 +458,8 @@ fn optimization_provides_benefit() {
     let naive_trips = naive_cluster.round_trips;
 
     // Both should commit all entries
-    assert_eq!(opt_cluster.commit_index(opt_leader), 10);
-    assert_eq!(naive_cluster.commit_index(naive_leader), 10);
+    assert_eq!(opt_cluster.commit_index(opt_leader), 11);
+    assert_eq!(naive_cluster.commit_index(naive_leader), 11);
 
     // Optimized should use fewer or equal round-trips
     // (In practice, both might be similar due to batch ACKs, but optimized
