@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Command, LogIndex, NodeId, Term};
 
-use super::log::{EntryPayload, Log};
+use super::log::Log;
 use super::membership::{Configuration, MembershipMode};
 
 /// Static configuration for a Raft node.
@@ -49,6 +49,14 @@ pub struct Config {
     pub heartbeat_interval: u64,
     /// Max entries per `AppendEntries` message.
     pub max_entries_per_msg: u64,
+    /// Max command bytes per `AppendEntries` message; a message always
+    /// carries at least one entry (§10.2.1 batching).
+    pub max_bytes_per_msg: u64,
+    /// Max unacknowledged appends in flight to one follower (§10.2.2).
+    pub max_inflight_msgs: usize,
+    /// Ticks the leader waits for an `InstallSnapshotResponse` before
+    /// probing the follower again.
+    pub snapshot_timeout: u64,
     /// Max uncommitted log entries accepted by a leader.
     pub max_uncommitted_entries: u64,
     /// Max command bytes across uncommitted log entries.
@@ -73,11 +81,13 @@ pub struct Config {
     pub parallel_disk_write: bool,
     /// Enable pipelining optimization (§10.2.2).
     ///
-    /// When enabled, the leader updates `next_index` optimistically after
-    /// sending `AppendEntries`, rather than waiting for acknowledgment. This
-    /// allows multiple in-flight requests per follower, improving throughput.
+    /// When enabled, a follower whose log matches the leader's is sent up to
+    /// `max_inflight_msgs` appends without waiting for acknowledgment, and
+    /// `next_index` advances as each is sent. When disabled, the leader waits
+    /// for each append's acknowledgment before sending the next.
     ///
-    /// On timeout or rejection, `next_index` is reverted to `match_index + 1`.
+    /// On rejection, `next_index` falls back to the follower's hint, never
+    /// below `match_index + 1`, and the follower is probed again.
     pub pipelining: bool,
     /// Step down as leader when an election timeout passes without hearing
     /// from a quorum (§6.2), so a partitioned leader stops claiming the role.
@@ -99,6 +109,9 @@ impl Config {
             election_timeout: (150, 300),
             heartbeat_interval: 75,
             max_entries_per_msg: 100,
+            max_bytes_per_msg: 1024 * 1024,
+            max_inflight_msgs: 64,
+            snapshot_timeout: 20 * 300,
             max_uncommitted_entries: 1024,
             max_uncommitted_bytes: 64 * 1024 * 1024,
             membership_mode: MembershipMode::default(),
@@ -243,25 +256,24 @@ impl Core {
         &mut self.persistent.log
     }
 
-    pub(crate) fn proposal_limit_exceeded(&self, command: &Command) -> bool {
+    pub(crate) fn proposal_limit_exceeded(&self, commands: &[Command]) -> bool {
         let last_index = self.log().last_index();
         assert!(self.commit_index <= last_index, "commit index cannot exceed the log");
         let entries = self.log().slice(self.commit_index + 1, last_index);
-        let Ok(uncommitted_entries) = u64::try_from(entries.len()) else {
+        let Ok(uncommitted_entries) = u64::try_from(entries.len().saturating_add(commands.len()))
+        else {
             return true;
         };
-        if uncommitted_entries >= self.config.max_uncommitted_entries {
+        if uncommitted_entries > self.config.max_uncommitted_entries {
             return true;
         }
 
+        let proposed = commands.iter().map(|command| u64::try_from(command.0.len()).ok());
         entries
             .iter()
-            .filter_map(|entry| match &entry.payload {
-                EntryPayload::Command(command) => Some(command.0.len()),
-                EntryPayload::Config(_) | EntryPayload::Noop => None,
-            })
-            .chain([command.0.len()])
-            .try_fold(0_u64, |total, bytes| total.checked_add(u64::try_from(bytes).ok()?))
+            .map(|entry| Some(entry.payload.command_len()))
+            .chain(proposed)
+            .try_fold(0_u64, |total, bytes| total.checked_add(bytes?))
             .is_none_or(|bytes| bytes > self.config.max_uncommitted_bytes)
     }
 

@@ -31,6 +31,14 @@ impl EntryPayload {
         matches!(self, Self::Config(_))
     }
 
+    /// Bytes of state machine command carried, which batching and admission count.
+    pub fn command_len(&self) -> u64 {
+        match self {
+            Self::Command(command) => u64::try_from(command.0.len()).unwrap_or(u64::MAX),
+            Self::Config(_) | Self::Noop => 0,
+        }
+    }
+
     /// Get the configuration if this is a config entry.
     pub fn as_config(&self) -> Option<&Configuration> {
         match self {

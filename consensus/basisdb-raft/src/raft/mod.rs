@@ -76,6 +76,7 @@ mod leader;
 mod log;
 mod membership;
 mod precandidate;
+mod progress;
 
 pub use candidate::Candidate;
 pub use core::{Config, Core, Persistent};
@@ -294,12 +295,22 @@ impl RaftNode {
 
     /// Propose a command for replication (leader only).
     pub fn propose(&mut self, cmd: Command) -> Result<(LogIndex, Effects), ProposeError> {
+        self.propose_batch(vec![cmd])
+    }
+
+    /// Propose commands as one batch (leader only, §10.2.1): admission is
+    /// checked once for the whole batch, which is appended in order and
+    /// replicated together. Returns the index of the first command.
+    pub fn propose_batch(
+        &mut self,
+        commands: Vec<Command>,
+    ) -> Result<(LogIndex, Effects), ProposeError> {
         match &mut self.role {
             RoleState::Leader(leader) => {
-                if self.core.proposal_limit_exceeded(&cmd) {
+                if self.core.proposal_limit_exceeded(&commands) {
                     return Err(ProposeError::Throttled);
                 }
-                let (index, effects, should_step_down) = leader.propose(&mut self.core, cmd);
+                let (index, effects, should_step_down) = leader.propose(&mut self.core, commands);
 
                 // Handle step-down if config change removed us
                 if should_step_down {

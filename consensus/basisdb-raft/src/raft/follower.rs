@@ -167,13 +167,16 @@ impl Follower {
             && (req.prev_log_index > core.log().last_index()
                 || core.log().term_at(req.prev_log_index) != req.prev_log_term)
         {
+            // Hint below the rejected index, or a leader whose log is no longer
+            // than this divergent one would retry the same index forever.
+            let hint = core.log().last_index().min(req.prev_log_index - 1);
             let resp = Message {
                 from: core.id(),
                 to: from,
                 term: core.term(),
                 payload: Payload::AppendResponse(AppendResponse {
                     success: false,
-                    last_log_index: core.log().last_index(),
+                    last_log_index: hint,
                 }),
             };
             return StepResult::stay(Effects::none().with_message(resp));

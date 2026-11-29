@@ -3,27 +3,30 @@
 //! A leader:
 //! - Sends heartbeats (empty `AppendEntries`) periodically
 //! - Replicates log entries to all followers
-//! - Tracks replication progress per peer (`next_index`, `match_index`)
+//! - Tracks replication progress per peer (`progress`)
 //! - Commits entries once replicated to a majority
 //! - Steps down on discovering higher term
 //!
 //! Leader-specific state:
-//! - `next_index`: next log index to send to each peer
-//! - `match_index`: highest replicated index for each peer
+//! - `progress`: match index, next index and flow state of each peer
 //! - `heartbeat_deadline`: when to send next heartbeat
 
-use std::collections::BTreeSet;
+mod replication;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Command, LogIndex, NodeId, ReadIndexError, TransferError};
 
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    AppendRequest, AppendResponse, Effects, Event, InstallSnapshotResponse, Message, Payload,
-    PreVoteResponse, ReadIndexRequest, ReadIndexResponse, SendSnapshot, VoteResponse,
+    AppendResponse, Effects, Event, Message, Payload, PreVoteResponse, ReadIndexRequest,
+    ReadIndexResponse, VoteResponse,
 };
 use super::log::{Entry, EntryPayload};
 use super::membership::{ConfigChange, ConfigChangeError, Configuration};
+use super::progress::Progress;
+use replication::Heartbeat;
 
 /// Result of processing committed config entries.
 enum ConfigCommitResult {
@@ -46,15 +49,10 @@ struct PendingReadIndex {
 /// Leader role state.
 #[derive(Debug, Clone)]
 pub struct Leader {
-    /// Next log index to send to each peer (keyed by `NodeId`).
-    pub next_index: std::collections::BTreeMap<NodeId, LogIndex>,
-    /// Highest log index known to be replicated on each peer.
-    pub match_index: std::collections::BTreeMap<NodeId, LogIndex>,
+    /// Replication progress of each member, this leader's own disk included.
+    pub(crate) progress: BTreeMap<NodeId, Progress>,
     /// Tick at which to send next heartbeat.
     pub heartbeat_deadline: u64,
-    /// Highest index we've sent to each peer (for pipelining).
-    /// When pipelining is enabled, this tracks what's in-flight.
-    sent_index: std::collections::BTreeMap<NodeId, LogIndex>,
     /// Monotonic id for read-index quorum rounds.
     next_read_id: u64,
     /// Read-index quorum round waiting for follower confirmations.
@@ -77,29 +75,12 @@ impl Leader {
         let last_index = prev_last + 1;
         let term = core.term();
         core.log_mut().append(Entry { term, index: last_index, payload: EntryPayload::Noop });
-        let mut next_index = std::collections::BTreeMap::new();
-        let mut match_index = std::collections::BTreeMap::new();
-        let mut sent_index = std::collections::BTreeMap::new();
-
-        // Initialize replication state for all peers
-        for id in core.effective_config().all_nodes() {
-            next_index.insert(id, last_index);
-            match_index.insert(id, 0);
-            sent_index.insert(id, 0);
-        }
-
-        // Our own match_index: if parallel_disk_write is disabled, assume our
-        // entries are already on disk. Otherwise, IO layer must signal completion.
-        if !core.config.parallel_disk_write {
-            match_index.insert(core.id(), last_index);
-        }
-        // Note: sent_index for self is not meaningful
+        let progress =
+            core.effective_config().all_nodes().map(|id| (id, Progress::new(last_index))).collect();
 
         let mut leader = Self {
-            next_index,
-            match_index,
+            progress,
             heartbeat_deadline: core.ticks + core.config.heartbeat_interval,
-            sent_index,
             next_read_id: 1,
             pending_read_index: None,
             confirmed_read_index: 0,
@@ -107,10 +88,27 @@ impl Leader {
             quorum_deadline: core.ticks + core.config.election_timeout.0,
         };
 
+        leader.record_own_append(core);
         let (commit_effects, _) = leader.maybe_commit(core);
-        let effects = leader.broadcast_append(core).with_persist().merge(commit_effects);
+        let effects =
+            leader.broadcast_append(core, Heartbeat::Send).with_persist().merge(commit_effects);
 
         (leader, effects)
+    }
+
+    /// Without parallel disk write the caller persists before sending, so
+    /// the leader's own log counts toward a quorum as soon as it is appended.
+    fn record_own_append(&mut self, core: &Core) {
+        if core.config.parallel_disk_write {
+            return;
+        }
+        let last_index = core.log().last_index();
+        let own = self.progress.entry(core.id()).or_insert_with(|| Progress::new(last_index + 1));
+        own.match_index = last_index;
+    }
+
+    fn match_index(&self, id: NodeId) -> LogIndex {
+        self.progress.get(&id).map_or(0, |progress| progress.match_index)
     }
 
     /// Ticks until heartbeat.
@@ -198,28 +196,29 @@ impl Leader {
         None
     }
 
-    /// Propose a command for replication.
+    /// Propose a batch of commands for replication (§10.2.1).
     ///
-    /// Returns (index, effects, `should_step_down`). The caller should check
-    /// `should_step_down` and transition to follower if true.
-    pub fn propose(&mut self, core: &mut Core, cmd: Command) -> (LogIndex, Effects, bool) {
-        let index = core.log().last_index() + 1;
-        let entry = Entry { term: core.term(), index, payload: EntryPayload::Command(cmd) };
-        core.log_mut().append(entry);
-
-        // Update own match_index only if parallel_disk_write is disabled.
-        // When enabled, IO layer will signal disk completion via DiskWriteComplete.
-        if !core.config.parallel_disk_write {
-            self.match_index.insert(core.id(), index);
+    /// Returns (index of the first command, effects, `should_step_down`). The
+    /// caller should check `should_step_down` and transition to follower if true.
+    pub fn propose(
+        &mut self,
+        core: &mut Core,
+        commands: Vec<Command>,
+    ) -> (LogIndex, Effects, bool) {
+        let first = core.log().last_index() + 1;
+        let term = core.term();
+        for (index, command) in (first..).zip(commands) {
+            core.log_mut().append(Entry { term, index, payload: EntryPayload::Command(command) });
         }
+        self.record_own_append(core);
 
         // Try to commit (important for single-node clusters)
         let (commit_effects, should_step_down) = self.maybe_commit(core);
 
-        // Replicate to followers
-        let effects = self.broadcast_append(core).with_persist().merge(commit_effects);
+        let effects =
+            self.broadcast_append(core, Heartbeat::Skip).with_persist().merge(commit_effects);
 
-        (index, effects, should_step_down)
+        (first, effects, should_step_down)
     }
 
     /// Propose a configuration change.
@@ -241,7 +240,7 @@ impl Leader {
         if let ConfigChange::AddVoter(id) = *change {
             // If we're promoting a learner, ensure it is caught up.
             if current.is_learner(id) {
-                let progressed = self.match_index.get(&id).copied().unwrap_or(0);
+                let progressed = self.match_index(id);
                 let need = core.log().last_index();
                 if progressed < need {
                     return Err(ConfigChangeError::LearnerNotCaughtUp {
@@ -278,36 +277,25 @@ impl Leader {
         core.log_mut().append(entry);
 
         // Config takes effect immediately (§4) - effective_config() reflects this
-
-        // Update own match_index only if parallel_disk_write is disabled.
-        if !core.config.parallel_disk_write {
-            self.match_index.insert(core.id(), index);
-        }
-
-        // Reinitialize next_index for new voters
         self.reinit_progress(core);
 
         // Try to commit (important for single-node clusters)
         let (commit_effects, should_step_down) = self.maybe_commit(core);
 
         // Replicate to followers (including any new ones)
-        let effects = self.broadcast_append(core).with_persist().merge(commit_effects);
+        let effects =
+            self.broadcast_append(core, Heartbeat::Skip).with_persist().merge(commit_effects);
 
         Ok((index, effects, should_step_down))
     }
 
-    /// Reinitialize replication progress for any new voters.
+    /// Start replication progress for any new members.
     fn reinit_progress(&mut self, core: &Core) {
         let last_index = core.log().last_index();
         for id in core.effective_config().all_nodes() {
-            self.next_index.entry(id).or_insert(last_index + 1);
-            self.match_index.entry(id).or_insert(0);
-            self.sent_index.entry(id).or_insert(0);
+            self.progress.entry(id).or_insert_with(|| Progress::new(last_index + 1));
         }
-        // Ensure our own progress is correct (only if parallel_disk_write disabled)
-        if !core.config.parallel_disk_write {
-            self.match_index.insert(core.id(), last_index);
-        }
+        self.record_own_append(core);
     }
 
     /// Transfer leadership to the target node (§3.11).
@@ -338,7 +326,7 @@ impl Leader {
 
         // Target must be caught up
         let last_index = core.log().last_index();
-        let match_index = self.match_index.get(&target).copied().unwrap_or(0);
+        let match_index = self.match_index(target);
         if match_index < last_index {
             return Err(TransferError::TargetLagging { match_index, last_index });
         }
@@ -401,10 +389,9 @@ impl Leader {
     /// Called by the IO layer when persistent state has been written to disk.
     /// Updates the leader's own `match_index`, which may allow more commits.
     fn handle_disk_write_complete(&mut self, core: &mut Core, index: LogIndex) -> StepResult {
-        // Update our own match_index to reflect persisted state
-        let current = self.match_index.get(&core.id()).copied().unwrap_or(0);
-        if index > current {
-            self.match_index.insert(core.id(), index);
+        let own = self.progress.entry(core.id()).or_insert_with(|| Progress::new(index + 1));
+        if index > own.match_index {
+            own.match_index = index;
 
             // Check if we can now commit more entries
             let (effects, should_step_down) = self.maybe_commit(core);
@@ -418,6 +405,9 @@ impl Leader {
 
     fn handle_tick(&mut self, core: &mut Core) -> StepResult {
         core.ticks += 1;
+        for progress in self.progress.values_mut() {
+            progress.tick(core.ticks);
+        }
         if core.config.check_quorum && core.ticks >= self.quorum_deadline {
             self.active.insert(core.id());
             let active = std::mem::take(&mut self.active);
@@ -428,7 +418,10 @@ impl Leader {
         }
         if core.ticks >= self.heartbeat_deadline {
             self.heartbeat_deadline = core.ticks + core.config.heartbeat_interval;
-            let mut effects = self.broadcast_append(core);
+            for progress in self.progress.values_mut() {
+                progress.heartbeat();
+            }
+            let mut effects = self.broadcast_append(core, Heartbeat::Send);
             if let Some(pending) = &self.pending_read_index {
                 effects = effects.merge(Self::read_index_requests(core, pending));
             }
@@ -436,76 +429,6 @@ impl Leader {
         } else {
             StepResult::none()
         }
-    }
-
-    fn handle_append_response(
-        &mut self,
-        core: &mut Core,
-        from: NodeId,
-        resp: AppendResponse,
-    ) -> StepResult {
-        if !core.effective_config().is_member(from) {
-            return StepResult::none();
-        }
-
-        if resp.success {
-            // Update match_index (confirmed replicated)
-            self.match_index.insert(from, resp.last_log_index);
-
-            // When pipelining is disabled, also update next_index
-            // (when enabled, next_index was already optimistically updated)
-            if !core.config.pipelining {
-                self.next_index.insert(from, resp.last_log_index + 1);
-            }
-
-            // Check if we should step down after committing
-            let (effects, should_step_down) = self.maybe_commit(core);
-            if should_step_down {
-                // Config change committed that removes us - step down
-                return StepResult::to_follower(None, effects);
-            }
-            StepResult::stay(effects)
-        } else {
-            // Revert next_index based on hint and retry.
-            // When pipelining, we may have optimistically advanced next_index,
-            // so we revert to match_index + 1 (known good state).
-            let match_idx = self.match_index.get(&from).copied().unwrap_or(0);
-            let hinted = (resp.last_log_index + 1).max(1);
-            // Use hint if it's between match_index and current next_index
-            let new_next = if core.config.pipelining {
-                // With pipelining: be more aggressive, use hint if valid
-                hinted.max(match_idx + 1)
-            } else {
-                hinted
-            };
-            self.next_index.insert(from, new_next);
-            StepResult::stay(self.send_append_to(core, from))
-        }
-    }
-
-    fn handle_install_snapshot_response(
-        &mut self,
-        core: &mut Core,
-        from: NodeId,
-        resp: InstallSnapshotResponse,
-    ) -> StepResult {
-        if !resp.success || !core.effective_config().is_member(from) {
-            return StepResult::none();
-        }
-
-        let current_match = self.match_index.get(&from).copied().unwrap_or(0);
-        if resp.last_included_index <= current_match {
-            return StepResult::none();
-        }
-
-        self.match_index.insert(from, resp.last_included_index);
-        self.next_index.insert(from, resp.last_included_index + 1);
-
-        let (effects, should_step_down) = self.maybe_commit(core);
-        if should_step_down {
-            return StepResult::to_follower(None, effects);
-        }
-        StepResult::stay(effects)
     }
 
     fn handle_read_index_response(&mut self, from: NodeId, resp: ReadIndexResponse) -> StepResult {
@@ -618,9 +541,7 @@ impl Leader {
                 continue; // Only commit entries from current term
             }
 
-            let has_quorum = config.has_quorum(|voter| {
-                self.match_index.get(&voter).copied().unwrap_or(0) >= candidate
-            });
+            let has_quorum = config.has_quorum(|voter| self.match_index(voter) >= candidate);
 
             if has_quorum {
                 core.commit_index = candidate;
@@ -678,7 +599,7 @@ impl Leader {
             if voter == core.id() {
                 continue; // Skip self
             }
-            let match_idx = self.match_index.get(&voter).copied().unwrap_or(0);
+            let match_idx = self.match_index(voter);
             if match_idx >= last_index {
                 // Fully caught up - best possible target
                 best_target = Some((voter, match_idx));
@@ -725,72 +646,7 @@ impl Leader {
         });
 
         self.reinit_progress(core);
-        // reinit_progress handles our own match_index based on parallel_disk_write
-
-        self.broadcast_append(core).with_persist()
-    }
-
-    /// Send `AppendEntries` to all peers.
-    fn broadcast_append(&mut self, core: &Core) -> Effects {
-        core.effective_config()
-            .replication_peers(core.id())
-            .fold(Effects::none(), |eff, peer| eff.merge(self.send_append_to(core, peer)))
-    }
-
-    /// Send `AppendEntries` to a specific peer, or request snapshot if entries unavailable.
-    ///
-    /// Per §5: "if a follower's log is so far behind the leader's that the
-    /// leader has discarded the next entry it needs to send to the follower",
-    /// the leader sends `InstallSnapshot` instead.
-    ///
-    /// When pipelining is enabled (§10.2.2), optimistically updates `next_index`
-    /// after sending, allowing multiple in-flight requests.
-    fn send_append_to(&mut self, core: &Core, to: NodeId) -> Effects {
-        let next = *self.next_index.get(&to).unwrap_or(&1);
-        let snapshot_index = core.log().snapshot_index();
-
-        // §5: Send snapshot if follower needs entries that have been compacted
-        if next <= snapshot_index {
-            return Effects::none().with_send_snapshot(SendSnapshot {
-                to,
-                last_included_index: snapshot_index,
-                last_included_term: core.log().snapshot_term(),
-                configuration: core.config_at(snapshot_index),
-            });
-        }
-
-        let prev_index = next.saturating_sub(1);
-        // Use snapshot term if prev_index is at or before snapshot
-        let prev_term = if prev_index <= snapshot_index && prev_index > 0 {
-            core.log().snapshot_term()
-        } else {
-            core.log().term_at(prev_index)
-        };
-
-        // Collect entries to send
-        let last_log = core.log().last_index();
-        let end = (next + core.config.max_entries_per_msg).min(last_log + 1);
-        let entries: Vec<_> = core.log().slice(next, end).to_vec();
-        let sent_up_to = entries.last().map_or(next, |entry| entry.index + 1);
-
-        // Pipelining (§10.2.2): optimistically update next_index after sending
-        if core.config.pipelining && sent_up_to > next {
-            self.next_index.insert(to, sent_up_to);
-        }
-
-        let msg = Message {
-            from: core.id(),
-            to,
-            term: core.term(),
-            payload: Payload::AppendRequest(AppendRequest {
-                prev_log_index: prev_index,
-                prev_log_term: prev_term,
-                entries,
-                leader_commit: core.commit_index,
-            }),
-        };
-
-        Effects::none().with_message(msg)
+        self.broadcast_append(core, Heartbeat::Skip).with_persist()
     }
 }
 
@@ -800,6 +656,7 @@ mod tests {
 
     use super::super::Transition;
     use super::super::core::Config;
+    use super::super::event::InstallSnapshotResponse;
     use super::super::log::EntryPayload;
     use super::super::membership::Configuration;
 
@@ -832,10 +689,10 @@ mod tests {
         core.log_mut().truncate_prefix(3, 1); // Snapshot covers 1-3
 
         // Follower is behind (next_index = 1, but entry 1 is gone)
-        leader.next_index.insert(NodeId(1), 1);
+        leader.progress.get_mut(&NodeId(1)).unwrap().next_index = 1;
 
         // Attempt to send append - should detect snapshot needed
-        let effects = leader.send_append_to(&core, NodeId(1));
+        let effects = leader.send_append_to(&core, NodeId(1), Heartbeat::Send);
 
         // Should emit SendSnapshot effect instead of AppendRequest
         assert_eq!(effects.send_snapshots.len(), 1);
@@ -855,8 +712,8 @@ mod tests {
     #[test]
     fn install_snapshot_response_advances_follower_progress() {
         let (mut core, mut leader, _) = test_setup();
-        leader.next_index.insert(NodeId(1), 1);
-        leader.match_index.insert(NodeId(1), 0);
+        leader.progress.get_mut(&NodeId(1)).unwrap().next_index = 1;
+        leader.progress.get_mut(&NodeId(1)).unwrap().match_index = 0;
 
         let msg = Message {
             from: NodeId(1),
@@ -871,15 +728,15 @@ mod tests {
         let StepResult { transition, .. } = leader.step(&mut core, Event::Message(msg));
 
         assert!(matches!(transition, Transition::Stay));
-        assert_eq!(leader.match_index.get(&NodeId(1)), Some(&3));
-        assert_eq!(leader.next_index.get(&NodeId(1)), Some(&4));
+        assert_eq!(leader.progress[&NodeId(1)].match_index, 3);
+        assert_eq!(leader.progress[&NodeId(1)].next_index, 4);
     }
 
     #[test]
     fn stale_install_snapshot_response_does_not_regress_progress() {
         let (mut core, mut leader, _) = test_setup();
-        leader.next_index.insert(NodeId(1), 11);
-        leader.match_index.insert(NodeId(1), 10);
+        leader.progress.get_mut(&NodeId(1)).unwrap().next_index = 11;
+        leader.progress.get_mut(&NodeId(1)).unwrap().match_index = 10;
 
         let msg = Message {
             from: NodeId(1),
@@ -893,8 +750,8 @@ mod tests {
 
         leader.step(&mut core, Event::Message(msg));
 
-        assert_eq!(leader.match_index.get(&NodeId(1)), Some(&10));
-        assert_eq!(leader.next_index.get(&NodeId(1)), Some(&11));
+        assert_eq!(leader.progress[&NodeId(1)].match_index, 10);
+        assert_eq!(leader.progress[&NodeId(1)].next_index, 11);
     }
 
     // --- Read index tests (§6.4) ---
@@ -943,7 +800,7 @@ mod tests {
         assert!(!single_leader.can_serve_reads(&single_core));
 
         // Propose commits immediately in single-node cluster
-        single_leader.propose(&mut single_core, Command(vec![42]));
+        single_leader.propose(&mut single_core, vec![Command(vec![42])]);
         single_core.last_applied = 2;
 
         let (read_index, effects) = single_leader.request_read_index(&single_core).unwrap();
@@ -1089,9 +946,9 @@ mod tests {
         let (mut leader, _) = Leader::new(&mut core);
 
         // Propose multiple entries
-        leader.propose(&mut core, Command(vec![1]));
-        leader.propose(&mut core, Command(vec![2]));
-        leader.propose(&mut core, Command(vec![3]));
+        leader.propose(&mut core, vec![Command(vec![1])]);
+        leader.propose(&mut core, vec![Command(vec![2])]);
+        leader.propose(&mut core, vec![Command(vec![3])]);
         core.last_applied = 4;
 
         assert_eq!(core.commit_index, 4);
