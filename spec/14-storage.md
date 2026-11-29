@@ -84,10 +84,21 @@ old identity. The rule follows the recovery problem posed by Michael, Ports
 et al., "Recovering Shared Objects Without Stable Storage" (DISC 2017): a
 recovering replica must not act on state it cannot prove is current.
 
+A node whose counter object does not exist has never voted, because object
+storage does not roll back. It creates the object at incarnation 1 and boots
+normally, so a fresh cluster forms without any rejoin.
+
 A graceful sleep records a digest of the node's Raft state in the counter
 object. The next boot consumes that proof with one conditional write and
 resumes as the same member. A second boot from the same epoch finds the proof
 consumed and rejoins as a new member.
+
+A rejoining node never opens its old state as Raft state, and never deletes
+it at boot. It moves the old state aside as `stale-<incarnation>` and removes
+it only after its new identity becomes a voter. If a majority of members
+restart without proof, the cluster stays down rather than elect two leaders,
+and every node keeps its stale state for operator recovery. That recovery
+command is the next work after the first alpha.
 
 ### Compute sleeps, the log stays small and awake
 
@@ -116,10 +127,16 @@ older value.
 
 DSQL bounds a transaction to 3,000 rows and 10 MiB and rejects reads older
 than five minutes (§8.1 and §5.3). BasisDB states its limits as numbers and
-refuses requests past them with typed errors:
+refuses requests past them with typed errors. The leader checks each limit at
+admission, before a request enters the log. Applied entries always apply, so
+replicas whose configuration differs never diverge.
 
-- A transaction carries at most 1,024 operations and 1 MiB of keys and values.
-- Live data is capped by `[storage] max_live_bytes` until sorted files land.
+- A transaction carries at most 1,024 operations and 256 KiB of keys and
+  values. The encoded entry then fits one 2 MiB Raft message.
+- `[storage] max_store_bytes` caps the key and value bytes of every version
+  the store holds, including retained history and deleted data, until sorted
+  files land. Deletes and compaction are always admitted, so a full store can
+  recover. Nodes in one cluster share one limit.
 - A read or watch below the retained history fails with `Compacted`.
 
 ## Testing
