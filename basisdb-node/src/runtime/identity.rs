@@ -24,7 +24,7 @@ use tokio::time::{Duration, Instant, sleep};
 use tracing::{error, info, warn};
 
 use super::read::wait_for;
-use super::{RaftMachine, RaftRuntime, RuntimeError};
+use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, STALE_PREFIX};
 use crate::incarnation::{Durability, MemberId, Rollback, Slot, digest};
@@ -63,9 +63,8 @@ impl RaftRuntime {
     pub(crate) async fn shutdown(&self) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
-        let RaftMachine { node, store } = &mut *machine;
-        store.save(node.persistent())?;
-        let digest = digest(store.persistent())?;
+        self.write_queued(&mut machine).await?;
+        let digest = digest(machine.staged.persistent())?;
         self.config.durability.release(self.member, &digest).await?;
         info!(member = %self.member, "recorded a clean shutdown");
         Ok(())

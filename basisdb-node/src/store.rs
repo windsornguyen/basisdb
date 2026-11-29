@@ -47,8 +47,8 @@ pub(crate) enum StoreError {
     NoncontiguousEntry { expected: LogIndex, found: LogIndex },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct PersistentDelta {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistentDelta {
     term: u64,
     voted_for: Option<NodeId>,
     bootstrap_config: basisdb_raft::Configuration,
@@ -56,13 +56,28 @@ struct PersistentDelta {
     entries: Vec<Entry>,
 }
 
-pub(crate) struct RaftStore {
+/// What one write adds to the WAL: the changed log suffix, or after compaction a full base.
+pub(crate) enum Record {
+    Delta(PersistentDelta),
+    Base(Box<Persistent>),
+}
+
+/// The Raft state the WAL holds once every staged record is written.
+pub(crate) struct Staged {
+    durable: Persistent,
+}
+
+/// The WAL that staged records are written to, in the order they were staged.
+pub(crate) struct RaftWal {
     dir: PathBuf,
     wal: Wal,
     delta_kind: RecordKind,
     base_kind: RecordKind,
-    /// What `recover` would rebuild from the WAL, kept equal by replaying each saved delta.
-    durable: Persistent,
+}
+
+pub(crate) struct RaftStore {
+    staged: Staged,
+    wal: RaftWal,
 }
 
 impl RaftStore {
@@ -72,24 +87,36 @@ impl RaftStore {
         let wal = Wal::open(&dir, WalOptions::default())?;
         let delta_kind = RecordKind::new(RAFT_STATE_KIND)?;
         let base_kind = RecordKind::new(RAFT_BASE_KIND)?;
-        let mut store = Self { dir, wal, delta_kind, base_kind, durable: initial };
-        store.recover()?;
-        Ok(store)
+        let wal = RaftWal { dir, wal, delta_kind, base_kind };
+        let durable = wal.recover(initial)?;
+        Ok(Self { staged: Staged { durable }, wal })
     }
 
+    pub(crate) fn persistent(&self) -> &Persistent {
+        &self.staged.durable
+    }
+
+    pub(crate) fn save(&mut self, current: &Persistent) -> Result<(), StoreError> {
+        let record = self.staged.stage(current)?;
+        self.wal.write(&record)
+    }
+
+    pub(crate) fn split(self) -> (Staged, RaftWal) {
+        (self.staged, self.wal)
+    }
+}
+
+impl Staged {
     pub(crate) fn persistent(&self) -> &Persistent {
         &self.durable
     }
 
-    pub(crate) fn save(&mut self, current: &Persistent) -> Result<(), StoreError> {
-        if current.log.snapshot_index() == self.durable.log.snapshot_index() {
-            self.append_delta(current)
-        } else {
-            self.swap_in_base(current)
+    /// Bring the staged state to `current` and return the record that brings the WAL there.
+    pub(crate) fn stage(&mut self, current: &Persistent) -> Result<Record, StoreError> {
+        if current.log.snapshot_index() != self.durable.log.snapshot_index() {
+            self.durable = current.clone();
+            return Ok(Record::Base(Box::new(current.clone())));
         }
-    }
-
-    fn append_delta(&mut self, current: &Persistent) -> Result<(), StoreError> {
         let truncate_after = common_prefix(&self.durable, current);
         let entries = current.log.slice(truncate_after + 1, current.log.last_index()).to_vec();
         let delta = PersistentDelta {
@@ -99,11 +126,23 @@ impl RaftStore {
             truncate_after,
             entries,
         };
-        let encoded = serde_json::to_vec(&delta).map_err(StoreError::Encode)?;
-        self.wal.append(self.delta_kind, encoded)?;
-        // §3.8: term, vote and new entries are on stable storage before `save` returns.
-        self.wal.sync()?;
-        apply_delta(&mut self.durable, delta)
+        apply_delta(&mut self.durable, delta.clone())?;
+        Ok(Record::Delta(delta))
+    }
+}
+
+impl RaftWal {
+    /// §3.8: the record's term, vote and entries are on stable storage before this returns.
+    pub(crate) fn write(&mut self, record: &Record) -> Result<(), StoreError> {
+        match record {
+            Record::Delta(delta) => {
+                let encoded = serde_json::to_vec(delta).map_err(StoreError::Encode)?;
+                self.wal.append(self.delta_kind, encoded)?;
+                self.wal.sync()?;
+                Ok(())
+            }
+            Record::Base(base) => self.swap_in_base(base),
+        }
     }
 
     /// Swap in a WAL holding `current` as one base record; `finish_swap` settles a crash midway.
@@ -121,24 +160,23 @@ impl RaftStore {
         // Each directory has its own LOCK file, so the old WAL can stay open until replaced.
         self.wal = Wal::open(&self.dir, WalOptions::default())?;
         fs::remove_dir_all(&old)?;
-        self.durable = current.clone();
         Ok(())
     }
 
-    fn recover(&mut self) -> Result<(), StoreError> {
+    fn recover(&self, mut durable: Persistent) -> Result<Persistent, StoreError> {
         for stored in self.wal.records()? {
             let stored = stored?;
             let payload = &stored.record.payload;
             if stored.record.kind == self.base_kind {
-                self.durable = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                durable = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
             } else if stored.record.kind == self.delta_kind {
                 let delta = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
-                apply_delta(&mut self.durable, delta)?;
+                apply_delta(&mut durable, delta)?;
             } else {
                 return Err(StoreError::UnexpectedKind { found: stored.record.kind.get() });
             }
         }
-        Ok(())
+        Ok(durable)
     }
 }
 
