@@ -62,6 +62,40 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     Ok(())
 }
 
+/// A clean shutdown proves the state the node stopped with, not an earlier copy
+/// of its disk: booting a copy taken before later writes finds a proof that does
+/// not match it, so the node rejoins as incarnation 2. The copy is taken at a
+/// clean shutdown, since copying a running node's disk is not a consistent state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 1).await?.remove(0);
+    let node = Running::boot(config.clone()).await?;
+    wait_for_runtime_leader(&node.runtime).await?;
+    let client_id = registered_session(&node.runtime).await?;
+    node.runtime.propose(put_command(client_id, 1, false)).await?;
+    let runtime = node.stop().await;
+    runtime.shutdown().await?;
+    drop(runtime);
+    let epoch = dir.path().join("epoch");
+    copy_dir(&data_dir(&config), &epoch)?;
+
+    let resumed = Running::boot(config.clone()).await?;
+    assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
+    wait_for_runtime_leader(&resumed.runtime).await?;
+    resumed.runtime.propose(put_command(client_id, 2, false)).await?;
+    let runtime = resumed.stop().await;
+    runtime.shutdown().await?;
+    drop(runtime);
+
+    fs::remove_dir_all(data_dir(&config))?;
+    copy_dir(&epoch, &data_dir(&config))?;
+    let rebooted = Running::boot(config.clone()).await?;
+    assert_eq!(MemberId::new(Slot(0), 2), rebooted.runtime.member());
+    drop(rebooted.stop().await);
+    Ok(())
+}
+
 /// Fresh rollback-mode nodes form a cluster; a member restored from an earlier
 /// copy of its disk rejoins as incarnation 2 and replaces its old identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
