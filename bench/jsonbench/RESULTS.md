@@ -133,6 +133,33 @@ flat vector, so a group costs no allocation. The kernel's share fell to 32%.
 The top cost is now zstd decompression of the needed columns, 25% of the
 samples, then the kernel's page faults on freshly decompressed buffers, 15%.
 
+### Load
+
+Step 4 of the ladder, batch kernels for filters on dictionary keys, is not
+taken. After step 3, Q3's profile with DWARF call graphs puts all filter
+evaluation, the dictionary-key comparisons included, at 1.7% of the samples,
+so a faster kernel cannot move the queries.
+
+Step 5 is the load. Seconds, pinned and interleaved, best of three rounds.
+One file is the like-for-like: each system loads one gzipped file of
+1,000,000 lines into one part or segment.
+
+| | One file (1M) | Ten files (10M) |
+|---|---|---|
+| BasisDB before step 5 | 4.43 | 9.91 |
+| BasisDB after step 5 | 3.16 | 6.76 |
+| ClickHouse no-hints | 3.55 | 43.0, one file at a time |
+| ClickHouse hinted | 3.36 | 43.4, one file at a time |
+
+Parsing moved from `serde_json` to `sonic-rs`, which took the 10M load from
+9.91 s to 6.76 s and one file from 4.43 s to 3.16 s. Splitting lines with
+`memchr` over one decompressed buffer, and deriving each column's path from
+its key prefix instead of keeping a path vector per row, each measured within
+noise on their own. Inserting all ten files into ClickHouse at once, the
+like-for-like at 10M, failed for lack of disk on the shared host
+(`NOT_ENOUGH_SPACE` reserving 1.71 GiB), so `run.sh load-parallel` is in the
+script but has no number yet.
+
 ## Where Q5 spends its time
 
 Before projection pushdown, one `perf record -g` of `bdb-columnar query` on

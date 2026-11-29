@@ -20,7 +20,7 @@ use arrow_array::types::Int32Type;
 use arrow_array::{Array, ArrayRef, StringArray};
 use hashbrown::HashMap;
 use rayon::prelude::*;
-use serde_json::Value;
+use sonic_rs::{JsonContainerTrait, JsonType, JsonValueTrait, Value};
 
 use crate::plan::Path;
 
@@ -109,12 +109,14 @@ pub enum ShredError {
     Parse {
         line: usize,
         #[source]
-        source: serde_json::Error,
+        source: sonic_rs::Error,
     },
     #[error("Line {line} is a JSON value but not an object.")]
     NotAnObject { line: usize },
     #[error("Line {line} has a key containing U+001F, which separates path components.")]
     SeparatorInKey { line: usize },
+    #[error("Line {line} has an object that names the same key twice.")]
+    DuplicateKey { line: usize },
     #[error("A segment holds at most {SEGMENT_ROWS} rows, and {rows} were given.")]
     TooManyRows { rows: usize },
 }
@@ -146,7 +148,7 @@ pub struct Segment {
 impl Segment {
     /// Parses one JSON object per line and shreds the documents into columns.
     /// `first_line` numbers the lines in errors.
-    pub fn build<S: AsRef<str> + Sync>(
+    pub fn build<S: AsRef<[u8]> + Sync>(
         lines: &[S],
         first_line: usize,
         invalid: InvalidLines,
@@ -158,12 +160,12 @@ impl Segment {
         let mut rows = 0;
         let mut skipped = 0;
         for (batch, chunk) in lines.chunks(PARSE_BATCH).enumerate() {
-            let documents: Vec<Result<Value, serde_json::Error>> =
-                chunk.par_iter().map(|line| serde_json::from_str(line.as_ref())).collect();
+            let documents: Vec<Result<Value, sonic_rs::Error>> =
+                chunk.par_iter().map(|line| sonic_rs::from_slice(line.as_ref())).collect();
             for (index, document) in documents.into_iter().enumerate() {
                 let line = first_line + batch * PARSE_BATCH + index;
                 let object = match (document, invalid) {
-                    (Ok(Value::Object(object)), _) => object,
+                    (Ok(object), _) if object.is_object() => object,
                     (Ok(_) | Err(_), InvalidLines::Skip) => {
                         skipped += 1;
                         continue;
@@ -173,9 +175,10 @@ impl Segment {
                         return Err(ShredError::Parse { line, source });
                     }
                 };
-                shredder
-                    .object(&object, rows)
-                    .map_err(|SeparatorInKey| ShredError::SeparatorInKey { line })?;
+                shredder.object(&object, rows).map_err(|fault| match fault {
+                    Fault::SeparatorInKey => ShredError::SeparatorInKey { line },
+                    Fault::DuplicateKey => ShredError::DuplicateKey { line },
+                })?;
                 rows += 1;
             }
         }
@@ -204,7 +207,14 @@ impl Segment {
     }
 }
 
-struct SeparatorInKey;
+/// Why a document cannot be shredded.
+enum Fault {
+    SeparatorInKey,
+    /// An object names one key twice. The reference interpreter keeps the
+    /// last value, and a column holds one value per row, so the document is
+    /// rejected rather than shredded to either.
+    DuplicateKey,
+}
 
 /// The Arrow builders the shredder fills, one per scalar type.
 trait LeafBuilder: Default {
@@ -230,7 +240,6 @@ leaf_builder!(BooleanBuilder, Int64Builder, Float64Builder, StringBuilder);
 /// A column under construction. `rows` counts the rows it covers, so a value
 /// for a later row first pads the rows between with nulls.
 struct Slot<B> {
-    path: Path,
     builder: B,
     rows: usize,
 }
@@ -249,22 +258,22 @@ impl<B> Default for Columns<B> {
 
 impl<B: LeafBuilder> Columns<B> {
     /// The builder for `prefix`, padded so its next value lands on `row`.
-    fn at(&mut self, prefix: &str, path: &Path, row: usize) -> &mut B {
-        let slot = self.slots.entry_ref(prefix).or_insert_with(|| Slot {
-            path: path.clone(),
-            builder: B::default(),
-            rows: 0,
-        });
+    fn at(&mut self, prefix: &str, row: usize) -> &mut B {
+        let slot =
+            self.slots.entry_ref(prefix).or_insert_with(|| Slot { builder: B::default(), rows: 0 });
         slot.builder.append_nulls(row - slot.rows);
         slot.rows = row + 1;
         &mut slot.builder
     }
 
-    /// Pads every column to `rows` and finishes it.
+    /// Pads every column to `rows` and finishes it. A prefix is the path's
+    /// keys, each followed by the separator, so the path is its pieces.
     fn finish(self, ty: ScalarType, rows: usize, columns: &mut Vec<Column>) {
-        for mut slot in self.slots.into_values() {
+        for (prefix, mut slot) in self.slots {
             slot.builder.append_nulls(rows - slot.rows);
-            columns.push(Column { path: slot.path, ty, array: slot.builder.finish_array() });
+            let keys = prefix.strip_suffix(PATH_SEPARATOR).unwrap_or(&prefix);
+            let path = keys.split(PATH_SEPARATOR).map(str::to_owned).collect();
+            columns.push(Column { path, ty, array: slot.builder.finish_array() });
         }
     }
 }
@@ -278,46 +287,44 @@ struct Shredder {
     jsons: Columns<StringBuilder>,
     /// The current path's components, each followed by the separator.
     prefix: String,
-    path: Path,
 }
 
 impl Shredder {
-    fn object(
-        &mut self,
-        object: &serde_json::Map<String, Value>,
-        row: usize,
-    ) -> Result<(), SeparatorInKey> {
-        for (key, value) in object {
+    fn object(&mut self, object: &Value, row: usize) -> Result<(), Fault> {
+        let Some(object) = object.as_object() else { return Ok(()) };
+        for (index, (key, value)) in object.iter().enumerate() {
             if key.contains(PATH_SEPARATOR) {
-                return Err(SeparatorInKey);
+                return Err(Fault::SeparatorInKey);
+            }
+            // Objects are small, so a scan of the keys before this one is
+            // cheaper than a set.
+            if object.iter().take(index).any(|(earlier, _)| earlier == key) {
+                return Err(Fault::DuplicateKey);
             }
             let length = self.prefix.len();
             self.prefix.push_str(key);
             self.prefix.push(PATH_SEPARATOR);
-            self.path.push(key.clone());
             self.value(value, row)?;
-            self.path.pop();
             self.prefix.truncate(length);
         }
         Ok(())
     }
 
-    fn value(&mut self, value: &Value, row: usize) -> Result<(), SeparatorInKey> {
-        let (prefix, path) = (self.prefix.as_str(), &self.path);
-        match value {
-            Value::Null => {}
-            Value::Object(object) => return self.object(object, row),
-            Value::Bool(value) => self.bools.at(prefix, path, row).append_value(*value),
-            Value::Number(number) => match number.as_i64() {
-                Some(value) => self.ints.at(prefix, path, row).append_value(value),
-                None => {
-                    if let Some(value) = number.as_f64() {
-                        self.floats.at(prefix, path, row).append_value(value);
-                    }
-                }
+    fn value(&mut self, value: &Value, row: usize) -> Result<(), Fault> {
+        let prefix = self.prefix.as_str();
+        match value.get_type() {
+            JsonType::Null => {}
+            JsonType::Object => return self.object(value, row),
+            JsonType::Boolean => self.bools.at(prefix, row).append_value(value.is_true()),
+            JsonType::Number => match (value.as_i64(), value.as_f64()) {
+                (Some(value), _) => self.ints.at(prefix, row).append_value(value),
+                (None, Some(value)) => self.floats.at(prefix, row).append_value(value),
+                (None, None) => {}
             },
-            Value::String(value) => self.strs.at(prefix, path, row).append_value(value),
-            Value::Array(_) => self.jsons.at(prefix, path, row).append_value(value.to_string()),
+            JsonType::String => {
+                self.strs.at(prefix, row).append_value(value.as_str().unwrap_or_default());
+            }
+            JsonType::Array => self.jsons.at(prefix, row).append_value(value.to_string()),
         }
         Ok(())
     }

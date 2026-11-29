@@ -9,7 +9,7 @@
 //! one record batch. `catalog.json` lists the segments and their row counts.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -181,18 +181,13 @@ fn load_file(
     invalid: InvalidLines,
     next: &AtomicUsize,
 ) -> Result<Vec<Loaded>, StoreError> {
-    let mut lines = BufReader::new(MultiGzDecoder::new(fs_err::File::open(input)?)).lines();
+    let mut text = Vec::new();
+    MultiGzDecoder::new(BufReader::new(fs_err::File::open(input)?)).read_to_end(&mut text)?;
+    let lines = split_lines(&text);
     let mut loaded = Vec::new();
-    let mut first_line = 1;
-    loop {
-        let chunk: Vec<String> = lines.by_ref().take(SEGMENT_ROWS).collect::<Result<_, _>>()?;
-        if chunk.is_empty() {
-            return Ok(loaded);
-        }
-        let built = Segment::build(&chunk, first_line, invalid)
+    for (index, chunk) in lines.chunks(SEGMENT_ROWS).enumerate() {
+        let built = Segment::build(chunk, index * SEGMENT_ROWS + 1, invalid)
             .map_err(|source| StoreError::Shred { input: input.to_owned(), source })?;
-        first_line += chunk.len();
-        drop(chunk);
         let file = format!("segment-{:06}.arrow", next.fetch_add(1, Ordering::Relaxed));
         let bytes = write_segment(&built.segment, &dir.join(&file))?;
         loaded.push(Loaded {
@@ -202,4 +197,21 @@ fn load_file(
             columns: built.segment.columns().iter().map(Column::name).collect(),
         });
     }
+    Ok(loaded)
+}
+
+/// The lines of `text`, borrowed. A final newline ends the last line rather
+/// than starting an empty one, and a `\r` before a newline stays, as JSON
+/// whitespace.
+fn split_lines(text: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\n', text) {
+        lines.push(&text[start..end]);
+        start = end + 1;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }

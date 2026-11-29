@@ -73,6 +73,13 @@ fn text(array: &ArrayRef, row: usize) -> String {
     }
 }
 
+/// An array's JSON text as `serde_json` writes it, so arrays compare as JSON
+/// values whatever key order and number formatting the shredder's parser
+/// keeps.
+fn canonical(text: &str) -> String {
+    serde_json::from_str::<Value>(text).expect("the shredder stores valid JSON").to_string()
+}
+
 fn segment_leaves(segment: &Segment, row: usize) -> Leaves {
     let mut leaves = Leaves::new();
     for column in segment.columns() {
@@ -87,7 +94,7 @@ fn segment_leaves(segment: &Segment, row: usize) -> Leaves {
                 Leaf::Float(array.as_primitive::<Float64Type>().value(row).to_bits())
             }
             ScalarType::Str => Leaf::Str(text(array, row)),
-            ScalarType::Json => Leaf::Json(text(array, row)),
+            ScalarType::Json => Leaf::Json(canonical(&text(array, row))),
         };
         leaves.insert((column.path.clone(), leaf));
     }

@@ -11,6 +11,9 @@
 #   run.sh query <files>    time each query cold, then in three interleaved
 #                           hot rounds
 #   run.sh check <files>    diff the three systems' results
+#   run.sh load-parallel <files>
+#                           time ClickHouse inserting every file at once, the
+#                           like-for-like with BasisDB's parallel load
 #   run.sh stop             stop the scratch server
 #
 # ClickHouse runs twice: JSONBench's DDL, with typed path hints and an ORDER
@@ -219,6 +222,31 @@ load() {
   column -t "$out"
 }
 
+# Every file inserts at once, as BasisDB loads every file at once, into a
+# scratch no-hints table that is dropped afterwards.
+load_parallel() {
+  local count=$1 start_ns file
+  local db
+  db="$(database "$count" nohints)_parallel"
+  create_table "$db" nohints
+  local insert='INSERT INTO bluesky SETTINGS min_insert_block_size_rows = 1_000_000, min_insert_block_size_bytes = 0, input_format_allow_errors_num = 1_000_000_000, input_format_allow_errors_ratio = 1 FORMAT JSONAsObject'
+  start_ns=$(now_ns)
+  local pids=()
+  while read -r file; do
+    taskset -c "$CORES" gunzip -c "$file" | client --database "$db" -q "$insert" &
+    pids+=($!)
+  done < <(files "$count")
+  local pid
+  for pid in "${pids[@]}"; do
+    wait "$pid"
+  done
+  local seconds
+  seconds=$(seconds_since "$start_ns")
+  client -q "SELECT 'clickhouse-nohints-parallel', $seconds, sum(bytes_on_disk), sum(rows), count()
+    FROM system.parts WHERE database = '$db' AND table = 'bluesky' AND active"
+  client -q "DROP DATABASE $db SYNC"
+}
+
 time_basisdb() {
   local dir=$1 index=$2 start_ns
   start_ns=$(now_ns)
@@ -326,11 +354,11 @@ main() {
   local command=${1:-}
   case $command in
     start | stop) "$command" ;;
-    load | query | check)
+    load | query | check | load-parallel)
       [[ ${2:-} =~ ^[0-9]+$ ]] || fail "usage: run.sh $command <files>"
-      "$command" "$2"
+      "${command//-/_}" "$2"
       ;;
-    *) fail 'usage: run.sh start | load <files> | query <files> | check <files> | stop' ;;
+    *) fail 'usage: run.sh start | load <files> | query <files> | check <files> | load-parallel <files> | stop' ;;
   esac
 }
 
