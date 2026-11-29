@@ -553,6 +553,43 @@ fn heartbeat_ack_minimal_work() {
     }
 }
 
+/// The invariant: a heartbeat to a follower with an append in flight names no
+/// log position, so the follower accepts it even when it overtakes that
+/// append, and the follower's answer brings an empty append behind it. The
+/// witness is a `Heartbeat` where an empty append was due, a
+/// `HeartbeatResponse` to it, and then an append with no entries.
+#[test]
+fn heartbeat_behind_an_append_in_flight_is_never_refused() {
+    let ids: Vec<_> = (0..3).map(NodeId).collect();
+    let mut cluster = TestCluster::new(&ids);
+    for _ in 0..50 {
+        cluster.tick_all();
+        cluster.deliver_all();
+    }
+    let leader = cluster.leader().expect("a leader is elected");
+    let follower = ids.iter().copied().find(|id| *id != leader).expect("a follower");
+    let node = cluster.nodes.get_mut(&leader).unwrap();
+    let (_, proposed) = node.propose(Command(b"in flight".to_vec())).unwrap();
+    assert!(proposed.messages.iter().any(|message| message.to == follower
+        && matches!(&message.payload, Payload::AppendRequest(append) if !append.entries.is_empty())));
+
+    let heartbeat = (0..test_config(leader).heartbeat_interval)
+        .flat_map(|_| node.tick().messages)
+        .find(|message| message.to == follower)
+        .expect("the leader sends the follower a heartbeat");
+    assert!(matches!(heartbeat.payload, Payload::Heartbeat { .. }), "{heartbeat:?}");
+    let answer = cluster.nodes.get_mut(&follower).unwrap().step(heartbeat).messages;
+    assert!(
+        matches!(&answer[..], [Message { payload: Payload::HeartbeatResponse, .. }]),
+        "{answer:?}"
+    );
+    let probe = cluster.nodes.get_mut(&leader).unwrap().step(answer[0].clone()).messages;
+    assert!(
+        matches!(&probe[..], [Message { payload: Payload::AppendRequest(append), .. }] if append.entries.is_empty()),
+        "{probe:?}"
+    );
+}
+
 // =============================================================================
 // Persistence Efficiency Tests
 // =============================================================================
