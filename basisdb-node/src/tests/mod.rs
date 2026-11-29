@@ -27,6 +27,7 @@ use crate::v1::{KvName, MAX_VALUE_BYTES};
 mod auth;
 mod cluster;
 mod incarnation;
+mod recover;
 mod snapshot;
 mod streams;
 mod tables;

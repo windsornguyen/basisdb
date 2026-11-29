@@ -29,13 +29,13 @@ use tracing::info;
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
-use crate::incarnation::{Boot, IncarnationError, MemberId, digest};
+use crate::incarnation::{Boot, IncarnationError, MemberId};
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
 use identity::{lock_std, retire};
 use propose::{PendingProposal, lock_waiters};
-use snapshot::restore_snapshot;
+pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,7 +123,7 @@ impl RaftRuntime {
         };
         let initial = RaftNode::new(config.consensus.clone(), &voters);
         let mut store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
-        let boot = config.durability.boot(config.slot, &digest(store.persistent())?).await?;
+        let boot = config.durability.boot(config.slot, store.persistent()).await?;
         let member = boot.member();
         info!(%member, ?boot, "decided Raft member");
         let mut consensus = config.consensus.clone();
@@ -381,6 +381,13 @@ impl RaftRuntime {
 
     fn ensure_healthy(&self) -> Result<(), RuntimeError> {
         if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
+    }
+
+    /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.
+    #[cfg(test)]
+    pub(crate) fn crash(&self) {
+        self.failed.store(true, Ordering::Release);
+        self.transport.stop();
     }
 
     fn fail(&self, error: RuntimeError) -> RuntimeError {

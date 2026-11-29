@@ -16,6 +16,7 @@ mod command;
 mod config;
 mod incarnation;
 mod ingest;
+mod recover;
 mod runtime;
 mod service;
 mod session;
@@ -34,6 +35,7 @@ mod watch;
 pub use auth::RaftKey;
 pub use config::{NodeConfig, STALE_PREFIX, StoreConfig, raft_config};
 pub use incarnation::{Durability, IncarnationError, IncarnationStore, MemberId, Rollback, Slot};
+pub use recover::{Recovered, force_new_cluster};
 pub use token::{
     AdminToken, ClientAuth, InvalidAdminToken, InvalidTokenDigest, TokenDigest, new_token,
 };

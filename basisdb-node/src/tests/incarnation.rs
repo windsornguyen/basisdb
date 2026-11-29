@@ -108,14 +108,14 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
 }
 
 /// One node's driver and servers, aborted together to simulate a crash.
-struct Running {
-    runtime: Arc<RaftRuntime>,
-    state: Arc<RwLock<KvState>>,
+pub(super) struct Running {
+    pub(super) runtime: Arc<RaftRuntime>,
+    pub(super) state: Arc<RwLock<KvState>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Running {
-    async fn boot(config: NodeConfig) -> Result<Self> {
+    pub(super) async fn boot(config: NodeConfig) -> Result<Self> {
         let raft = TcpListener::bind(config.raft_addr).await?;
         let client = TcpListener::bind(config.client_addr).await?;
         let state = Arc::new(RwLock::new(KvState::new()));
@@ -132,7 +132,7 @@ impl Running {
     }
 
     /// Abort every task and return the runtime, which no task holds any more.
-    async fn stop(self) -> Arc<RaftRuntime> {
+    pub(super) async fn stop(self) -> Arc<RaftRuntime> {
         for task in &self.tasks {
             task.abort();
         }
@@ -143,7 +143,7 @@ impl Running {
     }
 }
 
-async fn rollback_configs(
+pub(super) async fn rollback_configs(
     dir: &std::path::Path,
     store: &Arc<InMemory>,
     size: u32,
@@ -178,7 +178,7 @@ async fn free_addr() -> Result<SocketAddr> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?.local_addr()?)
 }
 
-fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
+pub(super) fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
     std::path::PathBuf::from(config.storage.data_dir.as_str())
 }
 
@@ -195,7 +195,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
+pub(super) async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
     for _ in 0..300 {
         if runtime.mode().await.starts_with(prefix) {
             return Ok(());
@@ -205,7 +205,10 @@ async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
     bail!("mode never became `{prefix}`, it is `{}`", runtime.mode().await)
 }
 
-async fn wait_for_voters(runtime: &RaftRuntime, expected: &[basisdb_raft::NodeId]) -> Result<()> {
+pub(super) async fn wait_for_voters(
+    runtime: &RaftRuntime,
+    expected: &[basisdb_raft::NodeId],
+) -> Result<()> {
     for _ in 0..1000 {
         let configuration = runtime.configuration().await;
         let voters = configuration.voters().collect::<Vec<_>>();

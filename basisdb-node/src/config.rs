@@ -74,12 +74,12 @@ impl Default for StoreConfig {
 impl NodeConfig {
     #[must_use]
     pub(crate) fn raft_dir(&self) -> PathBuf {
-        Path::new(self.storage.data_dir.as_str()).join("raft")
+        Path::new(self.storage.data_dir.as_str()).join(RAFT_DIR)
     }
 
     #[must_use]
     pub(crate) fn snapshot_dir(&self) -> PathBuf {
-        Path::new(self.storage.data_dir.as_str()).join("snapshot")
+        Path::new(self.storage.data_dir.as_str()).join(SNAPSHOT_DIR)
     }
 
     /// Where a rejoining boot keeps the state `incarnation` wrote.
@@ -93,6 +93,11 @@ impl NodeConfig {
         Path::new(self.storage.data_dir.as_str()).join("tables")
     }
 }
+
+/// The Raft WAL's directory, in the data directory or a stale one.
+pub(crate) const RAFT_DIR: &str = "raft";
+/// The state-machine snapshot's directory, beside [`RAFT_DIR`].
+pub(crate) const SNAPSHOT_DIR: &str = "snapshot";
 
 /// Prefix of the directories that keep state a rejoining boot could not prove current.
 pub const STALE_PREFIX: &str = "stale-";

@@ -17,8 +17,8 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use basisdb_raft::NodeId;
 use basisdb_raft::raft::Persistent;
+use basisdb_raft::{Configuration, NodeId};
 use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
 use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, ObjectStore, PutMode, PutOptions, PutPayload, UpdateVersion};
@@ -133,10 +133,18 @@ impl Boot {
 }
 
 impl Durability {
-    pub(crate) async fn boot(&self, slot: Slot, digest: &str) -> Result<Boot, IncarnationError> {
+    /// A stable disk is trusted, so its own configuration names the member, as after a recover.
+    pub(crate) async fn boot(
+        &self,
+        slot: Slot,
+        persistent: &Persistent,
+    ) -> Result<Boot, IncarnationError> {
         match self {
-            Self::Stable => Ok(Boot::Fresh(MemberId::first(slot))),
-            Self::Rollback(rollback) => rollback.counter.boot(slot, digest).await,
+            Self::Stable => {
+                let newest = newest_member(slot, &configuration(persistent));
+                Ok(Boot::Fresh(newest.unwrap_or(MemberId::first(slot))))
+            }
+            Self::Rollback(rollback) => rollback.counter.boot(slot, &digest(persistent)?).await,
         }
     }
 
@@ -157,6 +165,13 @@ impl Durability {
 struct Record {
     incarnation: u32,
     clean: Option<String>,
+}
+
+/// The next incarnation of a slot, read but not yet taken.
+#[derive(Debug)]
+pub(crate) struct Reservation {
+    pub(crate) member: MemberId,
+    version: UpdateVersion,
 }
 
 /// Counter objects at `<prefix>/<cluster>/nodes/<slot>.json`.
@@ -277,6 +292,34 @@ impl IncarnationStore {
         }
     }
 
+    /// The member after the newest incarnation of `slot`, held until [`Self::vouch`] takes it.
+    pub(crate) async fn reserve(&self, slot: Slot) -> Result<Reservation, IncarnationError> {
+        let path = self.path(slot);
+        let (record, version) = self
+            .read(&path)
+            .await?
+            .ok_or_else(|| IncarnationError::Missing { path: path.clone() })?;
+        let incarnation =
+            record.incarnation.checked_add(1).ok_or(IncarnationError::Exhausted { slot })?;
+        Ok(Reservation { member: MemberId::new(slot, incarnation), version })
+    }
+
+    /// Take the reserved incarnation with a proof of `digest`, so the next boot resumes as it.
+    pub(crate) async fn vouch(
+        &self,
+        reservation: Reservation,
+        digest: &str,
+    ) -> Result<(), IncarnationError> {
+        let Reservation { member, version } = reservation;
+        let path = self.path(member.slot());
+        let record = Record { incarnation: member.incarnation(), clean: Some(digest.to_owned()) };
+        if self.write(&path, &record, PutMode::Update(version)).await? {
+            return Ok(());
+        }
+        let found = self.read(&path).await?.map_or(0, |(record, _)| record.incarnation);
+        Err(IncarnationError::Superseded { path, found, member })
+    }
+
     /// Record that `member` stopped with Raft state of `digest`.
     async fn release(&self, member: MemberId, digest: &str) -> Result<(), IncarnationError> {
         let path = self.path(member.slot());
@@ -332,6 +375,22 @@ impl IncarnationStore {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// The configuration in effect for `persistent`: its latest one (§4.1).
+pub(crate) fn configuration(persistent: &Persistent) -> Configuration {
+    let log = &persistent.log;
+    log.config_at(log.last_index()).unwrap_or(&persistent.bootstrap_config).clone()
+}
+
+/// The highest incarnation of `slot` that `configuration` names.
+pub(crate) fn newest_member(slot: Slot, configuration: &Configuration) -> Option<MemberId> {
+    configuration
+        .voters()
+        .chain(configuration.learners())
+        .map(MemberId::from)
+        .filter(|member| member.slot() == slot)
+        .max()
 }
 
 /// The SHA-256 of the Raft state a clean shutdown vouches for.

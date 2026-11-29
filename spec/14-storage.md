@@ -97,8 +97,8 @@ A rejoining node never opens its old state as Raft state, and never deletes
 it at boot. It moves the old state aside as `stale-<incarnation>` and removes
 it only after its new identity becomes a voter. If a majority of members
 restart without proof, the cluster stays down rather than elect two leaders,
-and every node keeps its stale state for operator recovery. That recovery
-command is the next work after the first alpha.
+and every node keeps its stale state for operator recovery with
+`bdb recover --force-new-cluster`.
 
 ### Compute sleeps, the log stays small and awake
 
@@ -159,10 +159,12 @@ Aurora PostgreSQL (§6). MemoryDB checks linearizability with Porcupine
    quorum of current members remains, so the cluster refuses writes, and each
    such node keeps the state it could not prove current in
    `stale-<incarnation>` under its data directory. `bdb recover
-   --force-new-cluster --from <slot>` will start a one-node cluster from the
-   most advanced stale state, as etcd's `--force-new-cluster` does, and warn
-   that writes acknowledged after that state may be lost. The alpha's command
-   refuses and names those directories.
+   --force-new-cluster`, run on one stopped node, keeps the most advanced of
+   its live and stale states by last log term and index, as etcd's
+   `--force-new-cluster` does. It appends a configuration naming only that
+   node at a new incarnation, which the counter object vouches for, and warns
+   that writes acknowledged after that state's last entry may be lost. The
+   other nodes then rejoin as new incarnations.
 3. Snapshots at a version, written in the background with no apply pause.
 4. Snapshots in object storage, with `InstallSnapshot` carrying a reference.
 5. Sorted files on object storage behind the MVCC keyspace, evaluating SlateDB

@@ -51,10 +51,13 @@ enum Command {
         #[arg(long, default_value = "basisdb.toml")]
         config: PathBuf,
     },
-    /// Rebuild a cluster that lost its quorum from this node's stale state.
+    /// Rebuild a cluster that lost its quorum from this stopped node's state.
+    #[command(
+        after_help = "Example:\n  bdb recover --force-new-cluster --config examples/three-node/node-1.toml"
+    )]
     Recover {
-        /// Start a one-node cluster from this node's most recent stale state.
-        #[arg(long)]
+        /// Make the most advanced Raft state in the data directory a one-voter cluster.
+        #[arg(long, required = true)]
         force_new_cluster: bool,
         /// Path to the config file.
         #[arg(long, default_value = "basisdb.toml")]
@@ -112,21 +115,35 @@ async fn main() -> Result<()> {
             config::load_node_config(&config).context("configuration check failed")?;
             tracing::info!(path = %config.display(), "configuration OK");
         }
-        Command::Recover { config, .. } => {
-            let data_dir = config::load_node_config(&config)?.storage.data_dir;
-            let data_dir = data_dir.as_str();
-            return Err(miette::miette!(
-                "bdb recover --force-new-cluster is not implemented in this alpha; \
-                 the state rejoining boots could not prove current is kept in \
-                 {data_dir}/{}<incarnation>",
-                basisdb_node::STALE_PREFIX
-            ));
-        }
+        Command::Recover { config, .. } => recover(&config).await?,
         Command::Token(Token::New) => print_new_token()?,
         Command::Generate(generate) => write_generated(&generate)?,
     }
 
     Ok(())
+}
+
+async fn recover(path: &std::path::Path) -> Result<()> {
+    let node_config = config::load_node_config(path)?;
+    let recovered = basisdb_node::force_new_cluster(&node_config)
+        .await
+        .map_err(|error| miette::miette!("{error:#}"))?;
+    warn_recovered(&recovered);
+    Ok(())
+}
+
+#[allow(clippy::print_stderr)]
+fn warn_recovered(recovered: &basisdb_node::Recovered) {
+    eprintln!(
+        "WARNING: forced a new one-voter cluster of member {} from {} (last index {}, term {}).\n\
+         WARNING: Acknowledged writes after index {} may be lost.\n\
+         Start this node, then start the others so they rejoin as new members.",
+        recovered.member,
+        recovered.from.display(),
+        recovered.last_index,
+        recovered.last_term,
+        recovered.last_index,
+    );
 }
 
 #[allow(clippy::print_stdout)]

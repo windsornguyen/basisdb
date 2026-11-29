@@ -326,6 +326,31 @@ per 65,536 rows. They are a cache derived from the lines, rebuilt when
 missing. The first query after a large ingest seals the new segments, so it
 takes longer than the next one.
 
+## Recover from a lost quorum
+
+A cluster that loses a majority of its voters stops serving, because no quorum can commit or
+confirm a read. If those voters cannot come back, restart the cluster from one survivor. Stop it,
+then run:
+
+```console
+$ bdb recover --force-new-cluster --config examples/three-node/node-1.toml
+WARNING: forced a new one-voter cluster of member 4294967298 (slot 1, incarnation 2) from ./data/node-1 (last index 812, term 3).
+WARNING: Acknowledged writes after index 812 may be lost.
+Start this node, then start the others so they rejoin as new members.
+```
+
+The command reads the node's Raft state in `data_dir/raft` and in every `data_dir/stale-*` that a
+rollback-mode boot set aside, and keeps the most advanced one by last log term and index. It keeps
+the whole log and appends one configuration entry that names only this node, at a new incarnation.
+In rollback mode the incarnation comes from the counter object, which then vouches for the new
+state, so the next `bdb start` resumes as that member. The other state directories are moved aside
+and never deleted.
+
+Start the node and it elects itself and serves every entry its log held. Writes that other voters
+acknowledged after its last entry are lost. In rollback mode, start the other nodes and they rejoin
+through `Rejoin` as new incarnations. On stable disks, clear each other node's `data_dir`, start it
+with `[cluster] join = true` and add it with `ChangeMembership`.
+
 ## Report a bug
 
 Open an issue with the

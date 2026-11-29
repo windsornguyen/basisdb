@@ -87,7 +87,7 @@ impl RaftRuntime {
 }
 
 /// Bring the log up to a snapshot file written before a crash kept the WAL from following.
-pub(super) fn restore_snapshot(
+pub(crate) fn restore_snapshot(
     persistent: &mut Persistent,
     meta: SnapshotMeta,
 ) -> Result<(), RuntimeError> {
