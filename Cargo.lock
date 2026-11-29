@@ -439,6 +439,7 @@ dependencies = [
  "basisdb-core",
  "basisdb-proto",
  "basisdb-raft",
+ "basisdb-sql",
  "basisdb-storage",
  "basisdb-wal",
  "connectrpc",
@@ -490,6 +491,7 @@ dependencies = [
  "sqlparser",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

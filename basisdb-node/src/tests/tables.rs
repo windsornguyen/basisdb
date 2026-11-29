@@ -3,14 +3,18 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use basisdb_columnar::exec::execute;
+use basisdb_columnar::plan::Scalar;
 use basisdb_columnar::segment::Segment;
 use basisdb_core::SharedString;
+use basisdb_sql::serve::Catalog;
+use basisdb_sql::{SqlError, bind, lower, parse};
 use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -37,7 +41,7 @@ const ROWS: usize = SEAL_ROWS + 1 + 5;
 /// The invariant: ingested rows are replicated state. Every replica holds and
 /// seals the same rows, a new leader serves them after the old one dies, and
 /// a snapshot carries them all. The witness is one full sealed segment plus a
-/// tail of drifting shapes, counted on the leader, on a follower
+/// tail of drifting shapes, counted on the leader through SQL, on a follower
 /// after the leader's read index, on the replacement leader, and from a
 /// snapshot file over the segment files the follower sealed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -68,6 +72,11 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     }
     let (leader, status, reply) = on_leader(&cluster, &all, "GET", "count", "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
+    assert_eq!(ROWS, sql_count(&*cluster.apis[leader], "docs").await?);
+    let missing = parse("SELECT count(*) FROM missing")?;
+    let tables = cluster.apis[leader].tables().await?;
+    let unknown = bind(&missing[0], &|table| tables.contains(table)).unwrap_err();
+    assert_eq!(("42P01", SqlError::UnknownTable("missing".into())), (unknown.sqlstate(), unknown));
 
     let follower = (0..3).find(|node| *node != leader).unwrap_or_default();
     cluster.runtimes[leader].read_index().await?;
@@ -93,6 +102,22 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let segments = reopened.scan("docs", &restored).await?;
     assert_eq!(ROWS, segments.iter().map(Segment::rows).sum::<usize>());
     Ok(())
+}
+
+/// `SELECT count(*)` on `table`, planned and run against the node's catalog.
+async fn sql_count(catalog: &impl Catalog, table: &str) -> Result<usize> {
+    let statement = parse(&format!("SELECT count(*) FROM {table}"))?;
+    let tables: BTreeSet<String> = catalog.tables().await?;
+    let plan = lower(&bind(&statement[0], &|name| tables.contains(name))?)?;
+    let segments = catalog.scan(table).await?;
+    let result = execute(&plan, &segments)?;
+    match result.rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Scalar::Int(count)] => Ok(usize::try_from(*count)?),
+            other => bail!("count(*) returned {other:?}"),
+        },
+        other => bail!("count(*) returned {} rows", other.len()),
+    }
 }
 
 /// Send a request for table `docs` to the leader among `nodes`, finding the
@@ -181,6 +206,7 @@ impl Cluster {
                 durability: Durability::Stable,
                 join: false,
                 snapshot_entries,
+                sql_addr: None,
             };
             let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
             let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));

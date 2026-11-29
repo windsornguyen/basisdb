@@ -12,16 +12,19 @@
 //! every replica. A scan reads the sealed segments plus one built from the
 //! unsealed tail, sealing any full run first.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 use basisdb_columnar::segment::{InvalidLines, Segment, ShredError};
 use basisdb_columnar::store::{self, SegmentEntry, StoreError};
-use connectrpc::ConnectError;
+use basisdb_sql::serve::{Catalog, CatalogError};
+use connectrpc::{ConnectError, ErrorCode};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::command::KvState;
+use crate::service::KvApi;
 
 /// Rows per sealed segment.
 pub(crate) const SEAL_ROWS: usize = 65_536;
@@ -112,6 +115,23 @@ impl SegmentCache {
             tokio::task::spawn_blocking(move || persist(&dir, &name, index, &copy)).await??;
             sealed.push(segment);
         }
+    }
+}
+
+impl Catalog for KvApi {
+    async fn tables(&self) -> Result<BTreeSet<String>, CatalogError> {
+        self.runtime.read_index().await.map_err(|error| match error.code {
+            ErrorCode::Internal => CatalogError::Internal(error.to_string()),
+            _ => CatalogError::Unavailable(error.to_string()),
+        })?;
+        Ok(self.state.read().await.tables.keys().cloned().collect())
+    }
+
+    async fn scan(&self, table: &str) -> Result<Vec<Segment>, CatalogError> {
+        self.tables.scan(table, &self.state).await.map_err(|error| match error {
+            TableError::CacheAhead { .. } => CatalogError::Unavailable(error.to_string()),
+            _ => CatalogError::Internal(error.to_string()),
+        })
     }
 }
 

@@ -43,6 +43,10 @@ pub fn parse(sql: &str) -> Result<Vec<Statement>, SqlError> {
     Parser::parse_sql(&PostgreSqlDialect {}, sql).map_err(|e| SqlError::Syntax(e.to_string()))
 }
 
+/// The table the benchmark queries in `tests/queries.sql` read.
+pub const JSONBENCH_TABLE: &str = "bluesky";
+
+/// Plans `statement` over the one benchmark table.
 pub fn plan(statement: &Statement) -> Result<Plan, Error> {
-    Ok(lower(&bind(statement)?)?)
+    Ok(lower(&bind(statement, &|table| table == JSONBENCH_TABLE)?)?)
 }

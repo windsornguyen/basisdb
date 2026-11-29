@@ -50,6 +50,7 @@ basisdb-wal = { version = "0.0.1", path = "basisdb-wal" }
 basisdb-raft = { version = "0.0.1", path = "consensus/basisdb-raft" }
 basisdb-proto = { version = "0.0.1", path = "basisdb-proto" }
 basisdb-node = { version = "0.0.1", path = "basisdb-node" }
+basisdb-sql = { version = "0.0.1", path = "basisdb-sql" }
 
 # External dependencies
 anyhow = "1"

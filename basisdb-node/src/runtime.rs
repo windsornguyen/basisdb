@@ -495,6 +495,7 @@ mod tests {
             durability: Durability::Stable,
             join: false,
             snapshot_entries: 8192,
+            sql_addr: None,
         }
     }
 }

@@ -4,9 +4,10 @@
 //===----------------------------------------------------------------------===//
 
 //! Serves SQL over the Postgres wire protocol's simple-query flow: each
-//! statement is parsed, bound, lowered and executed on the columnar segments,
-//! and its rows go back in text encoding.
+//! statement is parsed, bound, lowered and executed on the segments of the
+//! table it names, and its rows go back in text encoding.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -22,15 +23,39 @@ use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use sqlparser::ast::Statement;
+use tokio::net::TcpListener;
 
 use crate::logical::{LType, Logical};
 use crate::{Error, bind, lower};
+
+/// The tables a [`Handler`] answers from.
+pub trait Catalog: Send + Sync + 'static {
+    /// The table names, as of a read that sees every write acknowledged
+    /// before the call.
+    fn tables(&self) -> impl Future<Output = Result<BTreeSet<String>, CatalogError>> + Send;
+
+    /// Every row of `table`, as segments.
+    fn scan(&self, table: &str) -> impl Future<Output = Result<Vec<Segment>, CatalogError>> + Send;
+}
+
+/// A catalog that cannot answer.
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogError {
+    /// The catalog cannot serve a consistent read now, as on a node that is
+    /// not the leader. Another node or a later attempt may succeed.
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Internal(String),
+}
 
 /// A statement that fails after it lowers.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
     #[error(transparent)]
     Sql(#[from] Error),
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
     #[error(transparent)]
     Execute(#[from] ExecError),
     #[error("The executor stopped before it finished: {0}")]
@@ -43,26 +68,31 @@ impl ServeError {
     fn sqlstate(&self) -> &'static str {
         match self {
             Self::Sql(e) => e.sqlstate(),
-            Self::Execute(_) | Self::Join(_) | Self::Encode(_) => "XX000",
+            Self::Catalog(CatalogError::Unavailable(_)) => "57P03",
+            Self::Catalog(CatalogError::Internal(_))
+            | Self::Execute(_)
+            | Self::Join(_)
+            | Self::Encode(_) => "XX000",
         }
     }
 }
 
-/// Answers every connection from one table of segments held in memory.
-pub struct Handler {
-    segments: Arc<Vec<Segment>>,
+/// Answers every connection from one catalog.
+pub struct Handler<C> {
+    catalog: Arc<C>,
 }
 
-impl Handler {
-    pub fn new(segments: Vec<Segment>) -> Self {
-        Self { segments: Arc::new(segments) }
+impl<C: Catalog> Handler<C> {
+    pub fn new(catalog: Arc<C>) -> Self {
+        Self { catalog }
     }
 
     async fn run(&self, statement: &Statement) -> Result<Response, ServeError> {
-        let logical = bind(statement).map_err(Error::from)?;
+        let tables = self.catalog.tables().await?;
+        let logical = bind(statement, &|table| tables.contains(table)).map_err(Error::from)?;
         let plan = lower(&logical).map_err(Error::from)?;
         let fields = Arc::new(fields(&logical));
-        let segments = Arc::clone(&self.segments);
+        let segments = self.catalog.scan(logical.table()).await?;
         let table = tokio::task::spawn_blocking(move || execute(&plan, &segments)).await??;
         let rows = encode(&fields, &table)?;
         Ok(Response::Query(QueryResponse::new(fields, stream::iter(rows.into_iter().map(Ok)))))
@@ -70,13 +100,13 @@ impl Handler {
 }
 
 #[async_trait]
-impl SimpleQueryHandler for Handler {
-    async fn do_query<C>(&self, _client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
+impl<C: Catalog> SimpleQueryHandler for Handler<C> {
+    async fn do_query<CI>(&self, _client: &mut CI, query: &str) -> PgWireResult<Vec<Response>>
     where
-        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-        C::PortalStore: PortalStore,
-        C::Error: Debug,
-        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+        CI: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        CI::PortalStore: PortalStore,
+        CI::Error: Debug,
+        PgWireError: From<<CI as Sink<PgWireBackendMessage>>::Error>,
     {
         let statements = match crate::parse(query) {
             Ok(statements) => statements,
@@ -96,9 +126,24 @@ impl SimpleQueryHandler for Handler {
     }
 }
 
-impl PgWireServerHandlers for Handler {
+impl<C: Catalog> PgWireServerHandlers for Handler<C> {
     fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
-        Arc::new(Self { segments: Arc::clone(&self.segments) })
+        Arc::new(Self { catalog: Arc::clone(&self.catalog) })
+    }
+}
+
+/// Answers every connection on `listener` from `catalog`, until accepting
+/// fails.
+pub async fn serve<C: Catalog>(listener: TcpListener, catalog: Arc<C>) -> std::io::Result<()> {
+    let handler = Arc::new(Handler::new(catalog));
+    loop {
+        let (socket, peer) = listener.accept().await?;
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            if let Err(error) = pgwire::tokio::process_socket(socket, None, handler).await {
+                tracing::warn!(%peer, %error, "SQL connection failed");
+            }
+        });
     }
 }
 

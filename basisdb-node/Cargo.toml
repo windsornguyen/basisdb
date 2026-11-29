@@ -21,6 +21,7 @@ basisdb-raft = { workspace = true }
 basisdb-storage = { workspace = true }
 basisdb-wal = { workspace = true }
 basisdb-proto = { workspace = true }
+basisdb-sql = { workspace = true }
 connectrpc = { workspace = true, features = ["axum", "client"] }
 fs-err = { workspace = true }
 hmac = { workspace = true }

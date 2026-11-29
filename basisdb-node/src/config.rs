@@ -42,6 +42,8 @@ pub struct NodeConfig {
     pub join: bool,
     /// Applied entries past the last snapshot that trigger the next one.
     pub snapshot_entries: u64,
+    /// Address for SQL over the Postgres wire protocol, if served.
+    pub sql_addr: Option<SocketAddr>,
 }
 
 impl NodeConfig {

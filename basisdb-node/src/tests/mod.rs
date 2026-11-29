@@ -215,6 +215,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             durability: Durability::Stable,
             join: false,
             snapshot_entries: 8192,
+            sql_addr: None,
         };
         let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await?);
         servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
@@ -269,6 +270,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         durability: Durability::Stable,
         join: false,
         snapshot_entries: 8192,
+        sql_addr: None,
     }
 }
 

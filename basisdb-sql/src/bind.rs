@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Binds a parsed statement to the logical IR against a one-table catalog.
+//! Binds a parsed statement to the logical IR. Every table has one column,
+//! `data`, the JSON document.
 //!
 //! Every AST field the binder does not read is checked to be at its default,
 //! so syntax it does not understand is refused instead of ignored.
@@ -21,10 +22,10 @@ mod expr;
 
 use expr::{Exprs, boolean, column};
 
-const TABLE: &str = "bluesky";
 const COLUMNS: &[(&str, LType)] = &[("data", LType::Json)];
 
-pub fn bind(statement: &Statement) -> Result<Logical, SqlError> {
+/// Binds `statement`, resolving its table through `has_table`.
+pub fn bind(statement: &Statement, has_table: &dyn Fn(&str) -> bool) -> Result<Logical, SqlError> {
     let Statement::Query(query) = statement else {
         return Err(unsupported("statements other than SELECT"));
     };
@@ -52,16 +53,21 @@ pub fn bind(statement: &Statement) -> Result<Logical, SqlError> {
     let SetExpr::Select(select) = body.as_ref() else {
         return Err(unsupported("set operations, VALUES or nested queries"));
     };
-    let mut plan = bind_select(select, order_by.as_ref())?;
+    let mut plan = bind_select(select, order_by.as_ref(), has_table)?;
     if let Some(n) = limit(limit_clause.as_ref())? {
         plan = Logical::Limit { input: Box::new(plan), n };
     }
     Ok(plan)
 }
 
-fn bind_select(select: &Select, order_by: Option<&OrderBy>) -> Result<Logical, SqlError> {
+fn bind_select(
+    select: &Select,
+    order_by: Option<&OrderBy>,
+    has_table: &dyn Fn(&str) -> bool,
+) -> Result<Logical, SqlError> {
     check_select(select)?;
-    let mut plan = scan(&select.from)?;
+    let table = scan(&select.from, has_table)?;
+    let mut plan = Logical::Scan { table: table.clone() };
     if let Some(pred) = &select.selection {
         let pred = Exprs::row("WHERE").bind(pred)?;
         boolean("WHERE", &pred)?;
@@ -82,11 +88,11 @@ fn bind_select(select: &Select, order_by: Option<&OrderBy>) -> Result<Logical, S
 
     if !group.is_empty() || !aggs.is_empty() {
         for (_, expr) in &mut exprs {
-            *expr = regroup(expr.clone(), &group)?;
+            *expr = regroup(expr.clone(), &group, &table)?;
         }
         for (target, _) in &mut sort {
             if let SortTarget::Expr(expr) = target {
-                *expr = regroup(expr.clone(), &group)?;
+                *expr = regroup(expr.clone(), &group, &table)?;
             }
         }
         plan = Logical::Aggregate { input: Box::new(plan), group, aggs };
@@ -150,7 +156,8 @@ fn check_select(select: &Select) -> Result<(), SqlError> {
     ])
 }
 
-fn scan(from: &[TableWithJoins]) -> Result<Logical, SqlError> {
+/// The one table `from` names.
+fn scan(from: &[TableWithJoins], has_table: &dyn Fn(&str) -> bool) -> Result<String, SqlError> {
     let [TableWithJoins { relation, joins }] = from else {
         return Err(unsupported(if from.is_empty() { "SELECT without FROM" } else { "joins" }));
     };
@@ -186,10 +193,10 @@ fn scan(from: &[TableWithJoins]) -> Result<Logical, SqlError> {
         (inheritance.is_some(), "ONLY"),
     ])?;
     let table = object_name(name)?;
-    if table != TABLE {
+    if !has_table(&table) {
         return Err(SqlError::UnknownTable(table));
     }
-    Ok(Logical::Scan { table })
+    Ok(table)
 }
 
 fn select_item(item: &SelectItem) -> Result<(String, &Expr), SqlError> {
@@ -292,7 +299,7 @@ fn alias<'a>(id: &Ident, items: &[(String, &'a Expr)]) -> Option<&'a Expr> {
 
 /// Rewrites a select expression over the aggregate's output: group keys become
 /// its first columns and aggregate slots its last.
-fn regroup(expr: LExpr, group: &[LExpr]) -> Result<LExpr, SqlError> {
+fn regroup(expr: LExpr, group: &[LExpr], table: &str) -> Result<LExpr, SqlError> {
     if let Some(index) = group.iter().position(|g| *g == expr) {
         return Ok(LExpr::Column { index, ty: expr.ty() });
     }
@@ -301,9 +308,9 @@ fn regroup(expr: LExpr, group: &[LExpr]) -> Result<LExpr, SqlError> {
             Ok(LExpr::Column { index: group.len() + index - COLUMNS.len(), ty })
         }
         LExpr::Column { index, .. } => {
-            Err(SqlError::Ungrouped(format!("{TABLE}.{}", COLUMNS[index].0)))
+            Err(SqlError::Ungrouped(format!("{table}.{}", COLUMNS[index].0)))
         }
-        other => other.try_map_children(|child| regroup(child, group)),
+        other => other.try_map_children(|child| regroup(child, group, table)),
     }
 }
 

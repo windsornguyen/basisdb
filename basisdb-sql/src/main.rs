@@ -6,12 +6,15 @@
 //! `bdb-sql`: serve SQL over the Postgres wire protocol.
 #![allow(clippy::print_stderr)]
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use basisdb_columnar::segment::Segment;
 use basisdb_columnar::store::read_table;
-use basisdb_sql::serve::Handler;
+use basisdb_sql::JSONBENCH_TABLE;
+use basisdb_sql::serve::{Catalog, CatalogError, serve};
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result};
 use tokio::net::TcpListener;
@@ -35,20 +38,26 @@ enum Command {
     },
 }
 
+/// One directory of segments, served as the benchmark table.
+struct Directory {
+    segments: Vec<Segment>,
+}
+
+impl Catalog for Directory {
+    async fn tables(&self) -> Result<BTreeSet<String>, CatalogError> {
+        Ok(BTreeSet::from([JSONBENCH_TABLE.to_owned()]))
+    }
+
+    async fn scan(&self, _table: &str) -> Result<Vec<Segment>, CatalogError> {
+        Ok(self.segments.clone())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let Command::Serve { data, listen } = Cli::parse().command;
     let segments = read_table(&data, None).into_diagnostic()?;
-    let handler = Arc::new(Handler::new(segments));
     let listener = TcpListener::bind(listen).await.into_diagnostic()?;
     eprintln!("bdb-sql listening on {listen}");
-    loop {
-        let (socket, peer) = listener.accept().await.into_diagnostic()?;
-        let handler = Arc::clone(&handler);
-        tokio::spawn(async move {
-            if let Err(e) = pgwire::tokio::process_socket(socket, None, handler).await {
-                eprintln!("connection from {peer} failed: {e}");
-            }
-        });
-    }
+    serve(listener, Arc::new(Directory { segments })).await.into_diagnostic()
 }

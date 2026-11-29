@@ -227,6 +227,8 @@ struct NodeSection {
     host: String,
     client_port: u16,
     raft_port: u16,
+    /// Serve SQL over the Postgres wire protocol on this port.
+    sql_port: Option<u16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,6 +275,8 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
     let slot = slot(config.node.id)?;
     let client_addr = resolve_peer_addr(&config.node.host, config.node.client_port)?;
     let raft_addr = resolve_peer_addr(&config.node.host, config.node.raft_port)?;
+    let sql_addr =
+        config.node.sql_port.map(|port| resolve_peer_addr(&config.node.host, port)).transpose()?;
     let raft_key = RaftKey::from_hex(&config.cluster.raft_key).into_diagnostic()?;
     let peers = peer_addrs(&config.cluster.peers)?;
     match peers.get(&slot) {
@@ -302,6 +306,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         durability,
         join: config.cluster.join,
         snapshot_entries: config.storage.snapshot_entries,
+        sql_addr,
     })
 }
 

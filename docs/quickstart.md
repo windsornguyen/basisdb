@@ -135,6 +135,128 @@ $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
 A write commits once two of the three nodes have it, so the cluster keeps serving with one node
 down. Stop the leader and the other two elect a new one within a few seconds.
 
+## JSON in, SQL out
+
+A BasisDB table needs no `CREATE TABLE`. Send newline-delimited JSON to any
+table name, and the node infers columns from the documents themselves. Ask it
+SQL over the Postgres wire protocol with `psql` or any Postgres client.
+
+Set `sql_port` in a node's `[node]` section to serve SQL. Without it the node
+serves no SQL.
+
+```toml
+[node]
+id = 1
+host = "127.0.0.1"
+client_port = 19090
+raft_port = 19091
+sql_port = 5433
+```
+
+Send documents to the leader's client port. A request carries at most 1 MiB,
+cut at line boundaries, and every line must be a JSON object. A request with a
+bad line fails whole, naming the line, and adds nothing. One request becomes
+one log entry of at most 1,523,712 bytes once its lines are escaped as JSON
+strings. Escaping grows a Bluesky body by 11%, and a body dense with quotes,
+backslashes or tabs up to twofold, so such a body fails and must be split
+smaller. A table name matches
+`^[a-z][a-z0-9_]{0,62}$`.
+
+```bash
+curl --data-binary @events.ndjson http://127.0.0.1:19090/v1/tables/events/ingest
+# {"index":42,"rows":1830}
+curl http://127.0.0.1:19090/v1/tables/events/count
+# {"rows":1830}
+psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
+```
+
+Each table has one column, `data`, the document. Read fields with the Postgres
+JSON operators, such as `data -> 'commit' ->> 'collection'`. A query sees every
+row acknowledged before it began, because the node confirms its leadership
+with a quorum first. An unknown table fails with `42P01`.
+
+Send SQL to the leader. In this alpha a follower serves no SQL: it refuses
+every query with SQLSTATE `57P03` and a message that names the leader, as the
+KV API does with `failed_precondition`.
+
+`examples/demo.sh` runs the whole path on one host. It starts three nodes,
+streams one million Bluesky events into a table named `bluesky`, runs the five
+JSONBench queries, kills the leader, and runs them again on the new leader.
+The answers must match.
+
+```text
+$ examples/demo.sh
+Three nodes are up. Node 1 leads.
+Ingested 1000000 rows in 10.061 s.
+
+Queries on node 1, the leader:
+Query times in ms: 32.737 36.504 31.022 43.967 39.209
+event|count
+app.bsky.feed.like|448944
+app.bsky.graph.follow|360374
+app.bsky.feed.post|90816
+app.bsky.feed.repost|58540
+app.bsky.graph.block|14040
+app.bsky.actor.profile|11762
+app.bsky.graph.listitem|8103
+|5328
+app.bsky.graph.listblock|895
+app.bsky.graph.starterpack|405
+app.bsky.graph.list|356
+app.bsky.feed.threadgate|255
+app.bsky.feed.postgate|104
+app.bsky.feed.generator|74
+app.bsky.labeler.service|4
+(15 rows)
+event|count|users
+app.bsky.feed.like|444523|117617
+app.bsky.graph.follow|337978|63957
+app.bsky.feed.post|86812|50464
+app.bsky.feed.repost|56993|26581
+app.bsky.graph.block|13838|5785
+app.bsky.graph.listitem|7568|1078
+app.bsky.actor.profile|5337|5337
+app.bsky.graph.listblock|860|449
+app.bsky.graph.list|259|218
+app.bsky.feed.threadgate|228|196
+app.bsky.graph.starterpack|104|101
+app.bsky.feed.postgate|101|82
+app.bsky.feed.generator|10|9
+(13 rows)
+event|hour_of_day|count
+app.bsky.feed.like|16|444523
+app.bsky.feed.post|16|86812
+app.bsky.feed.repost|16|56993
+(3 rows)
+user_id|first_post_ts
+did:plc:yj3sjq3blzpynh27cumnp5ks|1732206349000167
+did:plc:l5o3qjrmfztir54cpwlv2eme|1732206349001905
+did:plc:s4bwqchfzm6gjqfeb6mexgbu|1732206349003907
+(3 rows)
+user_id|activity_span
+did:plc:tsyymlun4eqjuw7hqrhmwagd|813006
+did:plc:3ug235sfy2pz7cawmpsftb65|811602
+did:plc:doxhhgtxqiv47tmcovpbcqai|811404
+(3 rows)
+
+Killed node 1. Node 3 leads after 0.119 s.
+
+The same queries on node 3:
+Query times in ms: 2488.595 38.189 30.881 45.285 40.977
+
+Node 3 gave the same answers as node 1.
+```
+
+### Limits
+
+Every replica holds each table's ingested lines in memory, because the lines
+are part of the replicated state that snapshots carry. A table is therefore
+bounded by a node's memory, and the node's state-size cap applies to it. Each
+node also keeps sealed column segments under `data_dir/tables/<name>/`, one
+per 65,536 rows. They are a cache derived from the lines, rebuilt when
+missing. The first query after a large ingest seals the new segments, so it
+takes longer than the next one.
+
 ## Report a bug
 
 Open an issue with the

@@ -58,7 +58,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let state = Arc::new(RwLock::new(KvState::new()));
     let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
     let api = Arc::new(KvApi::new(state, runtime.clone()));
-    let client_app = kv_app(api);
+    let client_app = kv_app(api.clone());
     let raft_app = raft_app(runtime.clone());
     let client_listener = TcpListener::bind(config.client_addr)
         .await
@@ -66,11 +66,20 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let raft_listener = TcpListener::bind(config.raft_addr)
         .await
         .with_context(|| format!("binding BasisDB Raft API to {}", config.raft_addr))?;
+    let sql_listener = match config.sql_addr {
+        Some(addr) => Some(
+            TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("binding BasisDB SQL to {addr}"))?,
+        ),
+        None => None,
+    };
 
     info!(
         member = %runtime.member(),
         client_addr = %config.client_addr,
         raft_addr = %config.raft_addr,
+        sql_addr = ?config.sql_addr,
         peer_count = config.peers.len(),
         data_dir = config.storage.data_dir.as_str(),
         "serving BasisDB KV API"
@@ -93,6 +102,17 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
                     .with_graceful_shutdown(drained(stopping.clone()))
                     .await
                     .context("serving Raft API")
+            },
+            async {
+                let Some(listener) = sql_listener else {
+                    return Ok(());
+                };
+                tokio::select! {
+                    served = basisdb_sql::serve::serve(listener, api) => {
+                        served.context("serving SQL")
+                    }
+                    () = drained(stopping.clone()) => Ok(()),
+                }
             },
         )
     };

@@ -42,6 +42,20 @@ pub enum Logical {
     },
 }
 
+impl Logical {
+    /// The table the operator reads.
+    pub fn table(&self) -> &str {
+        match self {
+            Self::Scan { table } => table,
+            Self::Filter { input, .. }
+            | Self::Aggregate { input, .. }
+            | Self::Project { input, .. }
+            | Self::Sort { input, .. }
+            | Self::Limit { input, .. } => input.table(),
+        }
+    }
+}
+
 /// One `ORDER BY` key: an input column index and its direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SortKey {
