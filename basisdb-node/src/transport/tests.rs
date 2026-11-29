@@ -16,10 +16,8 @@ use tokio::sync::RwLock;
 use tokio::time::timeout;
 
 use super::*;
-use crate::command::{
-    KvCommand, KvEntry, KvState, MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES,
-    MAX_VALUE_BYTES,
-};
+use crate::command::{KvCommand, KvEntry, KvState};
+use crate::v1::{MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES};
 use crate::config::NodeConfig;
 use crate::incarnation::Durability;
 #[test]

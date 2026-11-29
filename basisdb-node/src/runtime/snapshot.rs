@@ -14,6 +14,7 @@ use tracing::info;
 
 use super::{RaftRuntime, RuntimeError};
 use crate::auth::RaftSigner;
+use crate::config::StoreConfig;
 use crate::snapshot;
 
 impl RaftRuntime {
@@ -70,6 +71,10 @@ impl RaftRuntime {
 
     pub(crate) fn tables_dir(&self) -> PathBuf {
         self.config.tables_dir()
+    }
+
+    pub(crate) fn store_config(&self) -> StoreConfig {
+        self.config.store
     }
 
     pub(crate) fn node_id(&self) -> NodeId {

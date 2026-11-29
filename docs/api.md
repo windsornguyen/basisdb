@@ -69,8 +69,9 @@ ok
 ## KvService
 
 Keys live in namespaces. A namespace is 1 to 255 bytes, a key is 1 to 1024 bytes, and a value is at
-most 65,536 bytes. Each write gives the key a new `generation` and an `etag`, which conditional
-writes compare against.
+most 65,536 bytes. A namespace must not contain a NUL byte. Each write gives the key a new
+`generation`, the revision of the write (see [Versioned KV](#versioned-kv)), and an `etag` naming
+it, which conditional writes compare against.
 
 ### RegisterSession
 
@@ -97,16 +98,16 @@ Creates or replaces a value. `ifMatch` applies the write only if the current ETa
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
     -H 'Content-Type: application/json' \
     -d '{"clientId":"1","sequence":"1","namespace":"flume","key":"stream/a","body":"aGVsbG8="}'
-{"namespace":"flume","key":"stream/a","etag":"\"c9-1\"","generation":"1","size":"5"}
+{"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
     -H 'Content-Type: application/json' \
-    -d '{"clientId":"1","sequence":"2","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-1\""}'
-{"namespace":"flume","key":"stream/a","etag":"\"c9-2\"","generation":"2","size":"5"}
+    -d '{"clientId":"1","sequence":"2","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-3\""}'
+{"namespace":"flume","key":"stream/a","etag":"\"c9-4\"","generation":"4","size":"5"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
     -H 'Content-Type: application/json' \
-    -d '{"clientId":"1","sequence":"3","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-1\""}'
+    -d '{"clientId":"1","sequence":"3","namespace":"flume","key":"stream/a","body":"d29ybGQ=","ifMatch":"\"c9-3\""}'
 {"code":"failed_precondition","message":"ETag precondition failed"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
@@ -120,7 +121,7 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
 | `invalid_argument` | `clientId` is 0 (`client_id must be registered`) or unknown (`unknown client session`), `sequence` is 0, the namespace or key is empty or too long, the ETag is longer than 128 bytes, or both `ifMatch` and `ifNoneMatch` are set. |
 | `failed_precondition` | The node is not the leader, the ETag does not match, or `ifNoneMatch` is set and the key exists. |
 | `aborted` | `sequence` is older than the session's latest (`stale client sequence`), or reuses it for a different request. |
-| `resource_exhausted` | The value is larger than 65,536 bytes, or the node has too many pending proposals. |
+| `resource_exhausted` | The value is larger than 65,536 bytes, the store would pass `max_store_bytes` (`database is full: <used> of <limit> bytes`), or the node has too many pending proposals. |
 | `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |
 
 ### Head
@@ -130,7 +131,7 @@ Returns a key's metadata without its value.
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Head \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
-{"namespace":"flume","key":"stream/a","etag":"\"c9-1\"","generation":"1","size":"5"}
+{"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5"}
 ```
 
 | Code | When |
@@ -147,7 +148,7 @@ Returns a key's metadata and value.
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
-{"namespace":"flume","key":"stream/a","etag":"\"c9-1\"","generation":"1","size":"5","body":"aGVsbG8="}
+{"namespace":"flume","key":"stream/a","etag":"\"c9-3\"","generation":"3","size":"5","body":"aGVsbG8="}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/b"}'
@@ -168,12 +169,12 @@ Deletes a key, with an optional `ifMatch`. Deleting an absent key succeeds and r
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Delete \
     -H 'Content-Type: application/json' \
-    -d '{"clientId":"1","sequence":"7","namespace":"flume","key":"stream/b"}'
-{"namespace":"flume","key":"stream/b","etag":"\"c9-3\"","generation":"3","deleted":true}
+    -d '{"clientId":"1","sequence":"6","namespace":"flume","key":"stream/b"}'
+{"namespace":"flume","key":"stream/b","etag":"\"c9-7\"","generation":"7","deleted":true}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Delete \
     -H 'Content-Type: application/json' \
-    -d '{"clientId":"1","sequence":"8","namespace":"flume","key":"stream/b"}'
+    -d '{"clientId":"1","sequence":"7","namespace":"flume","key":"stream/b"}'
 {"namespace":"flume","key":"stream/b"}
 ```
 
@@ -189,11 +190,11 @@ pin a snapshot.
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","prefix":"stream/","limit":1}'
-{"entries":[{"namespace":"flume","key":"stream/a","etag":"\"c9-2\"","generation":"2","size":"5"}],"nextStartAfter":"stream/a"}
+{"entries":[{"namespace":"flume","key":"stream/a","etag":"\"c9-4\"","generation":"4","size":"5"}],"nextStartAfter":"stream/a"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","prefix":"stream/","startAfter":"stream/a"}'
-{"entries":[{"namespace":"flume","key":"stream/b","etag":"\"c9-3\"","generation":"3","size":"5"}]}
+{"entries":[{"namespace":"flume","key":"stream/b","etag":"\"c9-7\"","generation":"7","size":"5"}]}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","limit":101}'
@@ -209,7 +210,8 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/List \
 ### ListNamespaces
 
 Returns namespaces in lexical order with their key counts. `startAfter` and `limit` page as in
-`List`.
+`List`. A key written through `Txn` with no NUL byte, or with bytes that are not UTF-8, has no v1
+name and belongs to no namespace.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/ListNamespaces \
@@ -225,14 +227,17 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/ListNamespaces \
 
 ### Status
 
-Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `precandidate`), and
-its key count.
-Every node answers from local state, without a read index.
+Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `precandidate`), its
+live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
+`[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
+take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
+`Compact` are always admitted, so a full database can free space. Every node answers from local
+state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H 'Content-Type: application/json' -d '{}'
-{"nodeId":"1","mode":"leader","keyCount":"1"}
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"71","limitBytes":"4294967296"}
 ```
 
 `Status` has no error cases of its own.

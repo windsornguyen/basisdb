@@ -16,12 +16,13 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use crate::RaftKey;
-use crate::command::{KvApplyResult, KvCommand, KvEntry, KvName, KvState, MAX_VALUE_BYTES};
-use crate::config::NodeConfig;
+use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
+use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
+use crate::v1::{KvName, MAX_VALUE_BYTES};
 
 mod incarnation;
 mod snapshot;
@@ -30,35 +31,38 @@ mod tables;
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {
     let mut state = KvState::new();
-    let client_one = registered_client(&mut state)?;
-    let client_two = registered_client(&mut state)?;
-    state.apply(entry(put_command(client_one, 1, false)))?;
+    let client_one = registered_client(&mut state, 1)?;
+    let client_two = registered_client(&mut state, 2)?;
+    state.apply(3, entry(put_command(client_one, 1, false)))?;
 
-    assert!(state.apply(entry(put_command(client_one, 2, true))).is_err());
-    state.apply(entry(KvCommand::Delete {
-        client_id: client_two,
-        sequence: 1,
-        namespace: "test".to_owned(),
-        key: "key".to_owned(),
-        if_match: String::new(),
-    }))?;
+    assert!(state.apply(4, entry(put_command(client_one, 2, true))).is_err());
+    state.apply(
+        5,
+        entry(KvCommand::Delete {
+            client_id: client_two,
+            sequence: 1,
+            namespace: "test".to_owned(),
+            key: "key".to_owned(),
+            if_match: String::new(),
+        }),
+    )?;
 
-    assert!(state.apply(entry(put_command(client_one, 2, true))).is_err());
-    assert!(!state.entries.contains_key(&KvName::new("test", "key")?));
+    assert!(state.apply(6, entry(put_command(client_one, 2, true))).is_err());
+    assert!(state.record(&KvName::new("test", "key")?)?.is_none());
     Ok(())
 }
 
 #[test]
 fn invariant_oversized_values_never_enter_the_state_machine() -> Result<()> {
     let mut state = KvState::new();
-    let client_id = registered_client(&mut state)?;
+    let client_id = registered_client(&mut state, 1)?;
     let mut command = put_command(client_id, 1, false);
     if let KvCommand::Put { body, .. } = &mut command {
         *body = vec![0; MAX_VALUE_BYTES + 1];
     }
 
-    assert!(state.apply(entry(command)).is_err());
-    assert!(state.entries.is_empty());
+    assert!(state.apply(2, entry(command)).is_err());
+    assert_eq!(0, state.store.bytes());
     Ok(())
 }
 
@@ -80,8 +84,10 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     assert!(body.contains("\"clientId\":\"1\""));
 
     let put_one = r#"{"clientId":"1","sequence":"1","namespace":"jepsen","key":"register","body":"MQ==","ifNoneMatch":true}"#;
-    assert_eq!(200, post_json(addr, "Put", put_one)?.0);
-    assert_eq!(200, post_json(addr, "Put", put_one)?.0);
+    let (status, created) = post_json(addr, "Put", put_one)?;
+    assert_eq!(200, status);
+    assert_eq!((200, created.clone()), post_json(addr, "Put", put_one)?);
+    let etag = serde_json::from_str::<serde_json::Value>(&created)?["etag"].clone();
 
     let changed = r#"{"clientId":"1","sequence":"1","namespace":"jepsen","key":"register","body":"Mg==","ifNoneMatch":true}"#;
     assert_eq!(409, post_json(addr, "Put", changed)?.0);
@@ -89,8 +95,8 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     let create_again = r#"{"clientId":"1","sequence":"2","namespace":"jepsen","key":"register","body":"Mg==","ifNoneMatch":true}"#;
     assert_eq!(400, post_json(addr, "Put", create_again)?.0);
 
-    let replace = r#"{"clientId":"1","sequence":"3","namespace":"jepsen","key":"register","body":"Mg==","ifMatch":"\"c9-1\""}"#;
-    assert_eq!(200, post_json(addr, "Put", replace)?.0);
+    let replace = serde_json::json!({"clientId":"1","sequence":"3","namespace":"jepsen","key":"register","body":"Mg==","ifMatch":etag}).to_string();
+    assert_eq!(200, post_json(addr, "Put", &replace)?.0);
 
     let (status, body) = post_json(addr, "Get", r#"{"namespace":"jepsen","key":"register"}"#)?;
     assert_eq!(200, status);
@@ -108,8 +114,8 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     assert!(listing["entries"][0].get("body").is_none());
     assert_eq!(400, post_json(addr, "List", r#"{"namespace":"jepsen","limit":101}"#)?.0);
 
-    let stale_etag = r#"{"clientId":"1","sequence":"4","namespace":"jepsen","key":"register","body":"Mw==","ifMatch":"\"c9-1\""}"#;
-    assert_eq!(400, post_json(addr, "Put", stale_etag)?.0);
+    let stale_etag = serde_json::json!({"clientId":"1","sequence":"4","namespace":"jepsen","key":"register","body":"Mw==","ifMatch":etag}).to_string();
+    assert_eq!(400, post_json(addr, "Put", &stale_etag)?.0);
 
     server.abort();
     driver.abort();
@@ -134,7 +140,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
             bail!("session proposal returned the wrong result")
         }
     };
-    runtime
+    let first = runtime
         .propose(KvCommand::Put {
             client_id,
             sequence: 1,
@@ -145,18 +151,22 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
             if_none_match: false,
         })
         .await?;
+    let KvApplyResult::Put(first) = first else { bail!("put proposal returned the wrong result") };
 
-    runtime
+    let second = runtime
         .propose(KvCommand::Put {
             client_id,
             sequence: 2,
             namespace: "test".to_owned(),
             key: "key".to_owned(),
             body: b"replacement".to_vec(),
-            if_match: "\"c9-1\"".to_owned(),
+            if_match: first.etag,
             if_none_match: false,
         })
         .await?;
+    let KvApplyResult::Put(second) = second else {
+        bail!("put proposal returned the wrong result")
+    };
 
     driver.abort();
     let _ = driver.await;
@@ -171,11 +181,10 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let state = recovered_state.read().await;
     let record = state
-        .entries
-        .get(&KvName::new("test", "key")?)
+        .record(&KvName::new("test", "key")?)?
         .ok_or_else(|| anyhow::anyhow!("recovered key is missing"))?;
     assert_eq!(b"replacement", record.body.as_slice());
-    assert_eq!("\"c9-2\"", record.etag);
+    assert_eq!(second.etag, record.etag);
 
     recovered_driver.abort();
     Ok(())
@@ -218,6 +227,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             snapshot_entries: 8192,
             sql_addr: None,
             snapshot_chunk_delay: Duration::ZERO,
+            store: StoreConfig::default(),
         };
         let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await?);
         servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
@@ -228,7 +238,8 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
 
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let client_id = registered_session(&runtimes[leader]).await?;
-    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    let put = runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    let KvApplyResult::Put(put) = put else { bail!("put proposal returned the wrong result") };
     wait_for_replicated_key(&states).await?;
 
     drivers[leader].abort();
@@ -238,12 +249,11 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     runtimes[replacement].read_index().await?;
     let state = states[replacement].read().await;
     let record = state
-        .entries
-        .get(&KvName::new("test", "key")?)
+        .record(&KvName::new("test", "key")?)?
         .ok_or_else(|| anyhow::anyhow!("replacement leader is missing the replicated key"))?;
     assert_eq!(b"value", record.body.as_slice());
-    assert_eq!("\"c9-1\"", record.etag);
-    assert_eq!(1, record.generation);
+    assert_eq!(put.etag, record.etag);
+    assert_eq!(put.generation, record.generation);
     drop(state);
 
     for task in drivers {
@@ -274,6 +284,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         snapshot_entries: 8192,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,
+        store: StoreConfig::default(),
     }
 }
 
@@ -281,8 +292,8 @@ fn entry(command: KvCommand) -> KvEntry {
     KvEntry { at_ms: 0, command }
 }
 
-fn registered_client(state: &mut KvState) -> Result<u64> {
-    match state.apply(entry(KvCommand::RegisterSession))? {
+fn registered_client(state: &mut KvState, index: u64) -> Result<u64> {
+    match state.apply(index, entry(KvCommand::RegisterSession))? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
         KvApplyResult::Put(_)
         | KvApplyResult::Delete(_)
@@ -349,7 +360,7 @@ async fn wait_for_replicated_key(states: &[Arc<RwLock<KvState>>]) -> Result<()> 
     for _ in 0..200 {
         let mut present = true;
         for state in states {
-            present &= state.read().await.entries.contains_key(&name);
+            present &= state.read().await.record(&name)?.is_some();
         }
         if present {
             return Ok(());

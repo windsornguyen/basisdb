@@ -23,7 +23,7 @@ use tokio::task::AbortHandle;
 use super::{request, wait_for_cluster_leader};
 use crate::RaftKey;
 use crate::command::KvState;
-use crate::config::NodeConfig;
+use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::ingest::MAX_INGEST_BYTES;
 use crate::runtime::RaftRuntime;
@@ -208,6 +208,7 @@ impl Cluster {
                 snapshot_entries,
                 sql_addr: None,
                 snapshot_chunk_delay: Duration::ZERO,
+                store: StoreConfig::default(),
             };
             let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
             let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));

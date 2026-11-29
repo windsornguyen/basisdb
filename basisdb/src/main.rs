@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use basisdb_core::{SharedString, fs, install_diagnostics};
 use basisdb_node::{
-    Durability, IncarnationStore, NodeConfig, RaftKey, Rollback, STALE_PREFIX, Slot, raft_config,
+    Durability, IncarnationStore, NodeConfig, RaftKey, Rollback, STALE_PREFIX, Slot, StoreConfig,
+    raft_config,
 };
 use basisdb_raft::ReadOnly;
 use basisdb_storage::StorageOptions;
@@ -237,6 +238,13 @@ struct StorageSection {
     data_dir: String,
     #[serde(default = "default_snapshot_entries")]
     snapshot_entries: u64,
+    /// Key and value bytes of every stored version, past which puts are refused.
+    #[serde(default = "default_max_store_bytes")]
+    max_store_bytes: u64,
+}
+
+fn default_max_store_bytes() -> u64 {
+    StoreConfig::default().max_bytes
 }
 
 const DEFAULT_SNAPSHOT_ENTRIES: u64 = 8192;
@@ -309,6 +317,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         snapshot_entries: config.storage.snapshot_entries,
         sql_addr,
         snapshot_chunk_delay: Duration::ZERO,
+        store: StoreConfig { max_bytes: config.storage.max_store_bytes },
     })
 }
 

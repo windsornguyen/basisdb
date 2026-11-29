@@ -5,10 +5,10 @@
 
 //! Replicated KV commands and deterministic state-machine application.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+use basisdb_mvcc::{Conflict, Store, VersionError};
 use basisdb_proto::generated::basisdb::kv::v1::{
     DeleteResponse, PutResponse, RegisterSessionResponse,
 };
@@ -17,11 +17,8 @@ use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
 
 use crate::incarnation::{MemberId, Slot};
+use crate::session::SessionState;
 
-pub(crate) const MAX_VALUE_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_NAMESPACE_BYTES: usize = 255;
-pub(crate) const MAX_KEY_BYTES: usize = 1024;
-pub(crate) const MAX_ETAG_BYTES: usize = 128;
 // Every replica must expire the same sessions, so the timeout is not configurable
 // (§6.3: "session expiry must be deterministic").
 const SESSION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -74,24 +71,17 @@ pub(crate) enum KvApplyResult {
     Ingest { index: LogIndex, rows: usize },
 }
 
-impl KvApplyResult {
-    /// The result of the command applied at `index`.
-    pub(crate) fn at(self, index: LogIndex) -> Self {
-        match self {
-            Self::Ingest { rows, .. } => Self::Ingest { index, rows },
-            other => other,
-        }
-    }
-}
-
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct KvState {
     next_client_id: u64,
-    next_generation: u64,
-    #[serde(with = "crate::snapshot::entries")]
-    pub(crate) entries: BTreeMap<KvName, KvRecord>,
-    sessions: HashMap<u64, SessionState>,
-    clock_ms: u64,
+    /// Every version of every key, at the index of the entry that wrote it.
+    #[serde(with = "crate::snapshot::store")]
+    pub(crate) store: Store,
+    /// The index of the last applied entry. Entries that write no key leave
+    /// the store's version behind it.
+    pub(crate) applied: LogIndex,
+    pub(crate) sessions: BTreeMap<u64, SessionState>,
+    pub(crate) clock_ms: u64,
     last_sweep_ms: u64,
     pub(crate) peers: BTreeMap<Slot, SocketAddr>,
     /// The highest incarnation each slot has been routed to; a lower one is never admitted again.
@@ -103,10 +93,16 @@ pub(crate) struct KvState {
 
 impl KvState {
     pub(crate) fn new() -> Self {
-        Self { next_client_id: 1, next_generation: 1, ..Self::default() }
+        Self { next_client_id: 1, ..Self::default() }
     }
 
-    pub(crate) fn apply(&mut self, entry: KvEntry) -> Result<KvApplyResult, ConnectError> {
+    /// Apply the entry at `index`, which every key it writes takes as its revision.
+    pub(crate) fn apply(
+        &mut self,
+        index: LogIndex,
+        entry: KvEntry,
+    ) -> Result<KvApplyResult, ConnectError> {
+        self.applied = index;
         // Log time only moves forward, even when a new leader's clock lags the old one's.
         self.clock_ms = self.clock_ms.max(entry.at_ms);
         self.expire_sessions();
@@ -128,6 +124,7 @@ impl KvState {
                 if_match,
                 if_none_match,
             } => self.apply_put(
+                index,
                 client_id,
                 sequence,
                 &namespace,
@@ -137,7 +134,7 @@ impl KvState {
                 if_none_match,
             ),
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
-                self.apply_delete(client_id, sequence, &namespace, &key, &if_match)
+                self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match)
             }
             KvCommand::SetPeer { slot, raft_addr, member } => {
                 self.set_peer(slot, raft_addr, member)
@@ -145,7 +142,7 @@ impl KvState {
             KvCommand::Ingest { table, lines } => {
                 let rows = lines.len();
                 self.tables.entry(table).or_default().extend(lines);
-                Ok(KvApplyResult::Ingest { index: 0, rows })
+                Ok(KvApplyResult::Ingest { index, rows })
             }
         }
     }
@@ -183,349 +180,33 @@ impl KvState {
             .retain(|_, session| now.saturating_sub(session.last_active_ms) <= SESSION_TIMEOUT_MS);
     }
 
-    fn apply_put(
-        &mut self,
-        client_id: u64,
-        sequence: u64,
-        namespace: &str,
-        key: &str,
-        body: Vec<u8>,
-        if_match: &str,
-        if_none_match: bool,
-    ) -> Result<KvApplyResult, ConnectError> {
-        validate_mutation_request(client_id, sequence)?;
-        validate_put_preconditions(if_match, if_none_match)?;
-        validate_value(&body)?;
-
-        let name = KvName::new(namespace, key)?;
-        let request = MutationRequest::Put {
-            name: name.clone(),
-            body: body.clone(),
-            if_match: if_match.to_owned(),
-            if_none_match,
-        };
-        if let Some(response) = cached_put(self, client_id, sequence, &request)? {
-            return Ok(KvApplyResult::Put(response));
-        }
-
-        if let Err(rejection) =
-            check_put_preconditions(self.entries.get(&name), if_match, if_none_match)
-        {
-            return self.reject(client_id, sequence, request, rejection);
-        }
-        let size = body_len(&body)?;
-        let generation = match self.next_generation() {
-            Ok(generation) => generation,
-            Err(rejection) => return self.reject(client_id, sequence, request, rejection),
-        };
-        let etag = etag_for(generation);
-        let response = PutResponse {
-            namespace: name.namespace.clone(),
-            key: name.key.clone(),
-            etag: etag.clone(),
-            generation,
-            size,
-            ..Default::default()
-        };
-        self.entries.insert(name, KvRecord { body, etag, generation });
-        self.record(client_id, sequence, request, MutationResult::Put(response.clone()))?;
-        Ok(KvApplyResult::Put(response))
-    }
-
-    fn apply_delete(
-        &mut self,
-        client_id: u64,
-        sequence: u64,
-        namespace: &str,
-        key: &str,
-        if_match: &str,
-    ) -> Result<KvApplyResult, ConnectError> {
-        validate_mutation_request(client_id, sequence)?;
-        validate_etag(if_match)?;
-
-        let name = KvName::new(namespace, key)?;
-        let request = MutationRequest::Delete { name: name.clone(), if_match: if_match.to_owned() };
-        if let Some(response) = cached_delete(self, client_id, sequence, &request)? {
-            return Ok(KvApplyResult::Delete(response));
-        }
-
-        if !if_match.is_empty()
-            && self.entries.get(&name).is_none_or(|record| if_match != record.etag)
-        {
-            return self.reject(client_id, sequence, request, MutationRejection::EtagMismatch);
-        }
-        let removed = self.entries.remove(&name);
-
-        let response = if let Some(record) = removed {
-            DeleteResponse {
-                namespace: name.namespace,
-                key: name.key,
-                etag: record.etag,
-                generation: record.generation,
-                deleted: true,
-                ..Default::default()
-            }
-        } else {
-            DeleteResponse {
-                namespace: name.namespace,
-                key: name.key,
-                etag: String::new(),
-                generation: 0,
-                deleted: false,
-                ..Default::default()
-            }
-        };
-        self.record(client_id, sequence, request, MutationResult::Delete(response.clone()))?;
-        Ok(KvApplyResult::Delete(response))
-    }
-
     fn next_client_id(&mut self) -> Result<u64, ConnectError> {
         let client_id = self.next_client_id;
         self.next_client_id = self
             .next_client_id
             .checked_add(1)
             .ok_or_else(|| ConnectError::resource_exhausted("client id space exhausted"))?;
-        self.sessions.insert(
-            client_id,
-            SessionState { last_active_ms: self.clock_ms, ..Default::default() },
-        );
+        self.sessions.insert(client_id, SessionState::new(self.clock_ms));
         Ok(client_id)
     }
-
-    fn next_generation(&mut self) -> Result<u64, MutationRejection> {
-        let generation = self.next_generation;
-        self.next_generation =
-            self.next_generation.checked_add(1).ok_or(MutationRejection::GenerationExhausted)?;
-        Ok(generation)
-    }
-
-    fn reject(
-        &mut self,
-        client_id: u64,
-        sequence: u64,
-        request: MutationRequest,
-        rejection: MutationRejection,
-    ) -> Result<KvApplyResult, ConnectError> {
-        self.record(client_id, sequence, request, MutationResult::Rejected(rejection))?;
-        Err(rejection.connect_error())
-    }
-
-    // §6.3: a command with no record of its session is refused, not re-executed
-    // (Figure 6.1, ClientRequest step 3).
-    fn session(&self, client_id: u64) -> Result<&SessionState, ConnectError> {
-        self.sessions
-            .get(&client_id)
-            .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))
-    }
-
-    // Figure 6.1, ClientRequest step 6: save the output with sequenceNum and
-    // discard any prior response for the client (§6.3).
-    fn record(
-        &mut self,
-        client_id: u64,
-        sequence: u64,
-        request: MutationRequest,
-        result: MutationResult,
-    ) -> Result<(), ConnectError> {
-        let now = self.clock_ms;
-        let session = self
-            .sessions
-            .get_mut(&client_id)
-            .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))?;
-        session.sequence = sequence;
-        session.request = Some(request);
-        session.result = Some(result);
-        session.last_active_ms = now;
-        Ok(())
-    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) struct KvName {
-    pub(crate) namespace: String,
-    pub(crate) key: String,
-}
-
-impl KvName {
-    pub(crate) fn new(namespace: &str, key: &str) -> Result<Self, ConnectError> {
-        if namespace.is_empty() {
-            return Err(ConnectError::invalid_argument("namespace must not be empty"));
+pub(crate) fn version_error(error: VersionError) -> ConnectError {
+    let message = match error {
+        VersionError::Compacted { requested, watermark } => {
+            format!("revision {requested} is compacted; the compaction watermark is {watermark}")
         }
-        if namespace.len() > MAX_NAMESPACE_BYTES {
-            return Err(ConnectError::invalid_argument("namespace exceeds 255-byte limit"));
+        VersionError::Future { requested, applied } => {
+            format!("revision {requested} is ahead of applied {applied}")
         }
-        if key.is_empty() {
-            return Err(ConnectError::invalid_argument("key must not be empty"));
-        }
-        if key.len() > MAX_KEY_BYTES {
-            return Err(ConnectError::invalid_argument("key exceeds 1024-byte limit"));
-        }
-        Ok(Self { namespace: namespace.to_owned(), key: key.to_owned() })
+    };
+    ConnectError::out_of_range(message)
+}
+
+/// A transaction the store refuses before writing anything.
+pub(crate) fn conflict_error(conflict: &Conflict) -> ConnectError {
+    match conflict {
+        Conflict::DuplicateKey { .. } => ConnectError::invalid_argument(conflict.to_string()),
+        Conflict::VersionNotIncreasing { .. } => ConnectError::internal(conflict.to_string()),
     }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct KvRecord {
-    pub(crate) body: Vec<u8>,
-    pub(crate) etag: String,
-    pub(crate) generation: u64,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct SessionState {
-    sequence: u64,
-    request: Option<MutationRequest>,
-    result: Option<MutationResult>,
-    last_active_ms: u64,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum MutationRequest {
-    Put { name: KvName, body: Vec<u8>, if_match: String, if_none_match: bool },
-    Delete { name: KvName, if_match: String },
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-enum MutationResult {
-    Put(PutResponse),
-    Delete(DeleteResponse),
-    Rejected(MutationRejection),
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-enum MutationRejection {
-    KeyExists,
-    EtagMismatch,
-    GenerationExhausted,
-}
-
-impl MutationRejection {
-    fn connect_error(self) -> ConnectError {
-        match self {
-            Self::KeyExists => ConnectError::failed_precondition("key already exists"),
-            Self::EtagMismatch => ConnectError::failed_precondition("ETag precondition failed"),
-            Self::GenerationExhausted => {
-                ConnectError::resource_exhausted("kv generation space exhausted")
-            }
-        }
-    }
-}
-
-pub(crate) fn validate_mutation_request(client_id: u64, sequence: u64) -> Result<(), ConnectError> {
-    if client_id == 0 {
-        return Err(ConnectError::invalid_argument("client_id must be registered"));
-    }
-    if sequence == 0 {
-        return Err(ConnectError::invalid_argument("sequence must be positive"));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_put_preconditions(
-    if_match: &str,
-    if_none_match: bool,
-) -> Result<(), ConnectError> {
-    validate_etag(if_match)?;
-    if !if_match.is_empty() && if_none_match {
-        return Err(ConnectError::invalid_argument(
-            "if_match and if_none_match are mutually exclusive",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_etag(etag: &str) -> Result<(), ConnectError> {
-    if etag.len() > MAX_ETAG_BYTES {
-        return Err(ConnectError::invalid_argument("ETag exceeds 128-byte limit"));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_value(body: &[u8]) -> Result<(), ConnectError> {
-    if body.len() > MAX_VALUE_BYTES {
-        return Err(ConnectError::resource_exhausted("value exceeds 65536-byte limit"));
-    }
-    Ok(())
-}
-
-fn check_put_preconditions(
-    current: Option<&KvRecord>,
-    if_match: &str,
-    if_none_match: bool,
-) -> Result<(), MutationRejection> {
-    if if_none_match && current.is_some() {
-        return Err(MutationRejection::KeyExists);
-    }
-    if !if_match.is_empty() {
-        match current {
-            Some(record) if record.etag == if_match => {}
-            Some(_) | None => return Err(MutationRejection::EtagMismatch),
-        }
-    }
-    Ok(())
-}
-
-fn cached_put(
-    state: &KvState,
-    client_id: u64,
-    sequence: u64,
-    request: &MutationRequest,
-) -> Result<Option<PutResponse>, ConnectError> {
-    match cached_mutation(state.session(client_id)?, sequence, request)? {
-        Some(MutationResult::Put(response)) => Ok(Some(response)),
-        Some(MutationResult::Rejected(rejection)) => Err(rejection.connect_error()),
-        Some(MutationResult::Delete(_)) => Err(ConnectError::internal("session result mismatch")),
-        None => Ok(None),
-    }
-}
-
-fn cached_delete(
-    state: &KvState,
-    client_id: u64,
-    sequence: u64,
-    request: &MutationRequest,
-) -> Result<Option<DeleteResponse>, ConnectError> {
-    match cached_mutation(state.session(client_id)?, sequence, request)? {
-        Some(MutationResult::Delete(response)) => Ok(Some(response)),
-        Some(MutationResult::Rejected(rejection)) => Err(rejection.connect_error()),
-        Some(MutationResult::Put(_)) => Err(ConnectError::internal("session result mismatch")),
-        None => Ok(None),
-    }
-}
-
-fn cached_mutation(
-    session: &SessionState,
-    sequence: u64,
-    request: &MutationRequest,
-) -> Result<Option<MutationResult>, ConnectError> {
-    match sequence.cmp(&session.sequence) {
-        // Figure 6.1, ClientRequest step 3: the response for this sequenceNum is discarded.
-        Ordering::Less => Err(ConnectError::aborted("stale client sequence")),
-        Ordering::Greater => Ok(None),
-        // §6.3, Figure 6.1 ClientRequest step 4: an executed sequenceNum gets its
-        // stored response without re-execution.
-        Ordering::Equal => match (&session.request, &session.result) {
-            (Some(cached), Some(result)) if cached == request => Ok(Some(result.clone())),
-            (Some(_), Some(_)) => {
-                Err(ConnectError::aborted("sequence reused for different request"))
-            }
-            (None, None) => Err(ConnectError::internal("session cache is incomplete")),
-            (Some(_), None) | (None, Some(_)) => {
-                Err(ConnectError::internal("session cache is inconsistent"))
-            }
-        },
-    }
-}
-
-fn etag_for(generation: u64) -> String {
-    // Persisted conditional commands compare these bytes again during replay.
-    format!("\"c9-{generation}\"")
-}
-
-pub(crate) fn body_len(body: &[u8]) -> Result<u64, ConnectError> {
-    u64::try_from(body.len()).map_err(|_| ConnectError::resource_exhausted("value too large"))
-}
-
-pub(crate) fn key_not_found() -> ConnectError {
-    ConnectError::not_found("key not found")
 }

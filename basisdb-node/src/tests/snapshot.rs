@@ -20,11 +20,12 @@ use tokio::sync::RwLock;
 
 use super::{put_command, registered_session, wait_for_cluster_leader};
 use crate::RaftKey;
-use crate::command::{KvName, KvState};
-use crate::config::NodeConfig;
+use crate::command::{KvApplyResult, KvState};
+use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::runtime::RaftRuntime;
 use crate::transport::raft_app;
+use crate::v1::KvName;
 
 const PUTS: u64 = 40;
 const SNAPSHOT_ENTRIES: u64 = 8;
@@ -66,6 +67,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
             join: false,
             snapshot_entries: SNAPSHOT_ENTRIES,
             snapshot_chunk_delay: CHUNK_DELAY,
+            store: StoreConfig::default(),
             sql_addr: None,
         })
     };
@@ -96,9 +98,11 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
 
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1]).await?;
     let client_id = registered_session(&runtimes[leader]).await?;
+    let mut last = None;
     for sequence in 1..=PUTS {
-        runtimes[leader].propose(put_command(client_id, sequence, false)).await?;
+        last = Some(runtimes[leader].propose(put_command(client_id, sequence, false)).await?);
     }
+    let Some(KvApplyResult::Put(last)) = last else { bail!("the last put returned no response") };
     let (listener, app) = late.ok_or_else(|| anyhow::anyhow!("node 2 has no listener"))?;
     servers.push(tokio::spawn(axum::serve(listener, app).into_future()));
     drivers.push(tokio::spawn(runtimes[2].clone().run()));
@@ -106,8 +110,8 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     let name = KvName::new("test", "key")?;
     let started = tokio::time::Instant::now();
     let installed = loop {
-        let generation = states[2].read().await.entries.get(&name).map(|record| record.generation);
-        if generation == Some(PUTS) {
+        let generation = states[2].read().await.record(&name)?.map(|record| record.generation);
+        if generation == Some(last.generation) {
             break true;
         }
         if started.elapsed() > INSTALL_DEADLINE {

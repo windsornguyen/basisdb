@@ -10,16 +10,14 @@
 //! is renamed into place, so `current` is always a complete snapshot. A
 //! snapshot received from the leader lands in `incoming` in the same format.
 
-use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use basisdb_raft::SnapshotMeta;
 use fs_err::{self as fs, File};
-use serde::{Deserialize, Deserializer, Serializer};
 use thiserror::Error;
 
-use crate::command::{KvName, KvRecord, KvState};
+use crate::command::KvState;
 use crate::store::sync_dir;
 
 const CURRENT_FILE: &str = "current";
@@ -120,22 +118,46 @@ fn read_header(reader: &mut BufReader<File>, path: &Path) -> Result<SnapshotMeta
     serde_json::from_slice(&line).map_err(decode_error(path))
 }
 
-/// JSON map keys must be strings, so `KvState::entries` travels as a list of pairs.
-pub(crate) mod entries {
-    use super::{BTreeMap, Deserialize, Deserializer, KvName, KvRecord, Serializer};
+/// The store travels as its watermark, its version and every version a
+/// read at or above the watermark can see, so equal histories give equal bytes.
+pub(crate) mod store {
+    use basisdb_mvcc::{Exported, Pin, Store, Version};
+    use serde::ser::{Error as _, SerializeStruct};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+    #[derive(Deserialize)]
+    struct Stored {
+        watermark: Version,
+        applied: Version,
+        versions: Vec<Exported>,
+    }
+
+    struct Versions<'a>(&'a Pin<'a>, Version);
+
+    impl Serialize for Versions<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.export(self.1))
+        }
+    }
 
     pub(crate) fn serialize<S: Serializer>(
-        entries: &BTreeMap<KvName, KvRecord>,
+        store: &Store,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(entries)
+        let pin = store.pin(store.watermark()).map_err(S::Error::custom)?;
+        let applied = store.applied();
+        let mut stored = serializer.serialize_struct("Stored", 3)?;
+        stored.serialize_field("watermark", &pin.version())?;
+        stored.serialize_field("applied", &applied)?;
+        stored.serialize_field("versions", &Versions(&pin, applied))?;
+        stored.end()
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<BTreeMap<KvName, KvRecord>, D::Error> {
-        let pairs = Vec::<(KvName, KvRecord)>::deserialize(deserializer)?;
-        Ok(pairs.into_iter().collect())
+    ) -> Result<Store, D::Error> {
+        let Stored { watermark, applied, versions } = Stored::deserialize(deserializer)?;
+        Store::import(watermark, applied, versions).map_err(D::Error::custom)
     }
 }
 

@@ -18,15 +18,17 @@ mod incarnation;
 mod ingest;
 mod runtime;
 mod service;
+mod session;
 mod snapshot;
 mod store;
 mod tables;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod v1;
 
 pub use auth::RaftKey;
-pub use config::{NodeConfig, STALE_PREFIX, raft_config};
+pub use config::{NodeConfig, STALE_PREFIX, StoreConfig, raft_config};
 pub use incarnation::{Durability, IncarnationError, IncarnationStore, MemberId, Rollback, Slot};
 
 /// Launch the node's public KV API and Raft peer API.

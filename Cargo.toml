@@ -45,6 +45,7 @@ unimplemented = "warn"
 # Internal crates
 basisdb-columnar = { version = "0.0.1", path = "basisdb-columnar" }
 basisdb-core = { version = "0.0.1", path = "basisdb-core" }
+basisdb-mvcc = { version = "0.0.1", path = "basisdb-mvcc" }
 basisdb-storage = { version = "0.0.1", path = "basisdb-storage" }
 basisdb-wal = { version = "0.0.1", path = "basisdb-wal" }
 basisdb-raft = { version = "0.0.1", path = "consensus/basisdb-raft" }

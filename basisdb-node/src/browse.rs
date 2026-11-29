@@ -8,9 +8,14 @@
 use basisdb_proto::generated::basisdb::kv::v1::{
     HeadResponse, ListNamespacesResponse, ListResponse, Namespace,
 };
+use std::ops::Bound;
+
 use connectrpc::ConnectError;
 
-use crate::command::{KvName, KvState, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, body_len};
+use crate::command::{KvState, version_error};
+use crate::v1::{
+    KvName, KvRecord, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, body_len, namespace_key, prefix_range,
+};
 
 pub(crate) fn page_limit(limit: u32) -> Result<usize, ConnectError> {
     match limit {
@@ -42,30 +47,41 @@ pub(crate) fn validate_list(
     Ok(())
 }
 
+/// Namespaces after `start_after`, with their key counts. Store keys with no
+/// v1 name belong to no namespace.
 pub(crate) fn namespaces(
     state: &KvState,
     start_after: &str,
     limit: usize,
 ) -> Result<ListNamespacesResponse, ConnectError> {
-    let start = KvName { namespace: start_after.to_owned(), key: String::new() };
+    let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
+    // Every key of a later namespace sorts at or after `start_after` then byte 1,
+    // and every key of `start_after` itself before it.
+    let mut from = match start_after {
+        "" => Bound::Unbounded,
+        after => Bound::Included([after.as_bytes(), &[1]].concat()),
+    };
     let mut page: Vec<Namespace> = Vec::new();
     let mut next_start_after = String::new();
-    for (name, _) in state.entries.range(start..) {
-        if name.namespace == start_after {
+    while let Some(first) = pin.scan(&(from.clone(), Bound::Unbounded), 1).kvs.pop() {
+        let Some(name) = KvName::from_store_key(&first.key) else {
+            from = Bound::Excluded(first.key);
             continue;
+        };
+        if page.len() == limit {
+            next_start_after.clone_from(&page[limit - 1].name);
+            break;
         }
-        if page.last().is_none_or(|last| last.name != name.namespace) {
-            if page.len() == limit {
-                next_start_after.clone_from(&page[limit - 1].name);
-                break;
-            }
-            page.push(Namespace { name: name.namespace.clone(), ..Default::default() });
+        let keys = prefix_range(namespace_key(&name.namespace, ""));
+        from = keys.1.clone();
+        page.push(Namespace {
+            key_count: usize_to_u64(pin.count(&keys))?,
+            name: name.namespace,
+            ..Default::default()
+        });
+        if from == Bound::Unbounded {
+            break;
         }
-        let index = page.len() - 1;
-        page[index].key_count = page[index]
-            .key_count
-            .checked_add(1)
-            .ok_or_else(|| ConnectError::resource_exhausted("namespace key count overflow"))?;
     }
     Ok(ListNamespacesResponse { namespaces: page, next_start_after, ..Default::default() })
 }
@@ -77,45 +93,54 @@ pub(crate) fn entries(
     start_after: &str,
     limit: usize,
 ) -> Result<ListResponse, ConnectError> {
-    let start = KvName { namespace: namespace.to_owned(), key: prefix.max(start_after).to_owned() };
+    let (start, end) = prefix_range(namespace_key(namespace, prefix));
+    let start = if start_after >= prefix && !start_after.is_empty() {
+        Bound::Excluded(namespace_key(namespace, start_after))
+    } else {
+        start
+    };
+    let at = state.store.applied();
+    let found = state.store.scan(&(start, end), at, limit).map_err(version_error)?;
     let mut page: Vec<HeadResponse> = Vec::new();
-    let mut next_start_after = String::new();
-    for (name, record) in state.entries.range(start..) {
-        if name.namespace != namespace || !name.key.starts_with(prefix) {
-            break;
-        }
-        if name.key.as_str() <= start_after {
-            continue;
-        }
-        if page.len() == limit {
-            next_start_after.clone_from(&page[limit - 1].key);
-            break;
-        }
+    for kv in found.kvs {
+        let Some(name) = KvName::from_store_key(&kv.key) else { continue };
+        let record = KvRecord::new(kv)?;
         page.push(HeadResponse {
-            namespace: name.namespace.clone(),
-            key: name.key.clone(),
-            etag: record.etag.clone(),
+            namespace: name.namespace,
+            key: name.key,
+            etag: record.etag,
             generation: record.generation,
             size: body_len(&record.body)?,
             ..Default::default()
         });
     }
+    let next_start_after = match page.last() {
+        Some(last) if found.more => last.key.clone(),
+        _ => String::new(),
+    };
     Ok(ListResponse { entries: page, next_start_after, ..Default::default() })
+}
+
+fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {
+    u64::try_from(value)
+        .map_err(|_| ConnectError::resource_exhausted("namespace key count overflow"))
 }
 
 #[cfg(test)]
 mod tests {
+    use basisdb_mvcc::{Op, Txn, Value};
+
     use super::*;
-    use crate::command::KvRecord;
 
     fn fixture() -> KvState {
-        let mut state = KvState::new();
+        let state = KvState::new();
+        let mut version = 0;
         for namespace in ["alpha", "beta", "gamma"] {
             for key in ["user/2", "user/1", "config", "user/3"] {
-                state.entries.insert(
-                    KvName::new(namespace, key).unwrap(),
-                    KvRecord { body: vec![42; 4], etag: "v1".into(), generation: 1 },
-                );
+                version += 1;
+                let key = KvName::new(namespace, key).unwrap().store_key();
+                let put = Op::Put { key, value: Value::Bytes(vec![42; 4]) };
+                state.store.apply(version, Txn { success: vec![put], ..Txn::default() }).unwrap();
             }
         }
         state

@@ -20,12 +20,13 @@ use super::{
     put_command, registered_session, test_config, wait_for_cluster_leader, wait_for_replicated_key,
     wait_for_runtime_leader,
 };
-use crate::command::{KvCommand, KvName, KvState};
+use crate::command::{KvCommand, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
+use crate::v1::KvName;
 
 /// A clean shutdown's proof resumes one boot as the same member; a second boot
 /// from the same epoch finds the proof consumed and must rejoin as a new one.
@@ -47,7 +48,7 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
     wait_for_runtime_leader(&resumed.runtime).await?;
     resumed.runtime.read_index().await?;
-    assert!(resumed.state.read().await.entries.contains_key(&KvName::new("test", "key")?));
+    assert!(resumed.state.read().await.record(&KvName::new("test", "key")?)?.is_some());
     drop(resumed.stop().await);
 
     fs::remove_dir_all(data_dir(&config))?;
@@ -218,7 +219,7 @@ async fn wait_for_voters(runtime: &RaftRuntime, expected: &[basisdb_raft::NodeId
 async fn wait_for_body(state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
     let name = KvName::new("test", "key")?;
     for _ in 0..500 {
-        if state.read().await.entries.get(&name).is_some_and(|record| record.body == body) {
+        if state.read().await.record(&name)?.is_some_and(|record| record.body == body) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

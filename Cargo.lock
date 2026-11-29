@@ -437,6 +437,7 @@ dependencies = [
  "axum",
  "basisdb-columnar",
  "basisdb-core",
+ "basisdb-mvcc",
  "basisdb-proto",
  "basisdb-raft",
  "basisdb-sql",

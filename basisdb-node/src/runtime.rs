@@ -323,7 +323,7 @@ impl RaftRuntime {
             let Some(entry) = node.committed().next() else {
                 break;
             };
-            let result = self.apply_command(&entry.command).await.map(|r| r.at(entry.index));
+            let result = self.apply_command(entry.index, &entry.command).await;
             node.advance(entry.index);
             self.complete_waiter(entry.index, &entry.command, result);
         }
@@ -334,14 +334,18 @@ impl RaftRuntime {
         node.advance(commit);
     }
 
-    async fn apply_command(&self, command: &Command) -> Result<KvApplyResult, ConnectError> {
+    async fn apply_command(
+        &self,
+        index: LogIndex,
+        command: &Command,
+    ) -> Result<KvApplyResult, ConnectError> {
         let entry: KvEntry = serde_json::from_slice(&command.0)
             .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
         let route = match &entry.command {
             KvCommand::SetPeer { slot, raft_addr, .. } => Some((*slot, *raft_addr)),
             _ => None,
         };
-        let result = self.state.write().await.apply(entry);
+        let result = self.state.write().await.apply(index, entry);
         if let (Some((slot, raft_addr)), Ok(_)) = (route, &result) {
             self.transport.add(slot, raft_addr);
         }
@@ -415,6 +419,7 @@ mod tests {
     use tokio::time::timeout;
 
     use crate::RaftKey;
+    use crate::config::StoreConfig;
     use crate::incarnation::{Durability, Slot};
 
     use super::*;
@@ -520,6 +525,7 @@ mod tests {
             snapshot_entries: 8192,
             sql_addr: None,
             snapshot_chunk_delay: Duration::ZERO,
+            store: StoreConfig::default(),
         }
     }
 }

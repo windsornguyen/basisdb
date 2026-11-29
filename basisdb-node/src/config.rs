@@ -47,6 +47,22 @@ pub struct NodeConfig {
     pub sql_addr: Option<SocketAddr>,
     /// Pause before each snapshot chunk sent; zero outside tests, which use it to slow transfers.
     pub snapshot_chunk_delay: Duration,
+    /// Limits on the versioned key store.
+    pub store: StoreConfig,
+}
+
+/// The `[storage]` settings of the versioned key store. Every node of a
+/// cluster should share them: a leader admits writes by its own limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreConfig {
+    /// Key and value bytes of every version held, past which the leader refuses new puts.
+    pub max_bytes: u64,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        Self { max_bytes: 4 << 30 }
+    }
 }
 
 impl NodeConfig {

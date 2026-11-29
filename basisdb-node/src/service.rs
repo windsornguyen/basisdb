@@ -5,6 +5,7 @@
 
 //! Public KV service and node lifecycle.
 
+use std::ops::Bound;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -27,15 +28,16 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{RwLock, Semaphore, watch};
 use tracing::{info, instrument};
 
-use crate::command::{
-    KvApplyResult, KvCommand, KvName, KvState, body_len, key_not_found, validate_etag,
-    validate_mutation_request, validate_put_preconditions, validate_value,
-};
+use crate::command::{KvApplyResult, KvCommand, KvState, version_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
 use crate::runtime::RaftRuntime;
 use crate::tables::SegmentCache;
 use crate::transport::raft_app;
+use crate::v1::{
+    KvName, KvRecord, body_len, key_not_found, validate_etag, validate_mutation_request,
+    validate_put_preconditions, validate_value,
+};
 
 #[derive(Clone)]
 pub(crate) struct KvApi {
@@ -209,13 +211,11 @@ impl KvService for KvApi {
         request: ServiceRequest<'_, HeadRequest>,
     ) -> ServiceResult<HeadResponse> {
         let name = KvName::new(request.namespace, request.key)?;
-        self.runtime.read_index().await?;
-        let state = self.state.read().await;
-        let record = state.entries.get(&name).ok_or_else(key_not_found)?;
+        let record = self.read(&name).await?;
         Response::ok(HeadResponse {
             namespace: name.namespace,
             key: name.key,
-            etag: record.etag.clone(),
+            etag: record.etag,
             generation: record.generation,
             size: body_len(&record.body)?,
             ..Default::default()
@@ -228,16 +228,14 @@ impl KvService for KvApi {
         request: ServiceRequest<'_, GetRequest>,
     ) -> ServiceResult<GetResponse> {
         let name = KvName::new(request.namespace, request.key)?;
-        self.runtime.read_index().await?;
-        let state = self.state.read().await;
-        let record = state.entries.get(&name).ok_or_else(key_not_found)?;
+        let record = self.read(&name).await?;
         Response::ok(GetResponse {
             namespace: name.namespace,
             key: name.key,
-            etag: record.etag.clone(),
+            etag: record.etag,
             generation: record.generation,
             size: body_len(&record.body)?,
-            body: record.body.clone(),
+            body: record.body,
             ..Default::default()
         })
     }
@@ -250,7 +248,8 @@ impl KvService for KvApi {
         validate_mutation_request(request.client_id, request.sequence)?;
         validate_put_preconditions(request.if_match, request.if_none_match)?;
         validate_value(request.body)?;
-        KvName::new(request.namespace, request.key)?;
+        let name = KvName::new(request.namespace, request.key)?;
+        self.admit_puts(name.store_key().len() + request.body.len()).await?;
 
         let command = KvCommand::Put {
             client_id: request.client_id,
@@ -306,10 +305,13 @@ impl KvService for KvApi {
     ) -> ServiceResult<StatusResponse> {
         let mode = self.runtime.mode().await;
         let state = self.state.read().await;
+        let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
         Response::ok(StatusResponse {
             node_id: self.runtime.member().node().0,
             mode,
-            key_count: usize_to_u64(state.entries.len())?,
+            key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
+            store_bytes: state.store.bytes(),
+            limit_bytes: self.runtime.store_config().max_bytes,
             ..Default::default()
         })
     }
@@ -350,6 +352,28 @@ impl KvService for KvApi {
 /// The versioned operations are defined in the API before the MVCC store backs them.
 fn versioned_not_served() -> ConnectError {
     ConnectError::unimplemented("this node does not serve versioned operations yet")
+}
+
+impl KvApi {
+    /// The newest record of `name`, read linearizably.
+    async fn read(&self, name: &KvName) -> Result<KvRecord, ConnectError> {
+        self.runtime.read_index().await?;
+        self.state.read().await.record(name)?.ok_or_else(key_not_found)
+    }
+
+    /// Refuse writes that would put the store past its size limit. Only
+    /// the leader admits, and never the applier, so replicas whose limits
+    /// differ still apply the same log.
+    pub(crate) async fn admit_puts(&self, bytes: usize) -> Result<(), ConnectError> {
+        let used = self.state.read().await.store.bytes();
+        let limit = self.runtime.store_config().max_bytes;
+        if used.saturating_add(bytes as u64) > limit {
+            return Err(ConnectError::resource_exhausted(format!(
+                "database is full: {used} of {limit} bytes"
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {
