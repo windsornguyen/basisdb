@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 
 use basisdb_mvcc::{Conflict, Store, VersionError};
 use basisdb_proto::generated::basisdb::kv::v1::{
-    DeleteResponse, PutResponse, RegisterSessionResponse,
+    CompactResponse, DeleteResponse, PutResponse, RegisterSessionResponse, TxnResponse,
 };
 use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::incarnation::{MemberId, Slot};
 use crate::session::SessionState;
+use crate::txn::TxnCommand;
+use crate::watch::Changes;
 
 // Every replica must expire the same sessions, so the timeout is not configurable
 // (§6.3: "session expiry must be deterministic").
@@ -61,6 +63,16 @@ pub(crate) enum KvCommand {
         table: String,
         lines: Vec<String>,
     },
+    /// A versioned transaction; a nonzero `client_id` makes its retries return the first result.
+    Txn {
+        client_id: u64,
+        sequence: u64,
+        txn: TxnCommand,
+    },
+    /// Discard history below `below`.
+    Compact {
+        below: LogIndex,
+    },
 }
 
 pub(crate) enum KvApplyResult {
@@ -69,6 +81,8 @@ pub(crate) enum KvApplyResult {
     Delete(DeleteResponse),
     SetPeer,
     Ingest { index: LogIndex, rows: usize },
+    Txn(TxnResponse),
+    Compact(CompactResponse),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -89,6 +103,9 @@ pub(crate) struct KvState {
     /// Every line ingested into each table, in log order.
     #[serde(default)]
     pub(crate) tables: BTreeMap<String, Vec<String>>,
+    /// What each applied entry wrote, for watchers.
+    #[serde(skip)]
+    pub(crate) changes: Changes,
 }
 
 impl KvState {
@@ -144,6 +161,10 @@ impl KvState {
                 self.tables.entry(table).or_default().extend(lines);
                 Ok(KvApplyResult::Ingest { index, rows })
             }
+            KvCommand::Txn { client_id, sequence, txn } => {
+                self.apply_txn(index, client_id, sequence, txn)
+            }
+            KvCommand::Compact { below } => self.apply_compact(below),
         }
     }
 

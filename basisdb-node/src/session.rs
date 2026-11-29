@@ -8,11 +8,12 @@
 
 use std::cmp::Ordering;
 
-use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse};
+use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse, TxnResponse};
 use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
 
 use crate::command::KvState;
+use crate::txn::TxnCommand;
 use crate::v1::KvName;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -33,12 +34,14 @@ impl SessionState {
 pub(crate) enum MutationRequest {
     Put { name: KvName, body: Vec<u8>, if_match: String, if_none_match: bool },
     Delete { name: KvName, if_match: String },
+    Txn(TxnCommand),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum MutationResult {
     Put(PutResponse),
     Delete(DeleteResponse),
+    Txn(TxnResponse),
     Rejected(MutationRejection),
 }
 

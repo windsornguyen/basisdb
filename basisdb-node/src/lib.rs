@@ -25,7 +25,10 @@ mod tables;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod txn;
 mod v1;
+mod versioned;
+mod watch;
 
 pub use auth::RaftKey;
 pub use config::{NodeConfig, STALE_PREFIX, StoreConfig, raft_config};

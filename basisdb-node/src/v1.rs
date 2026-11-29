@@ -100,11 +100,17 @@ pub(crate) struct KvRecord {
 
 impl KvRecord {
     pub(crate) fn new(kv: KeyValue) -> Result<Self, ConnectError> {
-        let Value::Bytes(body) = kv.record.value else {
-            return Err(ConnectError::internal("a stored value is not bytes"));
-        };
+        let body = value_bytes(kv.record.value)?;
         Ok(Self { body, etag: etag_for(kv.mod_revision), generation: kv.mod_revision })
     }
+}
+
+/// Every value the node writes is bytes.
+pub(crate) fn value_bytes(value: Value) -> Result<Vec<u8>, ConnectError> {
+    let Value::Bytes(bytes) = value else {
+        return Err(ConnectError::internal("a stored value is not bytes"));
+    };
+    Ok(bytes)
 }
 
 impl KvState {
@@ -152,7 +158,7 @@ impl KvState {
         let size = body_len(&body)?;
         let put = Op::Put { key: name.store_key(), value: Value::Bytes(body) };
         let txn = Txn { compares, success: vec![put], failure: Vec::new() };
-        if !self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?.succeeded {
+        if !self.write(index, txn)? {
             return self.reject(client_id, sequence, request, rejection);
         }
         let response = PutResponse {
@@ -192,7 +198,7 @@ impl KvState {
         let key = name.store_key();
         let delete = Op::DeleteRange { keys: (Bound::Included(key.clone()), Bound::Included(key)) };
         let txn = Txn { compares, success: vec![delete], failure: Vec::new() };
-        if !self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?.succeeded {
+        if !self.write(index, txn)? {
             return self.reject(client_id, sequence, request, MutationRejection::EtagMismatch);
         }
         let response = DeleteResponse {
@@ -205,6 +211,14 @@ impl KvState {
         };
         self.record_result(client_id, sequence, request, MutationResult::Delete(response.clone()))?;
         Ok(KvApplyResult::Delete(response))
+    }
+
+    /// Apply a v1 write to the store and publish what it wrote. True if
+    /// its preconditions held.
+    fn write(&mut self, index: LogIndex, txn: Txn) -> Result<bool, ConnectError> {
+        let outcome = self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?;
+        self.changes.publish(outcome.events);
+        Ok(outcome.succeeded)
     }
 
     fn cached_put(

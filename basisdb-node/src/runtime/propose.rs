@@ -13,13 +13,17 @@ use basisdb_raft::{Command, LogIndex, ProposeError};
 use connectrpc::ConnectError;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+use tracing::warn;
 
 use super::{
     PROPOSAL_TIMEOUT, RaftMachine, RaftRuntime, RuntimeError, not_leader, runtime_connect_error,
 };
 use crate::command::{KvApplyResult, KvCommand, KvEntry};
+use crate::transport::MAX_COMMAND_BYTES;
 
 const MAX_BATCH: usize = 256;
+
+type Proposed = oneshot::Receiver<Result<KvApplyResult, ConnectError>>;
 
 pub(super) struct PendingProposal {
     pub(super) id: u64,
@@ -53,6 +57,17 @@ impl Drop for PendingCleanup {
 impl RaftRuntime {
     /// Queue a command for the flusher and wait for its result.
     pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
+        let (proposal_id, receiver) = self.enqueue(command)?;
+        let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
+        match timeout(PROPOSAL_TIMEOUT, receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
+            Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
+        }
+    }
+
+    /// Queue a command for the flusher without waiting for it.
+    pub(super) fn enqueue(&self, command: KvCommand) -> Result<(u64, Proposed), ConnectError> {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
         let proposal_id = self
             .next_proposal_id
@@ -61,14 +76,34 @@ impl RaftRuntime {
         let entry = KvEntry { at_ms: unix_time_ms()?, command };
         let command = serde_json::to_vec(&entry)
             .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
+        // An entry no message can carry would stall replication at its index for good.
+        if command.len() > MAX_COMMAND_BYTES {
+            return Err(ConnectError::invalid_argument(format!(
+                "the request encodes to a {}-byte log entry, over the limit of {MAX_COMMAND_BYTES} bytes",
+                command.len()
+            )));
+        }
         let (sender, receiver) = oneshot::channel();
-        let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
         lock_queue(&self.queue).push(PendingProposal { id: proposal_id, command, sender });
         self.flush.notify_one();
-        match timeout(PROPOSAL_TIMEOUT, receiver).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
-            Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
+        Ok((proposal_id, receiver))
+    }
+
+    /// Each time the store's revision passes a multiple of a tenth of
+    /// `retain_versions`, propose discarding the history older than
+    /// `retain_versions`. Compaction is a log entry, so every replica
+    /// discards the same history at the same index, and it writes no key,
+    /// so it never triggers another.
+    pub(super) fn compact_history(&self, before: LogIndex, after: LogIndex) {
+        let retain = self.config.store.retain_versions;
+        let every = (retain / 10).max(1);
+        let below = after.saturating_sub(retain);
+        if below == 0 || before / every == after / every {
+            return;
+        }
+        // Nothing waits for the result: a refused or lost compaction is retried at the next tenth.
+        if let Err(error) = self.enqueue(KvCommand::Compact { below }) {
+            warn!(%error, below, "could not propose compaction");
         }
     }
 

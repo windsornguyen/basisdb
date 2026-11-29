@@ -1,0 +1,289 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+//! Txn: admission on the leader, then one deterministic apply.
+//!
+//! The leader converts the request to the store's transaction and checks
+//! its limits before it proposes, so the log only carries transactions that
+//! fit one Raft message. The applier evaluates the compares and runs one
+//! branch. A failed compare is an answer, `succeeded: false`, not an error.
+
+use std::ops::Bound;
+
+use basisdb_mvcc::{Compare, CompareResult, KeyRange, Op, Response, Target, Txn, Value};
+use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
+use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op::Request;
+use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op_result::Response as WireResponse;
+use basisdb_proto::generated::basisdb::kv::v1::{
+    Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult, PutOpResult, TxnRequest,
+    TxnResponse, compare,
+};
+use basisdb_raft::LogIndex;
+use connectrpc::ConnectError;
+use serde::{Deserialize, Serialize};
+
+use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, version_error};
+use crate::service::KvApi;
+use crate::session::{MutationRequest, MutationResult};
+use crate::v1::{validate_mutation_request, validate_value};
+use crate::versioned::{key_range, page_limit, range_response, validate_key, wire_key_value};
+
+/// Ops across both branches, and compares. With `MAX_TXN_BYTES`, the JSON
+/// of a transaction, about four bytes per byte, fits one 2 MiB Raft message;
+/// `propose` refuses the rare one that would not.
+pub(crate) const MAX_TXN_OPS: usize = 1024;
+/// Key, range end and value bytes across the compares and both branches.
+pub(crate) const MAX_TXN_BYTES: usize = 256 * 1024;
+
+/// A transaction as the log carries it: the store's transaction, and what
+/// each op's result reports beyond the store's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TxnCommand {
+    pub(crate) txn: Txn,
+    pub(crate) success: Vec<Report>,
+    pub(crate) failure: Vec<Report>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Report {
+    prev_kv: bool,
+    keys_only: bool,
+    count_only: bool,
+}
+
+/// Convert a request and check its limits. Also returns the bytes its puts
+/// would add to the store.
+pub(crate) fn admit(request: &TxnRequest) -> Result<(TxnCommand, usize), ConnectError> {
+    let ops = request.success.len() + request.failure.len();
+    if ops > MAX_TXN_OPS {
+        return Err(ConnectError::invalid_argument(format!(
+            "transaction has {ops} ops; the limit is {MAX_TXN_OPS}"
+        )));
+    }
+    let compares = request.compare.len();
+    if compares > MAX_TXN_OPS {
+        return Err(ConnectError::invalid_argument(format!(
+            "transaction has {compares} compares; the limit is {MAX_TXN_OPS}"
+        )));
+    }
+    let mut bytes = 0;
+    let compares = request
+        .compare
+        .iter()
+        .map(|wire| compare_of(wire, &mut bytes))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (success, success_reports) = branch(&request.success, &mut bytes)?;
+    let (failure, failure_reports) = branch(&request.failure, &mut bytes)?;
+    if bytes > MAX_TXN_BYTES {
+        return Err(ConnectError::invalid_argument(format!(
+            "transaction carries {bytes} bytes of keys and values; the limit is {MAX_TXN_BYTES}"
+        )));
+    }
+    let put_bytes = [&success, &failure]
+        .into_iter()
+        .flatten()
+        .map(|op| match op {
+            Op::Put { key, value } => key.len() + value.payload_bytes(),
+            Op::DeleteRange { .. } | Op::Range { .. } => 0,
+        })
+        .sum();
+    let txn = Txn { compares, success, failure };
+    Ok((TxnCommand { txn, success: success_reports, failure: failure_reports }, put_bytes))
+}
+
+fn compare_of(wire: &WireCompare, bytes: &mut usize) -> Result<Compare, ConnectError> {
+    *bytes += wire.key.len() + wire.range_end.len();
+    let keys = key_range(&wire.key, &wire.range_end)?;
+    let result = match wire.result.as_known() {
+        Some(compare::Result::RESULT_EQUAL) => CompareResult::Equal,
+        Some(compare::Result::RESULT_NOT_EQUAL) => CompareResult::NotEqual,
+        Some(compare::Result::RESULT_GREATER) => CompareResult::Greater,
+        Some(compare::Result::RESULT_LESS) => CompareResult::Less,
+        None => return Err(ConnectError::invalid_argument("compare result is unknown")),
+    };
+    // As in etcd, a missing target value compares as zero, or as no bytes.
+    let target = match (wire.target.as_known(), &wire.target_union) {
+        (Some(compare::Target::TARGET_VERSION), None) => Target::Version(0),
+        (Some(compare::Target::TARGET_VERSION), Some(TargetUnion::Version(version))) => {
+            Target::Version(*version)
+        }
+        (Some(compare::Target::TARGET_CREATE), None) => Target::Create(0),
+        (Some(compare::Target::TARGET_CREATE), Some(TargetUnion::CreateRevision(revision))) => {
+            Target::Create(*revision)
+        }
+        (Some(compare::Target::TARGET_MOD), None) => Target::Mod(0),
+        (Some(compare::Target::TARGET_MOD), Some(TargetUnion::ModRevision(revision))) => {
+            Target::Mod(*revision)
+        }
+        (Some(compare::Target::TARGET_VALUE), None) => Target::Value(Value::Bytes(Vec::new())),
+        (Some(compare::Target::TARGET_VALUE), Some(TargetUnion::Value(value))) => {
+            *bytes += value.len();
+            Target::Value(Value::Bytes(value.clone()))
+        }
+        (None, _) => return Err(ConnectError::invalid_argument("compare target is unknown")),
+        (Some(_), Some(_)) => {
+            return Err(ConnectError::invalid_argument(
+                "compare target and its value name different fields",
+            ));
+        }
+    };
+    Ok(Compare { keys, target, result })
+}
+
+fn branch(wire: &[WireOp], bytes: &mut usize) -> Result<(Vec<Op>, Vec<Report>), ConnectError> {
+    wire.iter()
+        .map(|op| op_of(op, bytes))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|ops| ops.into_iter().unzip())
+}
+
+fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError> {
+    match &wire.request {
+        Some(Request::RequestPut(put)) => {
+            validate_key(&put.key)?;
+            validate_value(&put.value)?;
+            *bytes += put.key.len() + put.value.len();
+            let op = Op::Put { key: put.key.clone(), value: Value::Bytes(put.value.clone()) };
+            Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
+        }
+        Some(Request::RequestDeleteRange(delete)) => {
+            *bytes += delete.key.len() + delete.range_end.len();
+            let keys = key_range(&delete.key, &delete.range_end)?;
+            Ok((Op::DeleteRange { keys }, Report { prev_kv: delete.prev_kv, ..Report::default() }))
+        }
+        Some(Request::RequestRange(range)) => {
+            if range.revision != 0 {
+                return Err(ConnectError::invalid_argument(
+                    "a range in a transaction reads at the transaction's revision, so its revision must be 0",
+                ));
+            }
+            *bytes += range.key.len() + range.range_end.len();
+            let keys = key_range(&range.key, &range.range_end)?;
+            let report = Report {
+                keys_only: range.keys_only,
+                count_only: range.count_only,
+                ..Report::default()
+            };
+            Ok((Op::Range { keys, limit: page_limit(range.limit) }, report))
+        }
+        None => Err(ConnectError::invalid_argument("an op has no request")),
+    }
+}
+
+impl KvApi {
+    pub(crate) async fn txn_apply(&self, request: TxnRequest) -> Result<TxnResponse, ConnectError> {
+        if request.client_id != 0 || request.sequence != 0 {
+            validate_mutation_request(request.client_id, request.sequence)?;
+        }
+        let (txn, put_bytes) = admit(&request)?;
+        self.admit_puts(put_bytes).await?;
+        let command =
+            KvCommand::Txn { client_id: request.client_id, sequence: request.sequence, txn };
+        match self.runtime.propose(command).await? {
+            KvApplyResult::Txn(response) => Ok(response),
+            _ => Err(ConnectError::internal("Raft txn command mismatch")),
+        }
+    }
+}
+
+impl KvState {
+    /// Apply a transaction at `index`. With a session, a retried sequence
+    /// returns the first result.
+    pub(crate) fn apply_txn(
+        &mut self,
+        index: LogIndex,
+        client_id: u64,
+        sequence: u64,
+        command: TxnCommand,
+    ) -> Result<KvApplyResult, ConnectError> {
+        let request = (client_id != 0).then(|| MutationRequest::Txn(command.clone()));
+        if let Some(request) = &request {
+            validate_mutation_request(client_id, sequence)?;
+            match self.cached(client_id, sequence, request)? {
+                Some(MutationResult::Txn(response)) => return Ok(KvApplyResult::Txn(response)),
+                Some(_) => return Err(ConnectError::internal("session result mismatch")),
+                None => {}
+            }
+        }
+        let TxnCommand { txn, success, failure } = command;
+        let before = self.store.applied();
+        let previous =
+            [previous_keys(&txn.success, &success), previous_keys(&txn.failure, &failure)];
+        let outcome = self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?;
+        let (reports, previous) =
+            if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
+        let mut responses = Vec::with_capacity(reports.len());
+        for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
+            let prev = match keys {
+                Some(keys) => self.store.scan(keys, before, usize::MAX).map_err(version_error)?.kvs,
+                None => Vec::new(),
+            };
+            responses.push(op_result(index, response, report, prev)?);
+        }
+        self.changes.publish(outcome.events);
+        let response = TxnResponse {
+            revision: index,
+            succeeded: outcome.succeeded,
+            responses,
+            ..Default::default()
+        };
+        if let Some(request) = request {
+            self.record_result(
+                client_id,
+                sequence,
+                request,
+                MutationResult::Txn(response.clone()),
+            )?;
+        }
+        Ok(KvApplyResult::Txn(response))
+    }
+}
+
+/// For each op whose result reports previous key-values, the keys to read
+/// before the transaction writes.
+fn previous_keys(ops: &[Op], reports: &[Report]) -> Vec<Option<KeyRange>> {
+    ops.iter()
+        .zip(reports)
+        .map(|(op, report)| match op {
+            Op::Put { key, .. } if report.prev_kv => {
+                Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
+            }
+            Op::DeleteRange { keys } if report.prev_kv => Some(keys.clone()),
+            Op::Put { .. } | Op::DeleteRange { .. } | Op::Range { .. } => None,
+        })
+        .collect()
+}
+
+fn op_result(
+    revision: LogIndex,
+    response: Response,
+    report: Report,
+    previous: Vec<basisdb_mvcc::KeyValue>,
+) -> Result<OpResult, ConnectError> {
+    let mut previous =
+        previous.into_iter().map(|kv| wire_key_value(kv, false)).collect::<Result<Vec<_>, _>>()?;
+    let response = match response {
+        Response::Put => {
+            WireResponse::from(PutOpResult { prev_kv: previous.pop().into(), ..Default::default() })
+        }
+        Response::DeleteRange { deleted } => WireResponse::from(DeleteRangeOpResult {
+            deleted,
+            prev_kvs: previous,
+            ..Default::default()
+        }),
+        // Inside a transaction, count is the number of keys the range returned.
+        Response::Range(page) => {
+            let count = page.kvs.len();
+            WireResponse::from(range_response(
+                revision,
+                page,
+                count,
+                report.keys_only,
+                report.count_only,
+            )?)
+        }
+    };
+    Ok(OpResult { response: Some(response), ..Default::default() })
+}

@@ -241,10 +241,17 @@ struct StorageSection {
     /// Key and value bytes of every stored version, past which puts are refused.
     #[serde(default = "default_max_store_bytes")]
     max_store_bytes: u64,
+    /// Revisions of history kept before automatic compaction discards it.
+    #[serde(default = "default_retain_versions")]
+    retain_versions: u64,
 }
 
 fn default_max_store_bytes() -> u64 {
     StoreConfig::default().max_bytes
+}
+
+fn default_retain_versions() -> u64 {
+    StoreConfig::default().retain_versions
 }
 
 const DEFAULT_SNAPSHOT_ENTRIES: u64 = 8192;
@@ -317,7 +324,10 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         snapshot_entries: config.storage.snapshot_entries,
         sql_addr,
         snapshot_chunk_delay: Duration::ZERO,
-        store: StoreConfig { max_bytes: config.storage.max_store_bytes },
+        store: StoreConfig {
+            max_bytes: config.storage.max_store_bytes,
+            retain_versions: config.storage.retain_versions,
+        },
     })
 }
 

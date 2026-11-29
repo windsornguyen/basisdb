@@ -196,12 +196,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<RegisterSessionResponse> {
         match self.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
-            KvApplyResult::Put(_)
-            | KvApplyResult::Delete(_)
-            | KvApplyResult::SetPeer
-            | KvApplyResult::Ingest { .. } => {
-                Err(ConnectError::internal("Raft session command mismatch"))
-            }
+            _ => Err(ConnectError::internal("Raft session command mismatch")),
         }
     }
 
@@ -262,12 +257,7 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Put(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Delete(_)
-            | KvApplyResult::SetPeer
-            | KvApplyResult::Ingest { .. } => {
-                Err(ConnectError::internal("Raft put command mismatch"))
-            }
+            _ => Err(ConnectError::internal("Raft put command mismatch")),
         }
     }
 
@@ -289,12 +279,7 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Delete(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Put(_)
-            | KvApplyResult::SetPeer
-            | KvApplyResult::Ingest { .. } => {
-                Err(ConnectError::internal("Raft delete command mismatch"))
-            }
+            _ => Err(ConnectError::internal("Raft delete command mismatch")),
         }
     }
 
@@ -319,39 +304,34 @@ impl KvService for KvApi {
     async fn range(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, RangeRequest>,
+        request: ServiceRequest<'_, RangeRequest>,
     ) -> ServiceResult<RangeResponse> {
-        Err(versioned_not_served())
+        Response::ok(self.range_at(request.to_owned_message()).await?)
     }
 
     async fn txn(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, TxnRequest>,
+        request: ServiceRequest<'_, TxnRequest>,
     ) -> ServiceResult<TxnResponse> {
-        Err(versioned_not_served())
+        Response::ok(self.txn_apply(request.to_owned_message()).await?)
     }
 
     async fn watch(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, WatchRequest>,
+        request: ServiceRequest<'_, WatchRequest>,
     ) -> ServiceResult<ServiceStream<WatchResponse>> {
-        Err(versioned_not_served())
+        Response::ok(self.watch_from(request.to_owned_message()).await?)
     }
 
     async fn compact(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, CompactRequest>,
+        request: ServiceRequest<'_, CompactRequest>,
     ) -> ServiceResult<CompactResponse> {
-        Err(versioned_not_served())
+        Response::ok(self.compact_below(request.to_owned_message()).await?)
     }
-}
-
-/// The versioned operations are defined in the API before the MVCC store backs them.
-fn versioned_not_served() -> ConnectError {
-    ConnectError::unimplemented("this node does not serve versioned operations yet")
 }
 
 impl KvApi {

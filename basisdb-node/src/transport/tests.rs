@@ -17,9 +17,9 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::command::{KvCommand, KvEntry, KvState};
-use crate::v1::{MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES};
 use crate::config::NodeConfig;
 use crate::incarnation::Durability;
+use crate::v1::{MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES};
 #[test]
 fn invariant_largest_command_fits_one_raft_message() {
     let put = KvCommand::Put {
@@ -204,5 +204,6 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
         snapshot_entries: 8192,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,
+        store: crate::config::StoreConfig::default(),
     })
 }

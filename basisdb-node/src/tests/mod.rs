@@ -24,9 +24,12 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 use crate::v1::{KvName, MAX_VALUE_BYTES};
 
+mod cluster;
 mod incarnation;
 mod snapshot;
+mod streams;
 mod tables;
+mod versioned;
 
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {
@@ -133,10 +136,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let client_id = match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => response.client_id,
-        KvApplyResult::Put(_)
-        | KvApplyResult::Delete(_)
-        | KvApplyResult::SetPeer
-        | KvApplyResult::Ingest { .. } => {
+        _ => {
             bail!("session proposal returned the wrong result")
         }
     };
@@ -295,10 +295,7 @@ fn entry(command: KvCommand) -> KvEntry {
 fn registered_client(state: &mut KvState, index: u64) -> Result<u64> {
     match state.apply(index, entry(KvCommand::RegisterSession))? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_)
-        | KvApplyResult::Delete(_)
-        | KvApplyResult::SetPeer
-        | KvApplyResult::Ingest { .. } => {
+        _ => {
             bail!("session command returned the wrong result")
         }
     }
@@ -307,10 +304,7 @@ fn registered_client(state: &mut KvState, index: u64) -> Result<u64> {
 async fn registered_session(runtime: &RaftRuntime) -> Result<u64> {
     match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_)
-        | KvApplyResult::Delete(_)
-        | KvApplyResult::SetPeer
-        | KvApplyResult::Ingest { .. } => {
+        _ => {
             bail!("session proposal returned the wrong result")
         }
     }

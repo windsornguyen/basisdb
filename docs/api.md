@@ -36,7 +36,8 @@ A failed call returns a non-200 status and a Connect error body:
 
 ### Leaders and followers
 
-Only the leader serves KV calls. A follower answers every KV call except `Status` with
+Only the leader serves KV calls, except three that any node answers from its own state: `Status`,
+`Range` at a nonzero `revision`, and `Watch`. A follower answers every other KV call with
 `failed_precondition` and the leader's node id. On the cluster in
 [`examples/three-node`](../examples/three-node), with node 3 leading:
 
@@ -339,4 +340,165 @@ $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/TransferLeadersh
 
 ## Versioned KV
 
-TODO: `Range`, `Txn`, `Watch` and `Compact` on `basisdb.kv.v1.KvService`.
+`Range`, `Txn`, `Watch` and `Compact` follow etcd's v3 KV API, on the same keys as the v1 calls.
+Every write has a revision: the Raft log index of the entry that applied it. A key keeps its
+`createRevision` (the write that created it since its last delete), its `modRevision` (the write that
+last changed it) and its `version` (writes since creation). A v1 key is the store key `namespace`,
+a NUL byte, then `key`, and its v1 `generation` is its `modRevision`.
+
+Keys and values are bytes, so they travel as base64. A range is etcd's: with `rangeEnd` empty it is
+the key alone, with `rangeEnd` `AA==` (one NUL byte) it is every key from `key` on, and otherwise it
+is `[key, rangeEnd)`. A key is 1 to 1,280 bytes and a value at most 65,536 bytes.
+
+The examples below ran on [`examples/three-node`](../examples/three-node), with node 1 leading on
+port 19090 and node 2 following on 19092. They append to a stream the way Flume does: the head key
+`s/head` (`cy9oZWFk`) names the newest record, and each record is `s/r/<sequence>`. `s/`
+(`cy8=`) to `s0` (`czA=`) is the whole stream, and `s/r/` (`cy9yLw==`) to `s/r0` (`cy9yMA==`) its
+records.
+
+### Txn
+
+Evaluates every compare against the latest state, then applies the `success` ops if all hold and
+the `failure` ops otherwise, in one Raft entry. A compare names a `target` (`TARGET_VERSION`,
+`TARGET_CREATE`, `TARGET_MOD` or `TARGET_VALUE`), a `result` (`RESULT_EQUAL` by default,
+`RESULT_NOT_EQUAL`, `RESULT_GREATER` or `RESULT_LESS`) and the value to compare in `version`,
+`createRevision`, `modRevision` or `value`. A key that does not exist compares as version, create
+and mod revision 0, and fails every value compare. An op is a `requestPut`, a `requestDeleteRange` or
+a `requestRange`, and a branch writes each key at most once. Failed compares are not an error: the
+response has no `succeeded` and carries the failure ops' results.
+
+An append compares the head's `modRevision` with the one the writer last read, which is 0 for a
+stream with no head:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+    -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"0"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"MQ=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
+{"revision":"2","succeeded":true,"responses":[{"responsePut":{}},{"responsePut":{}}]}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+    -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"2"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"Mg=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
+{"revision":"3","succeeded":true,"responses":[{"responsePut":{}},{"responsePut":{}}]}
+```
+
+The same append again finds the head moved to revision 3, so the failure branch reads it:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn -H 'Content-Type: application/json' \
+    -d '{"compare":[{"target":"TARGET_MOD","key":"cy9oZWFk","modRevision":"2"}],"success":[{"requestPut":{"key":"cy9oZWFk","value":"Mg=="}},{"requestPut":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg=="}}],"failure":[{"requestRange":{"key":"cy9oZWFk"}}]}'
+{"revision":"4","responses":[{"responseRange":{"revision":"4","kvs":[{"key":"cy9oZWFk","value":"Mg==","createRevision":"2","modRevision":"3","version":"2"}],"count":"1"}}]}
+```
+
+`prevKv: true` on a put or delete returns the key-values it replaced. A range in a transaction reads
+at the transaction's revision, so its `revision` must be 0, and its `count` is the number of keys it
+returned. With a `clientId` from `RegisterSession` and a `sequence`, a retried transaction returns
+its first result instead of applying twice, as `Put` does.
+
+The leader checks a transaction before it proposes it: at most 1,024 ops across both branches, at
+most 1,024 compares, and at most 262,144 bytes of keys, range ends and values across the compares
+and both branches. A transaction that fits those limits but whose log entry would not fit one Raft
+message, such as a thousand compares on long single keys, is refused too.
+
+| Code | When |
+|---|---|
+| `invalid_argument` | A key is empty or too long, a compare or op is malformed, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
+| `failed_precondition` | The node is not the leader. |
+| `aborted` | `sequence` is stale or reused for a different request. |
+| `resource_exhausted` | A value is larger than 65,536 bytes, or its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
+| `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |
+
+### Range
+
+Reads a range at one revision. `revision` 0 waits for the leader's read index and reads there, so
+the read is linearizable and the response names the revision it read. Any other `revision` reads the
+newest version of each key at or before it on whichever node serves it, provided that node has
+applied it. `limit` caps the keys returned, with 0 meaning no limit, and `more` says keys were left
+out. `count` is every key in the range at the revision. `keysOnly` leaves out values, and
+`countOnly` returns only `count`.
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+    -d '{"key":"cy8=","rangeEnd":"czA="}'
+{"revision":"4","kvs":[{"key":"cy9oZWFk","value":"Mg==","createRevision":"2","modRevision":"3","version":"2"},{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg==","createRevision":"3","modRevision":"3","version":"1"}],"count":"3"}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+    -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2"}'
+{"revision":"2","kvs":[{"key":"cy9oZWFk","value":"MQ==","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"}],"count":"2"}
+
+$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+    -d '{"key":"cy8=","rangeEnd":"czA="}'
+{"code":"failed_precondition","message":"not leader; leader is 4294967297"}
+
+$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+    -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2","keysOnly":true}'
+{"revision":"2","kvs":[{"key":"cy9oZWFk","createRevision":"2","modRevision":"2","version":"1"},{"key":"cy9yLzAwMDAwMDAx","createRevision":"2","modRevision":"2","version":"1"}],"count":"2"}
+```
+
+| Code | When |
+|---|---|
+| `invalid_argument` | The key is empty or too long. |
+| `failed_precondition` | `revision` is 0 and the node is not the leader. |
+| `out_of_range` | `revision` is ahead of what the node applied (`revision 9 is ahead of applied 5`), or below the compaction watermark (`revision 2 is compacted; the compaction watermark is 3`). |
+| `unavailable` | The read index was not confirmed in time. |
+
+### Watch
+
+Streams every put and delete in a range from `startRevision` on, one message per revision, in
+revision order. It first replays the history the node holds, then follows new writes. A
+`startRevision` of 0 means the writes after the node's current revision. Any node serves a watch.
+A delete event has `"type":"EVENT_TYPE_DELETE"` and carries the key and its `modRevision` only.
+
+`Watch` is a server-streaming call, so the Connect protocol frames its request and response
+messages: one flags byte, a four-byte big-endian length, then the JSON. The two `perl` one-liners
+below frame the request and unframe the stream, and `--max-time` ends the watch. This one starts at
+revision 2 on the follower while a third append commits at revision 5:
+
+```console
+$ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9yMA==","startRevision":"2"}' \
+    | curl -sN --max-time 3 http://127.0.0.1:19092/basisdb.kv.v1.KvService/Watch \
+        -H 'Content-Type: application/connect+json' --data-binary @- \
+    | perl -0777 -ne 'while (length) { my ($f, $n) = unpack "CN"; print substr($_, 5, $n), "\n"; substr($_, 0, 5 + $n) = "" }'
+{"revision":"2","events":[{"kv":{"key":"cy9yLzAwMDAwMDAx","value":"ZXZlbnQtMQ==","createRevision":"2","modRevision":"2","version":"1"}}]}
+{"revision":"3","events":[{"kv":{"key":"cy9yLzAwMDAwMDAy","value":"ZXZlbnQtMg==","createRevision":"3","modRevision":"3","version":"1"}}]}
+{"revision":"5","events":[{"kv":{"key":"cy9yLzAwMDAwMDAz","value":"ZXZlbnQtMw==","createRevision":"5","modRevision":"5","version":"1"}}]}
+```
+
+A watch ends with an error in the stream's final message. To resume, watch again from the revision
+after the last one received: no committed write is skipped or repeated.
+
+| Code | When |
+|---|---|
+| `invalid_argument` | The key is empty or too long. |
+| `out_of_range` | `startRevision` is at or below the compaction watermark. |
+| `resource_exhausted` | The watcher fell more than 4,096 writes behind (`watch fell behind at revision 41`). |
+| `unavailable` | The node replaced its state from a snapshot (`watch ended at revision 41: the node installed a snapshot`). |
+
+### Compact
+
+Discards history below `revision` on every node, through the log. Reads and watches below it then
+fail with `out_of_range`. The newest version of each key at or below `revision` stays, so a range at
+the watermark itself still reads every key. The response is the watermark afterwards. The leader
+also compacts on its own: each time the store passes another tenth of `[storage] retain_versions`
+(100,000 by default) revisions, it discards the history older than `retain_versions`. `Compact` is
+admitted even when the store is full, since it frees the space that history holds.
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Compact -H 'Content-Type: application/json' \
+    -d '{"revision":"3"}'
+{"revision":"3"}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range -H 'Content-Type: application/json' \
+    -d '{"key":"cy8=","rangeEnd":"czA=","revision":"2"}'
+{"code":"out_of_range","message":"revision 2 is compacted; the compaction watermark is 3"}
+
+$ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9yMA==","startRevision":"2"}' \
+    | curl -sN --max-time 2 http://127.0.0.1:19090/basisdb.kv.v1.KvService/Watch \
+        -H 'Content-Type: application/connect+json' --data-binary @- \
+    | perl -0777 -ne 'while (length) { my ($f, $n) = unpack "CN"; print substr($_, 5, $n), "\n"; substr($_, 0, 5 + $n) = "" }'
+{"error":{"code":"out_of_range","message":"revision 2 is compacted; the compaction watermark is 3"}}
+```
+
+| Code | When |
+|---|---|
+| `failed_precondition` | The node is not the leader. |
+| `out_of_range` | `revision` is ahead of what the node applied, or below the current watermark. |
+| `unavailable` | The proposal did not commit in time. |

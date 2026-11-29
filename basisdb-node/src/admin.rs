@@ -131,12 +131,7 @@ impl KvApi {
         let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, member };
         match self.runtime.propose(route).await? {
             KvApplyResult::SetPeer => Ok(()),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Put(_)
-            | KvApplyResult::Delete(_)
-            | KvApplyResult::Ingest { .. } => {
-                Err(ConnectError::internal("Raft peer command mismatch"))
-            }
+            _ => Err(ConnectError::internal("Raft peer command mismatch")),
         }
     }
 }

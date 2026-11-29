@@ -60,10 +60,7 @@ pub(crate) async fn ingest(
     check_entry_size(&command)?;
     match api.runtime.propose(command).await? {
         KvApplyResult::Ingest { index, rows } => Ok(Json(Ingested { index, rows })),
-        KvApplyResult::RegisterSession(_)
-        | KvApplyResult::Put(_)
-        | KvApplyResult::Delete(_)
-        | KvApplyResult::SetPeer => Err(ConnectError::internal("Raft ingest command mismatch")),
+        _ => Err(ConnectError::internal("Raft ingest command mismatch")),
     }
 }
 

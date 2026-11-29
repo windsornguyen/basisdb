@@ -3,33 +3,21 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use basisdb_columnar::exec::execute;
 use basisdb_columnar::plan::Scalar;
 use basisdb_columnar::segment::Segment;
-use basisdb_core::SharedString;
 use basisdb_sql::serve::Catalog;
 use basisdb_sql::{SqlError, bind, lower, parse};
-use basisdb_storage::StorageOptions;
-use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tokio::task::AbortHandle;
 
+use super::cluster::Cluster;
 use super::{request, wait_for_cluster_leader};
-use crate::RaftKey;
-use crate::command::KvState;
-use crate::config::{NodeConfig, StoreConfig};
-use crate::incarnation::{Durability, Slot};
 use crate::ingest::MAX_INGEST_BYTES;
-use crate::runtime::RaftRuntime;
-use crate::service::{KvApi, kv_app};
 use crate::tables::{SEAL_ROWS, SegmentCache};
-use crate::transport::raft_app;
 
 /// Documents whose shape drifts: a number becomes a string, an object, an
 /// array and a null, and a new field appears.
@@ -156,87 +144,4 @@ async fn wait_for_rows(cluster: &Cluster, node: usize) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     bail!("node {node} did not apply every ingested row")
-}
-
-/// Three nodes on loopback, each serving its Raft and client APIs until
-/// killed or dropped.
-struct Cluster {
-    configs: Vec<NodeConfig>,
-    states: Vec<Arc<RwLock<KvState>>>,
-    runtimes: Vec<Arc<RaftRuntime>>,
-    apis: Vec<Arc<KvApi>>,
-    tasks: Vec<Vec<AbortHandle>>,
-}
-
-impl Cluster {
-    async fn start(dir: &std::path::Path, snapshot_entries: u64) -> Result<Self> {
-        let mut listeners = Vec::new();
-        for _ in 0..3 {
-            let raft = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-            let client = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-            listeners.push((raft, client));
-        }
-        let peers = listeners
-            .iter()
-            .enumerate()
-            .map(|(id, (raft, _))| Ok((Slot(u32::try_from(id)?), raft.local_addr()?)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let key = RaftKey::from_hex(&"01".repeat(32))?;
-        let mut cluster = Self {
-            configs: Vec::new(),
-            states: Vec::new(),
-            runtimes: Vec::new(),
-            apis: Vec::new(),
-            tasks: Vec::new(),
-        };
-        for (id, (raft, client)) in listeners.into_iter().enumerate() {
-            let slot = Slot(u32::try_from(id)?);
-            let state = Arc::new(RwLock::new(KvState::new()));
-            let config = NodeConfig {
-                slot,
-                client_addr: client.local_addr()?,
-                raft_addr: raft.local_addr()?,
-                peers: peers.clone(),
-                raft_key: key.clone(),
-                storage: StorageOptions {
-                    name: SharedString::literal("test"),
-                    data_dir: SharedString::from(dir.join(id.to_string()).to_string_lossy()),
-                },
-                consensus: crate::raft_config(slot),
-                durability: Durability::Stable,
-                join: false,
-                snapshot_entries,
-                sql_addr: None,
-                snapshot_chunk_delay: Duration::ZERO,
-                store: StoreConfig::default(),
-            };
-            let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-            let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));
-            cluster.tasks.push(vec![
-                tokio::spawn(axum::serve(raft, raft_app(runtime.clone())).into_future())
-                    .abort_handle(),
-                tokio::spawn(axum::serve(client, kv_app(api.clone())).into_future()).abort_handle(),
-                tokio::spawn(runtime.clone().run()).abort_handle(),
-            ]);
-            cluster.configs.push(config);
-            cluster.states.push(state);
-            cluster.runtimes.push(runtime);
-            cluster.apis.push(api);
-        }
-        Ok(cluster)
-    }
-
-    fn kill(&self, node: usize) {
-        for task in &self.tasks[node] {
-            task.abort();
-        }
-    }
-}
-
-impl Drop for Cluster {
-    fn drop(&mut self) {
-        for node in 0..self.tasks.len() {
-            self.kill(node);
-        }
-    }
 }

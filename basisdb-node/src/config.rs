@@ -57,11 +57,14 @@ pub struct NodeConfig {
 pub struct StoreConfig {
     /// Key and value bytes of every version held, past which the leader refuses new puts.
     pub max_bytes: u64,
+    /// Revisions of history kept behind the applied index. Every tenth of
+    /// it, the leader proposes compacting the history older than that.
+    pub retain_versions: u64,
 }
 
 impl Default for StoreConfig {
     fn default() -> Self {
-        Self { max_bytes: 4 << 30 }
+        Self { max_bytes: 4 << 30, retain_versions: 100_000 }
     }
 }
 
