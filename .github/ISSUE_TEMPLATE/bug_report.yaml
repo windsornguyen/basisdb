@@ -17,7 +17,7 @@ body:
   - type: input
     attributes:
       label: BasisDB Version
-      description: What version of BasisDB are you using?
+      description: The output of `bdb --version`, or the commit you built.
       placeholder: e.g., 0.1.0, main branch commit hash
     validations:
       required: true
@@ -32,8 +32,16 @@ body:
 
   - type: textarea
     attributes:
+      label: Configuration
+      description: The TOML file each node started with. Replace `raft_key` with a placeholder.
+      render: toml
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
       label: Steps to Reproduce
-      description: How can we reproduce this issue?
+      description: Every command and request you ran, in order, from starting the nodes to the failure.
       placeholder: |
         1. Start BasisDB with...
         2. Execute query...
