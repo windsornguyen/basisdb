@@ -29,12 +29,10 @@ impl RaftRuntime {
                 let mut machine = self.machine.lock().await;
                 match machine.node.request_read_index() {
                     Ok((read, effects)) => {
-                        self.handle_effects(&mut machine, effects, true).await.map_err(
-                            |error| {
-                                let error = self.fail(error);
-                                runtime_connect_error(&error)
-                            },
-                        )?;
+                        self.dispatch(&mut machine, effects, true).map_err(|error| {
+                            let error = self.fail(error);
+                            runtime_connect_error(&error)
+                        })?;
                         break read;
                     }
                     // A round already in flight began before this read, so its
@@ -86,7 +84,7 @@ impl RaftRuntime {
                 }
                 Err(error) => return Err(config_change_error(&error)),
             };
-            self.handle_effects(&mut machine, effects, true).await.map_err(|error| {
+            self.dispatch(&mut machine, effects, true).map_err(|error| {
                 let error = self.fail(error);
                 runtime_connect_error(&error)
             })?;
@@ -134,7 +132,7 @@ impl RaftRuntime {
                 Err(TransferError::NotLeader) => return Err(self.not_leader(machine.node.leader())),
                 Err(error) => return Err(transfer_error(&error)),
             };
-            self.handle_effects(&mut machine, effects, true).await.map_err(|error| {
+            self.dispatch(&mut machine, effects, true).map_err(|error| {
                 let error = self.fail(error);
                 runtime_connect_error(&error)
             })?;

@@ -85,12 +85,6 @@ pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, Snapsh
 }
 
 /// Make a received snapshot `dir/current`, durably.
-pub(crate) fn install_incoming(dir: &Path) -> Result<(), SnapshotError> {
-    fs::rename(incoming_path(dir), current_path(dir))?;
-    sync_dir(dir)?;
-    Ok(())
-}
-
 /// Delete a received snapshot Raft did not install.
 pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
     fs::remove_file(incoming_path(dir))?;

@@ -17,6 +17,7 @@ use crate::RaftKey;
 use crate::config::StoreConfig;
 use crate::incarnation::{Durability, Slot};
 
+use super::propose::lock_waiters;
 use super::*;
 
 #[tokio::test]

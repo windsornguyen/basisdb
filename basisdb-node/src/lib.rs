@@ -42,5 +42,5 @@ pub use token::{
 
 /// Launch the node's public KV API and Raft peer API.
 pub async fn launch(config: NodeConfig) -> anyhow::Result<()> {
-    service::launch(config).await
+    Box::pin(service::launch(config)).await
 }

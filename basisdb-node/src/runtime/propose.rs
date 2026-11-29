@@ -64,9 +64,10 @@ impl RaftRuntime {
         }
     }
 
-    /// A deposed leader cannot say when, or whether, its proposals apply, so their callers retry now.
-    pub(super) fn fail_waiters(&self) {
-        for (_, pending) in lock_waiters(&self.waiters).drain() {
+    /// A deposed leader cannot say when, or whether, its proposals past `committed` apply, so their
+    /// callers retry now.
+    pub(super) fn fail_waiters(&self, committed: LogIndex) {
+        for (_, pending) in lock_waiters(&self.waiters).extract_if(|index, _| *index > committed) {
             let _ =
                 pending.sender.send(Err(ConnectError::unavailable("leadership changed; retry")));
         }
@@ -127,12 +128,12 @@ impl RaftRuntime {
                 if batch.is_empty() {
                     break;
                 }
-                self.propose_batch(&mut machine, batch).await?;
+                self.propose_batch(&mut machine, batch)?;
             }
         }
     }
 
-    async fn propose_batch(
+    fn propose_batch(
         &self,
         machine: &mut RaftMachine,
         batch: Vec<PendingProposal>,
@@ -150,7 +151,7 @@ impl RaftRuntime {
             }
         };
         lock_waiters(&self.waiters).extend((first..).zip(batch));
-        self.handle_effects(machine, effects, was_leader).await.map_err(|error| self.fail(error))
+        self.dispatch(machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 }
 

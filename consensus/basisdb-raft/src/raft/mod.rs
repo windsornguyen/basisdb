@@ -289,6 +289,16 @@ impl RaftNode {
         self.core.snapshot_meta()
     }
 
+    /// What `snapshot_meta` will be once the log is compacted through `index`,
+    /// so the caller can write the snapshot before it compacts.
+    pub fn snapshot_meta_at(&self, index: LogIndex) -> SnapshotMeta {
+        SnapshotMeta {
+            index,
+            term: self.core.log().term_at(index),
+            configuration: self.core.config_at(index),
+        }
+    }
+
     /// Discard the log through `index`, which the caller has applied and
     /// saved in a snapshot (§5.1).
     pub fn compact(&mut self, index: LogIndex) -> Result<Effects, CompactError> {

@@ -280,6 +280,25 @@ async fn invariant_retried_txn_applies_once() -> Result<()> {
     Ok(())
 }
 
+/// The invariant: taking a snapshot never stalls the leader long enough to
+/// lose its leadership. The witness is 200 appends sent straight to the first
+/// leader of a cluster that snapshots every 8 entries, each committed by it,
+/// and that node still leading after the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_snapshots_keep_the_leader() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cluster = Cluster::start(dir.path(), 8).await?;
+    let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
+    let mut head = 0;
+    for seq in 1..=200 {
+        let response = cluster.apis[leader].txn_apply(append(seq, head)).await?;
+        assert!(response.succeeded, "append {seq} found the head moved from {head}");
+        head = response.revision;
+    }
+    assert_eq!("leader", cluster.runtimes[leader].mode().await);
+    Ok(())
+}
+
 /// The invariant: a transaction at each limit commits on every replica, so
 /// it fits one Raft message, and one past it is refused before it is
 /// proposed. The witness is 1,024 ops and then 256 KiB of 0xFF values,
