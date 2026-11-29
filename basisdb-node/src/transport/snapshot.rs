@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Snapshot transfer (dissertation chapter 5). The body is one JSON line
 //! naming the sender and its term, then the bytes of the leader's
 //! `snapshot/current`, so the receiver installs exactly the file that was sent.

@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Consistent error reporting and tracing setup shared across binaries.
 
 use miette::Result;

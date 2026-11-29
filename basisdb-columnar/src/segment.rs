@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Shredding JSON documents into typed columns, one segment at a time.
 //!
 //! Every scalar leaf becomes a column keyed by its path and its type, so one

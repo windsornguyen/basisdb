@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Serves SQL over the Postgres wire protocol's simple-query flow: each
 //! statement is parsed, bound, lowered and executed on the columnar segments,
 //! and its rows go back in text encoding.

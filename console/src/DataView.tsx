@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDownAZ, ArrowLeft, ArrowRight, KeyRound, Plus, Search } from 'lucide-react'

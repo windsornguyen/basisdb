@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Validate commit messages against the repository's commitlint rules. The
 # commit skill runs it on one message or on a range of commits.
 #

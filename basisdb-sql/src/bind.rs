@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Binds a parsed statement to the logical IR against a one-table catalog.
 //!
 //! Every AST field the binder does not read is checked to be at its default,

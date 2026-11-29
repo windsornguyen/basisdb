@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Bounded, ordered metadata pages over the committed KV state.
 
 use basisdb_proto::generated::basisdb::kv::v1::{

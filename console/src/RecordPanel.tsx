@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Code2, Copy, FileText, KeyRound, Save, Trash2, X } from 'lucide-react'

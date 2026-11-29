@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Shredding and storage lose nothing: for sampled rows, the leaves read back
 //! from segment files equal the leaves of the original document.
 //!

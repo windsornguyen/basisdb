@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! `bdb-columnar`: run columnar plans over JSON documents.
 
 use std::io::{BufRead, BufReader, Write};

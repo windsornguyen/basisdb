@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! The SQL frontend: Postgres SQL is parsed, bound to the logical IR, then
 //! lowered to a columnar plan.
 

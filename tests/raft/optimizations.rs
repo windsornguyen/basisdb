@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Performance optimization tests (§10.2).
 #![allow(clippy::expect_used, clippy::print_stderr, clippy::unwrap_used)]
 //!

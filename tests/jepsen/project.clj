@@ -1,3 +1,8 @@
+;;===----------------------------------------------------------------------===
+;; Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+;; SPDX-License-Identifier: MIT
+;;===----------------------------------------------------------------------===
+
 (defproject basisdb-jepsen "0.0.1-SNAPSHOT"
   :description "Jepsen tests for BasisDB Raft"
   :license {:name "MIT"

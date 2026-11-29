@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Columnar storage and execution for schemaless JSON.
 //!
 //! Documents arrive with no declared schema. A [`plan::Plan`] reads them by

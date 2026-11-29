@@ -1,3 +1,8 @@
+/*===----------------------------------------------------------------------===*/
+/* Copyright (c) 2026 Dedalus Labs, Inc. and its contributors */
+/* SPDX-License-Identifier: MIT */
+/*===----------------------------------------------------------------------===*/
+
 .data-surface { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .table-toolbar { display: flex; align-items: center; gap: 16px; padding: 17px 28px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .prefix-search { display: flex; align-items: center; gap: 9px; height: 31px; min-width: 120px; max-width: 340px; border: 1px solid #34373e; background: #17191d; border-radius: 4px; padding-left: 9px; color: #7f8793; }

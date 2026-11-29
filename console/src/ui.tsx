@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { errorMessage } from './api'

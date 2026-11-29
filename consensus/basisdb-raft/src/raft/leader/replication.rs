@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Replication: appends and snapshots the leader sends each follower, and
 //! the answers that move the follower's progress (§10.2.1, §10.2.2).
 

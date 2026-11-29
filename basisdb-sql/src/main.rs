@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! `bdb-sql`: serve SQL over the Postgres wire protocol.
 #![allow(clippy::print_stderr)]
 

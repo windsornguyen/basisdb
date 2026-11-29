@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     connectrpc_build::Config::new()
         .files(&["proto/basisdb/kv/v1/kv.proto", "proto/basisdb/admin/v1/admin.proto"])

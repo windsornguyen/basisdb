@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Launch the cluster config on Antithesis under the bdb source. Run it after
 # build.sh and `snouty validate tests/cluster/config` on the build host, from
 # a machine where snouty is logged in and DOCKER_HOST reaches the images.

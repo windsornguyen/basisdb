@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import type { GetResponse } from './gen/basisdb/kv/v1/kv_pb'
 import { displayValue, type Encoding } from './value'
 

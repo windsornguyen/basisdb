@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Durable Raft state over the BasisDB WAL.
 //!
 //! Each record stores the hard state plus only the changed log suffix. Recovery

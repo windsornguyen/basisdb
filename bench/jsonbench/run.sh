@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Benchmark bdb-columnar against ClickHouse on JSONBench's Bluesky events.
 #
 #   run.sh start            start a scratch ClickHouse server

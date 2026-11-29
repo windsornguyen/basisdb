@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! The vectorized executor: plans over segments, in parallel.
 //!
 //! Each segment binds the plan to its columns, then runs in morsels of

@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! What each plan operator does to one value. The reference interpreter
 //! applies these row by row; the columnar executor folds constants with them
 //! and must agree with them on every array.

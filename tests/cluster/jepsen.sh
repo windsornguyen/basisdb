@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Run Jepsen against the Compose cluster while killing and restarting a
 # random voter, so it sees leader changes and lost connections. Run it by
 # hand from any directory, one instance per Docker engine: the cluster's

@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Segment files and the catalog that lists them.
 //!
 //! A segment is one Arrow IPC file with zstd, `segment-NNNNNN.arrow`, holding

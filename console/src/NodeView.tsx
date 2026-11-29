@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import { Database, HardDrive, Server } from 'lucide-react'
 import type { StatusResponse } from './gen/basisdb/kv/v1/kv_pb'
 import { ErrorState, LoadingRows } from './ui'

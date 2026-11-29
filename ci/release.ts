@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import {
   and,
   command,
@@ -79,6 +84,7 @@ export const release = workflow({
         {uses: installActionV2, with: {tool: 'cargo-deny'}},
         {name: 'Dependencies', run: cargo('deny', 'check')},
         {name: 'Spelling', uses: typosV1, with: {config: 'typos.toml'}},
+        {name: 'License headers', run: run('ci/check-headers.sh')},
       ],
     }),
     console: job({

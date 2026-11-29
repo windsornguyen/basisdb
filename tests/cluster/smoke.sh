@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Check that an acknowledged write survives a leader kill and a full cluster
 # restart. Run it by hand from any directory, one instance per Docker engine:
 # the cluster's fixed subnet admits only one.

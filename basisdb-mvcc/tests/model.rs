@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Differential test of snapshot visibility against a reference model.
 //!
 //! Hegel drives `Store` through random batches over a few keys, snapshot

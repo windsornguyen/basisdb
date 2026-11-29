@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import { describe, expect, it } from 'vitest'
 import { convertValue, displayValue, encodeValue, MAX_VALUE_BYTES } from './value'
 

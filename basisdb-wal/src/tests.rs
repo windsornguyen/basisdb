@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 use std::io::{Seek, SeekFrom, Write};
 
 use fs_err::{self as fs, File, OpenOptions};

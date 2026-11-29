@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Build the cluster images, then drop BasisDB's cargo cache mounts so repeated
 # builds don't accumulate registry and target directories on the build host.
 # Run it by hand or from smoke.sh, from any directory.

@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Deterministic simulation of a three-node Raft cluster.
 //!
 //! Hegel drives the public `RaftNode` API through every schedule a lossy,

@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! Replication progress of one follower, as the leader tracks it (§10.2.2).
 //!
 //! Modeled on etcd's `tracker.Progress`. A follower is probed with one append

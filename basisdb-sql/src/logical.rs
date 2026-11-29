@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! The logical IR: relational operators over typed scalar expressions.
 //!
 //! The binder builds it from SQL with Postgres semantics and types. It knows

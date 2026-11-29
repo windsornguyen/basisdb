@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 import { create } from '@bufbuild/protobuf'
 import { expect, it } from 'vitest'
 import { GetResponseSchema } from './gen/basisdb/kv/v1/kv_pb'

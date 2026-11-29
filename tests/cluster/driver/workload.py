@@ -1,3 +1,8 @@
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 """Check that acknowledged immutable keys remain readable across Raft leaders,
 while membership, leadership and client sessions change underneath them."""
 

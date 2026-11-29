@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! A multi-version store of values, read at snapshots (`spec/01-mvcc.md`).
 
 use std::collections::BTreeMap;

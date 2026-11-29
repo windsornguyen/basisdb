@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 //! The five `JSONBench` queries (`github.com/ClickHouse/JSONBench`) as plans,
 //! following the `PostgreSQL` text, so a SQL frontend lowers to these exactly.
 //!

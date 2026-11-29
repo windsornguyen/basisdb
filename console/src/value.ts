@@ -1,3 +1,8 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
 export type Encoding = 'json' | 'text' | 'base64'
 export const MAX_VALUE_BYTES = 64 * 1024
 

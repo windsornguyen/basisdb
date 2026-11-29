@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
 # Build the release bdb binary that the Jepsen harness installs on its DB
 # nodes. Run it by hand from any directory before a Jepsen run.
 set -euo pipefail

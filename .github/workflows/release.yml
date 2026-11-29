@@ -51,6 +51,9 @@ jobs:
         uses: crate-ci/typos@53821664afd79bb88fcdd22fdc2f49d8d3f6cac9
         with:
           config: typos.toml
+      - name: License headers
+        run: ci/check-headers.sh
+        shell: bash
   console:
     name: Console
     runs-on: ubuntu-24.04
