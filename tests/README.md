@@ -7,11 +7,11 @@ The Raft simulator and property suite live with the library, in
 Each replica has a stable address and a separate persistent volume. Nodes 1
 to 3 boot as the voters and list only each other in `cluster.peers`. Node 4
 sets `cluster.join = true`, so it boots outside the voter set until a leader
-adds it. Every node sets `storage.snapshot_entries = 64`, so any run that
-commits more than 64 entries compacts its log, and a node that falls behind
-or joins late installs a snapshot. The driver writes immutable keys and
-checks that acknowledged values remain readable through the public KV API,
-including after a leader change.
+adds it. Each node waits for the storage limits the driver draws for it
+(below), so a run snapshots, compacts and fills its store within minutes,
+and a node that falls behind or joins late installs a snapshot. The driver
+writes immutable keys and checks that acknowledged values remain readable
+through the public KV API, including after a leader change.
 
 `jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md),
 either against SSH-managed Linux nodes or, in its own container, against the
@@ -72,10 +72,26 @@ tests/cluster/build.sh
 snouty validate tests/cluster/config --timeout 3m
 ```
 
-The driver reports setup complete after every replica answers Status and a
-leader serves a read. Besides writing and reading keys, it changes the Raft
-group through `AdminService`. Its four group rules share one cooldown, so at
-most one change starts every ten seconds:
+The driver reports setup complete at once, because no node serves yet: each
+node's `start-node` waits for its file in the shared `knobs` volume. Once
+the timeline branches, the driver draws every node's limits from Hegel and
+writes them, after FoundationDB's `BUGGIFY`: the node runs its one code path,
+with limits at the extremes.
+
+| Limit | Drawn from |
+|---|---|
+| `storage.snapshot_entries` | 4 to 64 |
+| `storage.retain_versions` | 8 to 1,000 |
+| `storage.max_store_bytes` | 1 MiB to 64 MiB, a power of two |
+| `testing.watch_buffer` | 4 to 4,096 |
+
+The Jepsen template's `first_draw_knobs` draws them from the Antithesis SDK,
+and the local scripts run `knobs.py` before they start the nodes. The driver
+then waits until every replica answers Status and a leader serves a read.
+
+Besides writing and reading keys, it changes the Raft group through
+`AdminService`. Its four group rules share one cooldown, so at most one change
+starts every ten seconds:
 
 | Rule | What it does | Property |
 |---|---|---|
@@ -90,6 +106,7 @@ minute, so once a session has been idle for eleven minutes by the driver's
 clock, a Put on it must be refused as an unknown session
 (`An abandoned session is refused as unknown`, and
 `An abandoned session expires` once that happens).
+
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up

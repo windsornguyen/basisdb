@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import hegel
 from antithesis import assertions, lifecycle
 from hegel import generators
+from knobs import draw_nodes
 from kv import (
     ADMIN,
     TRANSIENT_CODES,
@@ -444,6 +445,9 @@ class Workload(hegel.StateMachine):
 
 @hegel.main(phases=[hegel.Phase.generate])
 def exercise(case: hegel.TestCase) -> None:
+    # The nodes start once their limits are drawn, so every timeline runs its own.
+    draw_nodes(lambda low, high: case.draw(generators.integers(low, high)))
+    wait_for_cluster()
     hegel.run_state_machine(case, Workload(), steps=2**63 - 1, max_concurrency=4)
 
 
@@ -481,10 +485,12 @@ def smoke(arguments: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
+    if sys.argv[1:] == ["ready"]:
+        wait_for_cluster()
+    elif len(sys.argv) > 1:
         smoke(sys.argv[1:])
     else:
-        wait_for_cluster()
+        # The nodes wait for the limits exercise draws, so no node serves yet.
         lifecycle.setup_complete({"replicas": replicas()})
         while not WORKLOAD_ACTIVE.exists():
             time.sleep(0.1)

@@ -7,8 +7,8 @@
 # check that no replica's Raft directory grows without bound. Run it by hand
 # from any directory, one instance per Docker engine: the cluster's fixed
 # subnet admits only one. The check means something only when snapshots fire
-# many times per run, so lower storage.snapshot_entries in the node configs
-# for a short soak.
+# many times per run; the driver draws storage.snapshot_entries from 4 to 64,
+# so they do.
 #
 #   $1   Whole hours to run. The bound check compares the end of the run
 #        with its first quarter, so a run under four samples fails.
@@ -232,7 +232,7 @@ stayed_bounded() {
 
 # Build the images, start the cluster and start the workload. The driver
 # waits for the Antithesis start signal, so send it the same command
-# Antithesis would.
+# Antithesis would, and then draws the limits the nodes wait for.
 "$HERE/build.sh" </dev/null >&2
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}" </dev/null >&2
 DRIVER=$("${COMPOSE[@]}" run -d --no-deps -T driver </dev/null)

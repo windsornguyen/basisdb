@@ -40,4 +40,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /symbols /symbols
 COPY --from=build /usr/local/bin/bdb /usr/local/bin/
+COPY --chmod=755 tests/cluster/start-node.sh /usr/local/bin/start-node
 ENTRYPOINT ["bdb", "start", "--config", "/etc/basisdb.toml"]

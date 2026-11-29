@@ -38,8 +38,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build the images and start the cluster.
+# Build the images, draw the nodes' storage limits and start the cluster.
 "$HERE/build.sh"
+"${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python driver knobs.py
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}"
 
 # Write one key and learn which replica led when it was acknowledged.

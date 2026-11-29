@@ -56,8 +56,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build the images and start the cluster and the Jepsen container.
+# Build the images, draw the nodes' storage limits, and start the cluster and
+# the Jepsen container.
 "$HERE/build.sh"
+"${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python driver knobs.py
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}" jepsen
 
 # Disrupt the cluster in the background while Jepsen runs.
