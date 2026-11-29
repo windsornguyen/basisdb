@@ -93,7 +93,7 @@ The test column names one of four kinds of check:
 | A new change waits until the previous configuration entry commits | §4.1, Fig. 4.1 AddServer 3 and RemoveServer 2 | `raft/leader.rs::Leader::propose_config_change` (`has_pending_config`), refused rather than delayed | `rejects_concurrent_config_changes`, `pending_config_index` |
 | A leader appends a configuration only after committing an entry in its current term | raft-dev, July 2015 | `Leader::propose_config_change` (`current_term_commit_index`) | `raft_safety`, whose four nodes reach the post's counterexamples, by State Machine Safety |
 | A server accepts AppendEntries from a leader outside its configuration | §4.1 | `raft/follower.rs::Follower::handle_append_request` checks no membership | untested |
-| A server grants votes to a candidate outside its configuration | §4.1 | not implemented: `Follower::handle_vote_request` refuses non-voters | `denies_vote_to_candidate_outside_config` asserts the deviation |
+| A server grants votes to a candidate outside its configuration | §4.1 | `raft/follower.rs::Follower::handle_vote_request` consults no configuration | `grants_vote_to_candidate_outside_config`, `voter_elects_a_server_it_has_not_seen_added` |
 | AddServer and RemoveServer step 1: reply `NOT_LEADER` | Fig. 4.1, §6.2 | `raft/mod.rs::RaftNode::propose_config_change` | untested |
 | A new server joins as a non-voting member and is promoted once caught up | §4.2.1 | `raft/membership.rs::Configuration::is_learner`, `Leader::propose_config_change` (`LearnerNotCaughtUp`), `runtime/identity.rs::RaftRuntime::wait_until_caught_up` | `learners_can_be_added_and_promoted`; "A node joins at a new address"; `LearnerNotCaughtUp` is untested |
 | AddServer step 2: catch up in rounds; abort if the last round exceeds an election timeout | Fig. 4.1, §4.2.1 | not implemented: promotion requires the whole log, and the node waits up to `CATCH_UP_TIMEOUT` | untested |
@@ -103,7 +103,7 @@ The test column names one of four kinds of check:
 | A server outside its configuration still campaigns but does not count its own vote | §4.2.2 | `raft/core.rs::Core::start_election`, `Candidate::new`, `PreCandidate::new` | `non_voter_candidate_does_not_vote_for_self`, `non_voter_precandidate_does_not_prevote_for_self` |
 | Within the minimum election timeout of leader contact, neither update the term nor grant a vote | §4.2.3 | `Follower::step`, `Candidate::step`, `PreCandidate::step` (`recently_heard_from_leader`) | `follower_denies_prevote_if_recently_heard_from_leader`, `partitioned_server_rejoin_no_disruption` |
 | A transfer election carries permission to disrupt the leader | §4.2.3 | `raft/event.rs::VoteRequest::transfer` | `leadership_transfer_full_flow` |
-| A leader that heartbeats its configuration ignores higher-term RequestVote | §4.2.4 | not implemented: `Leader::step` steps down on any higher term | untested |
+| A leader that heartbeats its configuration ignores higher-term RequestVote | §4.2.3 | `raft/leader.rs::Leader::step` drops a non-transfer higher-term VoteRequest while it holds a quorum | `removed_server_does_not_depose_the_leader` |
 | Joint consensus: elections and commitment need separate majorities of C_old and C_new | §4.3 | `raft/membership.rs::Configuration::has_quorum` | `joint_config_quorum`, `joint_consensus_requires_both_majorities`, `joint_consensus_requires_dual_majorities`; "A joint membership change commits" |
 | Once C_old,new commits, the leader appends C_new | §4.3 | `raft/leader.rs::Leader::append_transition_target` | `joint_consensus_auto_completes` |
 | A leader rejects a change while one is in progress | §4.3 | `raft/membership.rs::ConfigChange::validate` | `rejects_change_during_joint` |
@@ -186,9 +186,8 @@ The test column names one of four kinds of check:
 - There is one Raft group. Every node replicates the whole state machine.
 - Recovery after an unclean restart of a majority is not implemented. §3.8
   leaves this to an administrator who accepts possible data loss.
-- The rows marked "not implemented" above: votes for candidates outside the
-  configuration (§4.1), the catch-up rounds (§4.2.1), the leader's §4.2.4
-  guard, single-server bootstrap (§4.4), concurrent snapshots (§5.1.1),
+- The rows marked "not implemented" above: the catch-up rounds (§4.2.1),
+  single-server bootstrap (§4.4), concurrent snapshots (§5.1.1),
   per-chunk timer resets and the early term check (Figure 5.3), concurrent
   requests per session (§6.3), follower reads (§6.4) and client-tracked
   indexes (§6.4.1).
