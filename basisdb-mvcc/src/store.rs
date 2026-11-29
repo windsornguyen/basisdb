@@ -12,7 +12,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 
@@ -272,22 +272,23 @@ impl Store {
         Ok(page)
     }
 
-    /// Every put and delete in `keys` from version `start` on, in version
-    /// order and then key order. Compaction may drop events at or below the
-    /// watermark, so `start` must exceed it.
-    pub fn events_since(
+    /// Every put and delete in `keys` at the applied versions in
+    /// `versions`, in version order and then key order. Compaction may drop
+    /// events at or below the watermark, so the first version must exceed it.
+    pub fn events(
         &self,
         keys: &impl RangeBounds<Vec<u8>>,
-        start: Version,
+        versions: RangeInclusive<Version>,
     ) -> Result<Vec<Event>, VersionError> {
-        let applied = self.applied.load(Ordering::Acquire);
+        let (start, end) = versions.into_inner();
+        let through = self.applied.load(Ordering::Acquire).min(end);
         let watermark = self.watermark.load(Ordering::Acquire);
         if start <= watermark {
             return Err(VersionError::Compacted { requested: start, watermark });
         }
         let mut events: Vec<Event> = self
             .walk(versioned(keys))
-            .filter(|entry| (start..=applied).contains(&entry.key().1.0))
+            .filter(|entry| (start..=through).contains(&entry.key().1.0))
             .map(|entry| Event {
                 key: entry.key().0.clone(),
                 revision: entry.key().1.0,

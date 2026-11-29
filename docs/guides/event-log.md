@@ -75,11 +75,14 @@ Tail the stream from the last offset read.
 Watch key: s/<stream>/r/  range_end: s/<stream>/r/~  start_revision: <revision of the last page> + 1
 ```
 
-Events arrive in revision order. When the server reports `RESOURCE_EXHAUSTED`
-because the watcher fell behind, or the connection drops, read with `Range` from
-the last delivered offset and watch again from that page's revision. A
-`start_revision` below the compaction watermark fails with `OUT_OF_RANGE`: read
-the current state with `Range` and watch from there.
+Events arrive in revision order, each revision once. A watch only ends on
+compaction, disconnect or shutdown. A tail that reads slowly, or that falls
+behind writes to other streams, is not ended: the server catches it up from the
+stored history. When the connection drops or the node shuts down, read with
+`Range` from the last delivered offset and watch again from that page's
+revision. When compaction passes the next revision the watch needs, the watch
+ends with `OUT_OF_RANGE` naming the watermark, as a `start_revision` at or below
+the watermark does: read the current state with `Range` and watch from there.
 
 ## Close and withdraw
 

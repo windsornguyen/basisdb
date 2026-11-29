@@ -3,15 +3,19 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Watch: replay a range's history from the store, then follow what the
+//! Watch: read a range's history from the store, then follow what the
 //! applier publishes.
 //!
-//! A watcher subscribes and replays under one state read lock, and the
-//! applier publishes under the write lock, so the channel holds exactly the
-//! entries the replay has not seen. A watcher that falls more than
-//! `CHANGES_BUFFER` entries behind is ended, naming the last revision it
-//! received, and resumes from the next one.
+//! etcd's synced and unsynced watchers (`server/storage/mvcc/watchable_store.go`):
+//! a watcher behind the shared feed reads the store in pages until it reaches
+//! the applied revision, then follows the feed again. It falls behind at its
+//! start, when it trails the feed by more than `CHANGES_BUFFER` entries, and
+//! when a snapshot replaces the state and its feed. A watcher subscribes
+//! before it reads the store and skips what it has passed, so no event is
+//! lost or repeated across the switch. Only compaction past the next revision
+//! it needs ends it.
 
+use std::collections::VecDeque;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 
@@ -20,22 +24,26 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     Event as WireEvent, KeyValue as WireKeyValue, WatchRequest, WatchResponse, event::EventType,
 };
 use connectrpc::{ConnectError, ServiceStream};
-use futures_util::stream::{self, StreamExt};
+use futures_util::stream;
+use tokio::sync::RwLock;
 use tokio::sync::broadcast::{self, Receiver, error::RecvError};
 
-use crate::command::version_error;
+use crate::command::{KvState, version_error};
 use crate::service::KvApi;
 use crate::v1::value_bytes;
 use crate::versioned::key_range;
 
-/// Applied entries a watcher may trail the applier by.
+/// Applied entries a watcher may trail the feed by before it reads the store.
 const CHANGES_BUFFER: usize = 4096;
+
+/// Revisions one page of a catch-up reads under the state lock.
+const CATCH_UP_REVISIONS: Version = 4096;
 
 /// What one applied entry wrote, every event at the entry's revision.
 type Changed = Arc<Vec<Event>>;
 
 /// The applier's feed of writes. Installing a snapshot replaces the state
-/// and drops this sender, which ends every watch that followed the old state.
+/// and this sender with it.
 pub(crate) struct Changes(broadcast::Sender<Changed>);
 
 impl Default for Changes {
@@ -52,14 +60,21 @@ impl Changes {
         // An error only means that no one is watching.
         let _ = self.0.send(Arc::new(events));
     }
+
+    fn subscribe(&self) -> Receiver<Changed> {
+        self.0.subscribe()
+    }
 }
 
-/// A watch past its replay: the channel it follows, its range, and the
-/// last revision it has passed.
+/// A watch: the feed it follows, its range, the last revision it has
+/// passed, and the revisions it read from the store but has not sent yet.
 struct Following {
+    state: Arc<RwLock<KvState>>,
     changes: Receiver<Changed>,
     keys: KeyRange,
     last: Version,
+    behind: bool,
+    ready: VecDeque<Vec<Event>>,
 }
 
 impl KvApi {
@@ -69,56 +84,84 @@ impl KvApi {
     ) -> Result<ServiceStream<WatchResponse>, ConnectError> {
         let keys = key_range(&request.key, &request.range_end)?;
         let state = self.state.read().await;
-        let changes = state.changes.0.subscribe();
-        let applied = state.store.applied();
-        let start = match request.start_revision {
-            0 => applied + 1,
-            start => start,
+        let changes = state.changes.subscribe();
+        let last = match request.start_revision {
+            0 => state.store.applied(),
+            start => start - 1,
         };
-        let replay = state.store.events_since(&keys, start).map_err(version_error)?;
         drop(state);
-        let replayed = by_revision(replay).into_iter().map(|events| response(&events));
-        let following = Following { changes, keys, last: applied.max(start - 1) };
+        let mut following = Following {
+            state: self.state.clone(),
+            changes,
+            keys,
+            last,
+            behind: true,
+            ready: VecDeque::new(),
+        };
+        // The first page reads here, so a compacted start fails the call itself.
+        following.catch_up().await?;
         let live = stream::unfold(Some(following), |following| async move {
             let mut following = following?;
             let next = following.next().await;
             let more = next.is_ok().then_some(following);
             Some((next, more))
         });
-        Ok(Box::pin(stream::iter(replayed).chain(live)))
+        Ok(Box::pin(live))
     }
 }
 
 impl Following {
-    /// The next entry that wrote into the range, or why the watch ends.
+    /// The next revision that wrote into the range, or the compaction that
+    /// ends the watch.
     async fn next(&mut self) -> Result<WatchResponse, ConnectError> {
         loop {
-            let changed = match self.changes.recv().await {
-                Ok(changed) => changed,
-                Err(RecvError::Lagged(_)) => {
-                    return Err(ConnectError::resource_exhausted(format!(
-                        "watch fell behind at revision {}",
-                        self.last
-                    )));
-                }
-                Err(RecvError::Closed) => {
-                    return Err(ConnectError::unavailable(format!(
-                        "watch ended at revision {}: the node installed a snapshot",
-                        self.last
-                    )));
-                }
-            };
-            let Some(revision) = changed.first().map(|event| event.revision) else { continue };
-            if revision <= self.last {
-                continue;
-            }
-            self.last = revision;
-            let events: Vec<Event> =
-                changed.iter().filter(|event| self.keys.contains(&event.key)).cloned().collect();
-            if !events.is_empty() {
+            if let Some(events) = self.ready.pop_front() {
                 return response(&events);
             }
+            if self.behind {
+                self.catch_up().await?;
+                continue;
+            }
+            match self.changes.recv().await {
+                Ok(changed) => {
+                    if let Some(events) = self.pass(&changed) {
+                        return response(&events);
+                    }
+                }
+                // The receiver resumes at the oldest entry it still holds.
+                Err(RecvError::Lagged(_)) => self.behind = true,
+                Err(RecvError::Closed) => {
+                    self.changes = self.state.read().await.changes.subscribe();
+                    self.behind = true;
+                }
+            }
         }
+    }
+
+    /// Read the next page of history from the store, and rejoin the feed
+    /// once the page reaches the applied revision.
+    async fn catch_up(&mut self) -> Result<(), ConnectError> {
+        let state = self.state.read().await;
+        let applied = state.store.applied();
+        let end = applied.min(self.last.saturating_add(CATCH_UP_REVISIONS));
+        let events = state.store.events(&self.keys, self.last + 1..=end).map_err(version_error)?;
+        drop(state);
+        self.ready.extend(by_revision(events));
+        self.last = self.last.max(end);
+        self.behind = end < applied;
+        Ok(())
+    }
+
+    /// The events of `changed` in the range, unless the watch passed its revision already.
+    fn pass(&mut self, changed: &[Event]) -> Option<Vec<Event>> {
+        let revision = changed.first()?.revision;
+        if revision <= self.last {
+            return None;
+        }
+        self.last = revision;
+        let events: Vec<Event> =
+            changed.iter().filter(|event| self.keys.contains(&event.key)).cloned().collect();
+        (!events.is_empty()).then_some(events)
     }
 }
 

@@ -51,9 +51,10 @@ service KvService {
   rpc Txn(TxnRequest) returns (TxnResponse);
 
   // Watch streams every change to a range from a start revision, in revision
-  // order. A watcher that falls behind the server ends with RESOURCE_EXHAUSTED
-  // naming the last revision it received, so it can resume from the next one.
-  // A start revision below the compaction watermark fails with OUT_OF_RANGE.
+  // order. A watcher that falls behind the server catches up from the stored
+  // history and misses nothing. It ends with OUT_OF_RANGE, naming the
+  // watermark, only when compaction passes the next revision it needs, as a
+  // start revision at or below the compaction watermark does.
   rpc Watch(WatchRequest) returns (stream WatchResponse);
 
   // Compact discards history below a revision. Reads and watches below it fail

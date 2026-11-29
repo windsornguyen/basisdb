@@ -17,7 +17,7 @@ use super::versioned::{ALL, append_all, on_leader, range, wait_until};
 use super::wait_for_cluster_leader;
 use crate::config::StoreConfig;
 
-fn records(start_revision: u64) -> WatchRequest {
+pub(super) fn records(start_revision: u64) -> WatchRequest {
     WatchRequest {
         key: b"s/r/".to_vec(),
         range_end: b"s/r0".to_vec(),
@@ -27,7 +27,10 @@ fn records(start_revision: u64) -> WatchRequest {
 }
 
 /// The revisions of the next `count` events, in arrival order.
-async fn take(watch: &mut ServiceStream<WatchResponse>, count: usize) -> Result<Vec<u64>> {
+pub(super) async fn take(
+    watch: &mut ServiceStream<WatchResponse>,
+    count: usize,
+) -> Result<Vec<u64>> {
     let mut revisions = Vec::new();
     while revisions.len() < count {
         let next = tokio::time::timeout(Duration::from_secs(5), watch.next()).await?;

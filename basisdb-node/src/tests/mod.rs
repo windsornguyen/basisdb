@@ -33,6 +33,7 @@ mod snapshot;
 mod streams;
 mod tables;
 mod versioned;
+mod watch;
 
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {

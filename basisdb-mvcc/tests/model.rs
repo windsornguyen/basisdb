@@ -299,7 +299,7 @@ impl Model {
             self.store.scan(&all_keys(), self.last, usize::MAX).expect("the last version reads");
         let events = self
             .store
-            .events_since(&all_keys(), self.watermark + 1)
+            .events(&all_keys(), self.watermark + 1..=Version::MAX)
             .expect("events above the watermark");
         (self.store.applied(), page, events)
     }
@@ -387,8 +387,9 @@ impl Model {
     }
 
     #[rule(weight = 1.0)]
-    fn events_since(&mut self, tc: TestCase) {
+    fn events(&mut self, tc: TestCase) {
         let start = draw_version(&tc, self.watermark, self.last + 2);
+        let end = draw_version(&tc, start.saturating_sub(1), self.last + 2);
         let range = draw_range(&tc);
         let expected = if start <= self.watermark {
             Err(VersionError::Compacted { requested: start, watermark: self.watermark })
@@ -396,11 +397,12 @@ impl Model {
             let (_, events) = replay(&self.history, self.last);
             Ok(events
                 .into_iter()
-                .filter(|event| event.revision >= start && range.contains(&event.key))
+                .filter(|event| (start..=end).contains(&event.revision))
+                .filter(|event| range.contains(&event.key))
                 .collect())
         };
-        let actual = self.store.events_since(&range, start);
-        assert_eq!(actual, expected, "events in {range:?} since {start}");
+        let actual = self.store.events(&range, start..=end);
+        assert_eq!(actual, expected, "events in {range:?} at {start}..={end}");
     }
 
     /// Pin a version, which must be applied and not compacted.
@@ -446,8 +448,8 @@ impl Model {
             "imported scan {range:?} at {at}"
         );
         assert_eq!(
-            imported.events_since(&range, self.watermark + 1),
-            self.store.events_since(&range, self.watermark + 1),
+            imported.events(&range, self.watermark + 1..=Version::MAX),
+            self.store.events(&range, self.watermark + 1..=Version::MAX),
             "imported events in {range:?}"
         );
         let below = self.watermark.saturating_sub(1);

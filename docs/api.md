@@ -568,15 +568,16 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 {"revision":"5","events":[{"kv":{"key":"cy9yLzAwMDAwMDAz","value":"ZXZlbnQtMw==","createRevision":"5","modRevision":"5","version":"1"}}]}
 ```
 
-A watch ends with an error in the stream's final message. To resume, watch again from the revision
-after the last one received: no committed write is skipped or repeated.
+A watcher that falls behind, because it reads slowly or the node writes other ranges faster than it
+reads, or because the node replaces its state from a snapshot, catches up from the stored history
+and then follows new writes again. It never skips or repeats a write. A watch ends only when
+compaction passes the next revision it needs, when the connection drops, or when the node shuts
+down. To resume, watch again from the revision after the last one received.
 
 | Code | When |
 |---|---|
 | `invalid_argument` | The key is empty or too long. |
-| `out_of_range` | `startRevision` is at or below the compaction watermark. |
-| `resource_exhausted` | The watcher fell more than 4,096 writes behind (`watch fell behind at revision 41`). |
-| `unavailable` | The node replaced its state from a snapshot (`watch ended at revision 41: the node installed a snapshot`). |
+| `out_of_range` | `startRevision`, or the next revision a watcher that fell behind needs, is at or below the compaction watermark (`revision 42 is compacted; the compaction watermark is 50`). |
 
 ### Compact
 
