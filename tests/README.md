@@ -79,3 +79,50 @@ tests/cluster/launch.sh 48 bdb-jepsen-v1 'one-line description'
 ```
 
 Runs share the `bdb` source, so reports compare their property history.
+
+## TLA+
+
+`tla/RaftReconfig.tla` models Raft with single-server membership changes. It
+is a fork of Jack Vanlightly's
+[RaftWithReconfigAddRemove](https://github.com/Vanlightly/raft-tlaplus/tree/main/specifications/standard-raft)
+spec at commit `69ad9d6`. The upstream spec covers elections, replication,
+snapshots for new members and one-at-a-time add and remove. The fork adds a
+`StepDown` action that models check-quorum, where a leader becomes a follower
+in its own term, and an `ElectionSafety` invariant. It also counts
+`ResetWithSameIdentity` against `MaxRestarts`, so `MaxRestarts = 0` disables
+every restart.
+
+The constant `IncludeThesisBug` selects the membership rule. When it is TRUE,
+a leader may append a configuration change as soon as it wins an election.
+That is the bug Diego Ongaro reported on
+[raft-dev](https://groups.google.com/g/raft-dev/c/t4xj6dJTP6E) in 2015. When it
+is FALSE, a leader first commits an entry in its own term, which is the fix.
+
+`tla/check.sh` runs TLC from the v1.7.4 `tla2tools.jar` in the
+`eclipse-temurin:21.0.13_9-jdk-noble` container. It downloads the jar into
+`~/.cache/basisdb/tla`, checks it against the pinned SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, and exits
+with TLC's status. An optional second argument passes extra flags to TLC.
+Every config uses four servers, one client value, two single-server removals,
+no additions, no restarts and one step-down. TLC checks NoLogDivergence,
+LeaderHasAllAckedValues, MaxOneReconfigurationAtATime and ElectionSafety.
+
+```sh
+tests/tla/check.sh RaftReconfigBug "-simulate num=2000000 -depth 60"
+tests/tla/check.sh RaftReconfig
+tests/tla/check.sh RaftReconfigSim "-simulate num=2000000 -depth 60"
+```
+
+- `RaftReconfigBug` turns the fix off and allows two elections. Random
+  simulation violates LeaderHasAllAckedValues within a minute on 32 cores,
+  with a 34-state trace. In the counterexample, a term-2 leader removes a
+  server and commits a value under its new configuration. The term-1 leader then wins term 3 under its
+  own uncommitted removal, with a quorum disjoint from the one that committed
+  the value.
+- `RaftReconfig` turns the fix on and allows one election. Breadth-first search
+  finds no violation, but the full state space does not fit in 30 minutes on
+  32 cores. In that time, TLC reaches depth 29 and 132 million distinct
+  states.
+- `RaftReconfigSim` turns the fix on and allows two elections, the same bounds
+  as the bug config. Random simulation checks 309 million states in seven
+  minutes and finds no violation, ten times the states the bug config needed.
