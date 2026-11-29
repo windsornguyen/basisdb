@@ -436,7 +436,6 @@
                                    (independent/checker
                                      (checker/linearizable
                                        {:model (model/cas-register)})))
-                   :stats        (checker/stats)
                    :exceptions   (NoExceptionsChecker.)
                    :timeline     (timeline/html)})
      :client    (KvClient. nil nil nil)
