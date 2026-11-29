@@ -26,6 +26,7 @@ const setupJavaV5 = 'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
 const rustCacheV2 = 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0';
 const installActionV2 = 'taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83';
 const typosV1 = 'crate-ci/typos@53821664afd79bb88fcdd22fdc2f49d8d3f6cac9';
+const setupUvV10 = 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d';
 const releasePleaseV4 =
   'googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071';
 const uploadArtifactV7 = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
@@ -187,7 +188,8 @@ export const release = workflow({
         {name: 'Dependencies', run: cargo('deny', 'check')},
         {name: 'Spelling', uses: typosV1, with: {config: 'typos.toml'}},
         {name: 'License headers', run: run('ci/check-headers.sh')},
-        {name: 'Driver lint', run: run('pipx', 'run', 'ruff==0.16.8', 'check', 'tests/cluster/driver')},
+        {uses: setupUvV10},
+        {name: 'Driver lint', run: run('uvx', 'ruff@0.16.8', 'check', 'tests/cluster/driver')},
       ],
     }),
     console: job({
