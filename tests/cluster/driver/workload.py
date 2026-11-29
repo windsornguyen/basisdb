@@ -19,10 +19,15 @@ from antithesis import assertions, lifecycle
 from hegel import generators
 
 SERVICE = "basisdb.kv.v1.KvService"
+ADMIN = "basisdb.admin.v1.AdminService"
 NAMESPACE = "fault-test"
 WORKLOAD_ACTIVE = Path("/workload-active")
 REQUEST_TIMEOUT_SECONDS = 1
 TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
+# A membership change can be refused for reasons the cluster expects: the
+# learner has not caught up, or another change has not committed yet.
+MEMBERSHIP_TRANSIENT_CODES = TRANSIENT_CODES | {"failed_precondition", "aborted"}
+RECONFIGURE_COOLDOWN_SECONDS = 10
 
 
 class Replica(NamedTuple):
@@ -44,9 +49,15 @@ class MissingKey(Exception):
     """A serving leader reported that the key does not exist."""
 
 
-def rpc(url: str, method: str, request: dict[str, str | bool]) -> dict[str, str]:
+def rpc(
+    url: str,
+    method: str,
+    request: dict[str, str | bool],
+    service: str = SERVICE,
+    transient: set[str] = TRANSIENT_CODES,
+) -> dict[str, str]:
     message = Request(
-        f"{url}/{SERVICE}/{method}",
+        f"{url}/{service}/{method}",
         data=json.dumps(request).encode(),
         headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1"},
     )
@@ -59,7 +70,7 @@ def rpc(url: str, method: str, request: dict[str, str | bool]) -> dict[str, str]
         except ValueError as undecodable:
             raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
         code = details.get("code", "")
-        if code in TRANSIENT_CODES:
+        if code in transient:
             raise Unavailable(str(details)) from error
         if code == "failed_precondition" and details.get("message", "").lower().startswith(
             "not leader"
@@ -145,6 +156,7 @@ class Workload(hegel.StateMachine):
         self.lock = Lock()
         self.keys = count()
         self.acknowledged: deque[AcknowledgedWrite] = deque(maxlen=256)
+        self.last_reconfigure = 0.0
 
     @hegel.rule(weight=2)
     def put(self, case: hegel.TestCase) -> None:
@@ -160,6 +172,46 @@ class Workload(hegel.StateMachine):
         with self.lock:
             self.acknowledged.append(acknowledged)
         assertions.reachable("A Put is acknowledged")
+
+    @hegel.rule(weight=1)
+    def reconfigure(self, case: hegel.TestCase) -> None:
+        """Move membership one server at a time: promote a learner, else
+        shrink a full cluster, else add the missing node back as a learner."""
+        with self.lock:
+            now = time.monotonic()
+            if now - self.last_reconfigure < RECONFIGURE_COOLDOWN_SECONDS:
+                return
+            self.last_reconfigure = now
+        ids = list(range(1, len(replicas()) + 1))
+        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            replica = leader(first_replica)
+            membership = rpc(replica.url, "Membership", {}, service=ADMIN)
+            voters = sorted(int(node) for node in membership.get("voters", []))
+            learners = sorted(int(node) for node in membership.get("learners", []))
+            if learners:
+                change, node = "MEMBERSHIP_CHANGE_ADD_VOTER", learners[0]
+            elif voters == ids:
+                change, node = "MEMBERSHIP_CHANGE_REMOVE_VOTER", case.draw(
+                    generators.sampled_from(voters)
+                )
+            else:
+                change, node = "MEMBERSHIP_CHANGE_ADD_LEARNER", next(
+                    node for node in ids if node not in voters
+                )
+            rpc(
+                replica.url,
+                "ChangeMembership",
+                {"change": change, "nodeId": str(node)},
+                service=ADMIN,
+                transient=MEMBERSHIP_TRANSIENT_CODES,
+            )
+        except Unavailable:
+            return
+        assertions.reachable(
+            "A membership change commits",
+            {"change": change, "node": node, "voters": voters, "learners": learners},
+        )
 
     @hegel.rule(weight=3)
     def get(self, case: hegel.TestCase) -> None:

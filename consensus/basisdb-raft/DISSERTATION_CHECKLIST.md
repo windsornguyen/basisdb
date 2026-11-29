@@ -186,6 +186,19 @@ guarantees end to end.
   - Impl: `has_pending_config()` check in `propose_config_change()`
   - Test: `rejects_change_during_joint`
 
+- [x] A leader proposes a change only after committing an entry in its term
+  (Ongaro's 2015 raft-dev correction to single-server changes)
+  - Impl: `current_term_commit_index()` guard in `propose_config_change()`
+  - Test: `raft_safety` in `tests/raft/simulation.rs` (four nodes, membership
+    changes under faults); `tests/tla/RaftReconfig.tla` with TLC, which finds
+    the violation with the guard off and none with it on
+
+- [x] Membership changes in the running node
+  - Impl: `AdminService.ChangeMembership` and `Membership` in
+    `basisdb-node/src/admin.rs`, among the node ids in `cluster.peers`
+  - Test: the `reconfigure` rule of the Antithesis driver in
+    `tests/cluster/driver/workload.py`
+
 ### §4.3 Joint Consensus (Arbitrary Changes)
 
 - [x] C_{old,new} requires majorities from both old and new configs
@@ -259,7 +272,23 @@ guarantees end to end.
   - Impl: `SessionTracker` derives `Serialize, Deserialize`
   - Test: `tracker_serialization`
 
+### §6.2 Leader Step-Down Without a Quorum
+
+- [x] A leader steps down when an election timeout passes without hearing
+  from a quorum (check-quorum)
+  - Impl: `Leader::handle_tick()` and `Config::check_quorum`
+  - Test: `isolated_leader_steps_down` in `tests/raft/efficiency.rs`; the
+    `StepDown` action in `tests/tla/RaftReconfig.tla`
+
 ### §6.4 Processing Read-Only Queries
+
+- [x] A new leader commits a no-op entry at the start of its term
+  - Impl: `EntryPayload::Noop` appended in `Leader::new()`
+
+- [x] The node serves reads by read index instead of a log entry per read
+  - Impl: `RaftRuntime::read_index()` in `basisdb-node/src/runtime.rs`
+  - Test: Read Index Safety in `raft_safety`; the node's integration tests
+    and the Antithesis cluster read through it
 
 - [x] Leader must have committed entry from current term before serving reads
   - Impl: `Leader::can_serve_reads()` in `basisdb-raft/leader.rs`

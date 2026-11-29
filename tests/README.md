@@ -37,7 +37,18 @@ restarted every five seconds:
 tests/cluster/jepsen.sh 60
 ```
 
-Its exit status is Jepsen's verdict. Both scripts remove their containers and
+Its exit status is Jepsen's verdict.
+
+Each node also serves `basisdb.admin.v1.AdminService` on its client port.
+`Membership` reports the voters and learners a node follows, and
+`ChangeMembership` moves one server at a time among the ids in
+`cluster.peers`, returning once the change commits:
+
+```sh
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"change":"MEMBERSHIP_CHANGE_REMOVE_VOTER","nodeId":"2"}' \
+  http://node-3:19090/basisdb.admin.v1.AdminService/ChangeMembership
+``` Both scripts remove their containers and
 volumes on exit. Run one instance per Docker engine because the cluster uses a
 fixed subnet and fixed container names.
 
@@ -51,7 +62,11 @@ snouty validate tests/cluster/config --timeout 3m
 ```
 
 The driver reports setup complete after all three replicas answer Status
-and a leader serves a read. Each timeline then runs one of two test
+and a leader serves a read. Besides writing and reading keys, its
+`reconfigure` rule changes Raft membership through `AdminService` at most
+every ten seconds: it promotes a learner, removes a voter from a full
+cluster, or adds the missing node back as a learner. Antithesis then
+injects faults while configurations change. Each timeline then runs one of two test
 templates: `main` starts the Hegel driver, and `jepsen` runs one Jepsen
 history with Antithesis injecting the faults, failing when Jepsen finds the
 history invalid.
