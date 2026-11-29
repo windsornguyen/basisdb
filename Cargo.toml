@@ -10,6 +10,8 @@ license = "MIT"
 authors = ["Windsor Nguyen <oss@dedaluslabs.ai>"]
 repository = "https://github.com/dedalus-labs/basisdb"
 homepage = "https://basisdb.com"
+# Releases ship cargo-dist binaries; no crate goes to crates.io.
+publish = false
 
 [workspace.lints.rust]
 unsafe_code = "warn"
@@ -43,15 +45,15 @@ unimplemented = "warn"
 
 [workspace.dependencies]
 # Internal crates
-basisdb-columnar = { version = "0.0.1", path = "basisdb-columnar" }
-basisdb-core = { version = "0.0.1", path = "basisdb-core" }
-basisdb-mvcc = { version = "0.0.1", path = "basisdb-mvcc" }
-basisdb-storage = { version = "0.0.1", path = "basisdb-storage" }
-basisdb-wal = { version = "0.0.1", path = "basisdb-wal" }
-basisdb-raft = { version = "0.0.1", path = "consensus/basisdb-raft" }
-basisdb-proto = { version = "0.0.1", path = "basisdb-proto" }
-basisdb-node = { version = "0.0.1", path = "basisdb-node" }
-basisdb-sql = { version = "0.0.1", path = "basisdb-sql" }
+basisdb-columnar = { path = "basisdb-columnar" }
+basisdb-core = { path = "basisdb-core" }
+basisdb-mvcc = { path = "basisdb-mvcc" }
+basisdb-storage = { path = "basisdb-storage" }
+basisdb-wal = { path = "basisdb-wal" }
+basisdb-raft = { path = "consensus/basisdb-raft" }
+basisdb-proto = { path = "basisdb-proto" }
+basisdb-node = { path = "basisdb-node" }
+basisdb-sql = { path = "basisdb-sql" }
 
 # External dependencies
 anyhow = "1"
