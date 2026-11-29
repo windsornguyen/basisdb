@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use rayon::prelude::*;
 
 use crate::plan::{Out, Plan, Scalar, Table};
+use crate::scalar::{div_int, sub};
 
 /// One finished group: its key values and its aggregate values, in plan order.
 pub(crate) struct Group {
@@ -19,14 +20,30 @@ pub(crate) struct Group {
 }
 
 /// Evaluates `plan.output` for each group, then sorts and limits the rows.
-/// With a limit below the row count, only the first rows are sorted: a
-/// selection puts them in front first. The plan must have passed
-/// `Plan::validate`.
+/// The plan must have passed `Plan::validate`.
 pub(crate) fn finish(plan: &Plan, groups: Vec<Group>) -> Table {
-    let mut rows: Vec<Vec<Scalar>> = groups
+    let rows: Vec<Vec<Scalar>> = groups
         .into_par_iter()
         .map(|group| plan.output.iter().map(|(_, out)| evaluate(out, &group)).collect())
         .collect();
+    sort(plan, rows)
+}
+
+/// Orders and limits a projection's rows, which arrive in document order.
+pub(crate) fn finish_rows(plan: &Plan, mut rows: Vec<Vec<Scalar>>) -> Table {
+    if !plan.order_by.is_empty() {
+        return sort(plan, rows);
+    }
+    if let Some(limit) = plan.limit {
+        rows.truncate(limit);
+    }
+    table(plan, rows)
+}
+
+/// Sorts the rows and keeps the first `plan.limit`. With a limit below the
+/// row count, only the first rows are sorted: a selection puts them in front
+/// first.
+fn sort(plan: &Plan, mut rows: Vec<Vec<Scalar>>) -> Table {
     let compare = |a: &Vec<Scalar>, b: &Vec<Scalar>| compare_rows(plan, a, b);
     match plan.limit {
         Some(limit) if limit < rows.len() => {
@@ -36,6 +53,10 @@ pub(crate) fn finish(plan: &Plan, groups: Vec<Group>) -> Table {
         }
         _ => rows.par_sort_unstable_by(compare),
     }
+    table(plan, rows)
+}
+
+fn table(plan: &Plan, rows: Vec<Vec<Scalar>>) -> Table {
     Table { columns: plan.output.iter().map(|(name, _)| name.clone()).collect(), rows }
 }
 
@@ -43,18 +64,14 @@ fn evaluate(out: &Out, group: &Group) -> Scalar {
     match out {
         Out::Group(index) => group.keys[*index].clone(),
         Out::Agg(index) => group.aggs[*index].clone(),
-        Out::Sub(a, b) => match (evaluate(a, group), evaluate(b, group)) {
-            (Scalar::Int(a), Scalar::Int(b)) => a.checked_sub(b).map_or(Scalar::Null, Scalar::Int),
-            _ => Scalar::Null,
-        },
-        Out::DivInt(a, divisor) => match evaluate(a, group) {
-            Scalar::Int(a) => a.checked_div(*divisor).map_or(Scalar::Null, Scalar::Int),
-            _ => Scalar::Null,
-        },
+        Out::Sub(a, b) => sub(&evaluate(a, group), &evaluate(b, group)),
+        Out::DivInt(a, divisor) => div_int(&evaluate(a, group), *divisor),
+        Out::Expr(_) | Out::Document(_) => unreachable!("validated plans aggregate no rows"),
     }
 }
 
-fn compare_rows(plan: &Plan, a: &[Scalar], b: &[Scalar]) -> Ordering {
+/// Plan order: the `order_by` keys, then every output column ascending.
+pub(crate) fn compare_rows(plan: &Plan, a: &[Scalar], b: &[Scalar]) -> Ordering {
     let keyed = plan.order_by.iter().map(|&(index, descending)| {
         let ordering = a[index].total_cmp(&b[index]);
         if descending { ordering.reverse() } else { ordering }

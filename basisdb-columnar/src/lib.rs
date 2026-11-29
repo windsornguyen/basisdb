@@ -10,6 +10,7 @@
 //! [`segment::Segment`] shreds documents into typed Arrow columns, and
 //! [`store`] keeps them in Arrow IPC files.
 
+mod document;
 pub mod exec;
 mod ipc;
 pub mod jsonbench;

@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The columnar plan: a filter, a grouped aggregation and an ordered output
-//! over schemaless JSON documents.
+//! The columnar plan: a filter, then either a grouped aggregation or a
+//! projection of each row, and an ordered output, over schemaless JSON
+//! documents.
 //!
 //! A path reads the scalar at that position in each document. Objects and
 //! arrays are not scalars, so a path that ends at one reads `Scalar::Null`.
@@ -58,13 +59,22 @@ pub enum Agg {
     Max(Expr),
 }
 
-/// One result column, computed from a group's keys and aggregates.
+/// One result column, computed from a group's keys and aggregates, or in a
+/// projection from one row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
     /// The group key at this index of `Plan::group_by`.
     Group(usize),
     /// The aggregate at this index of `Plan::aggs`.
     Agg(usize),
+    /// A projection's row expression.
+    Expr(Expr),
+    /// A projection's JSON text of the value at this path, rebuilt from the
+    /// row's leaves; the empty path is the whole document. JSON nulls and
+    /// empty objects have no leaves, so they are left out, and object keys
+    /// come out sorted, since segments do not record their order. `Null`
+    /// when the path holds no leaf.
+    Document(Path),
     /// `Int` minus `Int`; `Null` on any other input or on overflow.
     Sub(Box<Out>, Box<Out>),
     /// `Int` divided by a nonzero constant, truncating, for unit conversion.
@@ -73,7 +83,10 @@ pub enum Out {
 
 /// A query over one table of JSON documents.
 ///
-/// Without `group_by` the plan yields one row, even over no documents.
+/// A plan with neither `group_by` nor `aggs` is a projection: it yields one
+/// row per document that passes the filter, in document order unless
+/// `order_by` says otherwise. Any other plan aggregates, and without
+/// `group_by` it yields one row, even over no documents.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub filter: Option<Expr>,
@@ -105,6 +118,8 @@ pub enum PlanError {
     DivideByZero { column: usize },
     #[error("The plan orders by output column {index}, but it has {len} output columns.")]
     OrderOutOfRange { index: usize, len: usize },
+    #[error("Output column {column} reads a row, but the plan aggregates.")]
+    RowInAggregate { column: usize },
 }
 
 impl Plan {
@@ -121,8 +136,14 @@ impl Plan {
         }
     }
 
-    /// Every path the plan reads, once each, in first-use order.
-    pub fn paths(&self) -> Vec<Path> {
+    /// Whether the plan projects rows rather than aggregating them.
+    pub fn is_projection(&self) -> bool {
+        self.group_by.is_empty() && self.aggs.is_empty()
+    }
+
+    /// Every path the plan reads, once each, in first-use order, or `None`
+    /// when it reads a document, which spans every path under it.
+    pub fn paths(&self) -> Option<Vec<Path>> {
         let mut paths = Vec::new();
         let aggs = self.aggs.iter().filter_map(|agg| match agg {
             Agg::CountStar => None,
@@ -131,7 +152,10 @@ impl Plan {
         for expr in self.filter.iter().chain(&self.group_by).chain(aggs) {
             expr.collect_paths(&mut paths);
         }
-        paths
+        for (_, out) in &self.output {
+            out.collect_paths(&mut paths)?;
+        }
+        Some(paths)
     }
 
     fn validate_out(&self, column: usize, out: &Out) -> Result<(), PlanError> {
@@ -142,13 +166,34 @@ impl Plan {
             Out::Agg(index) if *index >= self.aggs.len() => {
                 Err(PlanError::AggOutOfRange { column, index: *index, len: self.aggs.len() })
             }
-            Out::Group(_) | Out::Agg(_) => Ok(()),
+            Out::Expr(_) | Out::Document(_) if !self.is_projection() => {
+                Err(PlanError::RowInAggregate { column })
+            }
+            Out::Group(_) | Out::Agg(_) | Out::Expr(_) | Out::Document(_) => Ok(()),
             Out::Sub(a, b) => {
                 self.validate_out(column, a)?;
                 self.validate_out(column, b)
             }
             Out::DivInt(_, 0) => Err(PlanError::DivideByZero { column }),
             Out::DivInt(a, _) => self.validate_out(column, a),
+        }
+    }
+}
+
+impl Out {
+    fn collect_paths(&self, paths: &mut Vec<Path>) -> Option<()> {
+        match self {
+            Self::Group(_) | Self::Agg(_) => Some(()),
+            Self::Expr(expr) => {
+                expr.collect_paths(paths);
+                Some(())
+            }
+            Self::Document(_) => None,
+            Self::Sub(a, b) => {
+                a.collect_paths(paths)?;
+                b.collect_paths(paths)
+            }
+            Self::DivInt(a, _) => a.collect_paths(paths),
         }
     }
 }

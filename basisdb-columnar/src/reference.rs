@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::output::{Group, finish};
-use crate::plan::{Agg, Expr, Plan, PlanError, Scalar, Table};
-use crate::scalar::{and, cast_int, equal, hour_of_micros, or};
+use crate::document;
+use crate::output::{Group, finish, finish_rows};
+use crate::plan::{Agg, Expr, Out, Plan, PlanError, Scalar, Table};
+use crate::scalar::{and, cast_int, div_int, equal, hour_of_micros, or, sub};
 
 /// A failure to run a plan over NDJSON lines.
 #[derive(Debug, thiserror::Error)]
@@ -35,16 +36,16 @@ where
     S: AsRef<str>,
 {
     plan.validate()?;
+    if plan.is_projection() {
+        return project(plan, ndjson_lines);
+    }
     let mut groups: BTreeMap<Vec<Key>, Vec<Accumulator>> = BTreeMap::new();
     if plan.group_by.is_empty() {
         groups.insert(Vec::new(), plan.aggs.iter().map(Accumulator::new).collect());
     }
     for (index, line) in ndjson_lines.into_iter().enumerate() {
-        let document: Value = serde_json::from_str(line.as_ref())
-            .map_err(|source| ReferenceError::Parse { line: index + 1, source })?;
-        if let Some(filter) = &plan.filter
-            && evaluate(filter, &document) != Scalar::Bool(true)
-        {
+        let document = parse(index, line.as_ref())?;
+        if !passes(plan, &document) {
             continue;
         }
         let key = plan.group_by.iter().map(|expr| Key(evaluate(expr, &document))).collect();
@@ -62,6 +63,44 @@ where
         })
         .collect();
     Ok(finish(plan, groups))
+}
+
+/// A projection: the output of every document that passes the filter, in
+/// document order, then ordered and limited.
+fn project<I, S>(plan: &Plan, ndjson_lines: I) -> Result<Table, ReferenceError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut rows = Vec::new();
+    for (index, line) in ndjson_lines.into_iter().enumerate() {
+        let document = parse(index, line.as_ref())?;
+        if passes(plan, &document) {
+            rows.push(plan.output.iter().map(|(_, out)| output(out, &document)).collect());
+        }
+    }
+    Ok(finish_rows(plan, rows))
+}
+
+fn output(out: &Out, document: &Value) -> Scalar {
+    match out {
+        Out::Expr(expr) => evaluate(expr, document),
+        Out::Document(path) => {
+            let value = path.iter().try_fold(document, |value, key| value.get(key));
+            value.map_or(Scalar::Null, |value| document::build(document::leaves(value)))
+        }
+        Out::Sub(a, b) => sub(&output(a, document), &output(b, document)),
+        Out::DivInt(a, divisor) => div_int(&output(a, document), *divisor),
+        Out::Group(_) | Out::Agg(_) => unreachable!("validated projections have no groups"),
+    }
+}
+
+fn parse(index: usize, line: &str) -> Result<Value, ReferenceError> {
+    serde_json::from_str(line).map_err(|source| ReferenceError::Parse { line: index + 1, source })
+}
+
+fn passes(plan: &Plan, document: &Value) -> bool {
+    plan.filter.as_ref().is_none_or(|filter| evaluate(filter, document) == Scalar::Bool(true))
 }
 
 /// A scalar ordered by `Scalar::total_cmp`, for group keys and distinct sets.

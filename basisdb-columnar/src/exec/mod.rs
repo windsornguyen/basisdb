@@ -12,10 +12,12 @@
 //! so a group costs no heap allocation. Its keys then resolve dictionary keys
 //! to strings and sort into `PARTITIONS` partitions by the top bits of their
 //! hash, `ClickHouse`'s two-level aggregation, so the partitions merge in
-//! parallel and no merge runs on one thread.
+//! parallel and no merge runs on one thread. A plan that projects rows
+//! instead runs in `project`.
 
 mod bind;
 mod group;
+mod project;
 mod table;
 
 use std::hash::BuildHasher;
@@ -31,6 +33,7 @@ use crate::plan::{Agg, Plan, PlanError, Table};
 use crate::segment::{ScalarType, Segment};
 use bind::{Bound, Want, bind, boolean, int, string_dictionary};
 use group::{Acc, Input, Reader, fixed_hasher};
+pub use project::MAX_ROWS;
 use table::{GroupTable, KeyRef, decode, encode, key_hasher, resolve};
 
 /// Rows per morsel, the unit of parallel work within a segment.
@@ -42,6 +45,13 @@ pub enum ExecError {
     Plan(#[from] PlanError),
     #[error(transparent)]
     Arrow(#[from] ArrowError),
+    #[error(
+        "The query would return {rows} rows, more than the {MAX_ROWS} a query without \
+         aggregation may return. Add LIMIT {MAX_ROWS} or less."
+    )]
+    TooManyRows { rows: usize },
+    #[error("A segment's array column holds text that is not JSON.")]
+    Corrupt(#[from] serde_json::Error),
 }
 
 /// Partitions of the final merge: enough to spread the merge over every
@@ -62,18 +72,13 @@ struct Partitioned {
 /// Runs `plan` over `segments`.
 pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
     plan.validate()?;
+    if plan.is_projection() {
+        return project::execute(plan, segments);
+    }
     let hasher = fixed_hasher();
     let bound: Vec<SegmentPlan<'_>> =
         segments.iter().map(|segment| SegmentPlan::bind(plan, segment)).collect();
-    let morsels: Vec<(&SegmentPlan<'_>, Range<usize>)> = bound
-        .iter()
-        .flat_map(|segment| {
-            let rows = segment.rows;
-            (0..rows)
-                .step_by(MORSEL_ROWS)
-                .map(move |start| (segment, start..rows.min(start + MORSEL_ROWS)))
-        })
-        .collect();
+    let morsels = morsels(&bound, |segment| segment.rows);
     let partitioned: Vec<Partitioned> = morsels
         .into_par_iter()
         .map(|(segment, rows)| {
@@ -92,6 +97,30 @@ pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
         });
     }
     Ok(finish(plan, groups))
+}
+
+/// Each item's rows cut into morsels, in item then row order.
+fn morsels<T>(items: &[T], rows: impl Fn(&T) -> usize) -> Vec<(&T, Range<usize>)> {
+    items
+        .iter()
+        .flat_map(|item| {
+            let rows = rows(item);
+            (0..rows)
+                .step_by(MORSEL_ROWS)
+                .map(move |start| (item, start..rows.min(start + MORSEL_ROWS)))
+        })
+        .collect()
+}
+
+/// The rows of a morsel that pass the filter, counted from its start.
+fn selected(filter: Option<&Bound<'_>>, rows: &Range<usize>) -> Result<Vec<usize>, ArrowError> {
+    let Some(filter) = filter else { return Ok((0..rows.len()).collect()) };
+    let mask = boolean(filter, rows)?;
+    let keep = match mask.nulls() {
+        Some(nulls) => mask.values() & nulls.inner(),
+        None => mask.values().clone(),
+    };
+    Ok(keep.set_indices().collect())
 }
 
 fn new_states(plan: &Plan) -> Vec<Acc> {
@@ -224,17 +253,7 @@ impl<'a> SegmentPlan<'a> {
         rows: &Range<usize>,
         hasher: &RandomState,
     ) -> Result<(GroupTable, Vec<Acc>), ArrowError> {
-        let selected: Vec<usize> = match &self.filter {
-            None => (0..rows.len()).collect(),
-            Some(filter) => {
-                let mask = boolean(filter, rows)?;
-                let keep = match mask.nulls() {
-                    Some(nulls) => mask.values() & nulls.inner(),
-                    None => mask.values().clone(),
-                };
-                keep.set_indices().collect()
-            }
-        };
+        let selected = selected(self.filter.as_ref(), rows)?;
         let keys: Vec<Reader<'a>> =
             self.group_by.iter().map(|bound| Reader::new(bound, rows)).collect::<Result<_, _>>()?;
         let inputs: Vec<Input<'a>> =

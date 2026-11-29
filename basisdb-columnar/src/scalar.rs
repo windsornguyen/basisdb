@@ -81,3 +81,19 @@ pub(crate) fn hour_of_micros(value: &Scalar) -> Scalar {
 pub(crate) fn hour(micros: i64) -> i64 {
     micros.div_euclid(MICROS_PER_HOUR).rem_euclid(HOURS_PER_DAY)
 }
+
+/// `Int` minus `Int`; `Null` on any other input or on overflow.
+pub(crate) fn sub(a: &Scalar, b: &Scalar) -> Scalar {
+    match (a, b) {
+        (Scalar::Int(a), Scalar::Int(b)) => a.checked_sub(*b).map_or(Scalar::Null, Scalar::Int),
+        _ => Scalar::Null,
+    }
+}
+
+/// `Int` divided by a nonzero constant, truncating.
+pub(crate) fn div_int(a: &Scalar, divisor: i64) -> Scalar {
+    match a {
+        Scalar::Int(a) => a.checked_div(divisor).map_or(Scalar::Null, Scalar::Int),
+        _ => Scalar::Null,
+    }
+}

@@ -10,8 +10,11 @@
 //! two morsels and the segments have different dictionaries. Besides the five
 //! `JSONBench` plans, the cases cover what those plans do not reach: a path
 //! with values of four types read untyped, typed and cast; comparisons with
-//! integer, float and boolean literals; `In` with mixed items; and grouping by
-//! a computed boolean.
+//! integer, float and boolean literals; `In` with mixed items; grouping by a
+//! computed boolean; and projections, which return rows: fields under a
+//! filter in document order, a mixed-type field ordered with ties across
+//! morsels and segments, and whole and partial documents rebuilt from their
+//! columns.
 
 #![allow(clippy::expect_used, reason = "a failed expectation is a failed test")]
 
@@ -75,6 +78,47 @@ fn extra_plans() -> Vec<Plan> {
     ]
 }
 
+fn projected(output: Vec<(&str, Out)>, filter: Option<Expr>) -> Plan {
+    let output = output.into_iter().map(|(name, out)| (name.to_owned(), out)).collect();
+    Plan { filter, group_by: vec![], aggs: vec![], output, order_by: vec![], limit: None }
+}
+
+fn projections() -> Vec<Plan> {
+    let row = |expr| Out::Expr(expr);
+    let micros = || row(Expr::CastInt(Box::new(path(&["time_us"]))));
+    let identity = eq(path(&["kind"]), Scalar::Str("identity".into()));
+    let fields = projected(
+        vec![
+            ("did", row(path(&["did"]))),
+            ("seq", row(path(&["identity", "seq"]))),
+            ("ms", Out::DivInt(Box::new(Out::Sub(Box::new(micros()), Box::new(micros()))), 1000)),
+        ],
+        Some(identity),
+    );
+    let ordered = Plan {
+        order_by: vec![(0, true)],
+        limit: Some(10),
+        ..projected(
+            vec![
+                ("value", row(value())),
+                ("did", row(path(&["did"]))),
+                ("record", Out::Document(vec!["commit".into(), "record".into()])),
+            ],
+            None,
+        )
+    };
+    let documents =
+        Plan { limit: Some(5), ..projected(vec![("data", Out::Document(vec![]))], None) };
+    let late = Plan {
+        limit: Some(5),
+        ..projected(
+            vec![("langs", Out::Document(vec!["commit".into(), "record".into(), "langs".into()]))],
+            Some(eq(path(&["commit", "operation"]), Scalar::Str("update".into()))),
+        )
+    };
+    vec![fields, ordered, documents, late]
+}
+
 #[test]
 fn matches_reference() {
     let lines = common::corpus();
@@ -87,11 +131,11 @@ fn matches_reference() {
         })
         .collect();
     let plans = jsonbench_plans();
-    let queries = plans.len();
-    for (index, plan) in plans.into_iter().chain(extra_plans()).enumerate() {
+    let extra = plans.len()..plans.len() + extra_plans().len();
+    for (index, plan) in plans.into_iter().chain(extra_plans()).chain(projections()).enumerate() {
         let expected = reference::execute(&plan, &lines).expect("the reference runs");
         let actual = exec::execute(&plan, &segments).expect("the executor runs");
-        assert!(index >= queries || !expected.rows.is_empty(), "query {index} returns rows");
+        assert!(extra.contains(&index) || !expected.rows.is_empty(), "plan {index} returns rows");
         assert_eq!(actual, expected, "plan {index}");
     }
 }
