@@ -245,9 +245,8 @@ impl Candidate {
         // Grant pre-vote only if their next_term is higher than ours and log is up-to-date.
         // §9.6: the same log comparison as a vote (§3.6.1), without a term change.
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
-        let candidate_is_voter = core.effective_config().is_voter(from);
         let term_ok = req.next_term > core.term();
-        let granted = candidate_is_voter && term_ok && dominated;
+        let granted = term_ok && dominated;
 
         Effects::none().with_message(Message {
             from: core.id(),

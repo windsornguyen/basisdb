@@ -164,11 +164,10 @@ impl Follower {
     ) -> StepResult {
         // §3.6.1: deny the vote if this log is more up-to-date than the candidate's.
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
-        // Stricter than §4.1, which grants votes to candidates outside the latest configuration.
-        let candidate_is_voter = core.effective_config().is_voter(from);
+        // Granted without consulting this server's configuration (§4.1): the
+        // candidate counts only voters of its own toward its quorum.
         // Figure 3.1, RequestVote receiver step 2: votedFor is null or candidateId (§3.4).
-        let can_vote = core.can_vote_for(from);
-        let granted = candidate_is_voter && can_vote && dominated;
+        let granted = core.can_vote_for(from) && dominated;
 
         let mut effects = Effects::none();
         if granted {
@@ -416,9 +415,8 @@ impl Follower {
         // 1. Candidate's next_term is greater than our term
         // 2. Candidate's log is at least as up-to-date as ours
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
-        let candidate_is_voter = core.effective_config().is_voter(from);
         let term_ok = req.next_term > core.term();
-        let granted = candidate_is_voter && term_ok && dominated;
+        let granted = term_ok && dominated;
 
         Effects::none().with_message(Message {
             from: core.id(),
@@ -467,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn denies_vote_to_candidate_outside_config() {
+    fn grants_vote_to_candidate_outside_config() {
         let config = Config::new(NodeId(0)).with_prevote(false);
         let mut core = Core::new(config, &[NodeId(0), NodeId(1)]);
         core.persistent.term = 1;
@@ -485,9 +483,9 @@ mod tests {
         };
 
         let StepResult { effects, .. } = follower.step(&mut core, Event::Message(msg));
-        assert_ne!(core.persistent.voted_for, Some(NodeId(2)));
+        assert_eq!(core.persistent.voted_for, Some(NodeId(2)));
         if let Payload::VoteResponse(resp) = &effects.messages[0].payload {
-            assert!(!resp.granted);
+            assert!(resp.granted);
         } else {
             panic!("expected VoteResponse");
         }

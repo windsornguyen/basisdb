@@ -208,9 +208,8 @@ impl PreCandidate {
         // 1. Candidate's next_term is at least our term + 1
         // 2. Candidate's log is at least as up-to-date as ours
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
-        let candidate_is_voter = core.effective_config().is_voter(from);
         let term_ok = req.next_term > core.term();
-        let granted = candidate_is_voter && term_ok && dominated;
+        let granted = term_ok && dominated;
 
         let resp = Message {
             from: core.id(),

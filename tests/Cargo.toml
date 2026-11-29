@@ -23,6 +23,10 @@ name = "efficiency"
 path = "raft/efficiency.rs"
 
 [[test]]
+name = "elections"
+path = "raft/elections.rs"
+
+[[test]]
 name = "lease"
 path = "raft/lease.rs"
 
