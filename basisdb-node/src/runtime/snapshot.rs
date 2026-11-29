@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use basisdb_raft::raft::{Message, Persistent};
-use basisdb_raft::{NodeId, SnapshotMeta};
+use dedalus_raft::raft::{Message, Persistent};
+use dedalus_raft::{NodeId, SnapshotMeta};
 use tokio::sync::MutexGuard;
 use tracing::info;
 

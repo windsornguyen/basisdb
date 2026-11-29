@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
-use basisdb_raft::raft::{Effects, Message};
-use basisdb_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::{ConnectError, ErrorDetail};
+use dedalus_raft::raft::{Effects, Message};
+use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};

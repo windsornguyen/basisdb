@@ -303,7 +303,7 @@ pub(super) async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result
 
 pub(super) async fn wait_for_voters(
     runtime: &RaftRuntime,
-    expected: &[basisdb_raft::NodeId],
+    expected: &[dedalus_raft::NodeId],
 ) -> Result<()> {
     for _ in 0..1000 {
         let configuration = runtime.configuration().await;

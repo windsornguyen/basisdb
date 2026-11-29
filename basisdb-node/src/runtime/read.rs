@@ -5,10 +5,10 @@
 
 //! Linearizable reads and membership changes, which wait on runtime progress.
 
-use basisdb_raft::{
+use connectrpc::ConnectError;
+use dedalus_raft::{
     ConfigChange, ConfigChangeError, LogIndex, Members, NodeId, ReadIndexError, TransferError,
 };
-use connectrpc::ConnectError;
 use tokio::time::{Instant, timeout_at};
 
 use super::{PROPOSAL_TIMEOUT, RaftRuntime, runtime_connect_error};

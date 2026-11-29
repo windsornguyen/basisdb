@@ -12,8 +12,8 @@ use basisdb_proto::generated::basisdb::admin::v1::{
     MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse, SetMembersRequest,
     TransferLeadershipRequest, TransferLeadershipResponse,
 };
-use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
+use dedalus_raft::{ConfigChange, NodeId};
 
 use crate::command::{KvApplyResult, KvCommand};
 use crate::incarnation::{MemberId, Slot};

@@ -1,11 +1,11 @@
 [workspace]
-members = ["basisdb", "basisdb-columnar", "basisdb-core", "basisdb-mvcc", "basisdb-node", "basisdb-proto", "basisdb-sql", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
+members = ["basisdb", "basisdb-columnar", "basisdb-core", "basisdb-mvcc", "basisdb-node", "basisdb-proto", "basisdb-sql", "basisdb-storage", "basisdb-wal"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"
-rust-version = "1.95.0"
+rust-version = "1.100"
 license = "MIT"
 authors = ["Windsor Nguyen <oss@dedaluslabs.ai>"]
 repository = "https://github.com/dedalus-labs/basisdb"
@@ -50,12 +50,14 @@ basisdb-core = { path = "basisdb-core" }
 basisdb-mvcc = { path = "basisdb-mvcc" }
 basisdb-storage = { path = "basisdb-storage" }
 basisdb-wal = { path = "basisdb-wal" }
-basisdb-raft = { path = "consensus/basisdb-raft" }
 basisdb-proto = { path = "basisdb-proto" }
 basisdb-node = { path = "basisdb-node" }
 basisdb-sql = { path = "basisdb-sql" }
 
 # External dependencies
+# The Raft library lives at github.com/dedalus-labs/raft. To work on both,
+# add a [patch."https://github.com/dedalus-labs/raft"] entry pointing at a local checkout.
+dedalus-raft = { git = "https://github.com/dedalus-labs/raft", rev = "8423e0d2222b1753618222bb1a6c278b29a985ba" }
 anyhow = "1"
 base64 = "0.22"
 thiserror = "2.0.17"
@@ -89,7 +91,6 @@ crossbeam-skiplist = "0.1.3"
 loom = "0.7.2"
 
 # Testing - property-based & state machine
-proptest = "1.5"
 hegeltest = "=0.54.2"
 
 tempfile = "3.20"

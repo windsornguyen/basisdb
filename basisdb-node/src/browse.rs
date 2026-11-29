@@ -159,8 +159,8 @@ mod tests {
         let second = entries(&state, "beta", "user/", &first.next_start_after, 2).unwrap();
         assert_eq!(second.entries.len(), 1);
         assert_eq!(second.entries[0].key, "user/3");
-        assert!(second.next_start_after.is_empty());
-        assert!(entries(&state, "beta", "user/", "zzz", 2).unwrap().entries.is_empty());
+        assert_eq!(second.next_start_after, "");
+        assert_eq!(entries(&state, "beta", "user/", "zzz", 2).unwrap().entries, Vec::new());
     }
 
     #[test]
@@ -174,8 +174,8 @@ mod tests {
         assert!(first.namespaces.iter().all(|ns| ns.key_count == 4));
         let second = namespaces(&state, &first.next_start_after, 2).unwrap();
         assert_eq!(second.namespaces[0].name, "gamma");
-        assert!(second.next_start_after.is_empty());
-        assert!(namespaces(&state, "zzz", 2).unwrap().namespaces.is_empty());
+        assert_eq!(second.next_start_after, "");
+        assert_eq!(namespaces(&state, "zzz", 2).unwrap().namespaces, Vec::new());
     }
 
     #[test]

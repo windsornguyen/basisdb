@@ -22,13 +22,13 @@ use basisdb_proto::generated::basisdb::raft::v1::{
     Ack, Envelope, EnvelopeView, RAFT_SERVICE_INSTALL_SNAPSHOT_SPEC, RAFT_SERVICE_STREAM_SPEC,
     RaftService, RaftServiceClient, RaftServiceExt, SnapshotChunk,
 };
-use basisdb_raft::raft::{Message, Payload};
-use basisdb_raft::{NodeId, SnapshotOutcome};
 use connectrpc::client::{ClientConfig, Http2Connection, SharedHttp2Connection};
 use connectrpc::{
     ConnectError, InboundStream, Limits, RequestContext, Response, Router as ConnectRouter,
     ServiceResult,
 };
+use dedalus_raft::raft::{Message, Payload};
+use dedalus_raft::{NodeId, SnapshotOutcome};
 use futures_util::StreamExt;
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, watch};

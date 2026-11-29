@@ -17,8 +17,8 @@ use basisdb_mvcc::{KeyRange, KeyValue, Page, Pin};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, KeyValue as WireKeyValue, RangeRequest, RangeResponse,
 };
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 
 use crate::command::{KvApplyResult, KvCommand, KvState, version_error};
 use crate::service::KvApi;

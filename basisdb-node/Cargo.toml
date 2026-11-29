@@ -19,7 +19,7 @@ axum = { workspace = true, features = ["http2"] }
 basisdb-columnar = { workspace = true }
 basisdb-core = { workspace = true }
 basisdb-mvcc = { workspace = true }
-basisdb-raft = { workspace = true }
+dedalus-raft = { workspace = true }
 basisdb-storage = { workspace = true }
 basisdb-wal = { workspace = true }
 basisdb-proto = { workspace = true }

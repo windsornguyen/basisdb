@@ -15,8 +15,8 @@ use basisdb_node::{
     AdminToken, ClientAuth, Durability, IncarnationStore, NodeConfig, RaftKey, Rollback, Slot,
     StoreConfig, TokenDigest, raft_config,
 };
-use basisdb_raft::ReadOnly;
 use basisdb_storage::StorageOptions;
+use dedalus_raft::ReadOnly;
 use miette::{Context, IntoDiagnostic, Result};
 use serde::Deserialize;
 

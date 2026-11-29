@@ -14,8 +14,8 @@ use std::ops::Bound;
 
 use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, Target, Txn, Value};
 use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse};
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvState, conflict_error, version_error};
@@ -205,7 +205,7 @@ impl KvState {
             namespace: name.namespace,
             key: name.key,
             deleted: previous.is_some(),
-            etag: previous.as_ref().map(|record| record.etag.clone()).unwrap_or_default(),
+            etag: previous.as_ref().map_or_default(|record| record.etag.clone()),
             generation: previous.map_or(0, |record| record.generation),
             ..Default::default()
         };

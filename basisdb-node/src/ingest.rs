@@ -17,8 +17,8 @@ use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use basisdb_columnar::segment::{InvalidLines, Segment};
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde::{Deserialize, Serialize};
 

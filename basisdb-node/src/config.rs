@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use basisdb_raft::ConsensusConfig;
 use basisdb_storage::StorageOptions;
+use dedalus_raft::ConsensusConfig;
 
 use crate::RaftKey;
 use crate::incarnation::{Durability, MemberId, Slot};

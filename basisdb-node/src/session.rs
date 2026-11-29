@@ -9,8 +9,8 @@
 use std::cmp::Ordering;
 
 use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse, TxnResponse};
-use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
+use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::KvState;

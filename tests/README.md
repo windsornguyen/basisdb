@@ -1,17 +1,7 @@
 # BasisDB tests
 
-`raft/` runs the public Raft API in-process. The property suite feeds one
-node arbitrary events. The simulation drives four nodes through randomized
-schedules of message loss, duplication, reordering, partitions and
-crash-restarts, and checks Figure 3.2's safety properties after every step.
-Fault-free stretches between faults check that every live voter catches up.
-Set `HEGEL_TEST_CASES` to search longer, and `HEGEL_STATISTICS=1` with
-`--nocapture` to see how many terms, commits and elections each case
-reached. Run both from the repository root:
-
-```sh
-cargo test --locked -p basisdb-tests --test property --test simulation
-```
+The Raft simulator and property suite live with the library, in
+[dedalus-labs/raft](https://github.com/dedalus-labs/raft).
 
 `cluster/` runs four instrumented `bdb` processes and one Hegel driver.
 Each replica has a stable address and a separate persistent volume. Nodes 1

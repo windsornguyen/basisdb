@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 
 use basisdb_columnar::segment::{InvalidLines, Segment, ShredError};
 use basisdb_columnar::store::{self, SegmentEntry, StoreError};
-use basisdb_raft::LogIndex;
 use basisdb_sql::serve::{Catalog, CatalogError};
 use connectrpc::{ConnectError, ErrorCode};
+use dedalus_raft::LogIndex;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
 

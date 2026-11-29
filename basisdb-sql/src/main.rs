@@ -7,6 +7,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::collections::BTreeSet;
+use std::future::{self, Future};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,12 +46,15 @@ struct Directory {
 }
 
 impl Catalog for Directory {
-    async fn tables(&self) -> Result<BTreeSet<String>, CatalogError> {
-        Ok(BTreeSet::from([JSONBENCH_TABLE.to_owned()]))
+    fn tables(&self) -> impl Future<Output = Result<BTreeSet<String>, CatalogError>> + Send {
+        future::ready(Ok(BTreeSet::from([JSONBENCH_TABLE.to_owned()])))
     }
 
-    async fn scan(&self, _table: &str) -> Result<Vec<Segment>, CatalogError> {
-        Ok(self.segments.clone())
+    fn scan(
+        &self,
+        _table: &str,
+    ) -> impl Future<Output = Result<Vec<Segment>, CatalogError>> + Send {
+        future::ready(Ok(self.segments.clone()))
     }
 }
 

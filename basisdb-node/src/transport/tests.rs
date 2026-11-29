@@ -6,11 +6,11 @@
 use std::net::Ipv4Addr;
 
 use basisdb_core::SharedString;
-use basisdb_raft::Command;
-use basisdb_raft::raft::{AppendRequest, Entry, EntryPayload};
 use basisdb_storage::StorageOptions;
 use connectrpc::ErrorCode;
 use connectrpc::client::stream_iter;
+use dedalus_raft::Command;
+use dedalus_raft::raft::{AppendRequest, Entry, EntryPayload};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::time::timeout;
@@ -163,12 +163,12 @@ impl RaftService for Recorder {
         Response::ok(Ack::default())
     }
 
-    async fn install_snapshot(
+    fn install_snapshot(
         &self,
         _ctx: RequestContext,
         _chunks: InboundStream<SnapshotChunk>,
-    ) -> ServiceResult<Ack> {
-        Err(ConnectError::unimplemented("the recorder takes no snapshots"))
+    ) -> impl Future<Output = ServiceResult<Ack>> + Send {
+        std::future::ready(Err(ConnectError::unimplemented("the recorder takes no snapshots")))
     }
 }
 
