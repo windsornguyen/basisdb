@@ -12,7 +12,7 @@
 use sqlparser::ast::{
     Expr, GroupByExpr, Ident, LimitClause, ObjectName, ObjectNamePart, OrderBy, OrderByExpr,
     OrderByKind, OrderByOptions, OrderBySort, Query, Select, SelectFlavor, SelectItem, SetExpr,
-    Statement, TableFactor, TableWithJoins, Value,
+    Statement, TableFactor, TableWithJoins, Value, WildcardAdditionalOptions,
 };
 
 use crate::error::{SqlError, unsupported};
@@ -73,7 +73,10 @@ fn bind_select(
         boolean("WHERE", &pred)?;
         plan = Logical::Filter { input: Box::new(plan), pred };
     }
-    let items = select.projection.iter().map(select_item).collect::<Result<Vec<_>, _>>()?;
+    let mut items = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        items.extend(select_items(item)?);
+    }
     let group = group_keys(&select.group_by, &items)?;
 
     let mut aggs = Vec::new();
@@ -199,17 +202,42 @@ fn scan(from: &[TableWithJoins], has_table: &dyn Fn(&str) -> bool) -> Result<Str
     Ok(table)
 }
 
-fn select_item(item: &SelectItem) -> Result<(String, &Expr), SqlError> {
+/// The named expressions one select item stands for. `*` stands for every
+/// column of the table, in catalog order.
+fn select_items(item: &SelectItem) -> Result<Vec<(String, Expr)>, SqlError> {
     match item {
-        SelectItem::UnnamedExpr(expr) => Ok((column_name(expr), expr)),
-        SelectItem::ExprWithAlias { expr, alias } => Ok((ident_name(alias), expr)),
-        _ => Err(unsupported("SELECT * and multiple aliases")),
+        SelectItem::UnnamedExpr(expr) => Ok(vec![(column_name(expr), expr.clone())]),
+        SelectItem::ExprWithAlias { expr, alias } => Ok(vec![(ident_name(alias), expr.clone())]),
+        SelectItem::Wildcard(WildcardAdditionalOptions {
+            wildcard_token: _,
+            opt_ilike,
+            opt_exclude,
+            opt_except,
+            opt_replace,
+            opt_rename,
+            opt_alias,
+        }) => {
+            reject(&[
+                (opt_ilike.is_some(), "SELECT * ILIKE"),
+                (opt_exclude.is_some(), "SELECT * EXCLUDE"),
+                (opt_except.is_some(), "SELECT * EXCEPT"),
+                (opt_replace.is_some(), "SELECT * REPLACE"),
+                (opt_rename.is_some(), "SELECT * RENAME"),
+                (opt_alias.is_some(), "an alias on SELECT *"),
+            ])?;
+            Ok(COLUMNS
+                .iter()
+                .map(|(name, _)| ((*name).to_owned(), Expr::Identifier(Ident::new(*name))))
+                .collect())
+        }
+        SelectItem::QualifiedWildcard(..) => Err(unsupported("qualified wildcards")),
+        SelectItem::ExprWithAliases { .. } => Err(unsupported("multiple aliases")),
     }
 }
 
 /// Postgres resolves a bare GROUP BY name to an input column first, then to an
 /// output alias.
-fn group_keys(group_by: &GroupByExpr, items: &[(String, &Expr)]) -> Result<Vec<LExpr>, SqlError> {
+fn group_keys(group_by: &GroupByExpr, items: &[(String, Expr)]) -> Result<Vec<LExpr>, SqlError> {
     let GroupByExpr::Expressions(keys, modifiers) = group_by else {
         return Err(unsupported("GROUP BY ALL"));
     };
@@ -279,7 +307,7 @@ impl SortTarget {
 /// Postgres resolves a bare ORDER BY name to an output alias first.
 fn sort_target(
     expr: &Expr,
-    items: &[(String, &Expr)],
+    items: &[(String, Expr)],
     aggs: &mut Vec<LAgg>,
 ) -> Result<SortTarget, SqlError> {
     match expr {
@@ -292,9 +320,9 @@ fn sort_target(
     }
 }
 
-fn alias<'a>(id: &Ident, items: &[(String, &'a Expr)]) -> Option<&'a Expr> {
+fn alias<'a>(id: &Ident, items: &'a [(String, Expr)]) -> Option<&'a Expr> {
     let name = ident_name(id);
-    items.iter().find(|(n, _)| *n == name).map(|(_, e)| *e)
+    items.iter().find(|(n, _)| *n == name).map(|(_, e)| e)
 }
 
 /// Rewrites a select expression over the aggregate's output: group keys become

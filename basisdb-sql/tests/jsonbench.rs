@@ -62,8 +62,8 @@ fn refuses_what_it_cannot_run_exactly() {
             Error::Sql(SqlError::Ungrouped("bluesky.data".into())),
         ),
         (
-            "SELECT data ->> 'did' AS user_id FROM bluesky",
-            Error::Lower(LowerError::Shape("a query without aggregation")),
+            "SELECT COUNT(*) FROM (SELECT data FROM bluesky) AS t",
+            unsupported("FROM items other than a table"),
         ),
         (
             "SELECT data -> 'commit' AS c, COUNT(*) FROM bluesky GROUP BY c",

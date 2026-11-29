@@ -5,7 +5,8 @@
 
 //! Serves SQL over the Postgres wire protocol's simple-query flow: each
 //! statement is parsed, bound, lowered and executed on the segments of the
-//! table it names, and its rows go back in text encoding.
+//! table it names, and its rows go back in text encoding. A JSON column, such
+//! as `data` or `data -> 'commit'`, goes back as its JSON text.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -69,6 +70,7 @@ impl ServeError {
         match self {
             Self::Sql(e) => e.sqlstate(),
             Self::Catalog(CatalogError::Unavailable(_)) => "57P03",
+            Self::Execute(ExecError::TooManyRows { .. }) => "54000",
             Self::Catalog(CatalogError::Internal(_))
             | Self::Execute(_)
             | Self::Join(_)
@@ -182,9 +184,13 @@ fn encode(
     let mut encoder = DataRowEncoder::new(Arc::clone(fields));
     let mut rows = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
-        for value in row {
+        for (value, field) in row.iter().zip(fields.iter()) {
             match value {
                 Scalar::Null => encoder.encode_field(&None::<i64>)?,
+                // `->>` on a JSON boolean is the text `true`, not Postgres's `t`.
+                Scalar::Bool(b) if *field.datatype() == Type::TEXT => {
+                    encoder.encode_field(&b.to_string())?;
+                }
                 Scalar::Bool(b) => encoder.encode_field(b)?,
                 Scalar::Int(n) => encoder.encode_field(n)?,
                 Scalar::Float(x) => encoder.encode_field(x)?,

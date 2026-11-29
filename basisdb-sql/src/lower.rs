@@ -30,7 +30,8 @@ pub enum LowerError {
 }
 
 /// Lowers `Limit(Sort(Project(Aggregate(Filter(Scan)))))`, where the limit,
-/// the sort and the filter are optional.
+/// the sort, the aggregate and the filter are optional. Without the
+/// aggregate the plan is a projection of each row.
 pub fn lower(logical: &Logical) -> Result<Plan, LowerError> {
     let (limit, logical) = match logical {
         Logical::Limit { input, n } => (Some(usize::try_from(*n).unwrap_or(usize::MAX)), &**input),
@@ -45,10 +46,13 @@ pub fn lower(logical: &Logical) -> Result<Plan, LowerError> {
     let Logical::Project { input, exprs } = logical else {
         return Err(LowerError::Shape("a query that does not end in a select list"));
     };
-    let Logical::Aggregate { input, group, aggs } = &**input else {
-        return Err(LowerError::Shape("a query without aggregation"));
+    let (source, group, aggs, input): (Source, &[LExpr], &[LAgg], &Logical) = match &**input {
+        Logical::Aggregate { input, group, aggs } => {
+            (Source::Groups(group.len()), group, aggs, input)
+        }
+        other => (Source::Rows, &[], &[], other),
     };
-    let (filter, input) = match &**input {
+    let (filter, input) = match input {
         Logical::Filter { input, pred } => (Some(expr(pred)?), &**input),
         other => (None, other),
     };
@@ -61,7 +65,7 @@ pub fn lower(logical: &Logical) -> Result<Plan, LowerError> {
         aggs: aggs.iter().map(agg).collect::<Result<_, _>>()?,
         output: exprs
             .iter()
-            .map(|(name, e)| Ok((name.clone(), out(e, group.len())?)))
+            .map(|(name, e)| Ok((name.clone(), out(e, source)?)))
             .collect::<Result<_, LowerError>>()?,
         order_by,
         limit,
@@ -157,23 +161,38 @@ fn agg(a: &LAgg) -> Result<Agg, LowerError> {
     }
 }
 
-/// Lowers a select expression over the aggregate's group keys, then its
-/// aggregates.
-fn out(e: &LExpr, groups: usize) -> Result<Out, LowerError> {
+/// What a select expression's columns are: the aggregate's group keys then
+/// its aggregates, or the table's own columns in a projection.
+#[derive(Clone, Copy)]
+enum Source {
+    Groups(usize),
+    Rows,
+}
+
+/// Lowers a select expression. In a projection, a JSON value is its
+/// document's text, and any other expression is computed per row.
+fn out(e: &LExpr, source: Source) -> Result<Out, LowerError> {
     let fail = || LowerError::Output(e.to_string());
     let both = |a: &LExpr, b: &LExpr| -> Result<Box<Out>, LowerError> {
-        Ok(Box::new(Out::Sub(Box::new(out(a, groups)?), Box::new(out(b, groups)?))))
+        Ok(Box::new(Out::Sub(Box::new(out(a, source)?), Box::new(out(b, source)?))))
     };
-    match e {
-        LExpr::Column { index, .. } if *index < groups => Ok(Out::Group(*index)),
-        LExpr::Column { index, .. } => Ok(Out::Agg(index - groups)),
-        LExpr::Arith { op: ArithOp::Sub, left, right, ty: LType::Int } => Ok(*both(left, right)?),
-        LExpr::Arith { op: ArithOp::Div, left, right, ty: LType::Int } => match &**right {
-            LExpr::Lit(Literal::Int(k)) => Ok(Out::DivInt(Box::new(out(left, groups)?), *k)),
+    match (e, source) {
+        (LExpr::Column { index, .. }, Source::Groups(groups)) if *index < groups => {
+            Ok(Out::Group(*index))
+        }
+        (LExpr::Column { index, .. }, Source::Groups(groups)) => Ok(Out::Agg(index - groups)),
+        (LExpr::Column { .. } | LExpr::Get { text: false, .. }, Source::Rows) => {
+            path(e).map(Out::Document)
+        }
+        (LExpr::Arith { op: ArithOp::Sub, left, right, ty: LType::Int }, _) => {
+            Ok(*both(left, right)?)
+        }
+        (LExpr::Arith { op: ArithOp::Div, left, right, ty: LType::Int }, _) => match &**right {
+            LExpr::Lit(Literal::Int(k)) => Ok(Out::DivInt(Box::new(out(left, source)?), *k)),
             _ => Err(fail()),
         },
         // EXTRACT(EPOCH FROM a - b) * k is (a - b) microseconds over 1000000 / k.
-        LExpr::Arith { op: ArithOp::Mul, left, right, .. } => match (&**left, &**right) {
+        (LExpr::Arith { op: ArithOp::Mul, left, right, .. }, _) => match (&**left, &**right) {
             (
                 LExpr::Extract { field: DateField::Epoch, expr: span },
                 LExpr::Lit(Literal::Int(k)),
@@ -185,6 +204,7 @@ fn out(e: &LExpr, groups: usize) -> Result<Out, LowerError> {
             },
             _ => Err(fail()),
         },
-        _ => Err(fail()),
+        (e, Source::Rows) => expr(e).map(Out::Expr),
+        (_, Source::Groups(_)) => Err(fail()),
     }
 }
