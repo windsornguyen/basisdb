@@ -105,7 +105,7 @@ fn run(
         responses.push(response);
     }
     events.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok((next, TxnOutcome { succeeded, responses }, events))
+    Ok((next, TxnOutcome { succeeded, responses, events: events.clone() }, events))
 }
 
 /// etcd: every live key in the range must pass; a range with no live key

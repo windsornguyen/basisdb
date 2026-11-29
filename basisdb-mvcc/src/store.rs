@@ -128,10 +128,13 @@ impl Store {
         let ops = if succeeded { txn.success } else { txn.failure };
         // Readers stop at the published version, so writes at `version` stay
         // invisible until the store below publishes it.
-        let responses = ops.into_iter().map(|op| self.execute(op, version)).collect();
+        let mut events = Vec::new();
+        let responses = ops.into_iter().map(|op| self.execute(op, version, &mut events)).collect();
+        // Stable, so the keys one op writes keep their order.
+        events.sort_by(|a, b| a.key.cmp(&b.key));
         self.applied.store(version, Ordering::Release);
         self.reclaim();
-        Ok(TxnOutcome { succeeded, responses })
+        Ok(TxnOutcome { succeeded, responses, events })
     }
 
     fn holds(&self, compare: &Compare, at: Version) -> bool {
@@ -146,7 +149,7 @@ impl Store {
         matched || compare.holds(None)
     }
 
-    fn execute(&self, op: Op, version: Version) -> Response {
+    fn execute(&self, op: Op, version: Version, events: &mut Vec<Event>) -> Response {
         match op {
             Op::Put { key, value } => {
                 // The put's own entry is the probe: no version of the key
@@ -162,6 +165,8 @@ impl Store {
                     None => Record { value, create_revision: version, version: 1 },
                 };
                 self.hold(&probe.0, Some(&record));
+                let record_copy = Some(record.clone());
+                events.push(Event { key: probe.0.clone(), revision: version, record: record_copy });
                 self.entries.insert(probe, Some(record));
                 Response::Put
             }
@@ -174,6 +179,7 @@ impl Store {
                 for key in &live {
                     self.hold(key, None);
                     self.entries.insert((key.clone(), Reverse(version)), None);
+                    events.push(Event { key: key.clone(), revision: version, record: None });
                 }
                 Response::DeleteRange { deleted: live.len() as u64 }
             }

@@ -12,7 +12,7 @@ use std::ops::{Bound, RangeBounds};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::store::{Page, Record, Version};
+use crate::store::{Event, Page, Record, Version};
 use crate::value::Value;
 
 /// The keys an operation or compare covers.
@@ -81,6 +81,8 @@ pub enum Response {
 pub struct TxnOutcome {
     pub succeeded: bool,
     pub responses: Vec<Response>,
+    /// Every put and delete the chosen branch wrote, in key order.
+    pub events: Vec<Event>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
