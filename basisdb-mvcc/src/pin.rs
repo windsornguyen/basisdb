@@ -35,12 +35,21 @@ impl Pin<'_> {
         self.version
     }
 
+    pub(crate) fn store(&self) -> &Store {
+        self.store
+    }
+
     pub fn get(&self, key: &[u8]) -> Option<KeyValue> {
         self.store.get_at(key, self.version)
     }
 
     pub fn scan(&self, keys: &impl RangeBounds<Vec<u8>>, limit: usize) -> Page {
         self.store.scan_at(keys, self.version, limit)
+    }
+
+    /// The live keys in `keys`.
+    pub fn count(&self, keys: &impl RangeBounds<Vec<u8>>) -> usize {
+        self.store.count_at(keys, self.version)
     }
 }
 

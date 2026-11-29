@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 
 use crossbeam_skiplist::SkipMap;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::txn::{self, Compare, Conflict, Op, Response, Txn, TxnOutcome};
@@ -26,13 +27,13 @@ use crate::value::Value;
 /// come later.
 pub type Version = u64;
 
-type Versioned = (Vec<u8>, Reverse<Version>);
-type VersionedRange = (Bound<Versioned>, Bound<Versioned>);
-type Entry<'a> = crossbeam_skiplist::map::Entry<'a, Versioned, Option<Record>>;
+pub(crate) type Versioned = (Vec<u8>, Reverse<Version>);
+pub(crate) type VersionedRange = (Bound<Versioned>, Bound<Versioned>);
+pub(crate) type Entry<'a> = crossbeam_skiplist::map::Entry<'a, Versioned, Option<Record>>;
 
 /// A key's value and etcd's per-key metadata. The entry's own version is its
 /// mod revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub value: Value,
     /// The version of the put that created the key since its last delete.
@@ -75,15 +76,18 @@ pub enum VersionError {
 /// come from any thread at once.
 #[derive(Debug, Default)]
 pub struct Store {
-    entries: SkipMap<Versioned, Option<Record>>,
+    pub(crate) entries: SkipMap<Versioned, Option<Record>>,
     /// Published with Release after a transaction's last write, so a reader
     /// at or below it sees whole transactions.
-    applied: AtomicU64,
+    pub(crate) applied: AtomicU64,
     /// Reads below it, and events at or below it, are refused.
-    watermark: AtomicU64,
+    pub(crate) watermark: AtomicU64,
     /// Versions below it are physically gone. It trails the watermark
     /// while pins hold it back. Only the applier touches it.
-    reclaimed: AtomicU64,
+    pub(crate) reclaimed: AtomicU64,
+    /// Key and value bytes of every version held, tombstones and versions
+    /// awaiting reclaim included, because all of them occupy memory.
+    pub(crate) bytes: AtomicU64,
     /// Pinned versions and how many pins hold each.
     pub(crate) pins: Mutex<BTreeMap<Version, usize>>,
     #[cfg(debug_assertions)]
@@ -101,6 +105,11 @@ impl Store {
 
     pub fn watermark(&self) -> Version {
         self.watermark.load(Ordering::Acquire)
+    }
+
+    /// Key and value bytes of every version the store holds.
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
     }
 
     /// Evaluate the compares against the state at the last applied version,
@@ -152,6 +161,7 @@ impl Store {
                     },
                     None => Record { value, create_revision: version, version: 1 },
                 };
+                self.hold(&probe.0, Some(&record));
                 self.entries.insert(probe, Some(record));
                 Response::Put
             }
@@ -162,12 +172,17 @@ impl Store {
                     .map(|entry| entry.key().0.clone())
                     .collect();
                 for key in &live {
+                    self.hold(key, None);
                     self.entries.insert((key.clone(), Reverse(version)), None);
                 }
                 Response::DeleteRange { deleted: live.len() as u64 }
             }
             Op::Range { keys, limit } => Response::Range(self.scan_at(&keys, version, limit)),
         }
+    }
+
+    fn hold(&self, key: &[u8], record: Option<&Record>) {
+        self.bytes.fetch_add(entry_bytes(key, record), Ordering::Relaxed);
     }
 
     /// Raise the watermark to `below`. Versions no read at or above it can
@@ -218,7 +233,7 @@ impl Store {
                 continue;
             }
             if anchored.as_ref().is_none_or(|anchor| anchor.key().0 != *key) {
-                remove_oldest_first(&mut doomed);
+                remove_oldest_first(&self.bytes, &mut doomed);
                 anchored = Some(entry.clone());
                 if entry.value().is_some() {
                     continue;
@@ -226,7 +241,7 @@ impl Store {
             }
             doomed.push(entry);
         }
-        remove_oldest_first(&mut doomed);
+        remove_oldest_first(&self.bytes, &mut doomed);
     }
 
     /// The newest value of `key` at or before version `at`.
@@ -322,6 +337,11 @@ impl Store {
         Some(KeyValue { key: probe.0, mod_revision: entry.key().1.0, record })
     }
 
+    /// The live keys in `keys` at version `at`.
+    pub(crate) fn count_at(&self, keys: &impl RangeBounds<Vec<u8>>, at: Version) -> usize {
+        self.newest(versioned(keys), at).filter(|entry| entry.value().is_some()).count()
+    }
+
     pub(crate) fn scan_at(
         &self,
         keys: &impl RangeBounds<Vec<u8>>,
@@ -343,7 +363,7 @@ impl Store {
     /// because the iterator of `SkipMap::range` in crossbeam-skiplist 0.1.3
     /// never releases the nodes it passes, so they would outlive compaction
     /// (crossbeam-rs/crossbeam#1178).
-    fn walk(&self, range: VersionedRange) -> impl Iterator<Item = Entry<'_>> {
+    pub(crate) fn walk(&self, range: VersionedRange) -> impl Iterator<Item = Entry<'_>> {
         let (start, end) = range;
         let first = self.entries.lower_bound(start.as_ref());
         std::iter::successors(first, Entry::next)
@@ -378,10 +398,16 @@ fn key_value(entry: &Entry<'_>) -> Option<KeyValue> {
     Some(KeyValue { key: key.clone(), mod_revision: *version, record: record.clone() })
 }
 
+pub(crate) fn entry_bytes(key: &[u8], record: Option<&Record>) -> u64 {
+    let value = record.map_or(0, |record| record.value.payload_bytes());
+    (key.len() + value) as u64
+}
+
 /// Older versions go first, so a concurrent reader of the key never finds
 /// an older version where its anchor was.
-fn remove_oldest_first(doomed: &mut Vec<Entry<'_>>) {
+fn remove_oldest_first(bytes: &AtomicU64, doomed: &mut Vec<Entry<'_>>) {
     while let Some(entry) = doomed.pop() {
+        bytes.fetch_sub(entry_bytes(&entry.key().0, entry.value().as_ref()), Ordering::Relaxed);
         entry.remove();
     }
 }

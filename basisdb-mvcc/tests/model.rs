@@ -431,6 +431,33 @@ impl Model {
         assert_eq!(pin.scan(&range, limit), expected, "pinned scan {range:?} at {}", pin.version());
     }
 
+    /// A store imported from an export at the watermark answers every read
+    /// and replay the original does, whatever its sweeps have reclaimed.
+    #[rule(weight = 1.0)]
+    fn round_trip(&mut self, tc: TestCase) {
+        let pin = self.store.pin(self.watermark).expect("the watermark pins");
+        let imported = Store::import(self.watermark, self.last, pin.export(self.last))
+            .expect("an export imports");
+        let at = draw_version(&tc, self.watermark, self.last);
+        let range = draw_range(&tc);
+        assert_eq!(
+            imported.scan(&range, at, usize::MAX),
+            self.store.scan(&range, at, usize::MAX),
+            "imported scan {range:?} at {at}"
+        );
+        assert_eq!(
+            imported.events_since(&range, self.watermark + 1),
+            self.store.events_since(&range, self.watermark + 1),
+            "imported events in {range:?}"
+        );
+        let below = self.watermark.saturating_sub(1);
+        assert_eq!(
+            imported.get(&key(0), below).err(),
+            self.refusal(below),
+            "imported read below the watermark"
+        );
+    }
+
     /// Advance the watermark. Sometimes below it or past the last version,
     /// which the store must refuse.
     #[rule(weight = 1.0)]

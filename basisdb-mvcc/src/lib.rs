@@ -12,11 +12,13 @@
 //! applying log entry. One applier writes a `Store` while any number of
 //! threads read it.
 
+pub mod export;
 pub mod pin;
 pub mod store;
 pub mod txn;
 pub mod value;
 
+pub use export::{Exported, ImportError};
 pub use pin::Pin;
 pub use store::{Event, KeyValue, Page, Record, Store, Version, VersionError};
 pub use txn::{Compare, CompareResult, Conflict, KeyRange, Op, Response, Target, Txn, TxnOutcome};

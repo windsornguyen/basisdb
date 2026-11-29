@@ -105,6 +105,22 @@ pub enum JsonError {
 }
 
 impl Value {
+    /// The bytes of data the value carries, which a store counts against
+    /// its size limit. Scalars count their in-memory width.
+    pub fn payload_bytes(&self) -> usize {
+        match self {
+            Value::Null => 0,
+            Value::Bool(_) => 1,
+            Value::Int(_) | Value::Float(_) => 8,
+            Value::Str(text) => text.len(),
+            Value::Bytes(bytes) => bytes.len(),
+            Value::List(items) => items.iter().map(Value::payload_bytes).sum(),
+            Value::Map(fields) => {
+                fields.iter().map(|(key, value)| key.len() + value.payload_bytes()).sum()
+            }
+        }
+    }
+
     pub fn get(&self, path: &[PathSeg]) -> Option<&Value> {
         let mut value = self;
         for seg in path {

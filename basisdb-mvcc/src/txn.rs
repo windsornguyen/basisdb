@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::{Bound, RangeBounds};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::store::{Page, Record, Version};
@@ -18,7 +19,7 @@ use crate::value::Value;
 pub type KeyRange = (Bound<Vec<u8>>, Bound<Vec<u8>>);
 
 /// If every compare holds, `success` runs, otherwise `failure`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Txn {
     pub compares: Vec<Compare>,
     pub success: Vec<Op>,
@@ -26,7 +27,7 @@ pub struct Txn {
 }
 
 /// A test of every live key in `keys` against `target`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compare {
     pub keys: KeyRange,
     pub target: Target,
@@ -34,7 +35,7 @@ pub struct Compare {
 }
 
 /// The field a compare reads, and the value it compares the field with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     Version(u64),
     Create(Version),
@@ -43,7 +44,7 @@ pub enum Target {
 }
 
 /// How the field must order against the target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompareResult {
     Equal,
     NotEqual,
@@ -51,7 +52,7 @@ pub enum CompareResult {
     Less,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     Put {
         key: Vec<u8>,
