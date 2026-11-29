@@ -61,6 +61,11 @@ const protoc: readonly GitHubWorkflowStep[] = [aptUpdate, aptInstall('protobuf-c
 const releaseTag = needsOutput<string>('release', 'tag');
 const target = matrix<string>('target');
 const distDir = 'target/distrib';
+const distBuild = ['--profile', 'dist', '--locked', '--target', target, '-p', 'basisdb'] as const;
+
+function bdb(...args: readonly string[]): WorkflowCommand {
+  return cargo('run', ...distBuild, '--', ...args);
+}
 
 /** Each target builds natively on its own runner, so no job cross-compiles. */
 const binaryTargets = [
@@ -81,6 +86,15 @@ const binaries = job({
     checkout(),
     {uses: installActionV2, with: {tool: `protoc,${dist}`}},
     {run: run('rustup', 'toolchain', 'install')},
+    // dist then reuses this build, so the pages describe the archived binary.
+    {name: 'Build', run: cargo('build', ...distBuild)},
+    {name: 'Man pages', run: bdb('generate', 'man', 'man')},
+    ...['bash', 'fish', 'zsh'].map(
+      (shell): GitHubWorkflowStep => ({
+        name: `Completions (${shell})`,
+        run: bdb('generate', 'completions', shell, 'completions'),
+      }),
+    ),
     {
       name: 'Archive',
       env: {TARGET: target, TAG: releaseTag},

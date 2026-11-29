@@ -158,6 +158,31 @@ jobs:
           tool: protoc,cargo-dist@0.34.0
       - run: rustup toolchain install
         shell: bash
+      - name: Build
+        run: cargo build --profile dist --locked --target "$HOLLYWOOD_COMMAND_ARG_5" -p basisdb
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_5: ${{ matrix.target }}
+      - name: Man pages
+        run: cargo run --profile dist --locked --target "$HOLLYWOOD_COMMAND_ARG_5" -p basisdb -- generate man man
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_5: ${{ matrix.target }}
+      - name: Completions (bash)
+        run: cargo run --profile dist --locked --target "$HOLLYWOOD_COMMAND_ARG_5" -p basisdb -- generate completions bash completions
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_5: ${{ matrix.target }}
+      - name: Completions (fish)
+        run: cargo run --profile dist --locked --target "$HOLLYWOOD_COMMAND_ARG_5" -p basisdb -- generate completions fish completions
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_5: ${{ matrix.target }}
+      - name: Completions (zsh)
+        run: cargo run --profile dist --locked --target "$HOLLYWOOD_COMMAND_ARG_5" -p basisdb -- generate completions zsh completions
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_5: ${{ matrix.target }}
       - name: Archive
         env:
           TARGET: ${{ matrix.target }}

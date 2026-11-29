@@ -12,3 +12,4 @@ install-path = "CARGO_HOME"
 install-updater = false
 precise-builds = true
 source-tarball = false
+include = ["man/", "completions/"]

@@ -31,6 +31,8 @@ basisdb-proto = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
 miette = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }

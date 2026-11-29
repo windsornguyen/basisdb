@@ -44,12 +44,14 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Boot the BasisDB node using a configuration file.
+    #[command(after_help = "Example:\n  bdb start --config examples/single-node.toml")]
     Start {
         /// Path to the config file.
         #[arg(long, default_value = "basisdb.toml")]
         config: PathBuf,
     },
     /// Validate the current configuration and exit.
+    #[command(after_help = "Example:\n  bdb check-config --config examples/three-node/node-1.toml")]
     CheckConfig {
         /// Path to the config file.
         #[arg(long, default_value = "basisdb.toml")]
@@ -63,6 +65,25 @@ enum Command {
         /// Path to the config file.
         #[arg(long, default_value = "basisdb.toml")]
         config: PathBuf,
+    },
+    /// Write man pages or shell completions for release archives.
+    #[command(hide = true, subcommand)]
+    Generate(Generate),
+}
+
+#[derive(Debug, Subcommand)]
+enum Generate {
+    /// Write a man page for `bdb` and each of its commands.
+    Man {
+        /// Directory to write the pages into.
+        dir: PathBuf,
+    },
+    /// Write the completion script for one shell.
+    Completions {
+        /// Shell to write the script for.
+        shell: clap_complete::Shell,
+        /// Directory to write the script into.
+        dir: PathBuf,
     },
 }
 
@@ -97,9 +118,30 @@ async fn main() -> Result<()> {
                  {data_dir}/{STALE_PREFIX}<incarnation>"
             ));
         }
+        Command::Generate(generate) => write_generated(&generate)?,
     }
 
     Ok(())
+}
+
+fn write_generated(generate: &Generate) -> Result<()> {
+    use clap::CommandFactory;
+
+    let dir = match generate {
+        Generate::Man { dir } | Generate::Completions { dir, .. } => dir,
+    };
+    fs::create_dir_all(dir)
+        .into_diagnostic()
+        .with_context(|| format!("creating `{}`", dir.display()))?;
+    let mut command = Cli::command();
+    match generate {
+        Generate::Man { .. } => clap_mangen::generate_to(command, dir),
+        Generate::Completions { shell, .. } => {
+            clap_complete::generate_to(*shell, &mut command, "bdb", dir).map(drop)
+        }
+    }
+    .into_diagnostic()
+    .with_context(|| format!("writing into `{}`", dir.display()))
 }
 
 fn init_tracing(verbosity: u8, color_enabled: bool) -> Result<()> {
@@ -344,7 +386,10 @@ mod tests {
             let cli = Cli::try_parse_from(["bdb", command]).unwrap();
             let (Command::Start { config }
             | Command::CheckConfig { config }
-            | Command::Recover { config, .. }) = cli.command;
+            | Command::Recover { config, .. }) = cli.command
+            else {
+                panic!("parsed `{command}` as another command");
+            };
             assert_eq!(config, PathBuf::from("basisdb.toml"));
         }
     }
