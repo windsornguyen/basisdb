@@ -144,8 +144,8 @@ struct PeerSection {
     id: u64,
     host: String,
     raft_port: u16,
-    /// Where the peer serves `Rejoin`; required in rollback mode.
-    client_port: Option<u16>,
+    /// Where the peer serves clients, which a follower names when it refuses.
+    client_port: u16,
 }
 
 pub(crate) fn load_node_config(path: &Path) -> Result<NodeConfig> {
@@ -175,6 +175,13 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
             return Err(miette::miette!("cluster.peers must include node.id {slot}"));
         }
     }
+    let client_peers = client_addrs(&config.cluster.peers)?;
+    if client_peers.get(&slot) != Some(&client_addr) {
+        return Err(miette::miette!(
+            "cluster peer {slot} must list client_port {}, the node's own",
+            config.node.client_port
+        ));
+    }
     let rollback = matches!(config.durability.disk, Some(Disk::Rollback));
     let binds = [Some(client_addr), sql_addr];
     let (auth, admin_token) = auth(config.auth.as_ref(), binds.iter().flatten(), rollback)?;
@@ -185,6 +192,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         client_addr,
         raft_addr,
         peers,
+        client_peers,
         raft_key,
         storage: StorageOptions {
             name: SharedString::from("default"),
@@ -216,18 +224,8 @@ fn durability(config: &ConfigFile, admin_token: Option<AdminToken>) -> Result<Du
             let name = config.cluster.name.clone().ok_or_else(|| {
                 miette::miette!("cluster.name is required when durability.disk = \"rollback\"")
             })?;
-            let mut client_peers = BTreeMap::new();
-            for peer in &config.cluster.peers {
-                let port = peer.client_port.ok_or_else(|| {
-                    miette::miette!(
-                        "cluster peer {} needs client_port when durability.disk = \"rollback\"",
-                        peer.id
-                    )
-                })?;
-                client_peers.insert(slot(peer.id)?, resolve_peer_addr(&peer.host, port)?);
-            }
             let counter = IncarnationStore::s3(url, name).into_diagnostic()?;
-            Ok(Durability::Rollback(Rollback { counter, client_peers, admin_token }))
+            Ok(Durability::Rollback(Rollback { counter, admin_token }))
         }
     }
 }
@@ -292,6 +290,13 @@ fn slot(id: u64) -> Result<Slot> {
         .map_err(|_| miette::miette!("node id {id} must be below 2^32, the incarnation's bits"))
 }
 
+fn client_addrs(peers: &[PeerSection]) -> Result<BTreeMap<Slot, SocketAddr>> {
+    peers
+        .iter()
+        .map(|peer| Ok((slot(peer.id)?, resolve_peer_addr(&peer.host, peer.client_port)?)))
+        .collect()
+}
+
 fn peer_addrs(peers: &[PeerSection]) -> Result<BTreeMap<Slot, SocketAddr>> {
     let mut addrs = BTreeMap::new();
     for peer in peers {
@@ -349,8 +354,8 @@ mod tests {
     #[test]
     fn invariant_peer_ids_are_unique() {
         let contents = include_str!("../../basisdb.example.toml").replace(
-            "peers = [\n  { id = 0, host = \"127.0.0.1\", raft_port = 19091 },\n]",
-            "peers = [\n  { id = 0, host = \"127.0.0.1\", raft_port = 19091 },\n  { id = 0, host = \"127.0.0.1\", raft_port = 19092 },\n]",
+            "peers = [\n  { id = 0, host = \"127.0.0.1\", client_port = 19090, raft_port = 19091 },\n]",
+            "peers = [\n  { id = 0, host = \"127.0.0.1\", client_port = 19090, raft_port = 19091 },\n  { id = 0, host = \"127.0.0.1\", client_port = 19091, raft_port = 19092 },\n]",
         );
 
         let error = parse_node_config(&contents).unwrap_err();
@@ -361,8 +366,8 @@ mod tests {
     #[test]
     fn invariant_peer_addresses_are_unique() {
         let contents = include_str!("../../basisdb.example.toml").replace(
-            "peers = [\n  { id = 0, host = \"127.0.0.1\", raft_port = 19091 },\n]",
-            "peers = [\n  { id = 0, host = \"127.0.0.1\", raft_port = 19091 },\n  { id = 1, host = \"127.0.0.1\", raft_port = 19091 },\n]",
+            "peers = [\n  { id = 0, host = \"127.0.0.1\", client_port = 19090, raft_port = 19091 },\n]",
+            "peers = [\n  { id = 0, host = \"127.0.0.1\", client_port = 19090, raft_port = 19091 },\n  { id = 1, host = \"127.0.0.1\", client_port = 19090, raft_port = 19091 },\n]",
         );
 
         let error = parse_node_config(&contents).unwrap_err();

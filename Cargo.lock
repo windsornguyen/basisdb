@@ -435,6 +435,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "basisdb-columnar",
  "basisdb-core",
  "basisdb-mvcc",
@@ -443,6 +444,7 @@ dependencies = [
  "basisdb-sql",
  "basisdb-storage",
  "basisdb-wal",
+ "buffa",
  "connectrpc",
  "fs-err",
  "futures-util",

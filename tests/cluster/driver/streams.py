@@ -26,6 +26,7 @@ from kv import (
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
     SERVICE,
+    NotLeader,
     Refused,
     Replica,
     Unavailable,
@@ -47,10 +48,10 @@ def b64(text: str) -> str:
     return base64.b64encode(text.encode()).decode()
 
 
-def head(replica: Replica) -> tuple[int, int]:
+def head(url: str) -> tuple[int, int]:
     """The head's mod revision and the sequence it names, 0 and 0 when the
     stream is empty."""
-    kvs = rpc(replica.url, "Range", {"key": HEAD}).get("kvs", [])
+    kvs = rpc(url, "Range", {"key": HEAD}).get("kvs", [])
     if not kvs:
         return 0, 0
     return int(kvs[0]["modRevision"]), int(base64.b64decode(kvs[0]["value"]))
@@ -111,8 +112,17 @@ class Streams:
         self.follow_from = 1
 
     def append(self, replica: Replica) -> None:
-        head_revision, seq = head(replica)
-        response = rpc(replica.url, "Txn", append_request(seq + 1, head_revision))
+        """Append on `replica`, or once more on the leader a refusal names."""
+        try:
+            self.append_at(replica.url)
+        except NotLeader as refusal:
+            if not refusal.client_url:
+                raise
+            self.append_at(refusal.client_url)
+
+    def append_at(self, url: str) -> None:
+        head_revision, seq = head(url)
+        response = rpc(url, "Txn", append_request(seq + 1, head_revision))
         details = {"seq": seq + 1, "head": head_revision, "response": response}
         if response.get("succeeded"):
             assertions.reachable("A stream append commits", details)

@@ -61,6 +61,7 @@
        (map (fn [node]
               (str "  { id = " (node-id test node)
                    ", host = \"" node "\""
+                   ", client_port = " (:client-port test)
                    ", raft_port = " (:raft-port test)
                    " }")))
        (str/join ",\n")))
@@ -256,10 +257,11 @@
                  :message "no BasisDB Raft leader elected"})))))
 
 (defn not-leader?
+  "Whether e is a follower's refusal, which carries a NotLeader error detail."
   [e]
   (and (= 400 (:status e))
        (= "failed_precondition" (:code (:body e)))
-       (str/includes? (str (:message (:body e))) "not leader")))
+       (some #(= "basisdb.kv.v1.NotLeader" (:type %)) (:details (:body e)))))
 
 (defn not-found?
   [e]

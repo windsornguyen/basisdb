@@ -15,9 +15,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing::warn;
 
-use super::{
-    PROPOSAL_TIMEOUT, RaftMachine, RaftRuntime, RuntimeError, not_leader, runtime_connect_error,
-};
+use super::{PROPOSAL_TIMEOUT, RaftMachine, RaftRuntime, RuntimeError, runtime_connect_error};
 use crate::command::{KvApplyResult, KvCommand, KvEntry};
 use crate::transport::MAX_COMMAND_BYTES;
 
@@ -138,7 +136,7 @@ impl RaftRuntime {
             Ok(proposed) => proposed,
             Err(error) => {
                 for pending in batch {
-                    let _ = pending.sender.send(Err(propose_error(&error)));
+                    let _ = pending.sender.send(Err(self.propose_error(&error)));
                 }
                 return Ok(());
             }
@@ -175,10 +173,12 @@ pub(super) fn lock_waiters(
     }
 }
 
-fn propose_error(error: &ProposeError) -> ConnectError {
-    match error {
-        ProposeError::NotLeader { leader_hint } => not_leader(*leader_hint),
-        ProposeError::Throttled => ConnectError::resource_exhausted("too many Raft proposals"),
-        ProposeError::TransferInProgress => ConnectError::aborted(error.to_string()),
+impl RaftRuntime {
+    fn propose_error(&self, error: &ProposeError) -> ConnectError {
+        match error {
+            ProposeError::NotLeader { leader_hint } => self.not_leader(*leader_hint),
+            ProposeError::Throttled => ConnectError::resource_exhausted("too many Raft proposals"),
+            ProposeError::TransferInProgress => ConnectError::aborted(error.to_string()),
+        }
     }
 }

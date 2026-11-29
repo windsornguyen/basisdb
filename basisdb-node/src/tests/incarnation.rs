@@ -154,10 +154,10 @@ pub(super) async fn rollback_configs(
     }
     let peers =
         (0..size).map(Slot).zip(addrs.iter().map(|addr| addr.0)).collect::<BTreeMap<_, _>>();
-    let client_peers = (0..size).map(Slot).zip(addrs.iter().map(|addr| addr.1)).collect();
+    let client_peers: BTreeMap<_, _> =
+        (0..size).map(Slot).zip(addrs.iter().map(|addr| addr.1)).collect();
     let rollback = Rollback {
         counter: IncarnationStore::new(store.clone(), "counters".into(), "test".to_owned()),
-        client_peers,
         admin_token: None,
     };
     let mut configs = Vec::new();
@@ -167,6 +167,7 @@ pub(super) async fn rollback_configs(
         config.raft_addr = raft_addr;
         config.client_addr = client_addr;
         config.peers.clone_from(&peers);
+        config.client_peers.clone_from(&client_peers);
         config.consensus = crate::raft_config(slot);
         config.durability = Durability::Rollback(rollback.clone());
         configs.push(config);

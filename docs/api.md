@@ -70,17 +70,30 @@ address, so it serves the API and SQL to this machine alone.
 ### Leaders and followers
 
 Only the leader serves KV calls, except three that any node answers from its own state: `Status`,
-`Range` at a nonzero `revision`, and `Watch`. A follower answers every other KV call with
-`failed_precondition` and the leader's node id. On the cluster in
-[`examples/three-node`](../examples/three-node), with node 3 leading:
+`Range` at a nonzero `revision`, and `Watch`. A follower refuses every other call, the table
+routes included, with `failed_precondition` and one error detail of type `basisdb.kv.v1.NotLeader`:
 
-```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Get \
-    -H "Authorization: Bearer $CLIENT_TOKEN" \
-    -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
-{"code":"failed_precondition","message":"not leader; leader is 3"}
+```proto
+message NotLeader {
+  uint64 slot = 1;        // The leader's node id, or 0 when no leader is known.
+  string client_url = 2;  // The leader's client API, or empty when unknown.
+}
 ```
 
+Send the request again to `client_url`. The detail's `value` is the message in protobuf, as every
+Connect client decodes it, and `debug` is its JSON form for tools such as `jq`. The text in
+`message` is for people. Each node learns every other node's client address from its
+`[cluster] peers` entries, whose `client_port` is required, and from `ChangeMembership`. On the
+cluster in [`examples/three-node`](../examples/three-node), with node 1 leading:
+
+```console
+$ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Get \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
+{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
+```
+
+With no leader known, the message is `not leader; no leader is known` and the detail is empty.
 Find the leader with `Status`, which every node answers. Reads go through a Raft read index
 (dissertation §6.4), so a read on the leader observes every write that committed before it.
 
@@ -315,14 +328,15 @@ $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Membership \
 
 Moves one server (§4.1). `change` is one of `MEMBERSHIP_CHANGE_ADD_LEARNER`,
 `MEMBERSHIP_CHANGE_ADD_VOTER`, `MEMBERSHIP_CHANGE_REMOVE_VOTER` or
-`MEMBERSHIP_CHANGE_REMOVE_LEARNER`. Add a new server as a learner first, with `raftAddr` as an IP
-address and port, then promote it with `ADD_VOTER` once it has caught up.
+`MEMBERSHIP_CHANGE_REMOVE_LEARNER`. Add a new server as a learner first, with `raftAddr` and
+`clientAddr` as IP addresses and ports, then promote it with `ADD_VOTER` once it has caught up.
+Every node learns both addresses, so a follower can name the new server once it leads.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' \
-    -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"2","raftAddr":"127.0.0.1:19093"}'
+    -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"2","raftAddr":"127.0.0.1:19093","clientAddr":"127.0.0.1:19092"}'
 {"index":"16"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
@@ -333,18 +347,18 @@ $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4"}'
-{"code":"invalid_argument","message":"unknown node needs raft_addr"}
+{"code":"invalid_argument","message":"unknown node needs raft_addr and client_addr"}
 
 $ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/ChangeMembership \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H 'Content-Type: application/json' \
-    -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4","raftAddr":"localhost:19097"}'
-{"code":"invalid_argument","message":"raft_addr is not an IP address and port"}
+    -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4","raftAddr":"127.0.0.1:19097"}'
+{"code":"invalid_argument","message":"client_addr is not an IP address and port"}
 ```
 
 | Code | When |
 |---|---|
-| `invalid_argument` | `change` is missing (`membership change is unspecified`), or `ADD_LEARNER` names a new node without a valid `raftAddr`. |
+| `invalid_argument` | `change` is missing (`membership change is unspecified`), or `ADD_LEARNER` names a new node without a valid `raftAddr` and `clientAddr`. |
 | `failed_precondition` | The node is not the leader, or the change does not apply to the current configuration. |
 | `aborted` | Another configuration change or a leadership transfer is in progress. |
 | `unavailable` | The leader has not committed an entry in its term yet, or the change did not commit in time. |
@@ -418,7 +432,7 @@ admin_token = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 
 | Code | When |
 |---|---|
-| `invalid_argument` | `memberId` is not an incarnation of `slot`, or `raftAddr` is not an IP address and port. |
+| `invalid_argument` | `memberId` is not an incarnation of `slot`, or `raftAddr` or `clientAddr` is not an IP address and port. |
 | `failed_precondition` | The node is not the leader, or the slot already has this incarnation or a newer one. |
 | `aborted` | Another configuration change or a leadership transfer is in progress. |
 | `unavailable` | The new member did not catch up in time. |
@@ -517,7 +531,7 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Range \
 $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range \
     -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
     -d '{"key":"cy8=","rangeEnd":"czA="}'
-{"code":"failed_precondition","message":"not leader; leader is 4294967297"}
+{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
 
 $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range \
     -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \

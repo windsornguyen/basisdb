@@ -12,9 +12,7 @@
 //! records a digest of that state, and the next boot resumes only if its state
 //! still has that digest. Any other boot rejoins under a higher incarnation.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use basisdb_raft::raft::Persistent;
@@ -107,8 +105,6 @@ pub enum Durability {
 pub struct Rollback {
     /// The counter objects.
     pub counter: IncarnationStore,
-    /// Client API addresses of the other slots, where `Rejoin` is served.
-    pub client_peers: BTreeMap<Slot, SocketAddr>,
     /// Presented to `Rejoin` when the peers require tokens.
     pub admin_token: Option<AdminToken>,
 }

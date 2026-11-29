@@ -5,6 +5,7 @@
 
 """Connect JSON calls to the replicas, classified by their outcome."""
 
+import base64
 import http.client
 import json
 import os
@@ -22,6 +23,8 @@ ADMIN_TOKEN = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 TOKENS = {SERVICE: CLIENT_TOKEN, ADMIN: ADMIN_TOKEN}
 REQUEST_TIMEOUT_SECONDS = 1
 TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
+# The Connect type of the detail a follower attaches when it refuses.
+NOT_LEADER_TYPE = "basisdb.kv.v1.NotLeader"
 
 
 class Replica(NamedTuple):
@@ -31,6 +34,16 @@ class Replica(NamedTuple):
 
 class Unavailable(Exception):
     """The request never obtained a definitive response."""
+
+
+class NotLeader(Unavailable):
+    """A follower refused and named the leader: its slot, 0 when unknown, and
+    its client URL, empty when unknown."""
+
+    def __init__(self, slot: int, client_url: str) -> None:
+        super().__init__(f"not leader; the leader is node {slot} at {client_url!r}")
+        self.slot = slot
+        self.client_url = client_url
 
 
 class MissingKey(Exception):
@@ -89,10 +102,13 @@ def call(
         code = details.get("code", "")
         if code in transient:
             raise Unavailable(str(details)) from error
-        if code == "failed_precondition" and details.get("message", "").lower().startswith(
-            "not leader"
-        ):
-            raise Unavailable(str(details)) from error
+        refusal = not_leader(details)
+        if code == "failed_precondition" and refusal is not None:
+            assertions.reachable(
+                "A follower names the leader's client URL",
+                {"slot": refusal.slot, "client_url": refusal.client_url},
+            )
+            raise refusal from error
         if code == "not_found" and method in ("Get", "Count"):
             raise MissingKey(str(details)) from error
         message = details.get("message", "")
@@ -105,6 +121,45 @@ def call(
         raise Unavailable(str(details)) from error
     except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
         raise Unavailable(str(error)) from error
+
+
+def not_leader(details: dict[str, object]) -> NotLeader | None:
+    """The NotLeader detail of a Connect error body, decoded from its protobuf value."""
+    for detail in details.get("details", []):
+        if detail.get("type") == NOT_LEADER_TYPE:
+            value = detail.get("value", "")
+            fields = protobuf_fields(base64.b64decode(value + "=" * (-len(value) % 4)))
+            return NotLeader(int(fields.get(1, 0)), bytes(fields.get(2, b"")).decode())
+    return None
+
+
+def protobuf_fields(data: bytes) -> dict[int, int | bytes]:
+    """The varint and length-delimited fields of a protobuf message, by number."""
+    fields: dict[int, int | bytes] = {}
+    offset = 0
+    while offset < len(data):
+        key, offset = varint(data, offset)
+        number, wire_type = key >> 3, key & 7
+        if wire_type == 0:
+            fields[number], offset = varint(data, offset)
+        elif wire_type == 2:
+            length, offset = varint(data, offset)
+            fields[number] = data[offset : offset + length]
+            offset += length
+        else:
+            raise ValueError(f"unexpected protobuf wire type {wire_type}")
+    return fields
+
+
+def varint(data: bytes, offset: int) -> tuple[int, int]:
+    value, shift = 0, 0
+    while True:
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, offset
+        shift += 7
 
 
 def replicas() -> list[str]:

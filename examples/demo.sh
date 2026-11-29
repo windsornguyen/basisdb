@@ -119,7 +119,8 @@ bdb_binary() {
 write_config() {
   local node=$1 peers="" peer
   for peer in "${NODES[@]}"; do
-    peers+="  { id = $peer, host = \"127.0.0.1\", raft_port = $((RAFT_PORT + peer)) },"$'\n'
+    peers+="  { id = $peer, host = \"127.0.0.1\", client_port = $((CLIENT_PORT + peer)),"
+    peers+=" raft_port = $((RAFT_PORT + peer)) },"$'\n'
   done
   cat > "$WORK/node-$node.toml" <<CONFIG
 [node]
@@ -226,14 +227,11 @@ holds_seq() {
   fi
 }
 
-# Print the node id that a refusal in $WORK/reply names as leader, if any.
-# The refusal names a Raft member id, (slot << 32) | incarnation, and a slot
-# is a node id.
+# Print the node id that a refusal in $WORK/reply names as leader, if any,
+# from its NotLeader error detail. The detail's debug field is its JSON form.
 leader_hint() {
-  local member
-  member=$(grep -o 'not leader; leader is [0-9]*' "$WORK/reply" 2>/dev/null | grep -o '[0-9]*$') \
-    || return 0
-  printf '%s\n' $((member >> 32))
+  jq -er '.details[]? | select(.type == "basisdb.kv.v1.NotLeader") | .debug.slot // empty' \
+    "$WORK/reply" 2>/dev/null || true
 }
 
 # Deliver chunk file $1 once, to whichever node leads, and log the outcome

@@ -13,9 +13,9 @@ disk = "stable"
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
-  { id = 1, host = "127.0.0.1", raft_port = 19091 },
-  { id = 2, host = "127.0.0.1", raft_port = 19093 },
-  { id = 3, host = "127.0.0.1", raft_port = 19095 },
+  { id = 1, host = "127.0.0.1", client_port = 19090, raft_port = 19091 },
+  { id = 2, host = "127.0.0.1", client_port = 19092, raft_port = 19093 },
+  { id = 3, host = "127.0.0.1", client_port = 19094, raft_port = 19095 },
 ]
 
 [auth]

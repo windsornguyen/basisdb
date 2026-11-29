@@ -13,7 +13,7 @@ disk = "stable"
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
-  { id = 0, host = "127.0.0.1", raft_port = 19091 },
+  { id = 0, host = "127.0.0.1", client_port = 19090, raft_port = 19091 },
 ]
 
 # Loopback development only: every caller is trusted. Elsewhere use

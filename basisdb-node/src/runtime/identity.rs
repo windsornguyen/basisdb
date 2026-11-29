@@ -24,7 +24,7 @@ use tokio::time::{Duration, Instant, sleep};
 use tracing::{error, info, warn};
 
 use super::read::wait_for;
-use super::{RaftMachine, RaftRuntime, RuntimeError, not_leader};
+use super::{RaftMachine, RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, STALE_PREFIX};
 use crate::incarnation::{Durability, MemberId, Rollback, Slot, digest};
@@ -101,11 +101,12 @@ impl RaftRuntime {
             slot: u64::from(self.config.slot.0),
             member_id: self.member.node().0,
             raft_addr: self.config.raft_addr.to_string(),
+            client_addr: self.config.client_addr.to_string(),
             ..Default::default()
         };
         let mut refused = Vec::new();
         for (slot, addr) in
-            rollback.client_peers.iter().filter(|(slot, _)| **slot != self.config.slot)
+            self.config.client_peers.iter().filter(|(slot, _)| **slot != self.config.slot)
         {
             match call_rejoin(*addr, request.clone(), rollback.admin_token.as_ref()).await {
                 Ok(()) => return Ok(()),
@@ -146,11 +147,12 @@ impl RaftRuntime {
         &self,
         member: MemberId,
         raft_addr: SocketAddr,
+        client_addr: SocketAddr,
     ) -> Result<LogIndex, ConnectError> {
         let configuration = {
             let machine = self.machine.lock().await;
             if !machine.node.is_leader() {
-                return Err(not_leader(machine.node.leader()));
+                return Err(self.not_leader(machine.node.leader()));
             }
             machine.node.configuration()
         };
@@ -170,7 +172,7 @@ impl RaftRuntime {
                     "member {member} is not newer than incarnation {newest} of its slot"
                 )));
             }
-            let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, member };
+            let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, client_addr, member };
             let KvApplyResult::SetPeer = self.propose(route).await? else {
                 return Err(ConnectError::internal("Raft peer command mismatch"));
             };
@@ -195,7 +197,7 @@ impl RaftRuntime {
             {
                 let machine = self.machine.lock().await;
                 let Some(matched) = machine.node.match_index(learner) else {
-                    return Err(not_leader(machine.node.leader()));
+                    return Err(self.not_leader(machine.node.leader()));
                 };
                 if matched >= machine.node.commit_index() {
                     return Ok(());

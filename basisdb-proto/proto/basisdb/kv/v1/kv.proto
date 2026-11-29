@@ -317,3 +317,13 @@ message CompactResponse {
   // The compaction watermark after the request.
   uint64 revision = 1;
 }
+
+// The error detail of every refusal from a node that is not the leader, so a
+// client can send the request to the leader without parsing the message.
+message NotLeader {
+  // The leader's configured node id, or 0 when no leader is known.
+  uint64 slot = 1;
+  // The leader's client API, such as http://10.0.0.1:19090, or empty when
+  // no leader or no address for it is known.
+  string client_url = 2;
+}

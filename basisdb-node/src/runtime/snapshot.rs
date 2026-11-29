@@ -51,6 +51,9 @@ impl RaftRuntime {
                 for (id, addr) in &restored.peers {
                     self.transport.add(*id, *addr);
                 }
+                for (slot, addr) in &restored.clients {
+                    self.route_client(*slot, *addr);
+                }
                 *self.state.write().await = restored;
             } else {
                 snapshot::remove_incoming(&dir)?;

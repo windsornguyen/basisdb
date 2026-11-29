@@ -49,15 +49,57 @@ Run it against a single node:
 bdb start --config examples/single-node.toml &
 export BASISDB_TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 go run ./examples/go-client
-# put etag "c9-1", read "hello from Go"
+# put etag "c9-1", read "hello from Go" from http://127.0.0.1:19090
 ```
 
 ## Errors
 
 A failed call returns a `*connect.Error`. `connect.CodeOf(err)` gives the code
-the API reference lists for that method: for example `CodeFailedPrecondition`
-with the message `not leader; leader is <id>` when a write reaches a follower.
-Retry such a write against the named leader.
+the API reference lists for that method. A follower refuses with
+`CodeFailedPrecondition` and a `*kvv1.NotLeader` error detail whose
+`ClientUrl` is the leader's client API. The example follows it:
+
+```go
+func leaderURL(err error) (string, bool) {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) {
+		return "", false
+	}
+	for _, detail := range connectErr.Details() {
+		value, err := detail.Value()
+		if err != nil {
+			continue
+		}
+		if notLeader, ok := value.(*kvv1.NotLeader); ok && notLeader.GetClientUrl() != "" {
+			return notLeader.GetClientUrl(), true
+		}
+	}
+	return "", false
+}
+
+func onLeader[T any](url, token string, call func(kvv1connect.KvServiceClient) (T, error)) (T, string, error) {
+	for hop := 0; ; hop++ {
+		client := kvv1connect.NewKvServiceClient(http.DefaultClient, url, connect.WithInterceptors(bearer(token)))
+		result, err := call(client)
+		next, refused := leaderURL(err)
+		if !refused || hop == maxHops {
+			return result, url, err
+		}
+		url = next
+	}
+}
+```
+
+Against [`examples/three-node`](../../examples/three-node) with node 1
+leading, a client pointed at node 3 is sent on once:
+
+```sh
+go run ./examples/go-client -endpoint http://127.0.0.1:19094
+# http://127.0.0.1:19094 is not the leader; following the refusal to http://127.0.0.1:19090
+# put etag "c9-3", read "hello from Go" from http://127.0.0.1:19090
+```
+
+`maxHops` bounds the hops, so a cluster without a leader fails the call.
 
 The versioned operations `Range`, `Txn`, `Watch` and `Compact` are generated
 into the same client. [Build an event log](event-log.md) shows them in use.

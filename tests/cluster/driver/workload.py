@@ -82,6 +82,10 @@ def raft_addr(node: int) -> str:
     return f"{urlsplit(replicas()[node - 1]).hostname}:{RAFT_PORT}"
 
 
+def client_addr(node: int) -> str:
+    return urlsplit(replicas()[node - 1]).netloc
+
+
 def write(replica: Replica, key: str, value: int) -> AcknowledgedWrite:
     client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
     body = base64.b64encode(str(value).encode()).decode()
@@ -154,11 +158,16 @@ def membership(replica: Replica) -> tuple[list[int], list[int]]:
 
 
 def change_membership(replica: Replica, change: str, node: int) -> None:
-    # Only ADD_LEARNER reads the address, so every change can carry it.
+    # Only ADD_LEARNER reads the addresses, so every change can carry them.
     rpc(
         replica.url,
         "ChangeMembership",
-        {"change": change, "nodeId": member(node), "raftAddr": raft_addr(node)},
+        {
+            "change": change,
+            "nodeId": member(node),
+            "raftAddr": raft_addr(node),
+            "clientAddr": client_addr(node),
+        },
         service=ADMIN,
         transient=MEMBERSHIP_TRANSIENT_CODES,
     )

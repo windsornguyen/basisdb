@@ -49,6 +49,9 @@ message ChangeMembershipRequest {
   // requires it for a node the cluster has no address for, and replicates
   // it to every server before the node is added.
   string raft_addr = 3;
+  // Client API address of the node, as an IP address and port. Required
+  // with raft_addr, and replicated with it so any node can name the leader.
+  string client_addr = 4;
 }
 
 message ChangeMembershipResponse {
@@ -77,6 +80,8 @@ message RejoinRequest {
   uint64 member_id = 2;
   // Raft address of the node, as an IP address and port.
   string raft_addr = 3;
+  // Client API address of the node, as an IP address and port.
+  string client_addr = 4;
 }
 
 message RejoinResponse {

@@ -27,6 +27,7 @@ use crate::v1::{KvName, MAX_VALUE_BYTES};
 mod auth;
 mod cluster;
 mod incarnation;
+mod leader;
 mod recover;
 mod snapshot;
 mod streams;
@@ -218,6 +219,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             raft_addr: listener.local_addr()?,
             peers: peers.clone(),
+            client_peers: BTreeMap::new(),
             raft_key: key.clone(),
             storage: StorageOptions {
                 name: SharedString::literal("test"),
@@ -270,12 +272,14 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
 
 fn test_config(path: &std::path::Path) -> NodeConfig {
     let slot = Slot(0);
+    let client_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090));
     let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
     NodeConfig {
         slot,
-        client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090)),
+        client_addr,
         raft_addr,
         peers: std::collections::BTreeMap::from([(slot, raft_addr)]),
+        client_peers: std::collections::BTreeMap::from([(slot, client_addr)]),
         raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
         storage: StorageOptions {
             name: SharedString::literal("test"),

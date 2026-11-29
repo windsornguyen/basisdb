@@ -193,6 +193,7 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
         client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         raft_addr,
         peers: BTreeMap::from([(slot, raft_addr)]),
+        client_peers: BTreeMap::new(),
         raft_key: RaftKey::from_hex(&"01".repeat(32))?,
         storage: StorageOptions {
             name: SharedString::literal("test"),

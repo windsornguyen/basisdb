@@ -60,6 +60,11 @@ impl Cluster {
             .enumerate()
             .map(|(id, (raft, _))| Ok((Slot(u32::try_from(id)?), raft.local_addr()?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
+        let client_peers = listeners
+            .iter()
+            .enumerate()
+            .map(|(id, (_, client))| Ok((Slot(u32::try_from(id)?), client.local_addr()?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let key = RaftKey::from_hex(&"01".repeat(32))?;
         let mut cluster = Self {
             configs: Vec::new(),
@@ -77,6 +82,7 @@ impl Cluster {
                 client_addr: client.local_addr()?,
                 raft_addr: raft.local_addr()?,
                 peers: peers.clone(),
+                client_peers: client_peers.clone(),
                 raft_key: key.clone(),
                 storage: StorageOptions {
                     name: SharedString::literal("test"),

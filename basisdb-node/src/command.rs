@@ -52,10 +52,11 @@ pub(crate) enum KvCommand {
         key: String,
         if_match: String,
     },
-    /// Route `slot` to `raft_addr`, where `member` now serves it.
+    /// Route `slot` to `raft_addr`, where `member` now serves it and answers clients at `client_addr`.
     SetPeer {
         slot: Slot,
         raft_addr: SocketAddr,
+        client_addr: SocketAddr,
         member: MemberId,
     },
     /// Append JSON documents, one per line, to a table.
@@ -98,6 +99,8 @@ pub(crate) struct KvState {
     pub(crate) clock_ms: u64,
     last_sweep_ms: u64,
     pub(crate) peers: BTreeMap<Slot, SocketAddr>,
+    /// The client API address of each slot, which a follower names when it refuses.
+    pub(crate) clients: BTreeMap<Slot, SocketAddr>,
     /// The highest incarnation each slot has been routed to; a lower one is never admitted again.
     pub(crate) incarnations: BTreeMap<Slot, u32>,
     /// Every line ingested into each table, in log order.
@@ -153,8 +156,8 @@ impl KvState {
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
                 self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match)
             }
-            KvCommand::SetPeer { slot, raft_addr, member } => {
-                self.set_peer(slot, raft_addr, member)
+            KvCommand::SetPeer { slot, raft_addr, client_addr, member } => {
+                self.set_peer(slot, raft_addr, client_addr, member)
             }
             KvCommand::Ingest { table, lines } => {
                 let rows = lines.len();
@@ -172,6 +175,7 @@ impl KvState {
         &mut self,
         slot: Slot,
         raft_addr: SocketAddr,
+        client_addr: SocketAddr,
         member: MemberId,
     ) -> Result<KvApplyResult, ConnectError> {
         if member.slot() != slot {
@@ -187,6 +191,7 @@ impl KvState {
         }
         self.incarnations.insert(slot, member.incarnation());
         self.peers.insert(slot, raft_addr);
+        self.clients.insert(slot, client_addr);
         Ok(KvApplyResult::SetPeer)
     }
 

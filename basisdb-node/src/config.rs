@@ -32,6 +32,9 @@ pub struct NodeConfig {
     pub raft_addr: SocketAddr,
     /// Raft addresses of each slot known at startup; the replicated log adds more.
     pub peers: BTreeMap<Slot, SocketAddr>,
+    /// Client API addresses of the same slots, where `Rejoin` is served and a
+    /// follower sends clients to the leader.
+    pub client_peers: BTreeMap<Slot, SocketAddr>,
     /// Shared key used to authenticate peer messages.
     pub raft_key: RaftKey,
     /// Durable storage configuration.

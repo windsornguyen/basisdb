@@ -62,7 +62,7 @@ disk = "stable"
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
-  { id = 1, host = "127.0.0.1", raft_port = 19091 },
+  { id = 1, host = "127.0.0.1", client_port = 19090, raft_port = 19091 },
 ]
 
 [auth]
@@ -126,8 +126,9 @@ Delete `data_dir` to start over.
 ## Run three nodes
 
 [`examples/three-node`](../examples/three-node) holds one file per node. All three list the same
-peers, the same `raft_key` and the same token digests, and each has its own ports and `data_dir`. Start each node in its own
-terminal:
+peers with their client and Raft ports, the same `raft_key` and the same token digests, and each has
+its own ports and `data_dir`. A `nodeId` in the API is a member id, `(id << 32) | incarnation`.
+Start each node in its own terminal:
 
 ```sh
 bdb start --config examples/three-node/node-1.toml
@@ -142,20 +143,21 @@ $ for port in 19090 19092 19094; do
     curl -sS http://127.0.0.1:$port/basisdb.kv.v1.KvService/Status \
       -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'; echo
   done
-{"nodeId":"1","mode":"follower"}
-{"nodeId":"2","mode":"follower"}
-{"nodeId":"3","mode":"leader"}
+{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296"}
+{"nodeId":"8589934593","mode":"follower","limitBytes":"4294967296"}
+{"nodeId":"12884901889","mode":"follower","limitBytes":"4294967296"}
 ```
 
-Send KV calls to the leader. A follower refuses them and names the leader:
+Send KV calls to the leader. A follower refuses them and names the leader's client API, in the
+message and in a `NotLeader` error detail that clients follow:
 
 ```console
-$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
+$ curl -sS http://127.0.0.1:19094/basisdb.kv.v1.KvService/RegisterSession \
     -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'
-{"code":"failed_precondition","message":"not leader; leader is 3"}
+{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
 $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{}'
-{"voters":["1","2","3"]}
+{"voters":["4294967297","8589934593","12884901889"]}
 ```
 
 A write commits once two of the three nodes have it, so the cluster keeps serving with one node

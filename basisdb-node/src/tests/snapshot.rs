@@ -57,6 +57,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             raft_addr,
             peers: peers.clone(),
+            client_peers: BTreeMap::new(),
             raft_key: key.clone(),
             storage: StorageOptions {
                 name: SharedString::literal("test"),

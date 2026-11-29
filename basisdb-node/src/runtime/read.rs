@@ -11,7 +11,7 @@ use basisdb_raft::{
 use connectrpc::ConnectError;
 use tokio::time::{Instant, timeout_at};
 
-use super::{PROPOSAL_TIMEOUT, RaftRuntime, not_leader, runtime_connect_error};
+use super::{PROPOSAL_TIMEOUT, RaftRuntime, runtime_connect_error};
 
 impl RaftRuntime {
     /// Wait until a read on this leader is linearizable (§6.4): a quorum has
@@ -47,7 +47,7 @@ impl RaftRuntime {
                     ) => {}
                     // Figure 6.1, ClientQuery step 1: NOT_LEADER with a hint (§6.2).
                     Err(ReadIndexError::NotLeader { leader_hint }) => {
-                        return Err(not_leader(leader_hint));
+                        return Err(self.not_leader(leader_hint));
                     }
                 }
             }
@@ -63,7 +63,7 @@ impl RaftRuntime {
                     return Ok(());
                 }
                 if !machine.node.is_leader() {
-                    return Err(not_leader(machine.node.leader()));
+                    return Err(self.not_leader(machine.node.leader()));
                 }
             }
             wait_for(deadline, notified, "read index timed out").await?;
@@ -82,7 +82,7 @@ impl RaftRuntime {
             let (index, effects) = match machine.node.propose_config_change(&change) {
                 Ok(proposed) => proposed,
                 Err(ConfigChangeError::NotLeader) => {
-                    return Err(not_leader(machine.node.leader()));
+                    return Err(self.not_leader(machine.node.leader()));
                 }
                 Err(error) => return Err(config_change_error(&error)),
             };
@@ -102,7 +102,7 @@ impl RaftRuntime {
                     return Ok(index);
                 }
                 if !machine.node.is_leader() {
-                    return Err(not_leader(machine.node.leader()));
+                    return Err(self.not_leader(machine.node.leader()));
                 }
             }
             wait_for(deadline, notified, "membership change timed out").await?;
@@ -131,7 +131,7 @@ impl RaftRuntime {
             let mut machine = self.machine.lock().await;
             let effects = match machine.node.transfer_leadership(target) {
                 Ok(effects) => effects,
-                Err(TransferError::NotLeader) => return Err(not_leader(machine.node.leader())),
+                Err(TransferError::NotLeader) => return Err(self.not_leader(machine.node.leader())),
                 Err(error) => return Err(transfer_error(&error)),
             };
             self.handle_effects(&mut machine, effects, true).await.map_err(|error| {

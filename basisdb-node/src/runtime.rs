@@ -13,14 +13,16 @@ mod propose;
 mod read;
 mod snapshot;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
+use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
 use basisdb_raft::raft::{Effects, Message, SendSnapshot};
 use basisdb_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
-use connectrpc::ConnectError;
+use connectrpc::{ConnectError, ErrorDetail};
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -29,7 +31,7 @@ use tracing::info;
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
-use crate::incarnation::{Boot, IncarnationError, MemberId};
+use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
@@ -39,6 +41,8 @@ pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The Connect type name of the detail on every not-leader refusal.
+const NOT_LEADER_TYPE: &str = "basisdb.kv.v1.NotLeader";
 
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeError {
@@ -92,6 +96,8 @@ pub(crate) struct RaftRuntime {
     quorum_lost: StdMutex<Option<String>>,
     machine: Mutex<RaftMachine>,
     state: Arc<RwLock<KvState>>,
+    /// The client API of each slot, so a refusal can name the leader's.
+    clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
     queue: StdMutex<Vec<PendingProposal>>,
     flush: Notify,
@@ -151,6 +157,8 @@ impl RaftRuntime {
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
         }
+        let mut clients = config.client_peers.clone();
+        clients.extend(&state.read().await.clients);
         Ok(Self {
             config,
             member,
@@ -158,6 +166,7 @@ impl RaftRuntime {
             quorum_lost: StdMutex::new(None),
             machine: Mutex::new(RaftMachine { node, store }),
             state,
+            clients: StdRwLock::new(clients),
             waiters: Arc::new(StdMutex::new(HashMap::new())),
             queue: StdMutex::new(Vec::new()),
             flush: Notify::new(),
@@ -343,7 +352,9 @@ impl RaftRuntime {
         let entry: KvEntry = serde_json::from_slice(&command.0)
             .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
         let route = match &entry.command {
-            KvCommand::SetPeer { slot, raft_addr, .. } => Some((*slot, *raft_addr)),
+            KvCommand::SetPeer { slot, raft_addr, client_addr, .. } => {
+                Some((*slot, *raft_addr, *client_addr))
+            }
             _ => None,
         };
         let mut state = self.state.write().await;
@@ -354,8 +365,9 @@ impl RaftRuntime {
         if leading {
             self.compact_history(before, after);
         }
-        if let (Some((slot, raft_addr)), Ok(_)) = (route, &result) {
+        if let (Some((slot, raft_addr, client_addr)), Ok(_)) = (route, &result) {
             self.transport.add(slot, raft_addr);
+            self.route_client(slot, client_addr);
         }
         result
     }
@@ -369,6 +381,36 @@ impl RaftRuntime {
         if let Some(pending) = lock_waiters(&self.waiters).remove(&index) {
             pending.complete(command, result);
         }
+    }
+
+    pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
+        match self.clients.write() {
+            Ok(mut clients) => clients.insert(slot, client_addr),
+            Err(_poisoned) => std::process::abort(),
+        };
+    }
+
+    /// Refuse as a follower, naming the leader's slot and client API as a typed detail.
+    pub(crate) fn not_leader(&self, leader_hint: Option<NodeId>) -> ConnectError {
+        let slot = leader_hint.map(|leader| MemberId::from(leader).slot());
+        let client_addr = match self.clients.read() {
+            Ok(clients) => slot.and_then(|slot| clients.get(&slot).copied()),
+            Err(_poisoned) => std::process::abort(),
+        };
+        let client_url = client_addr.map(|addr| format!("http://{addr}"));
+        let message = match (slot, &client_url) {
+            (Some(slot), Some(url)) => format!("not leader; the leader is node {slot} at {url}"),
+            (Some(slot), None) => format!("not leader; the leader is node {slot}"),
+            (None, _) => "not leader; no leader is known".to_owned(),
+        };
+        let detail = NotLeader {
+            slot: slot.map_or(0, |slot| u64::from(slot.0)),
+            client_url: client_url.unwrap_or_default(),
+            ..Default::default()
+        };
+        let mut error_detail = ErrorDetail::from_message(NOT_LEADER_TYPE, &detail);
+        error_detail.debug = serde_json::to_value(&detail).ok();
+        ConnectError::failed_precondition(message).with_detail(error_detail)
     }
 
     pub(crate) fn client_auth(&self) -> &crate::token::ClientAuth {
@@ -411,15 +453,6 @@ fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
         return Err(RuntimeError::DuplicatePeerAddress { address: *address });
     }
     Ok(())
-}
-
-fn not_leader(leader_hint: Option<NodeId>) -> ConnectError {
-    match leader_hint {
-        Some(leader) => {
-            ConnectError::failed_precondition(format!("not leader; leader is {}", leader.0))
-        }
-        None => ConnectError::failed_precondition("not leader; leader unknown"),
-    }
 }
 
 fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
