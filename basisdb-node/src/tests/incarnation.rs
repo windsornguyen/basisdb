@@ -71,30 +71,31 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let config = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 1).await?.remove(0);
-    let node = Running::boot(config.clone()).await?;
+    let (configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 1)?;
+    let (config, sockets) = (configs[0].clone(), &sockets[0]);
+    let node = Running::boot(config.clone(), sockets).await?;
     wait_for_runtime_leader(&node.runtime).await?;
     let client_id = registered_session(&node.runtime).await?;
     node.runtime.propose(put_command(client_id, 1, false)).await?;
-    let runtime = node.stop().await;
+    let runtime = node.stop().await?;
     runtime.shutdown().await?;
     drop(runtime);
     let epoch = dir.path().join("epoch");
     copy_dir(&data_dir(&config), &epoch)?;
 
-    let resumed = Running::boot(config.clone()).await?;
+    let resumed = Running::boot(config.clone(), sockets).await?;
     assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
     wait_for_runtime_leader(&resumed.runtime).await?;
     resumed.runtime.propose(put_command(client_id, 2, false)).await?;
-    let runtime = resumed.stop().await;
+    let runtime = resumed.stop().await?;
     runtime.shutdown().await?;
     drop(runtime);
 
     fs::remove_dir_all(data_dir(&config))?;
     copy_dir(&epoch, &data_dir(&config))?;
-    let rebooted = Running::boot(config.clone()).await?;
+    let rebooted = Running::boot(config.clone(), sockets).await?;
     assert_eq!(MemberId::new(Slot(0), 2), rebooted.runtime.member());
-    drop(rebooted.stop().await);
+    drop(rebooted.stop().await?);
     Ok(())
 }
 
