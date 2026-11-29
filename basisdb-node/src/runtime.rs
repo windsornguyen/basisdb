@@ -8,39 +8,41 @@
 //! Every step is serialized with its WAL. Persistent state is synced before
 //! network effects are released, then committed commands are applied in order.
 
+mod identity;
 mod propose;
 mod read;
 mod snapshot;
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use basisdb_raft::raft::{Effects, Message, Persistent, SendSnapshot};
-use basisdb_raft::{
-    Command, CompactError, Configuration, LogIndex, NodeId, RaftNode, SnapshotMeta,
-};
+use basisdb_raft::raft::{Effects, Message, SendSnapshot};
+use basisdb_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::ConnectError;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{Duration, Instant, sleep_until};
+use tracing::info;
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
+use crate::incarnation::{Boot, IncarnationError, MemberId, digest};
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
+use identity::retire;
 use propose::{PendingProposal, lock_waiters};
+use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeError {
-    #[error("node id {node_id} does not match consensus id {consensus_id}")]
-    IdentityMismatch { node_id: NodeId, consensus_id: NodeId },
-    #[error("cluster peers do not map node {node_id} to its Raft address {raft_addr}")]
-    InvalidSelfPeer { node_id: NodeId, raft_addr: std::net::SocketAddr },
+    #[error("cluster peers do not map slot {slot} to its Raft address {raft_addr}")]
+    InvalidSelfPeer { slot: crate::incarnation::Slot, raft_addr: std::net::SocketAddr },
     #[error("cluster peers contain duplicate Raft address {address}")]
     DuplicatePeerAddress { address: std::net::SocketAddr },
     #[error("storage.snapshot_entries must be at least 1")]
@@ -51,6 +53,14 @@ pub(crate) enum RuntimeError {
     Snapshot(#[from] SnapshotError),
     #[error(transparent)]
     Compact(#[from] CompactError),
+    #[error(transparent)]
+    Incarnation(#[from] IncarnationError),
+    #[error("moving unproven Raft state to {dir} failed")]
+    Retire {
+        dir: std::path::PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("snapshot at index {snapshot} is behind the Raft log's snapshot at index {log}")]
     SnapshotBehindLog { snapshot: LogIndex, log: LogIndex },
     #[error("Raft runtime previously failed")]
@@ -63,7 +73,7 @@ pub(crate) enum MessageError {
     WrongRecipient { expected: NodeId, actual: NodeId },
     #[error("Raft message sender {sender} is not in the cluster")]
     UnknownSender { sender: NodeId },
-    #[error("Raft message claims this node as its sender")]
+    #[error("Raft message claims this node's slot as its sender")]
     SelfMessage,
 }
 
@@ -74,6 +84,7 @@ struct RaftMachine {
 
 pub(crate) struct RaftRuntime {
     config: NodeConfig,
+    member: MemberId,
     machine: Mutex<RaftMachine>,
     state: Arc<RwLock<KvState>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
@@ -90,29 +101,46 @@ pub(crate) struct RaftRuntime {
 }
 
 impl RaftRuntime {
-    /// Open the WAL and the snapshot file, and load the snapshot into `state`.
+    /// Decide which member this boot is, open the WAL and the snapshot file,
+    /// and load the snapshot into `state`. Nothing votes or acks before this returns.
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
     ) -> Result<Self, RuntimeError> {
         validate_config(&config)?;
         // A joining node starts with no voters and learns its configuration from the leader's log.
-        let voters = if config.join { Vec::new() } else { config.peers.keys().copied().collect() };
+        let voters = if config.join {
+            Vec::new()
+        } else {
+            config.peers.keys().map(|slot| MemberId::first(*slot).node()).collect()
+        };
         let initial = RaftNode::new(config.consensus.clone(), &voters);
-        let store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
+        let mut store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
+        let boot = config.durability.boot(config.slot, &digest(store.persistent())?).await?;
+        let member = boot.member();
+        info!(%member, ?boot, "decided Raft member");
+        let mut consensus = config.consensus.clone();
+        consensus.id = member.node();
+        if let Boot::Rejoin { stale, .. } = boot {
+            drop(store);
+            retire(&config, stale)?;
+            let empty = RaftNode::new(consensus.clone(), &[]);
+            store = RaftStore::open(&config.raft_dir(), empty.persistent().clone())?;
+        }
         let mut persistent = store.persistent().clone();
         if let Some((meta, restored)) = crate::snapshot::read(&config.snapshot_dir())? {
             restore_snapshot(&mut persistent, meta)?;
             *state.write().await = restored;
         }
-        let node = RaftNode::restore(config.consensus.clone(), persistent);
+        let node = RaftNode::restore(consensus, persistent);
         let transport = PeerTransport::new(config.raft_key.clone());
         // Addresses the log replicated override the configured ones.
-        for (id, addr) in config.peers.iter().chain(&state.read().await.peers) {
-            transport.add(*id, *addr);
+        for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
+            transport.add(*slot, *addr);
         }
         Ok(Self {
             config,
+            member,
             machine: Mutex::new(RaftMachine { node, store }),
             state,
             waiters: Arc::new(StdMutex::new(HashMap::new())),
@@ -158,13 +186,13 @@ impl RaftRuntime {
     }
 
     pub(crate) fn validate_message(&self, message: &Message) -> Result<(), MessageError> {
-        if message.to != self.config.node_id {
+        if message.to != self.member.node() {
             return Err(MessageError::WrongRecipient {
-                expected: self.config.node_id,
+                expected: self.member.node(),
                 actual: message.to,
             });
         }
-        if message.from == self.config.node_id {
+        if MemberId::from(message.from).slot() == self.config.slot {
             return Err(MessageError::SelfMessage);
         }
         if !self.transport.contains(message.from) {
@@ -269,10 +297,15 @@ impl RaftRuntime {
     async fn apply_command(&self, command: &Command) -> Result<KvApplyResult, ConnectError> {
         let entry: KvEntry = serde_json::from_slice(&command.0)
             .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
-        if let KvCommand::SetPeer { id, raft_addr } = &entry.command {
-            self.transport.add(*id, *raft_addr);
+        let route = match &entry.command {
+            KvCommand::SetPeer { slot, raft_addr, .. } => Some((*slot, *raft_addr)),
+            _ => None,
+        };
+        let result = self.state.write().await.apply(entry);
+        if let (Some((slot, raft_addr)), Ok(_)) = (route, &result) {
+            self.transport.add(slot, raft_addr);
         }
-        self.state.write().await.apply(entry)
+        result
     }
 
     fn complete_waiter(
@@ -300,31 +333,13 @@ impl RaftRuntime {
     }
 }
 
-/// Bring the log up to a snapshot file written before a crash kept the WAL from following.
-fn restore_snapshot(persistent: &mut Persistent, meta: SnapshotMeta) -> Result<(), RuntimeError> {
-    let log = persistent.log.snapshot_index();
-    if meta.index < log {
-        return Err(RuntimeError::SnapshotBehindLog { snapshot: meta.index, log });
-    }
-    if meta.index > log {
-        persistent.log.install_snapshot(meta.index, meta.term, meta.configuration);
-    }
-    Ok(())
-}
-
 fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
     if config.snapshot_entries == 0 {
         return Err(RuntimeError::ZeroSnapshotEntries);
     }
-    if config.node_id != config.consensus.id {
-        return Err(RuntimeError::IdentityMismatch {
-            node_id: config.node_id,
-            consensus_id: config.consensus.id,
-        });
-    }
-    if config.peers.get(&config.node_id) != Some(&config.raft_addr) {
+    if config.peers.get(&config.slot) != Some(&config.raft_addr) {
         return Err(RuntimeError::InvalidSelfPeer {
-            node_id: config.node_id,
+            slot: config.slot,
             raft_addr: config.raft_addr,
         });
     }
@@ -360,6 +375,7 @@ mod tests {
     use tokio::time::timeout;
 
     use crate::RaftKey;
+    use crate::incarnation::{Durability, Slot};
 
     use super::*;
 
@@ -380,15 +396,11 @@ mod tests {
     fn invariant_runtime_identity_is_unambiguous() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = test_config(dir.path());
-        config.consensus.id = NodeId(1);
-        assert!(matches!(validate_config(&config), Err(RuntimeError::IdentityMismatch { .. })));
-
-        let mut config = test_config(dir.path());
         config.raft_addr.set_port(19_092);
         assert!(matches!(validate_config(&config), Err(RuntimeError::InvalidSelfPeer { .. })));
 
         let mut config = test_config(dir.path());
-        config.peers.insert(NodeId(1), config.raft_addr);
+        config.peers.insert(Slot(1), config.raft_addr);
         assert!(matches!(validate_config(&config), Err(RuntimeError::DuplicatePeerAddress { .. })));
     }
 
@@ -450,19 +462,20 @@ mod tests {
     }
 
     fn test_config(path: &std::path::Path) -> NodeConfig {
-        let node_id = NodeId(0);
+        let slot = Slot(0);
         let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
         NodeConfig {
-            node_id,
+            slot,
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090)),
             raft_addr,
-            peers: BTreeMap::from([(node_id, raft_addr)]),
+            peers: BTreeMap::from([(slot, raft_addr)]),
             raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
             storage: StorageOptions {
                 name: SharedString::literal("test"),
                 data_dir: SharedString::from(path.to_string_lossy()),
             },
-            consensus: crate::raft_config(node_id),
+            consensus: crate::raft_config(slot),
+            durability: Durability::Stable,
             join: false,
             snapshot_entries: 8192,
         }

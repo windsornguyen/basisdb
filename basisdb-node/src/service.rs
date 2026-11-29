@@ -23,7 +23,8 @@ use connectrpc::{
     ServiceStream,
 };
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{RwLock, watch};
 use tracing::{info, instrument};
 
 use crate::command::{
@@ -36,18 +37,13 @@ use crate::transport::raft_app;
 
 #[derive(Clone)]
 pub(crate) struct KvApi {
-    pub(crate) config: NodeConfig,
     state: Arc<RwLock<KvState>>,
     pub(crate) runtime: Arc<RaftRuntime>,
 }
 
 impl KvApi {
-    pub(crate) fn new(
-        config: NodeConfig,
-        state: Arc<RwLock<KvState>>,
-        runtime: Arc<RaftRuntime>,
-    ) -> Self {
-        Self { config, state, runtime }
+    pub(crate) fn new(state: Arc<RwLock<KvState>>, runtime: Arc<RaftRuntime>) -> Self {
+        Self { state, runtime }
     }
 }
 
@@ -55,7 +51,7 @@ impl KvApi {
 pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let state = Arc::new(RwLock::new(KvState::new()));
     let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-    let api = Arc::new(KvApi::new(config.clone(), state, runtime.clone()));
+    let api = Arc::new(KvApi::new(state, runtime.clone()));
     let client_app = kv_app(api);
     let raft_app = raft_app(runtime.clone());
     let client_listener = TcpListener::bind(config.client_addr)
@@ -66,7 +62,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         .with_context(|| format!("binding BasisDB Raft API to {}", config.raft_addr))?;
 
     info!(
-        node_id = config.node_id.0,
+        member = %runtime.member(),
         client_addr = %config.client_addr,
         raft_addr = %config.raft_addr,
         peer_count = config.peers.len(),
@@ -74,12 +70,51 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         "serving BasisDB KV API"
     );
 
-    tokio::try_join!(
-        async { axum::serve(client_listener, client_app).await.context("serving KV API") },
-        async { axum::serve(raft_listener, raft_app).await.context("serving Raft API") },
-        async { runtime.run().await.context("driving Raft runtime") },
-    )?;
+    let (stop, stopping) = watch::channel(());
+    let drained = |mut stopping: watch::Receiver<()>| async move {
+        let _ = stopping.changed().await;
+    };
+    let serving = async {
+        tokio::try_join!(
+            async {
+                axum::serve(client_listener, client_app)
+                    .with_graceful_shutdown(drained(stopping.clone()))
+                    .await
+                    .context("serving KV API")
+            },
+            async {
+                axum::serve(raft_listener, raft_app)
+                    .with_graceful_shutdown(drained(stopping.clone()))
+                    .await
+                    .context("serving Raft API")
+            },
+        )
+    };
+    let driving = async { runtime.clone().run().await.context("driving Raft runtime") };
+    tokio::pin!(serving, driving);
+    tokio::select! {
+        served = &mut serving => served.map(|_| ())?,
+        driven = &mut driving => driven?,
+        signalled = shutdown_signal() => signalled?,
+    }
+    info!("stopping: draining RPCs");
+    let _ = stop.send(());
+    // The driver keeps stepping while in-flight RPCs finish, then stops with the select.
+    tokio::select! {
+        served = &mut serving => served.map(|_| ())?,
+        driven = &mut driving => driven?,
+    }
+    runtime.shutdown().await.context("recording a clean shutdown")?;
     Ok(())
+}
+
+/// Resolve on SIGTERM, which Dedalus Machines send before sleep, or on ctrl-c.
+async fn shutdown_signal() -> Result<()> {
+    let mut terminate = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
+    tokio::select! {
+        interrupted = tokio::signal::ctrl_c() => interrupted.context("waiting for ctrl-c"),
+        _ = terminate.recv() => Ok(()),
+    }
 }
 
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
@@ -233,7 +268,7 @@ impl KvService for KvApi {
         let mode = self.runtime.mode().await;
         let state = self.state.read().await;
         Response::ok(StatusResponse {
-            node_id: self.config.node_id.0,
+            node_id: self.runtime.member().node().0,
             mode,
             key_count: usize_to_u64(state.entries.len())?,
             ..Default::default()

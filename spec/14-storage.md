@@ -155,11 +155,19 @@ Aurora PostgreSQL (§6). MemoryDB checks linearizability with Porcupine
 ## Order of Work
 
 1. Incarnations and member replacement, so Machines that roll back are safe.
-2. Snapshots at a version, written in the background with no apply pause.
-3. Snapshots in object storage, with `InstallSnapshot` carrying a reference.
-4. Sorted files on object storage behind the MVCC keyspace, evaluating SlateDB
+2. Recovery after a majority of members restart without stable state. No
+   quorum of current members remains, so the cluster refuses writes, and each
+   such node keeps the state it could not prove current in
+   `stale-<incarnation>` under its data directory. `bdb recover
+   --force-new-cluster --from <slot>` will start a one-node cluster from the
+   most advanced stale state, as etcd's `--force-new-cluster` does, and warn
+   that writes acknowledged after that state may be lost. The alpha's command
+   refuses and names those directories.
+3. Snapshots at a version, written in the background with no apply pause.
+4. Snapshots in object storage, with `InstallSnapshot` carrying a reference.
+5. Sorted files on object storage behind the MVCC keyspace, evaluating SlateDB
    first.
-5. A journal interface behind the Raft log, so a conditional-append log in
+6. A journal interface behind the Raft log, so a conditional-append log in
    object storage can replace replicated local disks where that is cheaper.
 
 ## References

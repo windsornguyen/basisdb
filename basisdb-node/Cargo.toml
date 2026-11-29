@@ -20,16 +20,18 @@ basisdb-raft = { workspace = true }
 basisdb-storage = { workspace = true }
 basisdb-wal = { workspace = true }
 basisdb-proto = { workspace = true }
-connectrpc = { workspace = true, features = ["axum"] }
+connectrpc = { workspace = true, features = ["axum", "client"] }
 fs-err = { workspace = true }
 hmac = { workspace = true }
 http-body-util = { workspace = true }
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+url = "2.5.9"
 
 [dev-dependencies]
 tempfile = { workspace = true }

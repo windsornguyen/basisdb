@@ -12,9 +12,10 @@ use std::net::SocketAddr;
 use basisdb_proto::generated::basisdb::kv::v1::{
     DeleteResponse, PutResponse, RegisterSessionResponse,
 };
-use basisdb_raft::NodeId;
 use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
+
+use crate::incarnation::{MemberId, Slot};
 
 pub(crate) const MAX_VALUE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_NAMESPACE_BYTES: usize = 255;
@@ -50,9 +51,11 @@ pub(crate) enum KvCommand {
         key: String,
         if_match: String,
     },
+    /// Route `slot` to `raft_addr`, where `member` now serves it.
     SetPeer {
-        id: NodeId,
+        slot: Slot,
         raft_addr: SocketAddr,
+        member: MemberId,
     },
 }
 
@@ -72,7 +75,9 @@ pub(crate) struct KvState {
     sessions: HashMap<u64, SessionState>,
     clock_ms: u64,
     last_sweep_ms: u64,
-    pub(crate) peers: BTreeMap<NodeId, SocketAddr>,
+    pub(crate) peers: BTreeMap<Slot, SocketAddr>,
+    /// The highest incarnation each slot has been routed to; a lower one is never admitted again.
+    pub(crate) incarnations: BTreeMap<Slot, u32>,
 }
 
 impl KvState {
@@ -112,11 +117,32 @@ impl KvState {
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
                 self.apply_delete(client_id, sequence, &namespace, &key, &if_match)
             }
-            KvCommand::SetPeer { id, raft_addr } => {
-                self.peers.insert(id, raft_addr);
-                Ok(KvApplyResult::SetPeer)
+            KvCommand::SetPeer { slot, raft_addr, member } => {
+                self.set_peer(slot, raft_addr, member)
             }
         }
+    }
+
+    fn set_peer(
+        &mut self,
+        slot: Slot,
+        raft_addr: SocketAddr,
+        member: MemberId,
+    ) -> Result<KvApplyResult, ConnectError> {
+        if member.slot() != slot {
+            return Err(ConnectError::invalid_argument(format!(
+                "member {member} does not occupy slot {slot}"
+            )));
+        }
+        let highest = self.incarnations.get(&slot).copied().unwrap_or(0);
+        if member.incarnation() < highest {
+            return Err(ConnectError::failed_precondition(format!(
+                "member {member} is older than incarnation {highest} of slot {slot}"
+            )));
+        }
+        self.incarnations.insert(slot, member.incarnation());
+        self.peers.insert(slot, raft_addr);
+        Ok(KvApplyResult::SetPeer)
     }
 
     fn expire_sessions(&mut self) {

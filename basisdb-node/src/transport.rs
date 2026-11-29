@@ -26,6 +26,7 @@ use tokio::time::{Duration, timeout};
 use tracing::warn;
 
 use crate::RaftKey;
+use crate::incarnation::{MemberId, Slot};
 use crate::runtime::RaftRuntime;
 
 const RAFT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
@@ -41,8 +42,9 @@ struct Peer {
     snapshot_permit: Arc<Semaphore>,
 }
 
+/// Routes by slot, so a member's messages reach whichever incarnation serves its slot.
 pub(crate) struct PeerTransport {
-    peers: RwLock<BTreeMap<NodeId, Peer>>,
+    peers: RwLock<BTreeMap<Slot, Peer>>,
     key: RaftKey,
 }
 
@@ -51,18 +53,18 @@ impl PeerTransport {
         Self { peers: RwLock::new(BTreeMap::new()), key }
     }
 
-    /// Route messages for `id` to `addr`, replacing any earlier address.
-    pub(crate) fn add(&self, id: NodeId, addr: SocketAddr) {
+    /// Route messages for `slot` to `addr`, replacing any earlier address.
+    pub(crate) fn add(&self, slot: Slot, addr: SocketAddr) {
         let peer = Peer {
             addr,
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)),
             snapshot_permit: Arc::new(Semaphore::new(1)),
         };
-        write_peers(&self.peers).insert(id, peer);
+        write_peers(&self.peers).insert(slot, peer);
     }
 
     pub(crate) fn contains(&self, id: NodeId) -> bool {
-        read_peers(&self.peers).contains_key(&id)
+        read_peers(&self.peers).contains_key(&MemberId::from(id).slot())
     }
 
     /// Send without waiting; Raft treats a dropped message as loss and retries.
@@ -86,7 +88,7 @@ impl PeerTransport {
         slots: impl Fn(&Peer) -> &Arc<Semaphore>,
     ) -> Option<(SocketAddr, OwnedSemaphorePermit)> {
         let peers = read_peers(&self.peers);
-        let Some(peer) = peers.get(&to) else {
+        let Some(peer) = peers.get(&MemberId::from(to).slot()) else {
             warn!(to = to.0, "dropping Raft message for a node with no known address");
             return None;
         };
@@ -98,18 +100,14 @@ impl PeerTransport {
     }
 }
 
-fn read_peers(
-    peers: &RwLock<BTreeMap<NodeId, Peer>>,
-) -> RwLockReadGuard<'_, BTreeMap<NodeId, Peer>> {
+fn read_peers(peers: &RwLock<BTreeMap<Slot, Peer>>) -> RwLockReadGuard<'_, BTreeMap<Slot, Peer>> {
     match peers.read() {
         Ok(peers) => peers,
         Err(_poisoned) => std::process::abort(),
     }
 }
 
-fn write_peers(
-    peers: &RwLock<BTreeMap<NodeId, Peer>>,
-) -> RwLockWriteGuard<'_, BTreeMap<NodeId, Peer>> {
+fn write_peers(peers: &RwLock<BTreeMap<Slot, Peer>>) -> RwLockWriteGuard<'_, BTreeMap<Slot, Peer>> {
     match peers.write() {
         Ok(peers) => peers,
         Err(_poisoned) => std::process::abort(),

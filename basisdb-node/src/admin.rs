@@ -16,6 +16,7 @@ use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
 
 use crate::command::{KvApplyResult, KvCommand};
+use crate::incarnation::MemberId;
 use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
@@ -91,6 +92,12 @@ impl AdminService for KvApi {
     }
 }
 
+fn parse_raft_addr(raft_addr: &str) -> Result<SocketAddr, ConnectError> {
+    raft_addr
+        .parse()
+        .map_err(|_| ConnectError::invalid_argument("raft_addr is not an IP address and port"))
+}
+
 impl KvApi {
     /// Replicate a node's Raft address before it joins, so every server can
     /// reach it once the leader starts replicating to it.
@@ -101,10 +108,10 @@ impl KvApi {
             }
             return Err(ConnectError::invalid_argument("unknown node needs raft_addr"));
         }
-        let raft_addr = raft_addr.parse::<SocketAddr>().map_err(|_| {
-            ConnectError::invalid_argument("raft_addr is not an IP address and port")
-        })?;
-        match self.runtime.propose(KvCommand::SetPeer { id: node, raft_addr }).await? {
+        let raft_addr = parse_raft_addr(raft_addr)?;
+        let member = MemberId::from(node);
+        let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, member };
+        match self.runtime.propose(route).await? {
             KvApplyResult::SetPeer => Ok(()),
             KvApplyResult::RegisterSession(_)
             | KvApplyResult::Put(_)

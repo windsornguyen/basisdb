@@ -14,8 +14,10 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 
 use basisdb_core::{SharedString, fs, install_diagnostics};
-use basisdb_node::{NodeConfig, RaftKey, raft_config};
-use basisdb_raft::{NodeId, ReadOnly};
+use basisdb_node::{
+    Durability, IncarnationStore, NodeConfig, RaftKey, Rollback, STALE_PREFIX, Slot, raft_config,
+};
+use basisdb_raft::ReadOnly;
 use basisdb_storage::StorageOptions;
 use clap::{Parser, Subcommand};
 use miette::{Context, IntoDiagnostic, Result};
@@ -53,6 +55,15 @@ enum Command {
         #[arg(long, default_value = "basisdb.toml")]
         config: PathBuf,
     },
+    /// Rebuild a cluster that lost its quorum from this node's stale state.
+    Recover {
+        /// Start a one-node cluster from this node's most recent stale state.
+        #[arg(long)]
+        force_new_cluster: bool,
+        /// Path to the config file.
+        #[arg(long, default_value = "basisdb.toml")]
+        config: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -76,6 +87,15 @@ async fn main() -> Result<()> {
         Command::CheckConfig { config } => {
             load_node_config(&config).context("configuration check failed")?;
             tracing::info!(path = %config.display(), "configuration OK");
+        }
+        Command::Recover { config, .. } => {
+            let data_dir = load_node_config(&config)?.storage.data_dir;
+            let data_dir = data_dir.as_str();
+            return Err(miette::miette!(
+                "bdb recover --force-new-cluster is not implemented in this alpha; \
+                 the state rejoining boots could not prove current is kept in \
+                 {data_dir}/{STALE_PREFIX}<incarnation>"
+            ));
         }
     }
 
@@ -112,6 +132,25 @@ struct ConfigFile {
     cluster: ClusterSection,
     #[serde(default)]
     consensus: ConsensusSection,
+    #[serde(default)]
+    durability: DurabilitySection,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DurabilitySection {
+    // Optional only so a missing key can name both choices; there is no default.
+    disk: Option<Disk>,
+    incarnation_store: Option<String>,
+}
+
+/// Whether the node's disk keeps every write it acknowledged.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Disk {
+    /// Acknowledged writes survive every restart.
+    Stable,
+    /// The disk may restart from an earlier copy, as a Dedalus Machine does.
+    Rollback,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -163,6 +202,8 @@ fn default_snapshot_entries() -> u64 {
 
 #[derive(Debug, Deserialize)]
 struct ClusterSection {
+    /// Names the cluster's incarnation counters; required in rollback mode.
+    name: Option<String>,
     raft_key: String,
     peers: Vec<PeerSection>,
     #[serde(default)]
@@ -174,6 +215,8 @@ struct PeerSection {
     id: u64,
     host: String,
     raft_port: u16,
+    /// Where the peer serves `Rejoin`; required in rollback mode.
+    client_port: Option<u16>,
 }
 
 fn load_node_config(path: &Path) -> Result<NodeConfig> {
@@ -185,26 +228,26 @@ fn load_node_config(path: &Path) -> Result<NodeConfig> {
 
 fn parse_node_config(contents: &str) -> Result<NodeConfig> {
     let config: ConfigFile = toml::from_str(contents).into_diagnostic()?;
-    let node_id = NodeId(config.node.id);
+    let slot = slot(config.node.id)?;
     let client_addr = resolve_peer_addr(&config.node.host, config.node.client_port)?;
     let raft_addr = resolve_peer_addr(&config.node.host, config.node.raft_port)?;
     let raft_key = RaftKey::from_hex(&config.cluster.raft_key).into_diagnostic()?;
     let peers = peer_addrs(&config.cluster.peers)?;
-    match peers.get(&node_id) {
+    match peers.get(&slot) {
         Some(peer_addr) if *peer_addr == raft_addr => {}
         Some(peer_addr) => {
             return Err(miette::miette!(
-                "cluster peer {} is {peer_addr}, expected node Raft address {raft_addr}",
-                node_id.0
+                "cluster peer {slot} is {peer_addr}, expected node Raft address {raft_addr}"
             ));
         }
         None => {
-            return Err(miette::miette!("cluster.peers must include node.id {}", node_id.0));
+            return Err(miette::miette!("cluster.peers must include node.id {slot}"));
         }
     }
+    let durability = durability(&config)?;
 
     Ok(NodeConfig {
-        node_id,
+        slot,
         client_addr,
         raft_addr,
         peers,
@@ -213,16 +256,51 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
             name: SharedString::from("default"),
             data_dir: SharedString::from(config.storage.data_dir),
         },
-        consensus: raft_config(node_id).with_read_only(config.consensus.read.into()),
+        consensus: raft_config(slot).with_read_only(config.consensus.read.into()),
+        durability,
         join: config.cluster.join,
         snapshot_entries: config.storage.snapshot_entries,
     })
 }
 
-fn peer_addrs(peers: &[PeerSection]) -> Result<BTreeMap<NodeId, SocketAddr>> {
+fn durability(config: &ConfigFile) -> Result<Durability> {
+    let section = &config.durability;
+    match section.disk {
+        None => Err(miette::miette!("durability.disk is required: \"stable\" or \"rollback\"")),
+        Some(Disk::Stable) => Ok(Durability::Stable),
+        Some(Disk::Rollback) => {
+            let url = section.incarnation_store.as_deref().ok_or_else(|| {
+                miette::miette!("durability.incarnation_store is required when disk = \"rollback\"")
+            })?;
+            let name = config.cluster.name.clone().ok_or_else(|| {
+                miette::miette!("cluster.name is required when durability.disk = \"rollback\"")
+            })?;
+            let mut client_peers = BTreeMap::new();
+            for peer in &config.cluster.peers {
+                let port = peer.client_port.ok_or_else(|| {
+                    miette::miette!(
+                        "cluster peer {} needs client_port when durability.disk = \"rollback\"",
+                        peer.id
+                    )
+                })?;
+                client_peers.insert(slot(peer.id)?, resolve_peer_addr(&peer.host, port)?);
+            }
+            let counter = IncarnationStore::s3(url, name).into_diagnostic()?;
+            Ok(Durability::Rollback(Rollback { counter, client_peers }))
+        }
+    }
+}
+
+fn slot(id: u64) -> Result<Slot> {
+    u32::try_from(id)
+        .map(Slot)
+        .map_err(|_| miette::miette!("node id {id} must be below 2^32, the incarnation's bits"))
+}
+
+fn peer_addrs(peers: &[PeerSection]) -> Result<BTreeMap<Slot, SocketAddr>> {
     let mut addrs = BTreeMap::new();
     for peer in peers {
-        let node_id = NodeId(peer.id);
+        let node_id = slot(peer.id)?;
         let addr = resolve_peer_addr(&peer.host, peer.raft_port)?;
         if addrs.values().any(|existing| *existing == addr) {
             return Err(miette::miette!("cluster.peers contains duplicate address {addr}"));
@@ -264,7 +342,9 @@ mod tests {
         assert_eq!(Cli::command().get_name(), "bdb");
         for command in ["start", "check-config"] {
             let cli = Cli::try_parse_from(["bdb", command]).unwrap();
-            let (Command::Start { config } | Command::CheckConfig { config }) = cli.command;
+            let (Command::Start { config }
+            | Command::CheckConfig { config }
+            | Command::Recover { config, .. }) = cli.command;
             assert_eq!(config, PathBuf::from("basisdb.toml"));
         }
     }
@@ -281,7 +361,7 @@ mod tests {
     fn example_configuration_is_valid() {
         let config = parse_node_config(include_str!("../../basisdb.example.toml")).unwrap();
 
-        assert_eq!(config.node_id, NodeId(0));
+        assert_eq!(config.slot, Slot(0));
         assert_eq!(config.peers.len(), 1);
     }
 

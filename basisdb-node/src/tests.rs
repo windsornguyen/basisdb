@@ -11,14 +11,16 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use basisdb_core::SharedString;
-use basisdb_raft::NodeId;
 use basisdb_storage::StorageOptions;
+use fs_err as fs;
+use object_store::memory::InMemory;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvName, KvState, MAX_VALUE_BYTES};
 use crate::config::NodeConfig;
+use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
@@ -64,7 +66,7 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     let config = test_config(dir.path());
     let state = Arc::new(RwLock::new(KvState::new()));
     let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-    let api = Arc::new(KvApi::new(config, state, runtime.clone()));
+    let api = Arc::new(KvApi::new(state, runtime.clone()));
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(axum::serve(listener, kv_app(api)).into_future());
@@ -184,7 +186,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     let peers = listeners
         .iter()
         .enumerate()
-        .map(|(id, listener)| Ok((NodeId(u64::try_from(id)?), listener.local_addr()?)))
+        .map(|(id, listener)| Ok((Slot(u32::try_from(id)?), listener.local_addr()?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
     let key = RaftKey::from_hex(&"01".repeat(32))?;
     let mut states = Vec::new();
@@ -193,10 +195,10 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     let mut drivers = Vec::new();
 
     for (id, listener) in listeners.into_iter().enumerate() {
-        let node_id = NodeId(u64::try_from(id)?);
+        let slot = Slot(u32::try_from(id)?);
         let state = Arc::new(RwLock::new(KvState::new()));
         let config = NodeConfig {
-            node_id,
+            slot,
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             raft_addr: listener.local_addr()?,
             peers: peers.clone(),
@@ -205,7 +207,8 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
                 name: SharedString::literal("test"),
                 data_dir: SharedString::from(dir.path().join(id.to_string()).to_string_lossy()),
             },
-            consensus: crate::raft_config(node_id),
+            consensus: crate::raft_config(slot),
+            durability: Durability::Stable,
             join: false,
             snapshot_entries: 8192,
         };
@@ -245,20 +248,140 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     Ok(())
 }
 
+/// A clean shutdown's proof resumes one boot as the same member; a second boot
+/// from the same epoch finds the proof consumed and must rejoin as a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 1).await?.remove(0);
+    let node = Running::boot(config.clone()).await?;
+    wait_for_runtime_leader(&node.runtime).await?;
+    let client_id = registered_session(&node.runtime).await?;
+    node.runtime.propose(put_command(client_id, 1, false)).await?;
+    let runtime = node.stop().await;
+    runtime.shutdown().await?;
+    drop(runtime);
+    let epoch = dir.path().join("epoch");
+    copy_dir(&data_dir(&config), &epoch)?;
+
+    let resumed = Running::boot(config.clone()).await?;
+    assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
+    wait_for_runtime_leader(&resumed.runtime).await?;
+    resumed.runtime.read_index().await?;
+    assert!(resumed.state.read().await.entries.contains_key(&KvName::new("test", "key")?));
+    drop(resumed.stop().await);
+
+    fs::remove_dir_all(data_dir(&config))?;
+    copy_dir(&epoch, &data_dir(&config))?;
+    let rebooted = Running::boot(config.clone()).await?;
+    assert_eq!(MemberId::new(Slot(0), 2), rebooted.runtime.member());
+    assert!(data_dir(&config).join("stale-1/raft").exists());
+    drop(rebooted.stop().await);
+    Ok(())
+}
+
+/// One node's driver and servers, aborted together to simulate a crash.
+struct Running {
+    runtime: Arc<RaftRuntime>,
+    state: Arc<RwLock<KvState>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Running {
+    async fn boot(config: NodeConfig) -> Result<Self> {
+        let raft = TcpListener::bind(config.raft_addr).await?;
+        let client = TcpListener::bind(config.client_addr).await?;
+        let state = Arc::new(RwLock::new(KvState::new()));
+        let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
+        let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));
+        let raft_app = raft_app(runtime.clone());
+        let driver = runtime.clone();
+        let tasks = vec![
+            tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
+            tokio::spawn(async move { drop(axum::serve(client, kv_app(api)).await) }),
+            tokio::spawn(async move { drop(driver.run().await) }),
+        ];
+        Ok(Self { runtime, state, tasks })
+    }
+
+    /// Abort every task and return the runtime, which no task holds any more.
+    async fn stop(self) -> Arc<RaftRuntime> {
+        for task in &self.tasks {
+            task.abort();
+        }
+        for task in self.tasks {
+            let _ = task.await;
+        }
+        self.runtime
+    }
+}
+
+async fn rollback_configs(
+    dir: &std::path::Path,
+    store: &Arc<InMemory>,
+    size: u32,
+) -> Result<Vec<NodeConfig>> {
+    let mut addrs = Vec::new();
+    for _ in 0..size {
+        addrs.push((free_addr().await?, free_addr().await?));
+    }
+    let peers =
+        (0..size).map(Slot).zip(addrs.iter().map(|addr| addr.0)).collect::<BTreeMap<_, _>>();
+    let client_peers = (0..size).map(Slot).zip(addrs.iter().map(|addr| addr.1)).collect();
+    let rollback = Rollback {
+        counter: IncarnationStore::new(store.clone(), "counters".into(), "test".to_owned()),
+        client_peers,
+    };
+    let mut configs = Vec::new();
+    for (slot, (raft_addr, client_addr)) in (0..size).map(Slot).zip(addrs) {
+        let mut config = test_config(&dir.join(slot.to_string()));
+        config.slot = slot;
+        config.raft_addr = raft_addr;
+        config.client_addr = client_addr;
+        config.peers.clone_from(&peers);
+        config.consensus = crate::raft_config(slot);
+        config.durability = Durability::Rollback(rollback.clone());
+        configs.push(config);
+    }
+    Ok(configs)
+}
+
+async fn free_addr() -> Result<SocketAddr> {
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?.local_addr()?)
+}
+
+fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
+    std::path::PathBuf::from(config.storage.data_dir.as_str())
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()))?;
+        } else {
+            fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 fn test_config(path: &std::path::Path) -> NodeConfig {
-    let node_id = basisdb_raft::NodeId(0);
+    let slot = Slot(0);
     let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
     NodeConfig {
-        node_id,
+        slot,
         client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090)),
         raft_addr,
-        peers: std::collections::BTreeMap::from([(node_id, raft_addr)]),
+        peers: std::collections::BTreeMap::from([(slot, raft_addr)]),
         raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
         storage: StorageOptions {
             name: SharedString::literal("test"),
             data_dir: SharedString::from(path.to_string_lossy()),
         },
-        consensus: crate::raft_config(node_id),
+        consensus: crate::raft_config(slot),
+        durability: Durability::Stable,
         join: false,
         snapshot_entries: 8192,
     }

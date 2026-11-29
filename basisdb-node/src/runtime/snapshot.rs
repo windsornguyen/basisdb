@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use basisdb_raft::raft::{Effects, Message};
-use basisdb_raft::{NodeId, RaftNode};
+use basisdb_raft::raft::{Effects, Message, Persistent};
+use basisdb_raft::{NodeId, RaftNode, SnapshotMeta};
 use tokio::sync::MutexGuard;
 use tracing::info;
 
@@ -67,10 +67,25 @@ impl RaftRuntime {
     }
 
     pub(crate) fn node_id(&self) -> NodeId {
-        self.config.node_id
+        self.member.node()
     }
 
     pub(crate) fn signer(&self) -> Option<RaftSigner> {
         self.config.raft_key.signer()
     }
+}
+
+/// Bring the log up to a snapshot file written before a crash kept the WAL from following.
+pub(super) fn restore_snapshot(
+    persistent: &mut Persistent,
+    meta: SnapshotMeta,
+) -> Result<(), RuntimeError> {
+    let log = persistent.log.snapshot_index();
+    if meta.index < log {
+        return Err(RuntimeError::SnapshotBehindLog { snapshot: meta.index, log });
+    }
+    if meta.index > log {
+        persistent.log.install_snapshot(meta.index, meta.term, meta.configuration);
+    }
+    Ok(())
 }

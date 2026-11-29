@@ -14,6 +14,7 @@ mod auth;
 mod browse;
 mod command;
 mod config;
+mod incarnation;
 mod runtime;
 mod service;
 mod snapshot;
@@ -23,7 +24,8 @@ mod tests;
 mod transport;
 
 pub use auth::RaftKey;
-pub use config::{NodeConfig, raft_config};
+pub use config::{NodeConfig, STALE_PREFIX, raft_config};
+pub use incarnation::{Durability, IncarnationError, IncarnationStore, MemberId, Rollback, Slot};
 
 /// Launch the node's public KV API and Raft peer API.
 pub async fn launch(config: NodeConfig) -> anyhow::Result<()> {
