@@ -107,6 +107,14 @@ clock, a Put on it must be refused as an unknown session
 (`An abandoned session is refused as unknown`, and
 `An abandoned session expires` once that happens).
 
+The versioned rules check the store the way FoundationDB's `Cycle` and
+`ConsistencyCheck` and SQLite's `integrity_check` do. Every choice comes from
+Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
+
+| Rule | What it does | Properties |
+|---|---|---|
+| `cycle_swap` | Keys `cycle/00` to `cycle/31` each name the next, one ring. A swap reads a->b->c->d and, in one Txn compared on the three keys' mod revisions, rewires them to a->c->b->d. It retries a lost compare, and starts among 1, 2 or 32 nodes so swaps contend | `A cycle swap commits`, `A cycle swap loses its compare`, `A cycle swap commits after ten compare losses`, `A leader changes while a Txn is in flight`, `A Txn outcome is unknown after a leader change` |
+| `cycle_check` | Ranges the ring at a drawn revision on a drawn replica, or linearizably on the leader, and now and then below the compaction watermark | `The cycle is one ring of 32`, `A read below the compaction watermark is refused` |
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up

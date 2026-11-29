@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 import hegel
 from antithesis import assertions, lifecycle
+from cycle import CycleRules
 from hegel import generators
 from knobs import draw_nodes
 from kv import (
@@ -179,7 +180,7 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
     return agrees
 
 
-class Workload(hegel.StateMachine):
+class Workload(CycleRules, hegel.StateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.lock = Lock()
