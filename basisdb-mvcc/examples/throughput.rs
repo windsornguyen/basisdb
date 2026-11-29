@@ -19,7 +19,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use basisdb_mvcc::{Mutation, Store, Value, Version};
+use basisdb_mvcc::{Op, Store, Txn, Value, Version};
 
 const KEYS: u64 = 1_000_000;
 const VALUE_BYTES: usize = 100;
@@ -36,21 +36,21 @@ fn report(phase: &str, operations: u64, start: Instant) {
     println!("{phase}: {operations} operations in {seconds:.3} s, {rate:.0} operations per second");
 }
 
-fn main() -> Result<(), basisdb_mvcc::Conflict> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let value = Value::Str("v".repeat(VALUE_BYTES));
-    let mut store = Store::new();
+    let store = Store::new();
 
     let start = Instant::now();
     for index in 0..KEYS {
-        let mutation = Mutation::Put { key: key(index).to_vec(), value: value.clone() };
-        store.apply(index + 1, &[], vec![mutation])?;
+        let put = Op::Put { key: key(index).to_vec(), value: value.clone() };
+        store.apply(index + 1, Txn { success: vec![put], ..Txn::default() })?;
     }
     report("apply", KEYS, start);
 
     let latest: Version = KEYS;
     let start = Instant::now();
     for index in 0..KEYS {
-        black_box(store.get(&key(index), latest));
+        black_box(store.get(&key(index), latest)?);
     }
     report("get", KEYS, start);
     Ok(())

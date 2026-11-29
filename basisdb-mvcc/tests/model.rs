@@ -5,12 +5,12 @@
 
 //! Differential test of snapshot visibility against a reference model.
 //!
-//! Hegel drives `Store` through random batches over a few keys, snapshot
-//! reads and garbage collection. The model keeps only the history of batches
-//! and what the store answered, and replays it from scratch for every read,
-//! so it shares no versioning or gc code with the store. Each answer the
-//! store gives, accepted or refused, and each read at an active reader's
-//! version must equal the model's.
+//! Hegel drives `Store` through random transactions over a few keys,
+//! snapshot reads with and without pins, event replays and compaction. The
+//! model keeps only the history of transactions and what the store
+//! answered, and replays it from scratch for every read, so it shares no
+//! versioning, compare or compaction code with the store. Each answer the
+//! store gives, accepted or refused, must equal the model's.
 
 // Hegel's rules take their `TestCase` by value.
 #![allow(clippy::needless_pass_by_value, clippy::expect_used)]
@@ -21,9 +21,12 @@ use std::ops::{Bound, RangeBounds};
 use hegel::TestCase;
 use hegel::generators as gs;
 
-use basisdb_mvcc::{Condition, Conflict, Mutation, OrderedF64, PathSeg, Store, Value, Version};
+use basisdb_mvcc::{
+    Compare, CompareResult, Conflict, Event, KeyRange, KeyValue, Op, OrderedF64, Page, Pin, Record,
+    Response, Store, Target, Txn, TxnOutcome, Value, Version, VersionError,
+};
 
-// Few keys, so batches collide on keys and conditions often hold.
+// Few keys, so transactions collide on keys and compares often hold.
 const KEYS: u8 = 8;
 
 fn key(index: u8) -> Vec<u8> {
@@ -33,87 +36,134 @@ fn key(index: u8) -> Vec<u8> {
 /// One apply as the store received it, and what the store answered.
 struct Batch {
     version: Version,
-    conditions: Vec<Condition>,
-    mutations: Vec<Mutation>,
-    result: Result<(), Conflict>,
+    txn: Txn,
+    result: Result<TxnOutcome, Conflict>,
 }
 
-/// Each live key's latest value and the version that wrote it.
-type State = BTreeMap<Vec<u8>, (Version, Value)>;
+/// Each live key's latest value.
+type State = BTreeMap<Vec<u8>, KeyValue>;
 
-/// The model's answer to one apply: the state after it, or the conflict.
+/// The model's answer to one apply: the state after it, the outcome and
+/// the events it wrote, or the conflict.
 fn run(
     state: &State,
     last: Version,
     version: Version,
-    conditions: &[Condition],
-    mutations: &[Mutation],
-) -> Result<State, Conflict> {
+    txn: &Txn,
+) -> Result<(State, TxnOutcome, Vec<Event>), Conflict> {
     if version <= last {
         return Err(Conflict::VersionNotIncreasing { version, last });
     }
-    for condition in conditions {
-        match condition {
-            Condition::Absent { key } => {
-                if let Some((version, _)) = state.get(key) {
-                    return Err(Conflict::Exists { key: key.clone(), version: *version });
-                }
-            }
-            Condition::VersionIs { key, version: expected } => {
-                let actual = state.get(key).map(|(version, _)| *version);
-                if actual != Some(*expected) {
-                    let key = key.clone();
-                    return Err(Conflict::VersionMismatch { key, expected: *expected, actual });
-                }
+    for branch in [&txn.success, &txn.failure] {
+        let mut puts = BTreeSet::new();
+        for op in branch {
+            let Op::Put { key, .. } = op else { continue };
+            let deleted = branch
+                .iter()
+                .any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
+            if deleted || !puts.insert(key.clone()) {
+                return Err(Conflict::DuplicateKey { key: key.clone() });
             }
         }
     }
+    let succeeded = txn.compares.iter().all(|compare| holds(state, compare));
+    let ops = if succeeded { &txn.success } else { &txn.failure };
     let mut next = state.clone();
-    for mutation in mutations.iter().cloned() {
-        match mutation {
-            Mutation::Put { key, value } => {
-                next.insert(key, (version, value));
+    let mut events = Vec::new();
+    let mut responses = Vec::new();
+    for op in ops.iter().cloned() {
+        let response = match op {
+            Op::Put { key, value } => {
+                let record = match next.get(&key) {
+                    Some(old) => Record {
+                        value,
+                        create_revision: old.record.create_revision,
+                        version: old.record.version + 1,
+                    },
+                    None => Record { value, create_revision: version, version: 1 },
+                };
+                let kv = KeyValue { key: key.clone(), mod_revision: version, record };
+                events.push(Event {
+                    key: key.clone(),
+                    revision: version,
+                    record: Some(kv.record.clone()),
+                });
+                next.insert(key, kv);
+                Response::Put
             }
-            Mutation::Delete { key } => {
-                next.remove(&key);
+            Op::DeleteRange { keys } => {
+                let doomed: Vec<Vec<u8>> =
+                    next.keys().filter(|key| keys.contains(*key)).cloned().collect();
+                for key in &doomed {
+                    next.remove(key);
+                    events.push(Event { key: key.clone(), revision: version, record: None });
+                }
+                Response::DeleteRange { deleted: doomed.len() as u64 }
             }
-            Mutation::Patch { key, path, value } => {
-                let mut document = document(&next, &key)?;
-                document.set(&path, value).map_err(|source| path_error(&key, source))?;
-                next.insert(key, (version, document));
-            }
-            Mutation::Unset { key, path } => {
-                let mut document = document(&next, &key)?;
-                document.unset(&path).map_err(|source| path_error(&key, source))?;
-                next.insert(key, (version, document));
-            }
-        }
+            Op::Range { keys, limit } => Response::Range(page(&next, &keys, limit)),
+        };
+        responses.push(response);
     }
-    Ok(next)
+    events.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok((next, TxnOutcome { succeeded, responses }, events))
 }
 
-fn document(state: &State, key: &[u8]) -> Result<Value, Conflict> {
-    match state.get(key) {
-        Some((_, document @ Value::Map(_))) => Ok(document.clone()),
-        _ => Err(Conflict::NotADocument { key: key.to_vec() }),
+/// etcd: every live key in the range must pass; a range with no live key
+/// compares as zeroed metadata and fails every value compare.
+fn holds(state: &State, compare: &Compare) -> bool {
+    let found: Vec<&KeyValue> =
+        state.iter().filter(|(key, _)| compare.keys.contains(*key)).map(|(_, kv)| kv).collect();
+    if found.is_empty() {
+        let ordering = match &compare.target {
+            Target::Value(_) => return false,
+            Target::Version(expected) | Target::Create(expected) | Target::Mod(expected) => {
+                0.cmp(expected)
+            }
+        };
+        return passes(compare.result, ordering);
+    }
+    found.into_iter().all(|kv| {
+        let ordering = match &compare.target {
+            Target::Value(expected) => kv.record.value.cmp(expected),
+            Target::Version(expected) => kv.record.version.cmp(expected),
+            Target::Create(expected) => kv.record.create_revision.cmp(expected),
+            Target::Mod(expected) => kv.mod_revision.cmp(expected),
+        };
+        passes(compare.result, ordering)
+    })
+}
+
+fn passes(result: CompareResult, ordering: std::cmp::Ordering) -> bool {
+    match result {
+        CompareResult::Equal => ordering.is_eq(),
+        CompareResult::NotEqual => ordering.is_ne(),
+        CompareResult::Greater => ordering.is_gt(),
+        CompareResult::Less => ordering.is_lt(),
     }
 }
 
-fn path_error(key: &[u8], source: basisdb_mvcc::PathError) -> Conflict {
-    Conflict::Path { key: key.to_vec(), source }
+fn page(state: &State, keys: &KeyRange, limit: usize) -> Page {
+    let kvs: Vec<KeyValue> =
+        state.iter().filter(|(key, _)| keys.contains(*key)).map(|(_, kv)| kv.clone()).collect();
+    let more = kvs.len() > limit;
+    Page { kvs: kvs.into_iter().take(limit).collect(), more }
 }
 
 /// Accepted versions only increase, so replaying the accepted batches at or
-/// below `at` in history order rebuilds the snapshot at `at`.
-fn replay(history: &[Batch], at: Version) -> (State, Version) {
+/// below `at` in history order rebuilds the snapshot at `at`, and every
+/// event up to it.
+fn replay(history: &[Batch], at: Version) -> (State, Vec<Event>) {
     let mut state = State::new();
+    let mut events = Vec::new();
     let mut last = 0;
     for batch in history.iter().filter(|batch| batch.result.is_ok() && batch.version <= at) {
-        state = run(&state, last, batch.version, &batch.conditions, &batch.mutations)
+        let (next, _, written) = run(&state, last, batch.version, &batch.txn)
             .expect("a batch the store accepted replays");
+        state = next;
+        events.extend(written);
         last = batch.version;
     }
-    (state, last)
+    (state, events)
 }
 
 fn draw_index(tc: &TestCase, max: u8) -> u8 {
@@ -128,112 +178,151 @@ fn draw_version(tc: &TestCase, min: Version, max: Version) -> Version {
     tc.draw(gs::integers::<Version>().min_value(min).max_value(max))
 }
 
-/// Mostly maps, so patches find a document; depth bounds the tree.
-fn draw_value(tc: &TestCase, depth: u8) -> Value {
-    let max = if depth == 0 { 3 } else { 7 };
-    match draw_index(tc, max) {
+/// Few distinct values, so value compares sometimes hold.
+fn draw_value(tc: &TestCase) -> Value {
+    match draw_index(tc, 4) {
         0 => Value::Null,
-        1 => Value::Int(tc.draw(gs::integers::<i64>().min_value(-2).max_value(2))),
-        2 => Value::Str(["", "x"][usize::from(draw_index(tc, 1))].to_owned()),
-        3 => Value::Float(OrderedF64::new(
-            [-0.0, 0.0, 1.5, f64::NAN][usize::from(draw_index(tc, 3))],
-        )),
-        4 => Value::List((0..draw_index(tc, 2)).map(|_| draw_value(tc, depth - 1)).collect()),
-        _ => draw_map(tc, depth - 1),
+        1 => Value::Int(tc.draw(gs::integers::<i64>().min_value(-1).max_value(1))),
+        2 => Value::Bytes(vec![draw_index(tc, 1)]),
+        3 => Value::Float(OrderedF64::new([-0.0, 0.0, f64::NAN][usize::from(draw_index(tc, 2))])),
+        _ => Value::List(vec![Value::Str("x".to_owned())]),
     }
 }
 
-fn draw_map(tc: &TestCase, depth: u8) -> Value {
-    Value::Map(
-        ["a", "b"]
-            .into_iter()
-            .filter(|_| tc.draw(gs::booleans()))
-            .map(|name| (name.to_owned(), draw_value(tc, depth)))
-            .collect(),
-    )
-}
-
-fn draw_path(tc: &TestCase) -> Vec<PathSeg> {
-    (0..=draw_index(tc, 1))
-        .map(|_| match draw_index(tc, 3) {
-            0 => PathSeg::Index(usize::from(draw_index(tc, 1))),
-            choice => PathSeg::Key(["a", "b", "c"][usize::from(choice - 1)].to_owned()),
-        })
-        .collect()
-}
-
-/// A map three times in four, so patches usually find a document.
-fn draw_document(tc: &TestCase) -> Value {
-    if draw_index(tc, 3) == 0 {
-        return draw_value(tc, 2);
+/// Mostly one key, sometimes a range that may be empty or inverted.
+fn draw_range(tc: &TestCase) -> KeyRange {
+    let low = key(draw_index(tc, KEYS));
+    if draw_index(tc, 2) == 0 {
+        return (Bound::Included(low.clone()), Bound::Included(low));
     }
-    draw_map(tc, 1)
+    let high = key(draw_index(tc, KEYS));
+    match draw_index(tc, 3) {
+        0 => (Bound::Included(low), Bound::Excluded(high)),
+        1 => (Bound::Excluded(low), Bound::Included(high)),
+        2 => (Bound::Included(low), Bound::Unbounded),
+        _ => (Bound::Unbounded, Bound::Unbounded),
+    }
 }
 
-fn draw_mutation(tc: &TestCase) -> Mutation {
-    let key = draw_key(tc);
+fn draw_limit(tc: &TestCase) -> usize {
+    match draw_index(tc, 3) {
+        3 => usize::MAX,
+        limit => usize::from(limit),
+    }
+}
+
+fn draw_op(tc: &TestCase) -> Op {
     match draw_index(tc, 7) {
-        0..=2 => Mutation::Put { key, value: draw_document(tc) },
-        3 => Mutation::Delete { key },
-        4 | 5 => Mutation::Patch { key, path: draw_path(tc), value: draw_value(tc, 1) },
-        _ => Mutation::Unset { key, path: draw_path(tc) },
+        0..=3 => Op::Put { key: draw_key(tc), value: draw_value(tc) },
+        4 | 5 => Op::DeleteRange { keys: draw_range(tc) },
+        _ => Op::Range { keys: draw_range(tc), limit: draw_limit(tc) },
     }
+}
+
+fn draw_result(tc: &TestCase) -> CompareResult {
+    [CompareResult::Equal, CompareResult::NotEqual, CompareResult::Greater, CompareResult::Less]
+        [usize::from(draw_index(tc, 3))]
+}
+
+/// The target mostly copies a live key's field, so equality often holds.
+fn draw_compare(tc: &TestCase, latest: &State, last: Version) -> Compare {
+    let keys = draw_range(tc);
+    let found = latest.iter().find(|(key, _)| keys.contains(*key)).map(|(_, kv)| kv);
+    let copy = draw_index(tc, 3) != 0;
+    let target = match (draw_index(tc, 3), found) {
+        (0, Some(kv)) if copy => Target::Version(kv.record.version),
+        (1, Some(kv)) if copy => Target::Create(kv.record.create_revision),
+        (2, Some(kv)) if copy => Target::Mod(kv.mod_revision),
+        (_, Some(kv)) if copy => Target::Value(kv.record.value.clone()),
+        (0, _) => Target::Version(draw_version(tc, 0, 2)),
+        (1, _) => Target::Create(draw_version(tc, 0, last + 1)),
+        (2, _) => Target::Mod(draw_version(tc, 0, last + 1)),
+        _ => Target::Value(draw_value(tc)),
+    };
+    let result =
+        if copy && tc.draw(gs::booleans()) { CompareResult::Equal } else { draw_result(tc) };
+    Compare { keys, target, result }
+}
+
+fn all_keys() -> KeyRange {
+    (Bound::Unbounded, Bound::Unbounded)
 }
 
 struct Model {
-    store: Store,
+    // Pins borrow the store, so the store outlives the test case.
+    store: &'static Store,
     history: Vec<Batch>,
     /// The last version the store accepted.
     last: Version,
     watermark: Version,
-    readers: BTreeSet<Version>,
+    pins: Vec<Pin<'static>>,
 }
 
 impl Model {
     fn new() -> Self {
         Model {
-            store: Store::new(),
+            store: Box::leak(Box::new(Store::new())),
             history: Vec::new(),
             last: 0,
             watermark: 0,
-            readers: BTreeSet::new(),
+            pins: Vec::new(),
         }
     }
 
-    fn draw_reader(&self, tc: &TestCase) -> Version {
-        tc.assume(!self.readers.is_empty());
-        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(self.readers.len() - 1));
-        *self.readers.iter().nth(at).expect("the position is within the set")
+    fn draw_pin(&self, tc: &TestCase) -> &Pin<'static> {
+        tc.assume(!self.pins.is_empty());
+        &self.pins[tc.draw(gs::integers::<usize>().min_value(0).max_value(self.pins.len() - 1))]
     }
 
-    /// Three conditions in four hold, so most batches get past them.
-    fn draw_condition(&self, tc: &TestCase) -> Condition {
-        let key = draw_key(tc);
-        let (latest, _) = replay(&self.history, Version::MAX);
-        let holds = draw_index(tc, 3) != 0;
-        match latest.get(&key) {
-            Some((version, _)) if holds => Condition::VersionIs { key, version: *version },
-            None if holds => Condition::Absent { key },
-            _ if tc.draw(gs::booleans()) => Condition::Absent { key },
-            _ => Condition::VersionIs { key, version: draw_version(tc, 0, self.last + 1) },
+    /// Mostly a version reads may use, sometimes one below the watermark or
+    /// past the last applied version.
+    fn draw_read_version(&self, tc: &TestCase) -> Version {
+        match draw_index(tc, 5) {
+            0 => draw_version(tc, 0, self.last + 1),
+            1 => self.last,
+            _ => draw_version(tc, self.watermark, self.last),
         }
     }
 
-    /// Every key at version `at` must read as the model's snapshot.
-    fn check_snapshot(&self, at: Version) {
-        let (snapshot, _) = replay(&self.history, at);
+    /// What a read at `at` must answer when it is refused.
+    fn refusal(&self, at: Version) -> Option<VersionError> {
+        if at > self.last {
+            return Some(VersionError::Future { requested: at, applied: self.last });
+        }
+        (at < self.watermark)
+            .then_some(VersionError::Compacted { requested: at, watermark: self.watermark })
+    }
+
+    /// Everything a refused apply could have changed.
+    fn dump(&self) -> (Version, Page, Vec<Event>) {
+        let page =
+            self.store.scan(&all_keys(), self.last, usize::MAX).expect("the last version reads");
+        let events = self
+            .store
+            .events_since(&all_keys(), self.watermark + 1)
+            .expect("events above the watermark");
+        (self.store.applied(), page, events)
+    }
+
+    /// Every key through the pin must read as the model's snapshot.
+    fn check_pin(&self, pin: &Pin<'static>) {
+        let (snapshot, _) = replay(&self.history, pin.version());
         for index in 0..KEYS {
             let key = key(index);
-            let expected = snapshot.get(&key).map(|(_, value)| value);
-            assert_eq!(self.store.get(&key, at), expected, "get {key:?} at version {at}");
+            assert_eq!(
+                pin.get(&key).as_ref(),
+                snapshot.get(&key),
+                "pinned get {key:?} at {}",
+                pin.version()
+            );
         }
     }
 }
 
 #[hegel::state_machine]
 impl Model {
-    /// Apply a batch. One draw in eight reuses an old version, which the
-    /// store must refuse.
+    /// Apply a transaction. One draw in eight reuses an old version, which
+    /// the store must refuse.
     #[rule(weight = 4.0)]
     fn apply(&mut self, tc: TestCase) {
         let version = if self.last > 0 && draw_index(&tc, 7) == 0 {
@@ -241,92 +330,129 @@ impl Model {
         } else {
             self.last + draw_version(&tc, 1, 3)
         };
-        let conditions: Vec<Condition> =
-            (0..draw_index(&tc, 3).saturating_sub(1)).map(|_| self.draw_condition(&tc)).collect();
-        let mutations: Vec<Mutation> =
-            (0..draw_index(&tc, 3)).map(|_| draw_mutation(&tc)).collect();
+        let (latest, _) = replay(&self.history, self.last);
+        let txn = Txn {
+            compares: (0..draw_index(&tc, 2))
+                .map(|_| draw_compare(&tc, &latest, self.last))
+                .collect(),
+            success: (0..draw_index(&tc, 3)).map(|_| draw_op(&tc)).collect(),
+            failure: (0..draw_index(&tc, 2)).map(|_| draw_op(&tc)).collect(),
+        };
 
-        let (latest, last) = replay(&self.history, Version::MAX);
-        let expected = run(&latest, last, version, &conditions, &mutations).map(|_| ());
-        let before = self.store.clone();
-        let result = self.store.apply(version, &conditions, mutations.clone());
+        let expected = run(&latest, self.last, version, &txn).map(|(_, outcome, _)| outcome);
+        let before = self.dump();
+        let result = self.store.apply(version, txn.clone());
         assert_eq!(result, expected, "apply at version {version} disagrees with the model");
         if result.is_err() {
             assert_eq!(
-                self.store, before,
+                self.dump(),
+                before,
                 "a refused apply at version {version} changed the store"
             );
         } else {
             self.last = version;
         }
-        self.history.push(Batch { version, conditions, mutations, result });
+        self.history.push(Batch { version, txn, result });
 
-        let (latest, _) = replay(&self.history, Version::MAX);
+        let (latest, _) = replay(&self.history, self.last);
         for index in 0..KEYS {
             let key = key(index);
-            let expected = latest.get(&key).map(|(version, _)| *version);
-            assert_eq!(self.store.latest_version(&key), expected, "latest version of {key:?}");
+            let read = self.store.get(&key, self.last).expect("the last version reads");
+            assert_eq!(read.as_ref(), latest.get(&key), "latest {key:?}");
         }
-    }
-
-    /// Open a snapshot read at a version gc has not passed, half the time
-    /// at the latest version.
-    #[rule(weight = 2.0)]
-    fn begin_read(&mut self, tc: TestCase) {
-        let at = if tc.draw(gs::booleans()) {
-            self.last
-        } else {
-            draw_version(&tc, self.watermark, self.last)
-        };
-        self.readers.insert(at);
-    }
-
-    #[rule(weight = 2.0)]
-    fn end_read(&mut self, tc: TestCase) {
-        let at = self.draw_reader(&tc);
-        self.readers.remove(&at);
     }
 
     #[rule(weight = 3.0)]
     fn get(&mut self, tc: TestCase) {
-        let at = self.draw_reader(&tc);
+        let at = self.draw_read_version(&tc);
         let key = draw_key(&tc);
-        let (snapshot, _) = replay(&self.history, at);
-        let expected = snapshot.get(&key).map(|(_, value)| value);
+        let expected = match self.refusal(at) {
+            Some(refusal) => Err(refusal),
+            None => Ok(replay(&self.history, at).0.get(&key).cloned()),
+        };
         assert_eq!(self.store.get(&key, at), expected, "get {key:?} at version {at}");
     }
 
     #[rule(weight = 2.0)]
     fn scan(&mut self, tc: TestCase) {
-        let at = self.draw_reader(&tc);
-        let low = draw_index(&tc, KEYS);
-        let high = key(tc.draw(gs::integers::<u8>().min_value(low).max_value(KEYS)));
-        let low = key(low);
-        let range: (Bound<Vec<u8>>, Bound<Vec<u8>>) = match draw_index(&tc, 2) {
-            0 => (Bound::Included(low), Bound::Excluded(high)),
-            1 => (Bound::Included(low), Bound::Included(high)),
-            _ => (Bound::Unbounded, Bound::Unbounded),
+        let at = self.draw_read_version(&tc);
+        let range = draw_range(&tc);
+        let limit = draw_limit(&tc);
+        let expected = match self.refusal(at) {
+            Some(refusal) => Err(refusal),
+            None => Ok(page(&replay(&self.history, at).0, &range, limit)),
         };
-        let (snapshot, _) = replay(&self.history, at);
-        let expected: Vec<(&[u8], &Value)> = snapshot
-            .iter()
-            .filter(|(key, _)| range.contains(*key))
-            .map(|(key, (_, value))| (key.as_slice(), value))
-            .collect();
-        let actual: Vec<(&[u8], &Value)> = self.store.scan(range.clone(), at).collect();
-        assert_eq!(actual, expected, "scan {range:?} at version {at}");
+        let actual = self.store.scan(&range, at, limit);
+        assert_eq!(actual, expected, "scan {range:?} limit {limit} at version {at}");
     }
 
-    /// Advance the watermark, never past the oldest active reader.
     #[rule(weight = 1.0)]
-    fn gc(&mut self, tc: TestCase) {
-        let ceiling = self.readers.first().copied().unwrap_or(self.last);
-        tc.assume(ceiling > self.watermark);
-        let watermark = draw_version(&tc, self.watermark + 1, ceiling);
-        self.store.gc(watermark);
-        self.watermark = watermark;
-        for &at in &self.readers {
-            self.check_snapshot(at);
+    fn events_since(&mut self, tc: TestCase) {
+        let start = draw_version(&tc, self.watermark, self.last + 2);
+        let range = draw_range(&tc);
+        let expected = if start <= self.watermark {
+            Err(VersionError::Compacted { requested: start, watermark: self.watermark })
+        } else {
+            let (_, events) = replay(&self.history, self.last);
+            Ok(events
+                .into_iter()
+                .filter(|event| event.revision >= start && range.contains(&event.key))
+                .collect())
+        };
+        let actual = self.store.events_since(&range, start);
+        assert_eq!(actual, expected, "events in {range:?} since {start}");
+    }
+
+    /// Pin a version, which must be applied and not compacted.
+    #[rule(weight = 2.0)]
+    fn pin(&mut self, tc: TestCase) {
+        let at = self.draw_read_version(&tc);
+        let granted = self.store.pin(at);
+        assert_eq!(granted.as_ref().err(), self.refusal(at).as_ref(), "pin {at}");
+        if let Ok(pin) = granted {
+            self.pins.push(pin);
+        }
+    }
+
+    #[rule(weight = 2.0)]
+    fn unpin(&mut self, tc: TestCase) {
+        tc.assume(!self.pins.is_empty());
+        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(self.pins.len() - 1));
+        self.pins.swap_remove(at);
+    }
+
+    /// A pin reads its snapshot even after the watermark passes it.
+    #[rule(weight = 3.0)]
+    fn pinned_scan(&mut self, tc: TestCase) {
+        let range = draw_range(&tc);
+        let limit = draw_limit(&tc);
+        let pin = self.draw_pin(&tc);
+        let expected = page(&replay(&self.history, pin.version()).0, &range, limit);
+        assert_eq!(pin.scan(&range, limit), expected, "pinned scan {range:?} at {}", pin.version());
+    }
+
+    /// Advance the watermark. Sometimes below it or past the last version,
+    /// which the store must refuse.
+    #[rule(weight = 1.0)]
+    fn compact(&mut self, tc: TestCase) {
+        let below = match draw_index(&tc, 5) {
+            0 => draw_version(&tc, 0, self.last + 1),
+            _ => draw_version(&tc, self.watermark, self.last),
+        };
+        let expected = if below > self.last {
+            Err(VersionError::Future { requested: below, applied: self.last })
+        } else if below < self.watermark {
+            Err(VersionError::Compacted { requested: below, watermark: self.watermark })
+        } else {
+            Ok(())
+        };
+        assert_eq!(self.store.compact(below), expected, "compact below {below}");
+        if expected.is_ok() {
+            self.watermark = below;
+        }
+        assert_eq!(self.store.watermark(), self.watermark, "watermark after compact");
+        for pin in &self.pins {
+            self.check_pin(pin);
         }
     }
 }

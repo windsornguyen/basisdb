@@ -3,69 +3,91 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! A multi-version store of values, read at snapshots (`spec/01-mvcc.md`).
+//! A multi-version store read at snapshots (`spec/01-mvcc.md`).
+//!
+//! Every version of every key lives in one ordered keyspace,
+//! `(key, Reverse(version)) -> Option<Record>`, so a key's versions sort
+//! newest first and `None` is a tombstone. One applier writes it; readers at
+//! any applied version run concurrently and never block the applier.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::ops::RangeBounds;
+use std::ops::{Bound, RangeBounds};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering, fence};
 
+use crossbeam_skiplist::SkipMap;
 use thiserror::Error;
 
-use crate::value::{PathError, PathSeg, Value};
+use crate::txn::{self, Compare, Conflict, Op, Response, Txn, TxnOutcome};
+use crate::value::Value;
 
-/// On one Raft range this is the committing log index; TrueTime timestamps
+/// On one Raft range this is the applying log index; TrueTime timestamps
 /// come later.
 pub type Version = u64;
 
-/// Every version of every key. `None` is a tombstone.
+type Versioned = (Vec<u8>, Reverse<Version>);
+type VersionedRange = (Bound<Versioned>, Bound<Versioned>);
+type Entry<'a> = crossbeam_skiplist::map::Entry<'a, Versioned, Option<Record>>;
+
+/// A key's value and etcd's per-key metadata. The entry's own version is its
+/// mod revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub value: Value,
+    /// The version of the put that created the key since its last delete.
+    pub create_revision: Version,
+    /// Puts since creation: 1 for the creating put.
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyValue {
+    pub key: Vec<u8>,
+    pub mod_revision: Version,
+    pub record: Record,
+}
+
+/// Live keys in key order, and whether the limit cut off more.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    pub kvs: Vec<KeyValue>,
+    pub more: bool,
+}
+
+/// One put, or a delete when `record` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub key: Vec<u8>,
+    pub revision: Version,
+    pub record: Option<Record>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum VersionError {
+    #[error("Version {requested} is compacted. The compaction watermark is {watermark}.")]
+    Compacted { requested: Version, watermark: Version },
+    #[error("Version {requested} is not applied yet. The last applied version is {applied}.")]
+    Future { requested: Version, applied: Version },
+}
+
+/// `apply` and `compact` have one caller, the applier. Reads and pins may
+/// come from any thread at once.
+#[derive(Debug, Default)]
 pub struct Store {
-    keys: BTreeMap<Vec<u8>, BTreeMap<Version, Option<Value>>>,
-    // gc can drop the key that held the newest version, so the bound on the
-    // next version is kept apart from the keys.
-    last_version: Version,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mutation {
-    Put {
-        key: Vec<u8>,
-        value: Value,
-    },
-    Delete {
-        key: Vec<u8>,
-    },
-    /// Set `path` in the key's latest map.
-    Patch {
-        key: Vec<u8>,
-        path: Vec<PathSeg>,
-        value: Value,
-    },
-    /// Remove `path` from the key's latest map.
-    Unset {
-        key: Vec<u8>,
-        path: Vec<PathSeg>,
-    },
-}
-
-/// A precondition on a key's latest state: the KV and etag conditions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Condition {
-    Absent { key: Vec<u8> },
-    VersionIs { key: Vec<u8>, version: Version },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum Conflict {
-    #[error("Version {version} does not exceed the store's last version {last}.")]
-    VersionNotIncreasing { version: Version, last: Version },
-    #[error("Key {} exists at version {version}, but the condition requires it absent.", .key.escape_ascii())]
-    Exists { key: Vec<u8>, version: Version },
-    #[error("Key {} is at version {actual:?}, but the condition requires version {expected}.", .key.escape_ascii())]
-    VersionMismatch { key: Vec<u8>, expected: Version, actual: Option<Version> },
-    #[error("The latest value of key {} is not a map, so a path cannot edit it.", .key.escape_ascii())]
-    NotADocument { key: Vec<u8> },
-    #[error("A path into key {} is invalid: {source}", .key.escape_ascii())]
-    Path { key: Vec<u8>, source: PathError },
+    entries: SkipMap<Versioned, Option<Record>>,
+    /// Published with Release after a transaction's last write, so a reader
+    /// at or below it sees whole transactions.
+    applied: AtomicU64,
+    /// Reads below it, and events at or below it, are refused.
+    watermark: AtomicU64,
+    /// Versions below it are physically gone. It trails the watermark
+    /// while pins hold it back. Only the applier touches it.
+    reclaimed: AtomicU64,
+    /// Pinned versions and how many pins hold each.
+    pub(crate) pins: Mutex<BTreeMap<Version, usize>>,
+    #[cfg(debug_assertions)]
+    applying: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
@@ -73,127 +95,329 @@ impl Store {
         Store::default()
     }
 
-    /// Check `conditions` against the latest state, then write `mutations` in
-    /// order at `version`. Either every mutation lands or none does.
-    pub fn apply(
-        &mut self,
-        version: Version,
-        conditions: &[Condition],
-        mutations: Vec<Mutation>,
-    ) -> Result<(), Conflict> {
-        if version <= self.last_version {
-            return Err(Conflict::VersionNotIncreasing { version, last: self.last_version });
+    pub fn applied(&self) -> Version {
+        self.applied.load(Ordering::Acquire)
+    }
+
+    pub fn watermark(&self) -> Version {
+        self.watermark.load(Ordering::Acquire)
+    }
+
+    /// Evaluate the compares against the state at the last applied version,
+    /// then run the chosen branch at `version`. Every refusal happens before
+    /// the first write, so a refused transaction changes nothing.
+    pub fn apply(&self, version: Version, txn: Txn) -> Result<TxnOutcome, Conflict> {
+        #[cfg(debug_assertions)]
+        let _applier = Applier::enter(&self.applying);
+        let last = self.applied.load(Ordering::Relaxed);
+        if version <= last {
+            return Err(Conflict::VersionNotIncreasing { version, last });
         }
-        for condition in conditions {
-            self.check(condition)?;
+        txn::check_writes(&txn.success)?;
+        txn::check_writes(&txn.failure)?;
+        let succeeded = txn.compares.iter().all(|compare| self.holds(compare, last));
+        let ops = if succeeded { txn.success } else { txn.failure };
+        // Readers stop at the published version, so writes at `version` stay
+        // invisible until the store below publishes it.
+        let responses = ops.into_iter().map(|op| self.execute(op, version)).collect();
+        self.applied.store(version, Ordering::Release);
+        self.reclaim();
+        Ok(TxnOutcome { succeeded, responses })
+    }
+
+    fn holds(&self, compare: &Compare, at: Version) -> bool {
+        let mut matched = false;
+        for entry in self.newest(versioned(&compare.keys), at) {
+            let Some(record) = entry.value() else { continue };
+            matched = true;
+            if !compare.holds(Some((entry.key().1.0, record))) {
+                return false;
+            }
         }
-        // Later mutations of a key in the batch see the earlier ones.
-        let mut staged: BTreeMap<Vec<u8>, Option<Value>> = BTreeMap::new();
-        for mutation in mutations {
-            let (key, value) = match mutation {
-                Mutation::Put { key, value } => (key, Some(value)),
-                Mutation::Delete { key } => (key, None),
-                Mutation::Patch { key, path, value } => {
-                    let mut document = self.document(&staged, &key)?;
-                    match document.set(&path, value) {
-                        Ok(()) => (key, Some(document)),
-                        Err(source) => return Err(Conflict::Path { key, source }),
-                    }
+        matched || compare.holds(None)
+    }
+
+    fn execute(&self, op: Op, version: Version) -> Response {
+        match op {
+            Op::Put { key, value } => {
+                // The put's own entry is the probe: no version of the key
+                // sits at `version` yet.
+                let probe = (key, Reverse(version));
+                let previous = self.find(&probe);
+                let record = match previous.as_ref().and_then(|entry| entry.value().as_ref()) {
+                    Some(old) => Record {
+                        value,
+                        create_revision: old.create_revision,
+                        version: old.version + 1,
+                    },
+                    None => Record { value, create_revision: version, version: 1 },
+                };
+                self.entries.insert(probe, Some(record));
+                Response::Put
+            }
+            Op::DeleteRange { keys } => {
+                let live: Vec<Vec<u8>> = self
+                    .newest(versioned(&keys), version)
+                    .filter(|entry| entry.value().is_some())
+                    .map(|entry| entry.key().0.clone())
+                    .collect();
+                for key in &live {
+                    self.entries.insert((key.clone(), Reverse(version)), None);
                 }
-                Mutation::Unset { key, path } => {
-                    let mut document = self.document(&staged, &key)?;
-                    match document.unset(&path) {
-                        Ok(_) => (key, Some(document)),
-                        Err(source) => return Err(Conflict::Path { key, source }),
-                    }
-                }
-            };
-            staged.insert(key, value);
+                Response::DeleteRange { deleted: live.len() as u64 }
+            }
+            Op::Range { keys, limit } => Response::Range(self.scan_at(&keys, version, limit)),
         }
-        for (key, value) in staged {
-            self.keys.entry(key).or_default().insert(version, value);
+    }
+
+    /// Raise the watermark to `below`. Versions no read at or above it can
+    /// see are reclaimed now, or by a later `apply` or `compact` once the
+    /// pins below it are dropped.
+    pub fn compact(&self, below: Version) -> Result<(), VersionError> {
+        #[cfg(debug_assertions)]
+        let _applier = Applier::enter(&self.applying);
+        let applied = self.applied.load(Ordering::Relaxed);
+        if below > applied {
+            return Err(VersionError::Future { requested: below, applied });
         }
-        self.last_version = version;
+        let watermark = self.watermark.load(Ordering::Relaxed);
+        if below < watermark {
+            return Err(VersionError::Compacted { requested: below, watermark });
+        }
+        self.watermark.store(below, Ordering::Release);
+        self.reclaim();
         Ok(())
     }
 
-    fn check(&self, condition: &Condition) -> Result<(), Conflict> {
-        match condition {
-            Condition::Absent { key } => match self.latest_version(key) {
-                None => Ok(()),
-                Some(version) => Err(Conflict::Exists { key: key.clone(), version }),
-            },
-            Condition::VersionIs { key, version } => {
-                let actual = self.latest_version(key);
-                if actual == Some(*version) {
-                    return Ok(());
-                }
-                Err(Conflict::VersionMismatch { key: key.clone(), expected: *version, actual })
+    fn reclaim(&self) {
+        let watermark = self.watermark.load(Ordering::Relaxed);
+        let reclaimed = self.reclaimed.load(Ordering::Relaxed);
+        if reclaimed == watermark {
+            return;
+        }
+        let target = self.lowest_pin().map_or(watermark, |pin| pin.min(watermark));
+        if target > reclaimed {
+            self.sweep(target);
+            self.reclaimed.store(target, Ordering::Relaxed);
+        }
+    }
+
+    /// Remove every version no read at or above `below` can see. Each key
+    /// keeps its newest version at or below `below`, its anchor, when that
+    /// version is live. A tombstone anchor reads the same as no entry, so it
+    /// goes too.
+    fn sweep(&self, below: Version) {
+        // Pairs with the fence in `recheck`: a reader that observes any
+        // removal below also observes the watermark that allowed it.
+        fence(Ordering::Release);
+        let mut anchored: Option<Entry<'_>> = None;
+        let mut doomed: Vec<Entry<'_>> = Vec::new();
+        for entry in &self.entries {
+            let (key, Reverse(version)) = entry.key();
+            if *version > below {
+                continue;
             }
+            if anchored.as_ref().is_none_or(|anchor| anchor.key().0 != *key) {
+                remove_oldest_first(&mut doomed);
+                anchored = Some(entry.clone());
+                if entry.value().is_some() {
+                    continue;
+                }
+            }
+            doomed.push(entry);
         }
-    }
-
-    /// A copy of the key's latest map, counting writes staged earlier in the
-    /// batch.
-    fn document(
-        &self,
-        staged: &BTreeMap<Vec<u8>, Option<Value>>,
-        key: &[u8],
-    ) -> Result<Value, Conflict> {
-        let latest = match staged.get(key) {
-            Some(value) => value.as_ref(),
-            None => self.latest(key),
-        };
-        match latest {
-            Some(document @ Value::Map(_)) => Ok(document.clone()),
-            _ => Err(Conflict::NotADocument { key: key.to_vec() }),
-        }
-    }
-
-    fn latest(&self, key: &[u8]) -> Option<&Value> {
-        self.keys.get(key)?.values().next_back()?.as_ref()
+        remove_oldest_first(&mut doomed);
     }
 
     /// The newest value of `key` at or before version `at`.
-    pub fn get(&self, key: &[u8], at: Version) -> Option<&Value> {
-        visible(self.keys.get(key)?, at)
+    pub fn get(&self, key: &[u8], at: Version) -> Result<Option<KeyValue>, VersionError> {
+        self.check_readable(at)?;
+        let found = self.get_at(key, at);
+        self.recheck(at)?;
+        Ok(found)
     }
 
-    /// Every key in `range` with a value at version `at`, in key order.
+    /// The live keys in `keys` at version `at`, in key order, at most
+    /// `limit` of them.
     pub fn scan(
         &self,
-        range: impl RangeBounds<Vec<u8>>,
+        keys: &impl RangeBounds<Vec<u8>>,
         at: Version,
-    ) -> impl Iterator<Item = (&[u8], &Value)> {
-        self.keys
-            .range(range)
-            .filter_map(move |(key, versions)| Some((key.as_slice(), visible(versions, at)?)))
+        limit: usize,
+    ) -> Result<Page, VersionError> {
+        self.check_readable(at)?;
+        let page = self.scan_at(keys, at, limit);
+        self.recheck(at)?;
+        Ok(page)
     }
 
-    /// The version of the key's latest value, or `None` when it is absent or
-    /// deleted.
-    pub fn latest_version(&self, key: &[u8]) -> Option<Version> {
-        let (version, value) = self.keys.get(key)?.iter().next_back()?;
-        value.as_ref().map(|_| *version)
+    /// Every put and delete in `keys` from version `start` on, in version
+    /// order and then key order. Compaction may drop events at or below the
+    /// watermark, so `start` must exceed it.
+    pub fn events_since(
+        &self,
+        keys: &impl RangeBounds<Vec<u8>>,
+        start: Version,
+    ) -> Result<Vec<Event>, VersionError> {
+        let applied = self.applied.load(Ordering::Acquire);
+        let watermark = self.watermark.load(Ordering::Acquire);
+        if start <= watermark {
+            return Err(VersionError::Compacted { requested: start, watermark });
+        }
+        let mut events: Vec<Event> = self
+            .walk(versioned(keys))
+            .filter(|entry| (start..=applied).contains(&entry.key().1.0))
+            .map(|entry| Event {
+                key: entry.key().0.clone(),
+                revision: entry.key().1.0,
+                record: entry.value().clone(),
+            })
+            .collect();
+        fence(Ordering::Acquire);
+        let watermark = self.watermark.load(Ordering::Relaxed);
+        if start <= watermark {
+            return Err(VersionError::Compacted { requested: start, watermark });
+        }
+        // Stable, so events of one version stay in key order.
+        events.sort_by_key(|event| event.revision);
+        Ok(events)
     }
 
-    /// Drop versions no read at or above `watermark` can see. Each key keeps
-    /// its newest version at or below the watermark, its anchor, so such a
-    /// read neither loses the value nor sees an older one come back. A key
-    /// goes only when its anchor is a tombstone with nothing above it.
-    pub fn gc(&mut self, watermark: Version) {
-        self.keys.retain(|_, versions| {
-            let Some(&anchor) =
-                versions.range(..=watermark).next_back().map(|(version, _)| version)
-            else {
-                return true;
-            };
-            *versions = versions.split_off(&anchor);
-            versions.len() > 1 || versions.values().any(Option::is_some)
-        });
+    pub(crate) fn check_readable(&self, at: Version) -> Result<(), VersionError> {
+        let applied = self.applied.load(Ordering::Acquire);
+        if at > applied {
+            return Err(VersionError::Future { requested: at, applied });
+        }
+        check_watermark(at, self.watermark.load(Ordering::Acquire))
+    }
+
+    /// A sweep may have passed `at` while the read ran, and then the read
+    /// may have missed versions it needed.
+    fn recheck(&self, at: Version) -> Result<(), VersionError> {
+        fence(Ordering::Acquire);
+        check_watermark(at, self.watermark.load(Ordering::Relaxed))
+    }
+
+    fn lowest_pin(&self) -> Option<Version> {
+        self.lock_pins().keys().next().copied()
+    }
+
+    pub(crate) fn lock_pins(&self) -> std::sync::MutexGuard<'_, BTreeMap<Version, usize>> {
+        // A panic cannot leave the map half-edited, so a poisoned lock holds
+        // a whole map.
+        self.pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The entry of the newest version of the probe's key at or before the
+    /// probe's version, live or a tombstone.
+    fn find(&self, probe: &Versioned) -> Option<Entry<'_>> {
+        let entry = self.entries.lower_bound(Bound::Included(probe))?;
+        (entry.key().0 == probe.0).then_some(entry)
+    }
+
+    pub(crate) fn get_at(&self, key: &[u8], at: Version) -> Option<KeyValue> {
+        let probe = (key.to_vec(), Reverse(at));
+        let entry = self.find(&probe)?;
+        let record = entry.value().as_ref()?.clone();
+        Some(KeyValue { key: probe.0, mod_revision: entry.key().1.0, record })
+    }
+
+    pub(crate) fn scan_at(
+        &self,
+        keys: &impl RangeBounds<Vec<u8>>,
+        at: Version,
+        limit: usize,
+    ) -> Page {
+        let mut kvs = Vec::new();
+        for entry in self.newest(versioned(keys), at) {
+            let Some(kv) = key_value(&entry) else { continue };
+            if kvs.len() == limit {
+                return Page { kvs, more: true };
+            }
+            kvs.push(kv);
+        }
+        Page { kvs, more: false }
+    }
+
+    /// The entries in `range`, in order. It steps with `Entry::next`
+    /// because the iterator of `SkipMap::range` in crossbeam-skiplist 0.1.3
+    /// never releases the nodes it passes, so they would outlive compaction
+    /// (crossbeam-rs/crossbeam#1178).
+    fn walk(&self, range: VersionedRange) -> impl Iterator<Item = Entry<'_>> {
+        let (start, end) = range;
+        let first = self.entries.lower_bound(start.as_ref());
+        std::iter::successors(first, Entry::next)
+            .take_while(move |entry| (Bound::Unbounded, end.as_ref()).contains(entry.key()))
+    }
+
+    /// The newest entry at or before `at` of each key in `range`, live or a
+    /// tombstone, in key order.
+    fn newest(&self, range: VersionedRange, at: Version) -> impl Iterator<Item = Entry<'_>> {
+        let mut resolved: Option<Entry<'_>> = None;
+        self.walk(range).filter(move |entry| {
+            let (key, Reverse(version)) = entry.key();
+            if *version > at || resolved.as_ref().is_some_and(|last| last.key().0 == *key) {
+                return false;
+            }
+            resolved = Some(entry.clone());
+            true
+        })
     }
 }
 
-fn visible(versions: &BTreeMap<Version, Option<Value>>, at: Version) -> Option<&Value> {
-    versions.range(..=at).next_back()?.1.as_ref()
+fn check_watermark(at: Version, watermark: Version) -> Result<(), VersionError> {
+    if at < watermark {
+        return Err(VersionError::Compacted { requested: at, watermark });
+    }
+    Ok(())
+}
+
+fn key_value(entry: &Entry<'_>) -> Option<KeyValue> {
+    let record = entry.value().as_ref()?;
+    let (key, Reverse(version)) = entry.key();
+    Some(KeyValue { key: key.clone(), mod_revision: *version, record: record.clone() })
+}
+
+/// Older versions go first, so a concurrent reader of the key never finds
+/// an older version where its anchor was.
+fn remove_oldest_first(doomed: &mut Vec<Entry<'_>>) {
+    while let Some(entry) = doomed.pop() {
+        entry.remove();
+    }
+}
+
+/// A key's versions sort newest first: its first entry has version MAX and
+/// its last version MIN.
+fn versioned(keys: &impl RangeBounds<Vec<u8>>) -> VersionedRange {
+    let start = match keys.start_bound() {
+        Bound::Included(key) => Bound::Included((key.clone(), Reverse(Version::MAX))),
+        Bound::Excluded(key) => Bound::Excluded((key.clone(), Reverse(Version::MIN))),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    let end = match keys.end_bound() {
+        Bound::Included(key) => Bound::Included((key.clone(), Reverse(Version::MIN))),
+        Bound::Excluded(key) => Bound::Excluded((key.clone(), Reverse(Version::MAX))),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    (start, end)
+}
+
+/// Asserts that `apply` and `compact` never run at once.
+#[cfg(debug_assertions)]
+struct Applier<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(debug_assertions)]
+impl<'a> Applier<'a> {
+    fn enter(flag: &'a std::sync::atomic::AtomicBool) -> Self {
+        let busy = flag.swap(true, Ordering::Acquire);
+        assert!(!busy, "Two threads wrote one Store at once, but it allows one applier.");
+        Applier(flag)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for Applier<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }

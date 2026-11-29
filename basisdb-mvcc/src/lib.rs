@@ -5,14 +5,19 @@
 //===----------------------------------------------------------------------===//
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
-//! Versioned document values for BasisDB.
+//! Versioned values for BasisDB.
 //!
-//! The crate is pure and deterministic: it does no I/O and reads no clock.
-//! The caller chooses every version, which on one Raft range is the index of
-//! the committing log entry.
+//! The crate is deterministic: it does no I/O and reads no clock. The caller
+//! chooses every version, which on one Raft range is the index of the
+//! applying log entry. One applier writes a `Store` while any number of
+//! threads read it.
 
+pub mod pin;
 pub mod store;
+pub mod txn;
 pub mod value;
 
-pub use store::{Condition, Conflict, Mutation, Store, Version};
+pub use pin::Pin;
+pub use store::{Event, KeyValue, Page, Record, Store, Version, VersionError};
+pub use txn::{Compare, CompareResult, Conflict, KeyRange, Op, Response, Target, Txn, TxnOutcome};
 pub use value::{JsonError, OrderedF64, PathError, PathSeg, Value};
