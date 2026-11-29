@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Command, LogIndex, NodeId, Term};
 
+use super::event::SnapshotMeta;
 use super::log::Log;
 use super::membership::{Configuration, MembershipMode};
 
@@ -230,10 +231,29 @@ impl Core {
         Self { config, persistent, commit_index: 0, last_applied: 0, ticks: 0, rng }
     }
 
-    /// Restore from persisted state.
+    /// Restore from persisted state. A snapshot holds only committed
+    /// entries, and the caller restores the state machine from it.
     pub fn restore(config: Config, persistent: Persistent) -> Self {
         let rng = config.id.0.wrapping_mul(0x0005_DEEC_E66D).wrapping_add(0xB);
-        Self { config, persistent, commit_index: 0, last_applied: 0, ticks: 0, rng }
+        let snapshot_index = persistent.log.snapshot_index();
+        Self {
+            config,
+            persistent,
+            commit_index: snapshot_index,
+            last_applied: snapshot_index,
+            ticks: 0,
+            rng,
+        }
+    }
+
+    /// What the log's snapshot covers.
+    pub fn snapshot_meta(&self) -> SnapshotMeta {
+        let index = self.log().snapshot_index();
+        SnapshotMeta {
+            index,
+            term: self.log().snapshot_term(),
+            configuration: self.config_at(index),
+        }
     }
 
     #[inline]

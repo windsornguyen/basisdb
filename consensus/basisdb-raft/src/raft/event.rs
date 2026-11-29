@@ -134,13 +134,17 @@ pub struct ReadIndexResponse {
 /// `data[]`, and `done` fields for chunked transfer; we delegate that to I/O.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallSnapshotRequest {
-    /// Index of the last entry included in the snapshot.
-    /// Corresponds to `lastIncludedIndex` in Figure 5.3.
-    pub last_included_index: LogIndex,
-    /// Term of the last entry included in the snapshot.
-    /// Corresponds to `lastIncludedTerm` in Figure 5.3.
-    pub last_included_term: Term,
-    /// Latest configuration as of `last_included_index`.
+    pub meta: SnapshotMeta,
+}
+
+/// What a snapshot covers (§5, Figure 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotMeta {
+    /// Index of the last entry included in the snapshot (`lastIncludedIndex`).
+    pub index: LogIndex,
+    /// Term of the last entry included in the snapshot (`lastIncludedTerm`).
+    pub term: Term,
+    /// Latest configuration as of `index`.
     pub configuration: Configuration,
 }
 
@@ -170,6 +174,9 @@ pub struct Effects {
     /// The I/O layer should transfer the snapshot data and then send
     /// an `InstallSnapshotRequest` to the follower.
     pub send_snapshots: Vec<SendSnapshot>,
+    /// A snapshot this follower accepted: the I/O layer replaces the state
+    /// machine with the snapshot data before applying later entries.
+    pub install_snapshot: Option<SnapshotMeta>,
 }
 
 /// Request to send a snapshot to a slow follower.
@@ -177,12 +184,7 @@ pub struct Effects {
 pub struct SendSnapshot {
     /// The follower that needs the snapshot.
     pub to: NodeId,
-    /// Index of the last entry included in the snapshot.
-    pub last_included_index: LogIndex,
-    /// Term of the last entry included in the snapshot.
-    pub last_included_term: Term,
-    /// Latest configuration as of `last_included_index`.
-    pub configuration: Configuration,
+    pub meta: SnapshotMeta,
 }
 
 impl Effects {
@@ -215,10 +217,17 @@ impl Effects {
     }
 
     #[must_use]
+    pub fn with_install_snapshot(mut self, meta: SnapshotMeta) -> Self {
+        self.install_snapshot = Some(meta);
+        self
+    }
+
+    #[must_use]
     pub fn merge(mut self, other: Effects) -> Self {
         self.persist |= other.persist;
         self.messages.extend(other.messages);
         self.send_snapshots.extend(other.send_snapshots);
+        self.install_snapshot = other.install_snapshot.or(self.install_snapshot);
         self
     }
 }

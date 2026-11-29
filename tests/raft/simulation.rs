@@ -15,7 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hegel::TestCase;
 use hegel::generators as gs;
 
-use basisdb_raft::raft::{Config, ConfigChange, Effects, Entry, Message, Persistent, RaftNode};
+use basisdb_raft::raft::{
+    Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Message, Payload, Persistent,
+    RaftNode,
+};
 use basisdb_raft::{Command, LogIndex, NodeId, Term};
 
 // Four nodes: the smallest cluster in which two single-server changes can
@@ -89,13 +92,23 @@ impl Cluster {
         tc.draw(gs::integers::<usize>().min_value(0).max_value(self.network.len() - 1))
     }
 
-    /// Persist, send, then apply, in the order the node runtime does.
+    /// Persist, send, then apply, in the order the node runtime does. A
+    /// snapshot travels as the `InstallSnapshotRequest` the runtime sends
+    /// once its data has reached the follower.
     fn absorb(&mut self, index: usize, effects: Effects) {
         let Some(node) = self.nodes[index].as_mut() else { return };
         if effects.persist {
             self.disks[index] = node.persistent().clone();
         }
-        for message in effects.messages {
+        let snapshots = effects.send_snapshots.into_iter().map(|snapshot| Message {
+            from: node.id(),
+            to: snapshot.to,
+            term: node.term(),
+            payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
+                meta: snapshot.meta,
+            }),
+        });
+        for message in effects.messages.into_iter().chain(snapshots) {
             if !self.cut.contains(&(message.from, message.to)) {
                 self.network.push(message);
             }
@@ -117,7 +130,27 @@ impl Cluster {
             self.check_node(index);
         }
         self.check_log_matching();
+        self.check_snapshots();
         self.check_reads();
+    }
+
+    /// Snapshot Safety (§5): a snapshot holds only committed entries, so
+    /// every snapshot ends at a committed index with that entry's term.
+    fn check_snapshots(&self) {
+        for node in self.nodes.iter().flatten() {
+            let log = &node.persistent().log;
+            let index = log.snapshot_index();
+            if index == 0 {
+                continue;
+            }
+            let committed = self.committed.get(&index);
+            assert!(
+                committed.is_some_and(|seen| seen.entry.term == log.snapshot_term()),
+                "Snapshot Safety: {} snapshot at {index} in term {} is not a committed entry",
+                node.id(),
+                log.snapshot_term()
+            );
+        }
     }
 
     /// Read Index Safety (§6.4): a read the leader serves at its read index
@@ -164,8 +197,9 @@ impl Cluster {
             log.last_index()
         );
 
-        // State Machine Safety: no two nodes commit different entries at one index.
-        for at in self.commit_floor[index] + 1..=commit {
+        // State Machine Safety: no two nodes commit different entries at one
+        // index. Snapshot Safety covers the compacted prefix.
+        for at in self.commit_floor[index].max(log.snapshot_index()) + 1..=commit {
             let entry = log.get(at).expect("a committed index within the log has an entry").clone();
             match self.committed.get(&at) {
                 Some(seen) => assert_eq!(
@@ -188,9 +222,10 @@ impl Cluster {
         let first = *self.leaders.entry(term).or_insert(id);
         assert_eq!(first, id, "Election Safety: {first} and {id} both led term {term}");
 
-        // Leader Completeness: a leader holds every entry committed before its term.
+        // Leader Completeness: a leader holds every entry committed before
+        // its term, in its log or its snapshot.
         for (at, seen) in &self.committed {
-            if seen.observed_in < term {
+            if seen.observed_in < term && *at > log.snapshot_index() {
                 assert_eq!(
                     log.get(*at),
                     Some(&seen.entry),
@@ -203,7 +238,7 @@ impl Cluster {
         if let Some((led, entries)) = &self.leader_logs[index]
             && *led == term
         {
-            for entry in entries {
+            for entry in entries.iter().filter(|entry| entry.index > log.snapshot_index()) {
                 assert_eq!(
                     log.get(entry.index),
                     Some(entry),
@@ -212,7 +247,8 @@ impl Cluster {
                 );
             }
         }
-        let entries = (1..=log.last_index()).filter_map(|at| log.get(at).cloned()).collect();
+        let entries = (log.first_index()..=log.last_index()).filter_map(|at| log.get(at).cloned());
+        let entries = entries.collect();
         self.leader_logs[index] = Some((term, entries));
     }
 
@@ -223,13 +259,14 @@ impl Cluster {
         for (position, a) in live.iter().enumerate() {
             for b in &live[position + 1..] {
                 let (a_log, b_log) = (&a.persistent().log, &b.persistent().log);
+                let first = a_log.first_index().max(b_log.first_index());
                 let shared = a_log.last_index().min(b_log.last_index());
                 let Some(agreed) =
-                    (1..=shared).rev().find(|&at| a_log.term_at(at) == b_log.term_at(at))
+                    (first..=shared).rev().find(|&at| a_log.term_at(at) == b_log.term_at(at))
                 else {
                     continue;
                 };
-                for at in 1..=agreed {
+                for at in first..=agreed {
                     assert_eq!(
                         a_log.get(at),
                         b_log.get(at),
@@ -354,6 +391,21 @@ impl Cluster {
             self.reads.push(PendingRead { node: index, term, read_index, floor });
             self.absorb(index, effects);
         }
+    }
+
+    /// Compact a prefix of what the node has applied, as the runtime does
+    /// after writing a snapshot.
+    #[rule(weight = 0.5)]
+    fn compact(&mut self, tc: TestCase) {
+        let index = Self::draw_node(&tc);
+        let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
+        let snapshot_index = node.persistent().log.snapshot_index();
+        tc.assume(node.last_applied() > snapshot_index);
+        let through = tc.draw(
+            gs::integers::<LogIndex>().min_value(snapshot_index + 1).max_value(node.last_applied()),
+        );
+        let effects = node.compact(through).expect("an applied, uncompacted index compacts");
+        self.absorb(index, effects);
     }
 
     #[rule(weight = 0.3)]

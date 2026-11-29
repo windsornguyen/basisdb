@@ -83,7 +83,7 @@ pub use core::{Config, Core, Persistent};
 pub use event::{
     AppendRequest, AppendResponse, Effects, Event, InstallSnapshotRequest, InstallSnapshotResponse,
     Message, Payload, PreVoteRequest, PreVoteResponse, ReadIndexRequest, ReadIndexResponse,
-    SendSnapshot, VoteRequest, VoteResponse,
+    SendSnapshot, SnapshotMeta, VoteRequest, VoteResponse,
 };
 pub use follower::Follower;
 pub use leader::Leader;
@@ -92,7 +92,8 @@ pub use membership::{ConfigChange, ConfigChangeError, Configuration, Members, Me
 pub use precandidate::PreCandidate;
 
 use crate::{
-    Command, CommittedEntry, LogIndex, NodeId, ProposeError, ReadIndexError, TransferError,
+    Command, CommittedEntry, CompactError, LogIndex, NodeId, ProposeError, ReadIndexError,
+    TransferError,
 };
 
 /// Role transition result.
@@ -253,6 +254,34 @@ impl RaftNode {
         self.core.commit_index
     }
 
+    /// Highest index the caller has acknowledged as applied.
+    #[inline]
+    pub fn last_applied(&self) -> LogIndex {
+        self.core.last_applied
+    }
+
+    /// What the log's snapshot covers: the caller writes the state machine
+    /// as of `compact`'s index under this metadata.
+    pub fn snapshot_meta(&self) -> SnapshotMeta {
+        self.core.snapshot_meta()
+    }
+
+    /// Discard the log through `index`, which the caller has applied and
+    /// saved in a snapshot (§5.1).
+    pub fn compact(&mut self, index: LogIndex) -> Result<Effects, CompactError> {
+        let last_applied = self.core.last_applied;
+        if index > last_applied {
+            return Err(CompactError::NotApplied { index, last_applied });
+        }
+        let snapshot_index = self.core.log().snapshot_index();
+        if index <= snapshot_index {
+            return Err(CompactError::AlreadyCompacted { index, snapshot_index });
+        }
+        let term = self.core.log().term_at(index);
+        self.core.log_mut().truncate_prefix(index, term);
+        Ok(Effects::none().with_persist())
+    }
+
     /// Get the persistent state for saving.
     #[inline]
     pub fn persistent(&self) -> &Persistent {
@@ -401,7 +430,7 @@ impl RaftNode {
 
     /// Acknowledge that entries have been applied up to this index.
     pub fn advance(&mut self, applied_to: LogIndex) {
-        self.core.last_applied = applied_to;
+        self.core.last_applied = self.core.last_applied.max(applied_to);
     }
 
     fn step_event(&mut self, event: Event) -> Effects {

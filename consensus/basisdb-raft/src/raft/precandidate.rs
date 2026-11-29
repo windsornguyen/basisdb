@@ -18,7 +18,7 @@ use crate::NodeId;
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    AppendRequest, Effects, Event, Message, Payload, PreVoteRequest, PreVoteResponse, VoteResponse,
+    Effects, Event, Message, Payload, PreVoteRequest, PreVoteResponse, VoteResponse,
 };
 
 /// `PreCandidate` role state.
@@ -117,7 +117,9 @@ impl PreCandidate {
                     Payload::PreVoteResponse(resp) => {
                         self.handle_prevote_response(core, msg.from, resp)
                     }
-                    Payload::AppendRequest(req) => self.handle_append_request(core, msg.from, req),
+                    Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
+                        self.handle_leader_contact(core, msg.from)
+                    }
                     Payload::PreVoteRequest(req) => {
                         Self::handle_prevote_request(core, msg.from, msg.term, req)
                     }
@@ -177,12 +179,7 @@ impl PreCandidate {
         }
     }
 
-    fn handle_append_request(
-        &mut self,
-        core: &Core,
-        from: NodeId,
-        _req: AppendRequest,
-    ) -> StepResult {
+    fn handle_leader_contact(&mut self, core: &Core, from: NodeId) -> StepResult {
         // Leader exists: step down
         self.last_contact_tick = core.ticks;
         StepResult::to_follower_after_contact(Some(from), Effects::none())

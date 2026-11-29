@@ -48,12 +48,8 @@ impl Leader {
                 index: snapshot_index,
                 deadline: core.ticks + core.config.snapshot_timeout,
             };
-            return Effects::none().with_send_snapshot(SendSnapshot {
-                to,
-                last_included_index: snapshot_index,
-                last_included_term: core.log().snapshot_term(),
-                configuration: core.config_at(snapshot_index),
-            });
+            return Effects::none()
+                .with_send_snapshot(SendSnapshot { to, meta: core.snapshot_meta() });
         }
 
         let prev_log_index = progress.next_index - 1;

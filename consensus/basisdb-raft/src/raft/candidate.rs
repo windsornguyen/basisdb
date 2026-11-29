@@ -17,8 +17,8 @@ use crate::NodeId;
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    AppendRequest, AppendResponse, Effects, Event, Message, Payload, PreVoteRequest,
-    PreVoteResponse, VoteRequest, VoteResponse,
+    AppendResponse, Effects, Event, Message, Payload, PreVoteRequest, PreVoteResponse, VoteRequest,
+    VoteResponse,
 };
 
 /// Candidate role state.
@@ -128,7 +128,9 @@ impl Candidate {
 
                 match msg.payload {
                     Payload::VoteResponse(resp) => self.handle_vote_response(core, msg.from, resp),
-                    Payload::AppendRequest(req) => self.handle_append_request(core, msg.from, req),
+                    Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
+                        self.handle_leader_contact(core, msg.from)
+                    }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
                     Payload::TimeoutNow => {
                         // Already candidate, restart election
@@ -176,12 +178,7 @@ impl Candidate {
         }
     }
 
-    fn handle_append_request(
-        &mut self,
-        core: &Core,
-        from: NodeId,
-        _req: AppendRequest,
-    ) -> StepResult {
+    fn handle_leader_contact(&mut self, core: &Core, from: NodeId) -> StepResult {
         // Another leader exists for this term: step down
         // (This shouldn't happen if election safety holds, but handle gracefully)
         self.last_contact_tick = core.ticks;

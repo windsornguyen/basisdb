@@ -265,61 +265,37 @@ impl Follower {
         self.record_contact(core);
         self.reset_deadline(core);
 
-        // Reject if snapshot is not newer than what we have
-        let current_snapshot_index = core.log().snapshot_index();
-        if req.last_included_index <= current_snapshot_index {
-            let resp = Message {
-                from: core.id(),
+        let meta = req.meta;
+        let (id, term, last_included_index) = (core.id(), core.term(), meta.index);
+        let reply = move |success| {
+            Effects::none().with_message(Message {
+                from: id,
                 to: from,
-                term: core.term(),
+                term,
                 payload: Payload::InstallSnapshotResponse(InstallSnapshotResponse {
-                    success: false,
-                    last_included_index: req.last_included_index,
+                    success,
+                    last_included_index,
                 }),
-            };
-            return StepResult::stay(Effects::none().with_message(resp));
-        }
+            })
+        };
 
-        if req.last_included_index < core.commit_index
-            && !core.log().snapshot_matches_prefix(req.last_included_index, req.last_included_term)
-        {
-            let resp = Message {
-                from: core.id(),
-                to: from,
-                term: core.term(),
-                payload: Payload::InstallSnapshotResponse(InstallSnapshotResponse {
-                    success: false,
-                    last_included_index: req.last_included_index,
-                }),
-            };
-            return StepResult::stay(Effects::none().with_message(resp));
+        // Already covered: answer again so a retransmit cannot wedge the leader.
+        if meta.index <= core.log().snapshot_index() {
+            return StepResult::stay(reply(true));
+        }
+        // A committed prefix is never replaced, and an installed snapshot
+        // behind the applied index would roll the state machine back.
+        if meta.index <= core.commit_index {
+            let matches = core.log().term_at(meta.index) == meta.term;
+            return StepResult::stay(reply(matches));
         }
 
         // §5, step 5: Discard entire log and install snapshot metadata
-        core.log_mut().install_snapshot(
-            req.last_included_index,
-            req.last_included_term,
-            req.configuration,
-        );
+        core.log_mut().install_snapshot(meta.index, meta.term, meta.configuration.clone());
+        core.commit_index = meta.index;
+        core.last_applied = core.last_applied.max(meta.index);
 
-        // Update commit index to at least snapshot index
-        if req.last_included_index > core.commit_index {
-            core.commit_index = req.last_included_index;
-        }
-        if req.last_included_index > core.last_applied {
-            core.last_applied = req.last_included_index;
-        }
-
-        let resp = Message {
-            from: core.id(),
-            to: from,
-            term: core.term(),
-            payload: Payload::InstallSnapshotResponse(InstallSnapshotResponse {
-                success: true,
-                last_included_index: req.last_included_index,
-            }),
-        };
-        StepResult::stay(Effects::none().with_persist().with_message(resp))
+        StepResult::stay(reply(true).with_persist().with_install_snapshot(meta))
     }
 
     fn reject_stale(core: &Core, msg: &Message) -> Effects {
@@ -410,6 +386,7 @@ mod tests {
 
     use super::super::Transition;
     use super::super::core::Config;
+    use super::super::event::SnapshotMeta;
     use super::super::log::EntryPayload;
     use super::super::membership::Configuration;
 
@@ -477,9 +454,11 @@ mod tests {
             to: NodeId(0),
             term: 1,
             payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
-                last_included_index: 5,
-                last_included_term: 1,
-                configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                meta: SnapshotMeta {
+                    index: 5,
+                    term: 1,
+                    configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                },
             }),
         };
 
@@ -520,9 +499,11 @@ mod tests {
             to: NodeId(0),
             term: 1,
             payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
-                last_included_index: 3,
-                last_included_term: 1,
-                configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                meta: SnapshotMeta {
+                    index: 3,
+                    term: 1,
+                    configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                },
             }),
         };
         follower.step(&mut core, Event::Message(msg));
@@ -543,9 +524,11 @@ mod tests {
             to: NodeId(0),
             term: 2,
             payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
-                last_included_index: 3, // Older than our snapshot
-                last_included_term: 1,
-                configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                meta: SnapshotMeta {
+                    index: 3,
+                    term: 1,
+                    configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                },
             }),
         };
 
@@ -554,9 +537,9 @@ mod tests {
         // Should not change snapshot
         assert_eq!(core.log().snapshot_index(), 5);
 
-        // Response should indicate not accepted
+        // Already covered by our snapshot: acknowledged so the leader moves on
         if let Payload::InstallSnapshotResponse(resp) = &effects.messages[0].payload {
-            assert!(!resp.success);
+            assert!(resp.success);
             assert_eq!(resp.last_included_index, 3);
         } else {
             panic!("expected InstallSnapshotResponse");
@@ -581,9 +564,11 @@ mod tests {
             to: NodeId(0),
             term: 2,
             payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
-                last_included_index: 3,
-                last_included_term: 2,
-                configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                meta: SnapshotMeta {
+                    index: 3,
+                    term: 2,
+                    configuration: Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]),
+                },
             }),
         };
 

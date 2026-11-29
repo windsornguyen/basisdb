@@ -698,10 +698,10 @@ mod tests {
         assert_eq!(effects.send_snapshots.len(), 1);
         let snap = &effects.send_snapshots[0];
         assert_eq!(snap.to, NodeId(1));
-        assert_eq!(snap.last_included_index, 3);
-        assert_eq!(snap.last_included_term, 1);
+        assert_eq!(snap.meta.index, 3);
+        assert_eq!(snap.meta.term, 1);
         assert_eq!(
-            snap.configuration,
+            snap.meta.configuration,
             Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)])
         );
 

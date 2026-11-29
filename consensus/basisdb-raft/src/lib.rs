@@ -34,7 +34,7 @@ pub mod raft;
 // Re-export key Raft types at crate root for convenience
 pub use raft::{
     Config as ConsensusConfig, ConfigChange, ConfigChangeError, Configuration, Members,
-    MembershipMode, RaftNode,
+    MembershipMode, RaftNode, SnapshotMeta,
 };
 
 use std::fmt;
@@ -232,3 +232,41 @@ impl fmt::Display for TransferError {
 }
 
 impl std::error::Error for TransferError {}
+
+/// Error when compacting the log into a snapshot (§5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactError {
+    /// The state machine has not applied the index, so a snapshot at it
+    /// would not hold the entries the log discards.
+    NotApplied {
+        /// Requested compaction index.
+        index: LogIndex,
+        /// Highest index the state machine has applied.
+        last_applied: LogIndex,
+    },
+    /// The log is already compacted through the index.
+    AlreadyCompacted {
+        /// Requested compaction index.
+        index: LogIndex,
+        /// Index the current snapshot ends at.
+        snapshot_index: LogIndex,
+    },
+}
+
+impl fmt::Display for CompactError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotApplied { index, last_applied } => {
+                write!(f, "cannot compact through {index}: only {last_applied} is applied")
+            }
+            Self::AlreadyCompacted { index, snapshot_index } => {
+                write!(
+                    f,
+                    "cannot compact through {index}: already compacted through {snapshot_index}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for CompactError {}
