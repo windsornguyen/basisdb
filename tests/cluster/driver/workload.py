@@ -39,6 +39,8 @@ RECONFIGURE_COOLDOWN_SECONDS = 10
 RAFT_PORT = 19091
 # The cluster boots without this node; the driver adds it at its own address.
 JOINING_NODE = 4
+# The harness runs on stable disks, so every node keeps its first incarnation.
+INCARNATION = 1
 NO_RAFT_ADDRESS = "has no Raft address"
 UNKNOWN_SESSION = "unknown client session"
 # Nodes expire sessions idle for ten minutes of log time and sweep every minute.
@@ -143,7 +145,18 @@ def replicas() -> list[str]:
 
 
 def node_ids() -> list[int]:
+    """Node slots, the ids in the node configurations."""
     return list(range(1, len(replicas()) + 1))
+
+
+def slot(member: int | str) -> int:
+    """The slot of a Raft member id, which packs the slot above the incarnation."""
+    return int(member) >> 32
+
+
+def member(node: int) -> str:
+    """The Raft member id the admin API names a slot's node by."""
+    return str((node << 32) | INCARNATION)
 
 
 def raft_addr(node: int) -> str:
@@ -158,7 +171,7 @@ def leader(start: int = 0) -> Replica:
         except Unavailable:
             continue
         if status["mode"] == "leader":
-            return Replica(url, int(status["nodeId"]))
+            return Replica(url, slot(status["nodeId"]))
     raise Unavailable("no replica reports leadership")
 
 
@@ -228,8 +241,8 @@ def document(case: hegel.TestCase, depth: int = 0) -> dict[str, object]:
 def membership(replica: Replica) -> tuple[list[int], list[int]]:
     """The voters and learners the replica follows."""
     response = rpc(replica.url, "Membership", {}, service=ADMIN)
-    voters = sorted(int(node) for node in response.get("voters", []))
-    learners = sorted(int(node) for node in response.get("learners", []))
+    voters = sorted(slot(node) for node in response.get("voters", []))
+    learners = sorted(slot(node) for node in response.get("learners", []))
     return voters, learners
 
 
@@ -238,7 +251,7 @@ def change_membership(replica: Replica, change: str, node: int) -> None:
     rpc(
         replica.url,
         "ChangeMembership",
-        {"change": change, "nodeId": str(node), "raftAddr": raft_addr(node)},
+        {"change": change, "nodeId": member(node), "raftAddr": raft_addr(node)},
         service=ADMIN,
         transient=MEMBERSHIP_TRANSIENT_CODES,
     )
@@ -404,8 +417,8 @@ class Workload(hegel.StateMachine):
                 replica.url,
                 "SetMembers",
                 {
-                    "voters": [str(node) for node in target],
-                    "learners": [str(node) for node in learners],
+                    "voters": [member(node) for node in target],
+                    "learners": [member(node) for node in learners],
                 },
                 service=ADMIN,
                 transient=MEMBERSHIP_TRANSIENT_CODES,
@@ -435,7 +448,7 @@ class Workload(hegel.StateMachine):
             rpc(
                 replica.url,
                 "TransferLeadership",
-                {"nodeId": str(target)},
+                {"nodeId": member(target)},
                 service=ADMIN,
                 transient=MEMBERSHIP_TRANSIENT_CODES,
             )
