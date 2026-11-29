@@ -8,6 +8,10 @@ use basisdb_raft::{ConsensusConfig, NodeId};
 use basisdb_storage::StorageOptions;
 
 use crate::RaftKey;
+use crate::transport::MAX_IN_FLIGHT_PER_PEER;
+
+/// Command bytes per append, so the largest one stays under the transport's message limit.
+const MAX_APPEND_COMMAND_BYTES: u64 = 128 * 1024;
 
 /// Runtime configuration derived from CLI flags and config files.
 #[derive(Debug, Clone)]
@@ -47,7 +51,9 @@ impl NodeConfig {
 #[must_use]
 /// Build the Raft configuration required by the current node runtime.
 pub fn raft_config(node_id: NodeId) -> ConsensusConfig {
-    let mut config = ConsensusConfig::new(node_id).with_parallel_disk_write(false);
-    config.max_entries_per_msg = 1;
+    let mut config = ConsensusConfig::new(node_id);
+    // JSON spends up to four bytes per command byte and a batch may overshoot by one entry.
+    config.max_bytes_per_msg = MAX_APPEND_COMMAND_BYTES;
+    config.max_inflight_msgs = MAX_IN_FLIGHT_PER_PEER;
     config
 }

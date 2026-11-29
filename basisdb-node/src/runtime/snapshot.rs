@@ -35,6 +35,7 @@ impl RaftRuntime {
     ) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
+        let was_leader = machine.node.is_leader();
         let mut effects = machine.node.step(message);
         let installed = async {
             if effects.install_snapshot.take().is_some() {
@@ -44,7 +45,7 @@ impl RaftRuntime {
                 }
                 *self.state.write().await = restored;
             }
-            self.handle_effects(&mut machine, effects).await
+            self.handle_effects(&mut machine, effects, was_leader).await
         };
         installed.await.map_err(|error| self.fail(error))
     }

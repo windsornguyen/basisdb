@@ -21,10 +21,12 @@ impl RaftRuntime {
                 let mut machine = self.machine.lock().await;
                 match machine.node.request_read_index() {
                     Ok((index, effects)) => {
-                        self.handle_effects(&mut machine, effects).await.map_err(|error| {
-                            let error = self.fail(error);
-                            runtime_connect_error(&error)
-                        })?;
+                        self.handle_effects(&mut machine, effects, true).await.map_err(
+                            |error| {
+                                let error = self.fail(error);
+                                runtime_connect_error(&error)
+                            },
+                        )?;
                         break index;
                     }
                     // A round already in flight began before this read, so its
@@ -75,7 +77,7 @@ impl RaftRuntime {
                 }
                 Err(error) => return Err(config_change_error(&error)),
             };
-            self.handle_effects(&mut machine, effects).await.map_err(|error| {
+            self.handle_effects(&mut machine, effects, true).await.map_err(|error| {
                 let error = self.fail(error);
                 runtime_connect_error(&error)
             })?;

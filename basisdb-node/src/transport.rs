@@ -26,7 +26,7 @@ use crate::runtime::RaftRuntime;
 const RAFT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024;
 const MAX_RAFT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_IN_FLIGHT_PER_PEER: usize = 16;
+pub(crate) const MAX_IN_FLIGHT_PER_PEER: usize = 16;
 const SIGNATURE_HEADER: &str = "x-basisdb-raft-signature";
 
 struct Peer {

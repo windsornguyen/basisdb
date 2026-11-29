@@ -72,6 +72,8 @@ pub(crate) struct RaftRuntime {
     machine: Mutex<RaftMachine>,
     state: Arc<RwLock<KvState>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
+    queue: StdMutex<Vec<PendingProposal>>,
+    flush: Notify,
     next_proposal_id: AtomicU64,
     transport: PeerTransport,
     failed: AtomicBool,
@@ -109,6 +111,8 @@ impl RaftRuntime {
             machine: Mutex::new(RaftMachine { node, store }),
             state,
             waiters: Arc::new(StdMutex::new(HashMap::new())),
+            queue: StdMutex::new(Vec::new()),
+            flush: Notify::new(),
             next_proposal_id: AtomicU64::new(1),
             transport,
             failed: AtomicBool::new(false),
@@ -117,7 +121,13 @@ impl RaftRuntime {
         })
     }
 
+    /// Drive the clock and the proposal flusher until either fails.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
+        tokio::try_join!(self.clone().tick_forever(), self.flush_proposals())?;
+        Ok(())
+    }
+
+    async fn tick_forever(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
             sleep_until(next_tick).await;
@@ -135,8 +145,11 @@ impl RaftRuntime {
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
+        let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
-        self.handle_effects(&mut machine, effects).await.map_err(|error| self.fail(error))
+        self.handle_effects(&mut machine, effects, was_leader)
+            .await
+            .map_err(|error| self.fail(error))
     }
 
     pub(crate) fn validate_message(&self, message: &Message) -> Result<(), MessageError> {
@@ -180,25 +193,40 @@ impl RaftRuntime {
     async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
+        let was_leader = machine.node.is_leader();
         let mut effects = Effects::none();
         for _ in 0..ticks {
             effects = effects.merge(machine.node.tick());
         }
-        self.handle_effects(&mut machine, effects).await.map_err(|error| self.fail(error))
+        self.handle_effects(&mut machine, effects, was_leader)
+            .await
+            .map_err(|error| self.fail(error))
     }
 
+    /// Only a leader's own effects leave before their fsync (§10.2.1); a vote or an ack never does.
     async fn handle_effects(
         &self,
         machine: &mut RaftMachine,
         mut effects: Effects,
+        was_leader: bool,
     ) -> Result<(), RuntimeError> {
         loop {
-            if effects.persist {
+            let parallel = was_leader && machine.node.is_leader();
+            if effects.persist && !parallel {
                 machine.store.save(machine.node.persistent())?;
             }
             self.send_snapshots(&machine.node, effects.send_snapshots);
             for message in effects.messages {
                 self.transport.send(message);
+            }
+            if effects.persist && parallel {
+                machine.store.save(machine.node.persistent())?;
+            }
+            // With parallel disk write, a leader's own log counts toward commit only once synced.
+            if effects.persist && machine.node.is_leader() {
+                let written = machine.node.persistent().log.last_index();
+                effects = machine.node.disk_write_complete(written);
+                continue;
             }
             self.apply_committed(&mut machine.node).await;
             let Some(compacted) = self.take_snapshot_if_due(&mut machine.node).await? else {

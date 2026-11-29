@@ -9,8 +9,12 @@ use connectrpc::ConnectError;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::{PROPOSAL_TIMEOUT, RaftRuntime, not_leader, runtime_connect_error};
+use super::{
+    PROPOSAL_TIMEOUT, RaftMachine, RaftRuntime, RuntimeError, not_leader, runtime_connect_error,
+};
 use crate::command::{KvApplyResult, KvCommand, KvEntry};
+
+const MAX_BATCH: usize = 256;
 
 pub(super) struct PendingProposal {
     pub(super) id: u64,
@@ -29,29 +33,20 @@ impl PendingProposal {
     }
 }
 
+/// Removes a proposal's waiter if its caller gives up before Raft applies it.
 struct PendingCleanup {
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    index: LogIndex,
     id: u64,
-    armed: bool,
-}
-
-impl PendingCleanup {
-    fn finish(mut self) {
-        remove_pending(&self.waiters, self.index, self.id);
-        self.armed = false;
-    }
 }
 
 impl Drop for PendingCleanup {
     fn drop(&mut self) {
-        if self.armed {
-            remove_pending(&self.waiters, self.index, self.id);
-        }
+        lock_waiters(&self.waiters).retain(|_, pending| pending.id != self.id);
     }
 }
 
 impl RaftRuntime {
+    /// Queue a command for the flusher and wait for its result.
     pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
         let proposal_id = self
@@ -59,38 +54,64 @@ impl RaftRuntime {
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
         let entry = KvEntry { at_ms: unix_time_ms()?, command };
-        let bytes = serde_json::to_vec(&entry)
+        let command = serde_json::to_vec(&entry)
             .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
-        let (receiver, cleanup) = {
-            let mut machine = self.machine.lock().await;
-            let (index, effects) = machine
-                .node
-                .propose(Command(bytes.clone()))
-                .map_err(|error| propose_error(&error))?;
-            let (sender, receiver) = oneshot::channel();
-            lock_waiters(&self.waiters)
-                .insert(index, PendingProposal { id: proposal_id, command: bytes, sender });
-            let cleanup = PendingCleanup {
-                waiters: self.waiters.clone(),
-                index,
-                id: proposal_id,
-                armed: true,
-            };
-            if let Err(error) = self.handle_effects(&mut machine, effects).await {
-                cleanup.finish();
-                let error = self.fail(error);
-                return Err(runtime_connect_error(&error));
-            }
-            (receiver, cleanup)
-        };
-
-        let result = match timeout(PROPOSAL_TIMEOUT, receiver).await {
+        let (sender, receiver) = oneshot::channel();
+        let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
+        lock_queue(&self.queue).push(PendingProposal { id: proposal_id, command, sender });
+        self.flush.notify_one();
+        match timeout(PROPOSAL_TIMEOUT, receiver).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
             Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
+        }
+    }
+
+    /// Propose queued commands in batches; new ones queue behind a batch's fsync (§10.2.1).
+    pub(super) async fn flush_proposals(self: Arc<Self>) -> Result<(), RuntimeError> {
+        loop {
+            self.flush.notified().await;
+            let mut machine = self.machine.lock().await;
+            loop {
+                let batch = {
+                    let mut queue = lock_queue(&self.queue);
+                    let len = queue.len().min(MAX_BATCH);
+                    queue.drain(..len).collect::<Vec<_>>()
+                };
+                if batch.is_empty() {
+                    break;
+                }
+                self.propose_batch(&mut machine, batch).await?;
+            }
+        }
+    }
+
+    async fn propose_batch(
+        &self,
+        machine: &mut RaftMachine,
+        batch: Vec<PendingProposal>,
+    ) -> Result<(), RuntimeError> {
+        self.ensure_healthy()?;
+        let commands = batch.iter().map(|pending| Command(pending.command.clone())).collect();
+        let was_leader = machine.node.is_leader();
+        let (first, effects) = match machine.node.propose_batch(commands) {
+            Ok(proposed) => proposed,
+            Err(error) => {
+                for pending in batch {
+                    let _ = pending.sender.send(Err(propose_error(&error)));
+                }
+                return Ok(());
+            }
         };
-        cleanup.finish();
-        result
+        lock_waiters(&self.waiters).extend((first..).zip(batch));
+        self.handle_effects(machine, effects, was_leader).await.map_err(|error| self.fail(error))
+    }
+}
+
+fn lock_queue(queue: &StdMutex<Vec<PendingProposal>>) -> StdMutexGuard<'_, Vec<PendingProposal>> {
+    match queue.lock() {
+        Ok(queue) => queue,
+        Err(_poisoned) => std::process::abort(),
     }
 }
 
@@ -102,17 +123,6 @@ fn unix_time_ms() -> Result<u64, ConnectError> {
         .map_err(|_| ConnectError::internal("system clock is before the Unix epoch"))?;
     u64::try_from(elapsed.as_millis())
         .map_err(|_| ConnectError::internal("system clock is past the u64 millisecond range"))
-}
-
-fn remove_pending(
-    waiters: &StdMutex<HashMap<LogIndex, PendingProposal>>,
-    index: LogIndex,
-    id: u64,
-) {
-    let mut waiters = lock_waiters(waiters);
-    if waiters.get(&index).is_some_and(|pending| pending.id == id) {
-        waiters.remove(&index);
-    }
 }
 
 pub(super) fn lock_waiters(
