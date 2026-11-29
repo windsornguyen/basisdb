@@ -331,7 +331,15 @@ impl RaftNode {
 
     /// Process a received message.
     pub fn step(&mut self, msg: Message) -> Effects {
-        self.step_event(Event::Message(msg))
+        // A candidate or leader steps down on a leader's message unhandled; the follower handles it.
+        let from_leader =
+            matches!(msg.payload, Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_));
+        let replay = (from_leader && !self.is_follower()).then(|| msg.clone());
+        let effects = self.step_event(Event::Message(msg));
+        match replay {
+            Some(msg) if self.is_follower() => effects.merge(self.step_event(Event::Message(msg))),
+            _ => effects,
+        }
     }
 
     /// Signal completion of a disk write (§10.2.1 parallel disk write).
