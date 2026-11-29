@@ -294,14 +294,17 @@ Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `pre
 live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
 `[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
 take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
-`Compact` are always admitted, so a full database can free space. Every node answers from local
-state, without a read index.
+`Compact` are always admitted, so a full database can free space. It also reports the log index of
+the last entry the node applied (`appliedIndex`), the revision below which reads are refused as
+compacted (`compactionWatermark`), how many snapshots the node installed from a leader since it
+started (`snapshotsInstalled`), and the milliseconds since it started (`uptimeMs`). Every node
+answers from local state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
-{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"71","limitBytes":"4294967296"}
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","appliedIndex":"3","uptimeMs":"1229"}
 ```
 
 `Status` has no error cases of its own.

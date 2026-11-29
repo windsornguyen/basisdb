@@ -140,6 +140,14 @@ message StatusResponse {
   uint64 store_bytes = 4;
   // The node's `[storage] max_store_bytes`. A leader refuses puts past it.
   uint64 limit_bytes = 5;
+  // The log index of the last entry this node applied.
+  uint64 applied_index = 6;
+  // Reads below this revision are refused as compacted.
+  uint64 compaction_watermark = 7;
+  // Snapshots this node installed from a leader since it started.
+  uint64 snapshots_installed = 8;
+  // Milliseconds since this node process started serving.
+  uint64 uptime_ms = 9;
 }
 
 message ListNamespacesRequest {

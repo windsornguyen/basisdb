@@ -27,6 +27,7 @@ use connectrpc::{
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{RwLock, Semaphore, watch};
+use tokio::time::Instant;
 use tracing::{info, instrument};
 
 use crate::command::{KvApplyResult, KvCommand, KvState, version_error};
@@ -46,13 +47,15 @@ pub(crate) struct KvApi {
     pub(crate) runtime: Arc<RaftRuntime>,
     pub(crate) tables: Arc<SegmentCache>,
     pub(crate) ingests: Arc<Semaphore>,
+    /// When this process started serving, which `Status` reports as its uptime.
+    pub(crate) started: Instant,
 }
 
 impl KvApi {
     pub(crate) fn new(state: Arc<RwLock<KvState>>, runtime: Arc<RaftRuntime>) -> Self {
         let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
         let ingests = Arc::new(Semaphore::new(MAX_INGESTS_IN_FLIGHT));
-        Self { state, runtime, tables, ingests }
+        Self { state, runtime, tables, ingests, started: Instant::now() }
     }
 }
 
@@ -301,6 +304,10 @@ impl KvService for KvApi {
             key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
             store_bytes: state.store.bytes(),
             limit_bytes: self.runtime.store_config().max_bytes,
+            applied_index: state.applied,
+            compaction_watermark: state.store.watermark(),
+            snapshots_installed: state.snapshots_installed,
+            uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ..Default::default()
         })
     }
