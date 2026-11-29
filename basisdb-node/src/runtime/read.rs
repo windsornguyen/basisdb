@@ -28,16 +28,15 @@ impl RaftRuntime {
                         break index;
                     }
                     // A round already in flight began before this read, so its
-                    // index could miss writes that finished since. Wait for it
-                    // to end and start a round of our own.
-                    Err(ReadIndexError::ReadInProgress { .. }) => {}
+                    // index could miss writes that finished since. A new leader
+                    // waits for its no-op to commit (§6.4 step 1). Either way,
+                    // wait for progress and start a round of our own.
+                    Err(
+                        ReadIndexError::ReadInProgress { .. }
+                        | ReadIndexError::CurrentTermNotCommitted,
+                    ) => {}
                     Err(ReadIndexError::NotLeader { leader_hint }) => {
                         return Err(not_leader(leader_hint));
-                    }
-                    Err(ReadIndexError::CurrentTermNotCommitted) => {
-                        return Err(ConnectError::unavailable(
-                            "leader has not committed an entry in its current term",
-                        ));
                     }
                 }
             }
