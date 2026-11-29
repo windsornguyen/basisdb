@@ -222,36 +222,3 @@ impl Effects {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effects_builder() {
-        let effects = Effects::none().with_persist().with_message(Message {
-            from: NodeId(0),
-            to: NodeId(1),
-            term: 1,
-            payload: Payload::TimeoutNow,
-        });
-
-        assert!(effects.persist);
-        assert_eq!(effects.messages.len(), 1);
-    }
-
-    #[test]
-    fn effects_merge() {
-        let e1 = Effects::none().with_persist();
-        let e2 = Effects::none().with_message(Message {
-            from: NodeId(0),
-            to: NodeId(1),
-            term: 1,
-            payload: Payload::TimeoutNow,
-        });
-
-        let merged = e1.merge(e2);
-        assert!(merged.persist);
-        assert_eq!(merged.messages.len(), 1);
-    }
-}

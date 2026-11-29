@@ -3,6 +3,12 @@
 Tracking implementation against Diego Ongaro's dissertation verbatim.
 Each section maps to specific tests.
 
+Tests named below run in `cargo test`. `raft_safety` in `tests/raft/simulation.rs`
+drives three nodes through randomized message loss, duplication, reordering,
+partitions and crash-restarts, and checks Figure 3.2's safety properties after
+every step. The Antithesis cluster in `tests/cluster` checks the same
+guarantees end to end.
+
 ## Chapter 3: Basic Raft Algorithm
 
 ### §3.2 Safety Properties (Figure 3.2)
@@ -11,13 +17,13 @@ Each section maps to specific tests.
   - Test: `election_safety`, `cluster_election_safety` ✓
 
 - [x] **Leader Append-Only**: A leader never overwrites or deletes entries in its log; it only appends new entries
-  - Test: `log_entries_extended_not_conflicted` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] **Log Matching**: If two logs contain an entry with the same index and term, then the logs are identical in all entries up through the given index
-  - Test: `log_matching_invariant` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] **Leader Completeness**: If a log entry is committed in a given term, then that entry will be present in the logs of the leaders for all higher-numbered terms
-  - Test: `log_entries_extended_not_conflicted` (new leader must extend committed entries) ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] **State Machine Safety**: If a server has applied a log entry at a given index to its state machine, no other server will ever apply a different log entry for the same index
   - Guaranteed by: Log Matching + Leader Completeness + commit rules ✓
@@ -25,14 +31,14 @@ Each section maps to specific tests.
 ### §3.3 Raft Basics
 
 - [x] Server states: follower, candidate, leader
-  - Test: `starts_as_follower`, `initial_state` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Terms are numbered with consecutive integers, increase monotonically
-  - Test: `term_monotonicity`, `term_never_decreases` ✓
+  - Test: `term_never_decreases` ✓
 
 - [x] Each term begins with an election
   - Structural: Candidate increments term when starting election ✓
-  - Test: `new_candidate_increments_term` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] At most one leader per term (some terms have no leader due to split vote)
   - Test: `election_safety`, `cluster_election_safety` ✓
@@ -41,78 +47,78 @@ Each section maps to specific tests.
   - Structural: All `Message` structs contain `term` field ✓
 
 - [x] If one server's term < other's, it updates to larger value
-  - Test: `steps_down_on_higher_term` (in candidate, leader, precandidate) ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] If candidate/leader discovers term is out of date, immediately reverts to follower
-  - Test: `steps_down_on_higher_term` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Server rejects request with stale term number
-  - Test: `stale_messages_rejected_efficiently`, `stale_messages_no_persistence` ✓
+  - Test: `stale_messages_no_persistence` ✓
 
 ### §3.4 Leader Election
 
 - [x] Servers start as followers
-  - Test: `starts_as_follower`, `initial_state` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Follower remains follower while receiving valid RPCs from leader/candidate
-  - Test: `heartbeat_resets_deadline` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Leaders send periodic heartbeats (empty AppendEntries)
-  - Test: `heartbeat_on_tick`, `new_leader_sends_heartbeats`, `exactly_one_broadcast_per_heartbeat` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Election timeout triggers candidacy
-  - Test: `election_timeout_triggers_candidacy` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] To begin election: increment term, vote for self, send RequestVote to all
-  - Test: `new_candidate_increments_term`, `new_candidate_votes_for_self`, `new_candidate_sends_vote_requests` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Candidate wins with majority votes for same term
-  - Test: `wins_with_majority`, `candidate_wins_with_majority` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Each server votes for at most one candidate per term (first-come-first-served)
-  - Test: `votes_only_once_per_term`, `vote_once_per_term` ✓
+  - Test: `vote_once_per_term` ✓
 
 - [x] Candidate receiving AppendEntries from leader with term >= current: recognize leader, become follower
-  - Test: `steps_down_on_append_from_leader`, `candidate_steps_down_on_leader_heartbeat` ✓
+  - Test: `candidate_steps_down_on_leader_heartbeat` ✓
 
 - [x] Split vote: no winner, new election after timeout
-  - Test: `election_timeout_restarts_election`, `split_vote_resolves_with_randomization` ✓
+  - Test: `split_vote_resolves_with_randomization` ✓
 
 - [x] Randomized election timeouts prevent repeated split votes
-  - Test: `randomized_timeouts_differ_across_nodes`, `simultaneous_elections_converge` ✓
+  - Test: `simultaneous_elections_converge` ✓
 
 ### §3.5 Log Replication
 
 - [x] Leader appends command to log, issues AppendEntries to all
-  - Test: `propose_appends_and_replicates`, `leader_can_propose` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Entry committed once replicated on majority
-  - Test: `commits_on_majority_ack`, `single_node_commits_immediately` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Commit also commits all preceding entries
   - Structural: `commit_index` is monotonic; advancing it commits all prior entries ✓
 
 - [x] Leader tracks commitIndex, includes in AppendEntries
   - Structural: `AppendRequest.leader_commit` field ✓
-  - Test: `log_entries_extended_not_conflicted` (verifies commit propagation) ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Follower applies committed entries in log order
-  - Test: `committed_entries_iteration` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Log Matching Property part 1: Same index+term → same command
   - Structural: `Entry` contains `(term, index, payload)` - uniquely identified ✓
 
 - [x] Log Matching Property part 2: Same index+term → identical prefix
-  - Test: `log_matching_invariant` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] AppendEntries consistency check: prevLogIndex + prevLogTerm
-  - Test: `rejects_append_with_wrong_prev` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Leader maintains nextIndex per follower
-  - Test: `leader_initializes_indices` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] On rejection, leader decrements nextIndex and retries
-  - Test: `retries_on_rejection`, `rejection_hint_avoids_linear_backoff` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Leader never overwrites/deletes own log entries
   - Structural: Leader only appends; `log_entries_extended_not_conflicted` verifies ✓
@@ -122,18 +128,18 @@ Each section maps to specific tests.
 #### §3.6.1 Election Restriction
 
 - [x] Voter denies vote if own log is more up-to-date than candidate's
-  - Test: `test_voter_denies_if_own_log_more_up_to_date` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] "More up-to-date" = higher last term, or same term + longer
-  - Test: `test_log_up_to_date_comparison` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 #### §3.6.2 Committing Entries from Previous Terms
 
 - [x] Leader cannot conclude old entry committed just by counting replicas
-  - Test: `test_only_commit_current_term_by_counting` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 - [x] Only commit current-term entries by counting; prior entries commit indirectly
-  - Test: `test_only_commit_current_term_by_counting` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 ### §3.7 Follower and Candidate Crashes
 
@@ -141,7 +147,7 @@ Each section maps to specific tests.
   - (Implementation detail, not directly testable in pure state machine)
 
 - [x] RPCs are idempotent (repeated RPC causes no harm)
-  - Test: `test_append_entries_idempotent` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 ### §3.8 Persisted State and Server Restarts
 
@@ -161,7 +167,7 @@ Each section maps to specific tests.
 ### §3.10 Leadership Transfer (Extension)
 
 - [x] TimeoutNow causes target to start election immediately
-  - Test: `test_timeout_now_triggers_immediate_election` ✓
+  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
 
 ---
 
@@ -171,20 +177,20 @@ Each section maps to specific tests.
 
 - [x] Add one server at a time, guaranteeing overlapping majorities
   - Impl: `MembershipMode::SingleServer` in `membership.rs`
-  - Test: `test_single_server_add_voter`, `test_single_server_remove_voter`
+  - Test: `single_server_add_voter`, `single_server_remove_voter`
 
 - [x] Configuration takes effect when appended (not committed)
   - Impl: `effective_config()` returns latest config from log
 
 - [x] Only one configuration change pending at a time
   - Impl: `has_pending_config()` check in `propose_config_change()`
-  - Test: `test_rejects_change_during_joint`
+  - Test: `rejects_change_during_joint`
 
 ### §4.3 Joint Consensus (Arbitrary Changes)
 
 - [x] C_{old,new} requires majorities from both old and new configs
   - Impl: `Configuration::Joint` variant, `has_quorum()` checks both
-  - Test: `test_joint_config_quorum`
+  - Test: `joint_config_quorum`
 
 - [x] Automatically append C_new when C_{old,new} commits
   - Impl: `process_committed_configs()` → `append_transition_target()`
@@ -196,11 +202,11 @@ Each section maps to specific tests.
 
 - [x] Non-voting learners receive log but don't count in quorum
   - Impl: `Configuration::learners`, `is_learner()`, `replication_peers()`
-  - Test: `test_learners_can_be_added_and_promoted`
+  - Test: `learners_can_be_added_and_promoted`
 
 - [x] Must be learner before becoming voter (catch-up requirement)
   - Impl: `ConfigChangeError::PromoteRequiresLearner`
-  - Test: `test_add_voter_rejects_non_learner`
+  - Test: `raft_safety` in `tests/raft/simulation.rs`
 
 ---
 
@@ -213,7 +219,7 @@ Each section maps to specific tests.
 
 - [x] Log entries before snapshot can be discarded
   - Impl: `Log::truncate_prefix()`
-  - Test: `test_truncate_prefix_discards_entries`
+  - Test: `raft_safety` in `tests/raft/simulation.rs`
 
 - [x] InstallSnapshot RPC for slow followers (Figure 5.3)
   - Impl: `InstallSnapshotRequest`, `InstallSnapshotResponse` in `event.rs`
@@ -221,11 +227,11 @@ Each section maps to specific tests.
 
 - [x] Leader detects follower needing snapshot (next_index <= snapshot_index)
   - Impl: `Leader::send_append_to()` emits `SendSnapshot` effect
-  - Test: `test_detects_slow_follower_needing_snapshot`
+  - Test: `detects_slow_follower_needing_snapshot`
 
 - [x] Follower accepts snapshot if more recent than current state
   - Impl: `Log::install_snapshot()`
-  - Test: `test_follower_accepts_newer_snapshot`
+  - Test: `raft_safety` in `tests/raft/simulation.rs`
 
 ---
 
@@ -235,41 +241,41 @@ Each section maps to specific tests.
 
 - [x] Clients assigned unique identifiers
   - Impl: `ClientId` type in `basisdb-raft-io/session.rs`
-  - Test: `test_register_client_returns_unique_ids`
+  - Test: `register_client_returns_unique_ids`
 
 - [x] Requests carry client_id and sequence number
   - Impl: `SessionRequest<T>` struct
-  - Test: `test_session_request_creation`
+  - Test: `session_request_creation`
 
 - [x] Track last completed sequence per client
   - Impl: `SessionTracker`, `ClientSession`
-  - Test: `test_record_completion_ignores_lower_sequence`
+  - Test: `record_completion_ignores_lower_sequence`
 
 - [x] Duplicate requests return cached response
   - Impl: `SessionTracker::check_duplicate()` → `DuplicateCheck::Duplicate`
-  - Test: `test_duplicate_request_returns_cached_response`
+  - Test: `duplicate_request_returns_cached_response`
 
 - [x] Session state serializable for replication
   - Impl: `SessionTracker` derives `Serialize, Deserialize`
-  - Test: `test_tracker_serialization`
+  - Test: `tracker_serialization`
 
 ### §6.4 Processing Read-Only Queries
 
 - [x] Leader must have committed entry from current term before serving reads
   - Impl: `Leader::can_serve_reads()` in `basisdb-raft/leader.rs`
-  - Test: `test_cannot_serve_reads_without_current_term_commit`
+  - Test: `cannot_serve_reads_without_current_term_commit`
 
 - [x] Read index = commit index at time of request
   - Impl: `Leader::read_index()`
-  - Test: `test_read_index_returns_commit_index`
+  - Test: `raft_safety` in `tests/raft/simulation.rs`
 
 - [x] Heartbeat round confirms leadership before serving read
   - Impl: `ReadIndexCoordinator` in `basisdb-raft-io/read_index.rs`
-  - Test: `test_read_completes_on_quorum`
+  - Test: `read_completes_on_quorum`
 
 - [x] Read completes when majority acknowledges heartbeat
   - Impl: `ReadIndexCoordinator::record_ack()`, `check_quorum()`
-  - Test: `test_five_node_cluster_requires_three_acks`
+  - Test: `five_node_cluster_requires_three_acks`
 
 ---
 

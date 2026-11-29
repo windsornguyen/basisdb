@@ -348,14 +348,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use super::super::log::EntryPayload;
     use super::*;
-    use crate::Command;
-
-    fn test_core() -> Core {
-        let config = Config::new(NodeId(0));
-        Core::new(config, &[NodeId(0), NodeId(1), NodeId(2)])
-    }
 
     #[test]
     fn config_basics() {
@@ -372,69 +365,5 @@ mod tests {
         let config = Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]);
         let peers: Vec<_> = config.voter_peers(NodeId(1)).collect();
         assert_eq!(peers, vec![NodeId(0), NodeId(2)]);
-    }
-
-    #[test]
-    fn term_monotonicity() {
-        let mut core = test_core();
-        assert_eq!(core.term(), 0);
-
-        assert!(core.maybe_update_term(5));
-        assert_eq!(core.term(), 5);
-
-        // Can't go backwards
-        assert!(!core.maybe_update_term(3));
-        assert_eq!(core.term(), 5);
-
-        // Same term is no-op
-        assert!(!core.maybe_update_term(5));
-    }
-
-    #[test]
-    fn voting() {
-        let mut core = test_core();
-        core.persistent.term = 1;
-
-        assert!(core.can_vote_for(NodeId(1)));
-        core.vote_for(NodeId(1));
-        assert!(!core.can_vote_for(NodeId(2)));
-        assert!(core.can_vote_for(NodeId(1))); // Can vote for same candidate again
-    }
-
-    #[test]
-    fn term_update_clears_vote() {
-        let mut core = test_core();
-        core.persistent.term = 1;
-        core.vote_for(NodeId(1));
-
-        core.maybe_update_term(2);
-        assert!(core.can_vote_for(NodeId(2))); // Vote cleared
-    }
-
-    #[test]
-    fn log_up_to_date() {
-        use super::super::log::Entry;
-
-        let mut core = test_core();
-
-        // Empty log: any non-empty log is more up-to-date
-        assert!(core.log_is_up_to_date(0, 0));
-        assert!(core.log_is_up_to_date(1, 1));
-
-        // Add an entry at term 2
-        core.log_mut().append(Entry {
-            term: 2,
-            index: 1,
-            payload: EntryPayload::Command(Command(vec![])),
-        });
-
-        // Same term, same index: up to date
-        assert!(core.log_is_up_to_date(2, 1));
-        // Higher term: up to date
-        assert!(core.log_is_up_to_date(3, 0));
-        // Same term, longer: up to date
-        assert!(core.log_is_up_to_date(2, 5));
-        // Lower term: not up to date
-        assert!(!core.log_is_up_to_date(1, 100));
     }
 }

@@ -80,6 +80,7 @@ loom = "0.7.2"
 
 # Testing - property-based & state machine
 proptest = "1.5"
+hegeltest = "=0.54.2"
 
 # Testing - concurrency (randomized)
 shuttle = "0.8"

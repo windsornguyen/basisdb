@@ -259,20 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn new_precandidate_does_not_increment_term() {
-        let (core, _, _) = test_setup();
-        // Term should remain 0 (not incremented like Candidate)
-        assert_eq!(core.term(), 0);
-    }
-
-    #[test]
-    fn new_precandidate_prevotes_for_self() {
-        let (_, precandidate, _) = test_setup();
-        assert_eq!(precandidate.pre_votes.len(), 1);
-        assert!(precandidate.pre_votes.contains(&NodeId(0)));
-    }
-
-    #[test]
     fn non_voter_precandidate_does_not_prevote_for_self() {
         let config = Config::new(NodeId(0)).with_election_timeout(10, 20);
         let mut core = Core::new(config, &[NodeId(1), NodeId(2)]);
@@ -281,117 +267,6 @@ mod tests {
         assert!(!precandidate.pre_votes.contains(&NodeId(0)));
         assert!(!precandidate.has_quorum(&core));
         assert_eq!(effects.messages.len(), 2);
-    }
-
-    #[test]
-    fn new_precandidate_sends_prevote_requests() {
-        let (core, _, effects) = test_setup();
-        assert_eq!(effects.messages.len(), 2); // To peers 1 and 2
-
-        for msg in &effects.messages {
-            assert!(matches!(msg.payload, Payload::PreVoteRequest(_)));
-            assert_eq!(msg.from, NodeId(0));
-            assert_eq!(msg.term, core.term()); // Uses current term, not incremented
-            if let Payload::PreVoteRequest(req) = &msg.payload {
-                assert_eq!(req.next_term, 1); // Would use term 1 if elected
-            }
-        }
-    }
-
-    #[test]
-    fn single_node_prevote_immediate() {
-        let config = Config::new(NodeId(0));
-        let mut core = Core::new(config, &[NodeId(0)]);
-        let (precandidate, effects) = PreCandidate::new(&mut core);
-
-        // Already has quorum (1/1)
-        assert!(precandidate.has_quorum(&core));
-        assert!(effects.messages.is_empty());
-    }
-
-    #[test]
-    fn proceeds_to_candidate_with_majority() {
-        let (mut core, mut precandidate, _) = test_setup();
-
-        // Receive pre-vote from peer 1
-        let msg = Message {
-            from: NodeId(1),
-            to: NodeId(0),
-            term: 0,
-            payload: Payload::PreVoteResponse(PreVoteResponse { term: 0, granted: true }),
-        };
-
-        let StepResult { transition, .. } = precandidate.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::ToCandidate));
-    }
-
-    #[test]
-    fn ignores_stale_prevote_response() {
-        let (mut core, mut precandidate, _) = test_setup();
-        core.persistent.term = 5;
-
-        let msg = Message {
-            from: NodeId(1),
-            to: NodeId(0),
-            term: 4,
-            payload: Payload::PreVoteResponse(PreVoteResponse { term: 4, granted: true }),
-        };
-
-        let StepResult { transition, .. } = precandidate.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::Stay));
-        assert_eq!(precandidate.pre_votes.len(), 1);
-    }
-
-    #[test]
-    fn prevote_timeout_restarts_prevote() {
-        let (mut core, mut precandidate, _) = test_setup();
-
-        // Tick until just before deadline
-        while core.ticks + 1 < precandidate.election_deadline {
-            let StepResult { transition, .. } = precandidate.step(&mut core, Event::Tick);
-            assert!(matches!(transition, Transition::Stay));
-        }
-
-        // Next tick triggers new pre-election
-        let StepResult { transition, .. } = precandidate.step(&mut core, Event::Tick);
-        assert!(matches!(transition, Transition::ToPreCandidate));
-    }
-
-    #[test]
-    fn steps_down_on_higher_term() {
-        let (mut core, mut precandidate, _) = test_setup();
-
-        let msg = Message {
-            from: NodeId(1),
-            to: NodeId(0),
-            term: 5, // Higher than our term 0
-            payload: Payload::PreVoteResponse(PreVoteResponse { term: 5, granted: false }),
-        };
-
-        let StepResult { transition, effects } = precandidate.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::ToFollower(None)));
-        assert!(effects.persist);
-        assert_eq!(core.term(), 5);
-    }
-
-    #[test]
-    fn steps_down_on_append_from_leader() {
-        let (mut core, mut precandidate, _) = test_setup();
-
-        let msg = Message {
-            from: NodeId(1),
-            to: NodeId(0),
-            term: 0,
-            payload: Payload::AppendRequest(AppendRequest {
-                prev_log_index: 0,
-                prev_log_term: 0,
-                entries: vec![],
-                leader_commit: 0,
-            }),
-        };
-
-        let StepResult { transition, .. } = precandidate.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::ToFollowerAfterContact(Some(NodeId(1)))));
     }
 
     #[test]

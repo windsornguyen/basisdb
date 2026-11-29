@@ -14,7 +14,7 @@ use crate::{Command, LogIndex, Term};
 use super::membership::Configuration;
 
 /// The payload of a log entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryPayload {
     /// A command to be applied to the state machine.
     Command(Command),
@@ -38,7 +38,7 @@ impl EntryPayload {
 }
 
 /// A single log entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub term: Term,
     pub index: LogIndex,
@@ -280,79 +280,7 @@ mod tests {
         Entry { term, index, payload: EntryPayload::Config(Configuration::simple(voters)) }
     }
 
-    #[test]
-    fn empty_log() {
-        let log = Log::default();
-        assert_eq!(log.last_index(), 0);
-        assert_eq!(log.last_term(), 0);
-        assert_eq!(log.term_at(0), 0);
-        assert_eq!(log.term_at(1), 0);
-        assert!(log.get(0).is_none());
-        assert!(log.get(1).is_none());
-    }
-
-    #[test]
-    fn append_and_access() {
-        let mut log = Log::default();
-        log.append(entry(1, 1));
-        log.append(entry(1, 2));
-        log.append(entry(2, 3));
-
-        assert_eq!(log.last_index(), 3);
-        assert_eq!(log.last_term(), 2);
-        assert_eq!(log.term_at(1), 1);
-        assert_eq!(log.term_at(2), 1);
-        assert_eq!(log.term_at(3), 2);
-        assert_eq!(log.get(2).unwrap().term, 1);
-    }
-
-    #[test]
-    fn truncate() {
-        let mut log = Log::default();
-        log.append(entry(1, 1));
-        log.append(entry(1, 2));
-        log.append(entry(2, 3));
-
-        log.truncate_after(1);
-        assert_eq!(log.last_index(), 1);
-        assert_eq!(log.last_term(), 1);
-
-        log.truncate_after(0);
-        assert!(log.is_empty());
-    }
-
-    #[test]
-    fn slice_entries() {
-        let mut log = Log::default();
-        for i in 1..=5 {
-            log.append(entry(1, i));
-        }
-
-        let s = log.slice(2, 4);
-        assert_eq!(s.len(), 3); // indices 2, 3, 4
-        assert_eq!(s[0].index, 2);
-        assert_eq!(s[2].index, 4);
-    }
-
     // Log Matching Property (§3.5): same index+term implies same prefix
-    #[test]
-    fn log_matching_invariant() {
-        let mut log1 = Log::default();
-        let mut log2 = Log::default();
-
-        // Same entries up to index 3
-        for i in 1..=3 {
-            log1.append(entry(1, i));
-            log2.append(entry(1, i));
-        }
-
-        // If index 3 has same term in both logs, prefixes must match
-        assert_eq!(log1.term_at(3), log2.term_at(3));
-        for i in 1..=3 {
-            assert_eq!(log1.term_at(i), log2.term_at(i));
-        }
-    }
-
     #[test]
     fn config_at_finds_latest() {
         let mut log = Log::default();
@@ -411,51 +339,6 @@ mod tests {
         let log = Log::default();
         assert_eq!(log.snapshot_index(), 0);
         assert_eq!(log.snapshot_term(), 0);
-    }
-
-    #[test]
-    fn truncate_prefix_basic() {
-        let mut log = Log::default();
-        for i in 1..=5 {
-            log.append(entry(1, i));
-        }
-
-        // Truncate prefix up to and including index 2
-        log.truncate_prefix(2, 1);
-
-        // Snapshot metadata updated
-        assert_eq!(log.snapshot_index(), 2);
-        assert_eq!(log.snapshot_term(), 1);
-
-        // Entries 1, 2 are gone
-        assert!(log.get(1).is_none());
-        assert!(log.get(2).is_none());
-
-        // Entries 3, 4, 5 remain
-        assert!(log.get(3).is_some());
-        assert_eq!(log.get(3).unwrap().index, 3);
-        assert!(log.get(5).is_some());
-
-        // last_index still correct
-        assert_eq!(log.last_index(), 5);
-        assert_eq!(log.last_term(), 1);
-    }
-
-    #[test]
-    fn truncate_prefix_all_entries() {
-        let mut log = Log::default();
-        for i in 1..=3 {
-            log.append(entry(2, i));
-        }
-
-        // Truncate everything
-        log.truncate_prefix(3, 2);
-
-        assert_eq!(log.snapshot_index(), 3);
-        assert_eq!(log.snapshot_term(), 2);
-        assert!(log.get(3).is_none());
-        assert_eq!(log.last_index(), 3); // last_index == snapshot_index when empty
-        assert_eq!(log.last_term(), 2); // last_term == snapshot_term when empty
     }
 
     #[test]

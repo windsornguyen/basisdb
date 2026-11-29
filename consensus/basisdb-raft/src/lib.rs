@@ -58,7 +58,7 @@ pub type LogIndex = u64;
 pub type Term = u64;
 
 /// Command to be replicated and applied to the state machine.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command(pub Vec<u8>);
 
 /// A committed log entry ready to be applied to the state machine.

@@ -1,11 +1,13 @@
 # BasisDB tests
 
-`raft/` runs the public Raft API in-process. The property suite generates
-events, and the state-machine suite delivers and drops messages between three
-voters using reproducible schedules. Run both from the repository root:
+`raft/` runs the public Raft API in-process. The property suite feeds one
+node arbitrary events. The simulation drives three nodes through randomized
+schedules of message loss, duplication, reordering, partitions and
+crash-restarts, and checks Figure 3.2's safety properties after every step.
+Set `HEGEL_TEST_CASES` to search longer. Run both from the repository root:
 
 ```sh
-cargo test --locked -p basisdb-tests --test property --test state_machine
+cargo test --locked -p basisdb-tests --test property --test simulation
 ```
 
 `cluster/` runs three instrumented `bdb` processes and one Hegel driver.

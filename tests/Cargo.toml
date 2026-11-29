@@ -12,6 +12,7 @@ workspace = true
 [dev-dependencies]
 basisdb-raft.workspace = true
 proptest.workspace = true
+hegeltest.workspace = true
 
 [[test]]
 name = "admission"
@@ -34,5 +35,5 @@ name = "property"
 path = "raft/property.rs"
 
 [[test]]
-name = "state_machine"
-path = "raft/state_machine.rs"
+name = "simulation"
+path = "raft/simulation.rs"

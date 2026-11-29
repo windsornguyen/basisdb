@@ -49,11 +49,11 @@ cargo test --workspace --locked
 cargo doc --workspace --no-deps --locked
 ```
 
-For Raft changes, the property and state-machine suites exercise generated
+For Raft changes, the property suite and the simulation exercise generated
 event sequences through the public API:
 
 ```bash
-cargo test -p basisdb-tests --test property --test state_machine --locked
+cargo test -p basisdb-tests --test property --test simulation --locked
 ```
 
 Cross-reference Raft changes with the
