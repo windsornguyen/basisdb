@@ -11,6 +11,7 @@
 //! [`store`] keeps them in Arrow IPC files.
 
 pub mod exec;
+mod ipc;
 pub mod jsonbench;
 mod output;
 pub mod plan;

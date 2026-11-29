@@ -13,7 +13,8 @@ typed paths and an `ORDER BY` on them, the ceiling.
   off the defaults. Its default `max_threads` is 64, the host's physical
   cores, so every client call passes `--max_threads 32` to match the pinned
   set. BasisDB's rayon pool sizes itself from the affinity mask, 32 threads.
-- **BasisDB:** commit `3163650`, release build.
+- **BasisDB:** release build of the `perf(columnar)` commit that reads only
+  the projected columns of each segment, the child of `f84a374`.
 - **Script:** `bench/jsonbench/run.sh`. It fetches JSONBench's DDL and
   queries at commit `e63711f` and checks their sha256.
 
@@ -58,63 +59,71 @@ and BasisDB's `--skip-invalid` both leave out the same 6 lines, so 10M is
 
 | | BasisDB cold | BasisDB hot | no-hints cold | no-hints hot | hinted cold | hinted hot |
 |---|---|---|---|---|---|---|
-| Q1 | 0.106 | 0.092 | 0.130 | 0.117 | 0.004 | 0.003 |
-| Q2 | 0.150 | 0.130 | 0.135 | 0.124 | 0.018 | 0.016 |
-| Q3 | 0.119 | 0.106 | 0.085 | 0.082 | 0.008 | 0.006 |
-| Q4 | 0.188 | 0.175 | 0.019 | 0.013 | 0.034 | 0.015 |
-| Q5 | 0.206 | 0.186 | 0.019 | 0.013 | 0.016 | 0.015 |
+| Q1 | 0.034 | 0.016 | 0.123 | 0.127 | 0.005 | 0.003 |
+| Q2 | 0.068 | 0.058 | 0.123 | 0.126 | 0.018 | 0.015 |
+| Q3 | 0.046 | 0.030 | 0.090 | 0.075 | 0.009 | 0.006 |
+| Q4 | 0.116 | 0.095 | 0.025 | 0.013 | 0.020 | 0.015 |
+| Q5 | 0.134 | 0.112 | 0.021 | 0.013 | 0.021 | 0.015 |
 | Load (s) | 4.28 | | 3.92 | | 3.65 | |
 | Size (bytes) | 114,637,847 | | 112,286,491 | | 102,099,657 | |
 
-Seconds. Load averages around the rounds: 110.55 before round 1, 101.86
-after round 3.
+Seconds. Load averages: 9.12 before round 1, 9.12, 10.07 and 10.07 after
+rounds 1, 2 and 3.
 
 ## 10M rows (file_0001 to file_0010)
 
 | | BasisDB cold | BasisDB hot | no-hints cold | no-hints hot | hinted cold | hinted hot |
 |---|---|---|---|---|---|---|
-| Q1 | 0.298 | 0.198 | 1.099 | 1.051 | 0.005 | 0.004 |
-| Q2 | 0.409 | 0.322 | 1.142 | 1.116 | 0.037 | 0.034 |
-| Q3 | 0.326 | 0.237 | 0.679 | 0.688 | 0.015 | 0.011 |
-| Q4 | 0.932 | 0.794 | 0.061 | 0.043 | 0.033 | 0.025 |
-| Q5 | 0.968 | 0.826 | 0.069 | 0.046 | 0.030 | 0.027 |
+| Q1 | 0.040 | 0.030 | 1.162 | 1.052 | 0.005 | 0.004 |
+| Q2 | 0.192 | 0.171 | 1.132 | 1.046 | 0.040 | 0.031 |
+| Q3 | 0.083 | 0.056 | 0.654 | 0.652 | 0.020 | 0.012 |
+| Q4 | 0.734 | 0.650 | 0.094 | 0.044 | 0.038 | 0.025 |
+| Q5 | 0.811 | 0.725 | 0.079 | 0.048 | 0.037 | 0.029 |
 | Load (s) | 10.06 | | 38.32 | | 37.06 | |
 | Size (bytes) | 1,155,674,399 | | 1,123,011,231 | | 1,036,345,896 | |
 
-Seconds. Load averages around the rounds: 12.38 before round 1, 14.84,
-16.53 and 18.09 after rounds 1, 2 and 3. ClickHouse loads the ten files one
-after another, as JSONBench's `load_data.sh` does. BasisDB loads them in
-parallel.
+Seconds. Load averages: 12.06 before round 1, 11.90, 13.91 and 15.76 after
+rounds 1, 2 and 3. ClickHouse loads the ten files one after another, as
+JSONBench's `load_data.sh` does. BasisDB loads them in parallel.
 
 ## The 2x bar at 10M
 
 The bar is BasisDB hot within 2x of ClickHouse no-hints hot on every query.
+The first column is the commit before projection pushdown, `f84a374`, run
+the same way.
 
-| | BasisDB / no-hints | Bar |
-|---|---|---|
-| Q1 | 0.19x | met |
-| Q2 | 0.29x | met |
-| Q3 | 0.34x | met |
-| Q4 | 18.5x | missed |
-| Q5 | 18.0x | missed |
+| | Before, BasisDB / no-hints | Now, BasisDB / no-hints | Bar |
+|---|---|---|---|
+| Q1 | 0.198 / 1.051 = 0.19x | 0.030 / 1.052 = 0.03x | met |
+| Q2 | 0.322 / 1.116 = 0.29x | 0.171 / 1.046 = 0.16x | met |
+| Q3 | 0.237 / 0.688 = 0.34x | 0.056 / 0.652 = 0.09x | met |
+| Q4 | 0.794 / 0.043 = 18.5x | 0.650 / 0.044 = 14.8x | missed |
+| Q5 | 0.826 / 0.046 = 18.0x | 0.725 / 0.048 = 15.1x | missed |
 
-BasisDB is 3 to 5 times faster than the no-hints table on Q1 to Q3, where
-ClickHouse groups by a `Dynamic` key. It is 18 times slower on Q4 and Q5,
-which group about 930,000 filtered rows by `did`.
+BasisDB is 6 to 35 times faster than the no-hints table on Q1 to Q3, where
+ClickHouse groups by a `Dynamic` key, and 4.7 to 7.5x slower than the
+hinted table. It is 15 times slower than the no-hints table on Q4 and Q5, which
+group 895,614 filtered rows into 327,190 groups by `did`.
 
 ## Where Q5 spends its time
 
-One `perf record -g` of `bdb-columnar query` on Q5 at 10M, 3,264 samples at
-1 kHz, covers 3.3 CPU seconds in 0.83 s of wall time, so the 32 threads are
-mostly idle. The top cost is reading segments. `read_segment` uses Arrow's
-`FileReader`, which loads each segment's whole record batch, about 115 MB,
-into a zeroed buffer before decoding the four columns Q5 needs. The kernel
-takes 30% of the samples, much of it faulting in and unmapping those
-buffers. `MutableBuffer::try_from_len_zeroed` takes 11.7% and `read` 6.8%.
-zstd decompression of the needed columns takes 15.9%, string hashing for
-the group keys 13.5%, and freeing memory 10.7%. The main thread alone holds 14% of the samples,
-in the final merge, `finish`'s full sort of every group before the limit,
-and dropping the groups and segments.
+Before projection pushdown, one `perf record -g` of `bdb-columnar query` on
+Q5 at 10M took 3,264 samples at 1 kHz, 3.3 CPU seconds in 0.83 s of wall
+time. The top cost was reading segments. Arrow's `FileReader` loads each
+segment's whole record batch, about 115 MB, into a zeroed buffer before it
+decodes the four columns Q5 needs. The kernel took 30% of the samples, much
+of it faulting in and unmapping those buffers,
+`MutableBuffer::try_from_len_zeroed` 11.7% and `read` 6.8%. `read_segment` now reads only the
+projected columns' byte ranges, which cut Q1 at 10M from 0.198 s to 0.030 s.
 
-The next step is projection pushdown: read only the byte ranges of the
-needed columns from each segment file.
+Q4 and Q5 barely moved, and the same profile after the change says why. It
+took 2,716 samples, and the kernel's share fell to 19%. The main thread
+holds 470 of them, about half the wall time, in serial work after the
+parallel scan: freeing the groups (`_int_free_chunk` 9.1%, dropping
+`output::Group` 3.6%), the last merge of the segments' group maps, and
+`finish`'s full sort of all 327,190 groups before the `LIMIT 3`
+(`Scalar::total_cmp` and `quicksort` 4.4%). Every group owns a key vector, a
+`String` and an aggregate vector, built once per segment and merged on one
+thread. The next step is aggregation partitioned by key hash, so threads
+merge disjoint partitions in parallel, with keys that allocate nothing per
+group and a top-k selection in place of the full sort.

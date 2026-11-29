@@ -16,13 +16,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_ipc::CompressionType;
-use arrow_ipc::reader::FileReader;
 use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
 use arrow_schema::{ArrowError, Field, Schema};
 use flate2::read::MultiGzDecoder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::ipc::read_projected;
 use crate::plan::Path;
 use crate::segment::{Column, InvalidLines, SEGMENT_ROWS, Segment, ShredError, parse_column_name};
 
@@ -70,7 +70,9 @@ pub enum StoreError {
     },
     #[error("{file} has a column named {name:?}, which is not a path and a type.")]
     ColumnName { file: PathBuf, name: String },
-    #[error("{file} holds {batches} record batches; a segment file holds exactly one.")]
+    #[error("{file} is not a readable Arrow IPC file: {reason}.")]
+    Ipc { file: PathBuf, reason: String },
+    #[error("{file} holds {batches} record batches, and a segment file holds exactly one.")]
     Batches { file: PathBuf, batches: usize },
 }
 
@@ -94,26 +96,24 @@ pub fn write_segment(segment: &Segment, file: &FsPath) -> Result<u64, StoreError
 }
 
 /// Reads one segment file. With `paths`, reads only the columns at those
-/// paths, of every type.
+/// paths, of every type, and leaves the other columns' bytes unread.
 pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, StoreError> {
-    let schema = FileReader::try_new(BufReader::new(fs_err::File::open(file)?), None)?.schema();
-    let mut projection = Vec::new();
     let mut keys = Vec::new();
-    for (index, field) in schema.fields().iter().enumerate() {
-        let (path, ty) = parse_column_name(field.name()).ok_or_else(|| StoreError::ColumnName {
-            file: file.to_owned(),
-            name: field.name().clone(),
-        })?;
-        if paths.is_none_or(|paths| paths.contains(&path)) {
-            projection.push(index);
+    let mut bad_name = None;
+    let batch = read_projected(file, |field| {
+        let Some((path, ty)) = parse_column_name(field.name()) else {
+            bad_name.get_or_insert_with(|| field.name().clone());
+            return false;
+        };
+        let wanted = paths.is_none_or(|paths| paths.contains(&path));
+        if wanted {
             keys.push((path, ty));
         }
+        wanted
+    })?;
+    if let Some(name) = bad_name {
+        return Err(StoreError::ColumnName { file: file.to_owned(), name });
     }
-    let reader = FileReader::try_new(BufReader::new(fs_err::File::open(file)?), Some(projection))?;
-    let batches = reader.collect::<Result<Vec<_>, _>>()?;
-    let [batch] = batches.as_slice() else {
-        return Err(StoreError::Batches { file: file.to_owned(), batches: batches.len() });
-    };
     let columns = keys
         .into_iter()
         .zip(batch.columns())
