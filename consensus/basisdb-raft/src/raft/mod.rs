@@ -104,6 +104,8 @@ pub enum Transition {
     ToFollowerAfterContact(Option<NodeId>),
     ToPreCandidate,
     ToCandidate,
+    /// Campaign on the leader's `TimeoutNow` (§3.10).
+    ToTransferCandidate,
     ToLeader,
 }
 
@@ -137,6 +139,10 @@ impl StepResult {
 
     pub fn to_candidate(effects: Effects) -> Self {
         Self { transition: Transition::ToCandidate, effects }
+    }
+
+    pub fn to_transfer_candidate(effects: Effects) -> Self {
+        Self { transition: Transition::ToTransferCandidate, effects }
     }
 
     pub fn to_leader(effects: Effects) -> Self {
@@ -336,6 +342,9 @@ impl RaftNode {
     ) -> Result<(LogIndex, Effects), ProposeError> {
         match &mut self.role {
             RoleState::Leader(leader) => {
+                if leader.transferring() {
+                    return Err(ProposeError::TransferInProgress);
+                }
                 if self.core.proposal_limit_exceeded(&commands) {
                     return Err(ProposeError::Throttled);
                 }
@@ -393,16 +402,14 @@ impl RaftNode {
         }
     }
 
-    /// Transfer leadership to the target node (§3.11).
+    /// Transfer leadership to the target voter (§3.10).
     ///
-    /// Sends `TimeoutNow` to the target, causing it to start an election immediately.
-    /// The target must be a voter and fully caught up with the leader's log.
-    ///
-    /// After calling this, the leader should stop accepting new proposals and
-    /// wait for the target to win the election. Once the leader sees a higher
-    /// term (from the target's election), it will step down automatically.
-    pub fn transfer_leadership(&self, target: NodeId) -> Result<Effects, TransferError> {
-        match &self.role {
+    /// The leader stops accepting proposals, brings the target's log up to
+    /// date, then sends it `TimeoutNow` so it campaigns at once. The leader
+    /// steps down when it sees the target's higher term, or resumes taking
+    /// proposals if the target has not won within an election timeout.
+    pub fn transfer_leadership(&mut self, target: NodeId) -> Result<Effects, TransferError> {
+        match &mut self.role {
             RoleState::Leader(leader) => leader.transfer_leadership(&self.core, target),
             _ => Err(TransferError::NotLeader),
         }
@@ -468,7 +475,7 @@ impl RaftNode {
                 // Check for immediate win (single-node cluster)
                 if precandidate.has_quorum(&self.core) {
                     // Skip to real candidate immediately
-                    let (candidate, candidate_effects) = Candidate::new(&mut self.core);
+                    let (candidate, candidate_effects) = Candidate::new(&mut self.core, false);
                     if candidate.has_quorum(&self.core) {
                         let (leader, leader_effects) = Leader::new(&mut self.core);
                         self.role = RoleState::Leader(Box::new(leader));
@@ -482,8 +489,9 @@ impl RaftNode {
                     effects
                 }
             }
-            Transition::ToCandidate => {
-                let (candidate, effects) = Candidate::new(&mut self.core);
+            Transition::ToCandidate | Transition::ToTransferCandidate => {
+                let transfer = transition == Transition::ToTransferCandidate;
+                let (candidate, effects) = Candidate::new(&mut self.core, transfer);
                 // Check for immediate win (single-node cluster or joint consensus)
                 if candidate.has_quorum(&self.core) {
                     let (leader, leader_effects) = Leader::new(&mut self.core);
@@ -551,6 +559,17 @@ mod tests {
         let mut node = three_node_cluster();
 
         let initial_term = node.term();
+        node.step(Message {
+            from: NodeId(1),
+            to: NodeId(0),
+            term: initial_term,
+            payload: Payload::AppendRequest(AppendRequest {
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit: 0,
+            }),
+        });
         let msg = Message {
             from: NodeId(1),
             to: NodeId(0),
@@ -964,9 +983,9 @@ mod tests {
         assert!(matches!(effects.messages[0].payload, Payload::TimeoutNow));
     }
 
-    /// §3.11: Transfer fails if target is not caught up.
+    /// §3.10: Transfer to a lagging target catches it up before `TimeoutNow`.
     #[test]
-    fn leadership_transfer_fails_if_target_lagging() {
+    fn leadership_transfer_waits_for_lagging_target() {
         let config = test_config(NodeId(0));
         let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
@@ -987,12 +1006,29 @@ mod tests {
         node.propose(Command(vec![1])).unwrap();
         node.propose(Command(vec![2])).unwrap();
 
-        // Transfer should fail - target is lagging
-        let result = node.transfer_leadership(NodeId(1));
-        assert!(matches!(
-            result,
-            Err(TransferError::TargetLagging { match_index: 0, last_index: 3 })
-        ));
+        // The target is lagging: the leader replicates to it, not TimeoutNow
+        let effects = node.transfer_leadership(NodeId(1)).unwrap();
+        assert!(
+            effects
+                .messages
+                .iter()
+                .all(|msg| msg.to == NodeId(1) && matches!(msg.payload, Payload::AppendRequest(_)))
+        );
+        assert!(!effects.messages.is_empty());
+
+        // Once the target holds the whole log, the leader sends TimeoutNow
+        let effects = node.step(Message {
+            from: NodeId(1),
+            to: NodeId(0),
+            term: node.term(),
+            payload: Payload::AppendResponse(AppendResponse { success: true, last_log_index: 3 }),
+        });
+        assert!(
+            effects
+                .messages
+                .iter()
+                .any(|msg| msg.to == NodeId(1) && matches!(msg.payload, Payload::TimeoutNow))
+        );
     }
 
     /// §3.11: Transfer fails if target is not a voter.
@@ -1044,7 +1080,7 @@ mod tests {
     #[test]
     fn leadership_transfer_fails_if_not_leader() {
         let config = test_config(NodeId(0));
-        let node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
+        let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
         // Still a follower
         assert!(node.role.is_follower());
@@ -1076,6 +1112,19 @@ mod tests {
         node0.step(vote);
         assert!(node0.is_leader());
         let leader_term = node0.term();
+
+        // Node 1 hears from its leader
+        node1.step(Message {
+            from: NodeId(0),
+            to: NodeId(1),
+            term: leader_term,
+            payload: Payload::AppendRequest(AppendRequest {
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: vec![],
+                leader_commit: 0,
+            }),
+        });
 
         // Node 1 acknowledges the no-op (catches up)
         let ack = Message {

@@ -90,6 +90,9 @@ pub struct PreVoteResponse {
 pub struct VoteRequest {
     pub last_log_index: LogIndex,
     pub last_log_term: Term,
+    /// The candidate campaigns on the leader's `TimeoutNow` (§3.10), so
+    /// voters that heard from that leader recently still vote.
+    pub transfer: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

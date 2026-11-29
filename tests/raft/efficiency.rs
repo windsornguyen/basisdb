@@ -655,6 +655,7 @@ fn stale_messages_no_persistence() {
         payload: Payload::VoteRequest(basisdb_raft::raft::VoteRequest {
             last_log_index: 0,
             last_log_term: 0,
+            transfer: false,
         }),
     };
     let effects = node.step(stale);

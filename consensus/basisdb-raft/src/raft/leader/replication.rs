@@ -119,7 +119,8 @@ impl Leader {
         if should_step_down {
             return StepResult::to_follower(None, effects);
         }
-        StepResult::stay(effects.merge(self.send_append_to(core, from, Heartbeat::Skip)))
+        let effects = effects.merge(self.send_append_to(core, from, Heartbeat::Skip));
+        StepResult::stay(effects.merge(self.timeout_now_if_caught_up(core)))
     }
 
     pub(super) fn handle_install_snapshot_response(

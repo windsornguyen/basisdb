@@ -380,6 +380,19 @@ impl Cluster {
         }
     }
 
+    /// Move leadership to a drawn voter (§3.10).
+    #[rule(weight = 0.3)]
+    fn transfer(&mut self, tc: TestCase) {
+        let index = Self::draw_node(&tc);
+        let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
+        tc.assume(node.is_leader());
+        let voters: Vec<NodeId> = node.configuration().voters().collect();
+        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(voters.len() - 1));
+        if let Ok(effects) = node.transfer_leadership(voters[at]) {
+            self.absorb(index, effects);
+        }
+    }
+
     #[rule(weight = 1.0)]
     fn read(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);

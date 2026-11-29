@@ -18,7 +18,7 @@ use crate::NodeId;
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    Effects, Event, Message, Payload, PreVoteRequest, PreVoteResponse, VoteResponse,
+    Effects, Event, Message, Payload, PreVoteRequest, PreVoteResponse, VoteRequest, VoteResponse,
 };
 
 /// `PreCandidate` role state.
@@ -99,7 +99,8 @@ impl PreCandidate {
             Event::DiskWriteComplete(_) => StepResult::none(),
             Event::Message(msg) => {
                 // Handle pre-vote requests - use same disruptive vote guard
-                if let Payload::PreVoteRequest(_) | Payload::VoteRequest(_) = msg.payload
+                if let Payload::PreVoteRequest(_)
+                | Payload::VoteRequest(VoteRequest { transfer: false, .. }) = msg.payload
                     && self.recently_heard_from_leader(core)
                 {
                     return StepResult::stay(Self::deny_vote(core, &msg));
@@ -124,9 +125,9 @@ impl PreCandidate {
                         Self::handle_prevote_request(core, msg.from, msg.term, req)
                     }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
-                    Payload::TimeoutNow => {
-                        // Skip pre-vote, go directly to candidate
-                        StepResult::to_candidate(Effects::none())
+                    // Skip pre-vote: the leader of this term asks for the election.
+                    Payload::TimeoutNow if msg.term == core.term() => {
+                        StepResult::to_transfer_candidate(Effects::none())
                     }
                     _ => StepResult::none(),
                 }
@@ -273,6 +274,6 @@ mod tests {
         let msg = Message { from: NodeId(1), to: NodeId(0), term: 0, payload: Payload::TimeoutNow };
 
         let StepResult { transition, .. } = precandidate.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::ToCandidate));
+        assert!(matches!(transition, Transition::ToTransferCandidate));
     }
 }

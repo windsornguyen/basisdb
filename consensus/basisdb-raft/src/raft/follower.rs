@@ -59,8 +59,12 @@ impl Follower {
             Event::Message(msg) => {
                 // Guard against disruptive elections (§4): if we've heard from a leader
                 // recently, do not update term or grant a vote.
-                if matches!(msg.payload, Payload::VoteRequest(_) | Payload::PreVoteRequest(_))
-                    && self.recently_heard_from_leader(core)
+                // A transfer election bypasses it, as etcd's campaignTransfer does.
+                if matches!(
+                    msg.payload,
+                    Payload::VoteRequest(VoteRequest { transfer: false, .. })
+                        | Payload::PreVoteRequest(_)
+                ) && self.recently_heard_from_leader(core)
                 {
                     return StepResult::stay(Self::reject_due_to_active_leader(core, &msg));
                 }
@@ -99,7 +103,9 @@ impl Follower {
                     Payload::InstallSnapshotRequest(req) => {
                         self.handle_install_snapshot(core, msg.from, req)
                     }
-                    Payload::TimeoutNow => StepResult::to_candidate(Effects::none()),
+                    Payload::TimeoutNow if self.leader == Some(msg.from) => {
+                        StepResult::to_transfer_candidate(Effects::none())
+                    }
                     _ => StepResult::none(),
                 };
 
@@ -410,7 +416,11 @@ mod tests {
             from: NodeId(2),
             to: NodeId(0),
             term: 2,
-            payload: Payload::VoteRequest(VoteRequest { last_log_index: 0, last_log_term: 0 }),
+            payload: Payload::VoteRequest(VoteRequest {
+                last_log_index: 0,
+                last_log_term: 0,
+                transfer: false,
+            }),
         };
 
         let StepResult { effects, .. } = follower.step(&mut core, Event::Message(msg));
@@ -426,11 +436,12 @@ mod tests {
     fn timeout_now_triggers_election() {
         let (mut core, mut follower) = test_setup();
         core.persistent.term = 1;
+        follower.leader = Some(NodeId(1));
 
         let msg = Message { from: NodeId(1), to: NodeId(0), term: 1, payload: Payload::TimeoutNow };
 
         let StepResult { transition, .. } = follower.step(&mut core, Event::Message(msg));
-        assert!(matches!(transition, Transition::ToCandidate));
+        assert!(matches!(transition, Transition::ToTransferCandidate));
     }
 
     // --- Snapshot tests ---

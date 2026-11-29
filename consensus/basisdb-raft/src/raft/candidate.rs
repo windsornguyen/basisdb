@@ -35,8 +35,9 @@ pub struct Candidate {
 impl Candidate {
     /// Create a new candidate, starting an election.
     ///
-    /// This increments the term, votes for self, and sends `RequestVote` to all peers.
-    pub fn new(core: &mut Core) -> (Self, Effects) {
+    /// This increments the term, votes for self, and sends `RequestVote` to all
+    /// peers. A `transfer` election runs on the leader's `TimeoutNow`.
+    pub fn new(core: &mut Core, transfer: bool) -> (Self, Effects) {
         core.start_election();
 
         let timeout = core.random_election_timeout();
@@ -63,6 +64,7 @@ impl Candidate {
         let req = VoteRequest {
             last_log_index: core.log().last_index(),
             last_log_term: core.log().last_term(),
+            transfer,
         };
 
         let peers: Vec<_> = config.voter_peers(core.id()).collect();
@@ -99,8 +101,11 @@ impl Candidate {
             // DiskWriteComplete is only relevant for leader
             Event::DiskWriteComplete(_) => StepResult::none(),
             Event::Message(msg) => {
-                if matches!(msg.payload, Payload::VoteRequest(_) | Payload::PreVoteRequest(_))
-                    && self.recently_heard_from_leader(core)
+                if matches!(
+                    msg.payload,
+                    Payload::VoteRequest(VoteRequest { transfer: false, .. })
+                        | Payload::PreVoteRequest(_)
+                ) && self.recently_heard_from_leader(core)
                 {
                     // Deny vote without updating term to avoid disruptive elections.
                     return StepResult::stay(Self::deny_vote(core, &msg));
@@ -132,10 +137,6 @@ impl Candidate {
                         self.handle_leader_contact(core, msg.from)
                     }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
-                    Payload::TimeoutNow => {
-                        // Already candidate, restart election
-                        StepResult::to_candidate(Effects::none())
-                    }
                     _ => StepResult::none(),
                 }
             }
@@ -266,7 +267,7 @@ mod tests {
     fn non_voter_candidate_does_not_vote_for_self() {
         let config = Config::new(NodeId(0));
         let mut core = Core::new(config, &[NodeId(1), NodeId(2)]);
-        let (candidate, effects) = Candidate::new(&mut core);
+        let (candidate, effects) = Candidate::new(&mut core, false);
 
         assert_eq!(core.persistent.voted_for, None);
         assert!(!candidate.votes.contains(&NodeId(0)));

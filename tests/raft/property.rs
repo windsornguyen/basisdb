@@ -38,8 +38,11 @@ fn arb_log_index() -> impl Strategy<Value = LogIndex> {
 }
 
 fn arb_vote_request() -> impl Strategy<Value = VoteRequest> {
-    (arb_log_index(), arb_term())
-        .prop_map(|(last_log_index, last_log_term)| VoteRequest { last_log_index, last_log_term })
+    (arb_log_index(), arb_term()).prop_map(|(last_log_index, last_log_term)| VoteRequest {
+        last_log_index,
+        last_log_term,
+        transfer: false,
+    })
 }
 
 fn arb_vote_response() -> impl Strategy<Value = VoteResponse> {
@@ -189,6 +192,7 @@ proptest! {
                 payload: Payload::VoteRequest(VoteRequest {
                     last_log_index: 0,
                     last_log_term: 0,
+                    transfer: false,
                 }),
             };
             let effects = node.step(msg);

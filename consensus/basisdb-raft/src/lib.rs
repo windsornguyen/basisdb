@@ -158,6 +158,9 @@ pub enum ProposeError {
     NotLeader { leader_hint: Option<NodeId> },
     /// Too many proposals in flight.
     Throttled,
+    /// Leadership is moving to another server, which takes new proposals
+    /// once it leads (§3.10).
+    TransferInProgress,
 }
 
 impl fmt::Display for ProposeError {
@@ -166,6 +169,7 @@ impl fmt::Display for ProposeError {
             Self::NotLeader { leader_hint: Some(id) } => write!(f, "not leader, try {id}"),
             Self::NotLeader { leader_hint: None } => write!(f, "not leader, leader unknown"),
             Self::Throttled => write!(f, "too many proposals in flight"),
+            Self::TransferInProgress => write!(f, "leadership transfer in progress"),
         }
     }
 }
@@ -207,13 +211,8 @@ pub enum TransferError {
     NotLeader,
     /// Target node is not a voter in the configuration.
     TargetNotVoter,
-    /// Target node's log is behind; wait for it to catch up.
-    TargetLagging {
-        /// Target's current match index.
-        match_index: LogIndex,
-        /// Leader's last log index.
-        last_index: LogIndex,
-    },
+    /// Another transfer is pending until its target leads or it times out.
+    TransferInProgress,
     /// Cannot transfer to self.
     TargetIsSelf,
 }
@@ -223,9 +222,7 @@ impl fmt::Display for TransferError {
         match self {
             Self::NotLeader => write!(f, "not leader"),
             Self::TargetNotVoter => write!(f, "target is not a voter"),
-            Self::TargetLagging { match_index, last_index } => {
-                write!(f, "target lagging: {match_index}/{last_index}")
-            }
+            Self::TransferInProgress => write!(f, "leadership transfer in progress"),
             Self::TargetIsSelf => write!(f, "cannot transfer to self"),
         }
     }

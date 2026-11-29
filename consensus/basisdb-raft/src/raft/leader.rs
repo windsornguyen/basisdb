@@ -12,10 +12,11 @@
 //! - `heartbeat_deadline`: when to send next heartbeat
 
 mod replication;
+mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Command, LogIndex, NodeId, ReadIndexError, TransferError};
+use crate::{Command, LogIndex, NodeId, ReadIndexError};
 
 use super::StepResult;
 use super::core::Core;
@@ -27,6 +28,7 @@ use super::log::{Entry, EntryPayload};
 use super::membership::{ConfigChange, ConfigChangeError, Configuration};
 use super::progress::Progress;
 use replication::Heartbeat;
+use transfer::Transfer;
 
 /// Result of processing committed config entries.
 enum ConfigCommitResult {
@@ -63,6 +65,8 @@ pub struct Leader {
     active: BTreeSet<NodeId>,
     /// Tick at which the current check-quorum window closes.
     quorum_deadline: u64,
+    /// Leadership transfer waiting for its target to catch up and win.
+    transfer: Option<Transfer>,
 }
 
 impl Leader {
@@ -86,6 +90,7 @@ impl Leader {
             confirmed_read_index: 0,
             active: BTreeSet::new(),
             quorum_deadline: core.ticks + core.config.election_timeout.0,
+            transfer: None,
         };
 
         leader.record_own_append(core);
@@ -232,6 +237,10 @@ impl Leader {
         core: &mut Core,
         change: &ConfigChange,
     ) -> Result<(LogIndex, Effects, bool), ConfigChangeError> {
+        if self.transferring() {
+            return Err(ConfigChangeError::TransferInProgress);
+        }
+
         // Validate the change
         let current = core.effective_config();
         change.validate(&current, core.config.membership_mode)?;
@@ -296,50 +305,6 @@ impl Leader {
             self.progress.entry(id).or_insert_with(|| Progress::new(last_index + 1));
         }
         self.record_own_append(core);
-    }
-
-    /// Transfer leadership to the target node (§3.11).
-    ///
-    /// Sends `TimeoutNow` to the target if it is caught up. The target will
-    /// immediately start an election and (assuming it wins) become leader.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - Target is self
-    /// - Target is not a voter in the current configuration
-    /// - Target's log is behind (caller should wait for catch-up)
-    pub fn transfer_leadership(
-        &self,
-        core: &Core,
-        target: NodeId,
-    ) -> Result<Effects, TransferError> {
-        // Cannot transfer to self
-        if target == core.id() {
-            return Err(TransferError::TargetIsSelf);
-        }
-
-        // Target must be a voter
-        if !core.effective_config().is_voter(target) {
-            return Err(TransferError::TargetNotVoter);
-        }
-
-        // Target must be caught up
-        let last_index = core.log().last_index();
-        let match_index = self.match_index(target);
-        if match_index < last_index {
-            return Err(TransferError::TargetLagging { match_index, last_index });
-        }
-
-        // Send TimeoutNow to trigger immediate election
-        let msg = Message {
-            from: core.id(),
-            to: target,
-            term: core.term(),
-            payload: Payload::TimeoutNow,
-        };
-
-        Ok(Effects::none().with_message(msg))
     }
 
     /// Process an event. Returns transition (if any) and effects.
@@ -408,6 +373,7 @@ impl Leader {
         for progress in self.progress.values_mut() {
             progress.tick(core.ticks);
         }
+        self.expire_transfer(core);
         if core.config.check_quorum && core.ticks >= self.quorum_deadline {
             self.active.insert(core.id());
             let active = std::mem::take(&mut self.active);
@@ -577,58 +543,6 @@ impl Leader {
             }
         }
         ConfigCommitResult::Done
-    }
-
-    /// Try to automatically transfer leadership to a caught-up voter (§4.2.2).
-    ///
-    /// Called when the leader is removed from the configuration. Finds the most
-    /// caught-up voter in the new config and sends `TimeoutNow` to trigger immediate
-    /// election.
-    fn try_auto_transfer(
-        &self,
-        core: &Core,
-        new_config: &super::membership::Configuration,
-    ) -> Effects {
-        let last_index = core.log().last_index();
-
-        // Find voters in the new config that are caught up (match_index == last_index)
-        // Prefer the one with highest match_index
-        let mut best_target: Option<(NodeId, LogIndex)> = None;
-
-        for voter in new_config.voters() {
-            if voter == core.id() {
-                continue; // Skip self
-            }
-            let match_idx = self.match_index(voter);
-            if match_idx >= last_index {
-                // Fully caught up - best possible target
-                best_target = Some((voter, match_idx));
-                break;
-            }
-            // Track best so far even if not fully caught up
-            match best_target {
-                None => best_target = Some((voter, match_idx)),
-                Some((_, best_idx)) if match_idx > best_idx => {
-                    best_target = Some((voter, match_idx));
-                }
-                _ => {}
-            }
-        }
-
-        // Only send TimeoutNow if we found a caught-up target
-        if let Some((target, match_idx)) = best_target
-            && match_idx >= last_index
-        {
-            return Effects::none().with_message(Message {
-                from: core.id(),
-                to: target,
-                term: core.term(),
-                payload: Payload::TimeoutNow,
-            });
-        }
-
-        // No suitable target found - just step down and let election happen
-        Effects::none()
     }
 
     /// Append the `C_new` config to complete a joint consensus transition.

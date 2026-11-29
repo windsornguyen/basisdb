@@ -445,6 +445,7 @@ fn propose_error(error: &ProposeError) -> ConnectError {
     match error {
         ProposeError::NotLeader { leader_hint } => not_leader(*leader_hint),
         ProposeError::Throttled => ConnectError::resource_exhausted("too many Raft proposals"),
+        ProposeError::TransferInProgress => ConnectError::aborted(error.to_string()),
     }
 }
 

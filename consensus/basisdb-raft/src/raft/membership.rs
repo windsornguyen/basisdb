@@ -513,6 +513,8 @@ pub enum ConfigChangeError {
     /// The leader has not committed an entry in its current term, so a new
     /// configuration could disagree with one an earlier leader appended.
     CurrentTermNotCommitted,
+    /// Leadership is moving to another server (§3.10).
+    TransferInProgress,
 }
 
 impl std::fmt::Display for ConfigChangeError {
@@ -542,6 +544,7 @@ impl std::fmt::Display for ConfigChangeError {
             Self::CurrentTermNotCommitted => {
                 write!(f, "leader has not committed an entry in its current term")
             }
+            Self::TransferInProgress => write!(f, "leadership transfer in progress"),
         }
     }
 }
