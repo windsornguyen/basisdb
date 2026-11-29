@@ -17,6 +17,7 @@ use crate::RaftKey;
 use crate::incarnation::{Durability, MemberId, Slot};
 use crate::token::ClientAuth;
 use crate::transport::MAX_IN_FLIGHT_PER_PEER;
+use crate::watch::CHANGES_BUFFER;
 
 /// Command bytes per append, so the largest one stays under the transport's message limit.
 const MAX_APPEND_COMMAND_BYTES: u64 = 128 * 1024;
@@ -66,11 +67,13 @@ pub struct StoreConfig {
     /// Revisions of history kept behind the applied index. Every tenth of
     /// it, the leader proposes compacting the history older than that.
     pub retain_versions: u64,
+    /// Applied entries the watch feed holds before a lagging watcher reads the store.
+    pub watch_buffer: usize,
 }
 
 impl Default for StoreConfig {
     fn default() -> Self {
-        Self { max_bytes: 4 << 30, retain_versions: 100_000 }
+        Self { max_bytes: 4 << 30, retain_versions: 100_000, watch_buffer: CHANGES_BUFFER }
     }
 }
 

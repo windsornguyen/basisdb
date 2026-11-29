@@ -33,8 +33,9 @@ use crate::service::KvApi;
 use crate::v1::value_bytes;
 use crate::versioned::key_range;
 
-/// Applied entries a watcher may trail the feed by before it reads the store.
-const CHANGES_BUFFER: usize = 4096;
+/// Applied entries a watcher may trail the feed by before it reads the store,
+/// unless `[testing] watch_buffer` sets another.
+pub(crate) const CHANGES_BUFFER: usize = 4096;
 
 /// Revisions one page of a catch-up reads under the state lock.
 const CATCH_UP_REVISIONS: Version = 4096;
@@ -48,11 +49,16 @@ pub(crate) struct Changes(broadcast::Sender<Changed>);
 
 impl Default for Changes {
     fn default() -> Self {
-        Self(broadcast::channel(CHANGES_BUFFER).0)
+        Self::new(CHANGES_BUFFER)
     }
 }
 
 impl Changes {
+    /// A feed that holds `capacity` entries for its slowest watcher.
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self(broadcast::channel(capacity).0)
+    }
+
     pub(crate) fn publish(&self, events: Vec<Event>) {
         if events.is_empty() {
             return;

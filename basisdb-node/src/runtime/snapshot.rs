@@ -16,6 +16,7 @@ use super::{RaftRuntime, RuntimeError};
 use crate::auth::RaftSigner;
 use crate::config::StoreConfig;
 use crate::snapshot;
+use crate::watch::Changes;
 
 impl RaftRuntime {
     /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it
@@ -29,7 +30,7 @@ impl RaftRuntime {
             let dir = self.config.snapshot_dir();
             let install = match effects.install_snapshot.take() {
                 Some(meta) => {
-                    let (_, restored) = snapshot::read_file(&snapshot::incoming_path(&dir))?;
+                    let (_, mut restored) = snapshot::read_file(&snapshot::incoming_path(&dir))?;
                     info!(index = meta.index, term = meta.term, "installed Raft snapshot");
                     for (id, addr) in &restored.peers {
                         self.transport.add(*id, *addr);
@@ -37,6 +38,7 @@ impl RaftRuntime {
                     for (slot, addr) in &restored.clients {
                         self.route_client(*slot, *addr);
                     }
+                    restored.changes = Changes::new(self.config.store.watch_buffer);
                     Some((meta, restored))
                 }
                 None => None,

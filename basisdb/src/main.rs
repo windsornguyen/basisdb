@@ -107,7 +107,8 @@ async fn main() -> Result<()> {
         Command::Start { config } => {
             let node_config = config::load_node_config(&config)?;
             tracing::info!(path = %config.display(), "booting node");
-            basisdb_node::launch(node_config)
+            // The node's future holds its whole state machine; keep it off main's stack.
+            Box::pin(basisdb_node::launch(node_config))
                 .await
                 .map_err(|error| miette::miette!("{error:#}"))?;
         }

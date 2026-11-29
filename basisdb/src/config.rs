@@ -31,6 +31,28 @@ struct ConfigFile {
     durability: DurabilitySection,
     // Optional only so a missing section can name both modes; there is no default.
     auth: Option<AuthSection>,
+    #[serde(default)]
+    testing: TestingSection,
+}
+
+/// Limits that only a test moves from their defaults, to their extremes, so
+/// rare paths run often on the one code path, after `FoundationDB` `BUGGIFY`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestingSection {
+    /// Applied entries the watch feed holds before a lagging watcher reads the store.
+    #[serde(default = "default_watch_buffer")]
+    watch_buffer: usize,
+}
+
+impl Default for TestingSection {
+    fn default() -> Self {
+        Self { watch_buffer: default_watch_buffer() }
+    }
+}
+
+fn default_watch_buffer() -> usize {
+    StoreConfig::default().watch_buffer
 }
 
 /// Who may call the client API and the SQL listener.
@@ -208,6 +230,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         store: StoreConfig {
             max_bytes: config.storage.max_store_bytes,
             retain_versions: config.storage.retain_versions,
+            watch_buffer: config.testing.watch_buffer,
         },
     })
 }

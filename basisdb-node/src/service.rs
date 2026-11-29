@@ -58,7 +58,7 @@ impl KvApi {
 
 #[instrument(skip_all)]
 pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
-    let state = Arc::new(RwLock::new(KvState::new()));
+    let state = Arc::new(RwLock::new(KvState::with_feed(config.store.watch_buffer)));
     let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
     let api = Arc::new(KvApi::new(state, runtime.clone()));
     let client_app = kv_app(api.clone());
