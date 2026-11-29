@@ -125,6 +125,8 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 |---|---|---|
 | `cycle_swap` | Keys `cycle/00` to `cycle/31` each name the next, one ring. A swap reads a->b->c->d and, in one Txn compared on the three keys' mod revisions, rewires them to a->c->b->d. It retries a lost compare, and starts among 1, 2 or 32 nodes so swaps contend | `A cycle swap commits`, `A cycle swap loses its compare`, `A cycle swap commits after ten compare losses`, `A leader changes while a Txn is in flight`, `A Txn outcome is unknown after a leader change` |
 | `cycle_check` | Ranges the ring at a drawn revision on a drawn replica, or linearizably on the leader, and now and then below the compaction watermark | `The cycle is one ring of 32`, `A read below the compaction watermark is refused` |
+| `compare_replicas` | Asks every replica for `AdminService.Digest` at one revision, and notes snapshot installs and restarts from `Status` | `Replicas agree on the store at a revision`, `A follower installs a snapshot`, `A node restarts three times in one timeline`, `The cluster has applied 5,000 entries` |
+| `check_history` | Reads up to 64 keys at a drawn revision, then reads one at its create revision and just before its last write | `A key's revisions are ordered`, `A key reads as new at its create revision`, `A key's version counts its writes` |
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up
