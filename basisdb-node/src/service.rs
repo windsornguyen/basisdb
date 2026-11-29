@@ -17,10 +17,13 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     StatusRequest, StatusResponse,
 };
 use basisdb_proto::generated::basisdb::kv::v1::{
-    ListNamespacesRequest, ListNamespacesResponse, ListRequest, ListResponse,
+    CompactRequest, CompactResponse, ListNamespacesRequest, ListNamespacesResponse, ListRequest,
+    ListResponse, RangeRequest, RangeResponse, TxnRequest, TxnResponse, WatchRequest,
+    WatchResponse,
 };
 use connectrpc::{
     ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceRequest, ServiceResult,
+    ServiceStream,
 };
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
@@ -239,6 +242,43 @@ impl KvService for KvApi {
             ..Default::default()
         })
     }
+
+    async fn range(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, RangeRequest>,
+    ) -> ServiceResult<RangeResponse> {
+        Err(versioned_not_served())
+    }
+
+    async fn txn(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, TxnRequest>,
+    ) -> ServiceResult<TxnResponse> {
+        Err(versioned_not_served())
+    }
+
+    async fn watch(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, WatchRequest>,
+    ) -> ServiceResult<ServiceStream<WatchResponse>> {
+        Err(versioned_not_served())
+    }
+
+    async fn compact(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, CompactRequest>,
+    ) -> ServiceResult<CompactResponse> {
+        Err(versioned_not_served())
+    }
+}
+
+/// The versioned operations are defined in the API before the MVCC store backs them.
+fn versioned_not_served() -> ConnectError {
+    ConnectError::unimplemented("this node does not serve versioned operations yet")
 }
 
 fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {

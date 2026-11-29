@@ -7,15 +7,15 @@
 // @generated from file basisdb/kv/v1/kv.proto (package basisdb.kv.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file basisdb/kv/v1/kv.proto.
  */
 export const file_basisdb_kv_v1_kv: GenFile = /*@__PURE__*/
-  fileDesc("ChZiYXNpc2RiL2t2L3YxL2t2LnByb3RvEg1iYXNpc2RiLmt2LnYxIhgKFlJlZ2lzdGVyU2Vzc2lvblJlcXVlc3QiLAoXUmVnaXN0ZXJTZXNzaW9uUmVzcG9uc2USEQoJY2xpZW50X2lkGAEgASgEIi0KC0hlYWRSZXF1ZXN0EhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkiXgoMSGVhZFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQiLAoKR2V0UmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJImsKC0dldFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQSDAoEYm9keRgGIAEoDCKIAQoKUHV0UmVxdWVzdBIRCgljbGllbnRfaWQYASABKAQSEAoIc2VxdWVuY2UYAiABKAQSEQoJbmFtZXNwYWNlGAMgASgJEgsKA2tleRgEIAEoCRIMCgRib2R5GAUgASgMEhAKCGlmX21hdGNoGAYgASgJEhUKDWlmX25vbmVfbWF0Y2gYByABKAgiXQoLUHV0UmVzcG9uc2USEQoJbmFtZXNwYWNlGAEgASgJEgsKA2tleRgCIAEoCRIMCgRldGFnGAMgASgJEhIKCmdlbmVyYXRpb24YBCABKAQSDAoEc2l6ZRgFIAEoBCJmCg1EZWxldGVSZXF1ZXN0EhEKCWNsaWVudF9pZBgBIAEoBBIQCghzZXF1ZW5jZRgCIAEoBBIRCgluYW1lc3BhY2UYAyABKAkSCwoDa2V5GAQgASgJEhAKCGlmX21hdGNoGAUgASgJImMKDkRlbGV0ZVJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEg8KB2RlbGV0ZWQYBSABKAgiDwoNU3RhdHVzUmVxdWVzdCJCCg5TdGF0dXNSZXNwb25zZRIPCgdub2RlX2lkGAEgASgEEgwKBG1vZGUYAiABKAkSEQoJa2V5X2NvdW50GAMgASgEIjsKFUxpc3ROYW1lc3BhY2VzUmVxdWVzdBITCgtzdGFydF9hZnRlchgBIAEoCRINCgVsaW1pdBgCIAEoDSIsCglOYW1lc3BhY2USDAoEbmFtZRgBIAEoCRIRCglrZXlfY291bnQYAiABKAQiYAoWTGlzdE5hbWVzcGFjZXNSZXNwb25zZRIsCgpuYW1lc3BhY2VzGAEgAygLMhguYmFzaXNkYi5rdi52MS5OYW1lc3BhY2USGAoQbmV4dF9zdGFydF9hZnRlchgCIAEoCSJUCgtMaXN0UmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSDgoGcHJlZml4GAIgASgJEhMKC3N0YXJ0X2FmdGVyGAMgASgJEg0KBWxpbWl0GAQgASgNIlYKDExpc3RSZXNwb25zZRIsCgdlbnRyaWVzGAEgAygLMhsuYmFzaXNkYi5rdi52MS5IZWFkUmVzcG9uc2USGAoQbmV4dF9zdGFydF9hZnRlchgCIAEoCTLYBAoJS3ZTZXJ2aWNlEmAKD1JlZ2lzdGVyU2Vzc2lvbhIlLmJhc2lzZGIua3YudjEuUmVnaXN0ZXJTZXNzaW9uUmVxdWVzdBomLmJhc2lzZGIua3YudjEuUmVnaXN0ZXJTZXNzaW9uUmVzcG9uc2USPwoESGVhZBIaLmJhc2lzZGIua3YudjEuSGVhZFJlcXVlc3QaGy5iYXNpc2RiLmt2LnYxLkhlYWRSZXNwb25zZRI8CgNHZXQSGS5iYXNpc2RiLmt2LnYxLkdldFJlcXVlc3QaGi5iYXNpc2RiLmt2LnYxLkdldFJlc3BvbnNlEjwKA1B1dBIZLmJhc2lzZGIua3YudjEuUHV0UmVxdWVzdBoaLmJhc2lzZGIua3YudjEuUHV0UmVzcG9uc2USRQoGRGVsZXRlEhwuYmFzaXNkYi5rdi52MS5EZWxldGVSZXF1ZXN0Gh0uYmFzaXNkYi5rdi52MS5EZWxldGVSZXNwb25zZRJFCgZTdGF0dXMSHC5iYXNpc2RiLmt2LnYxLlN0YXR1c1JlcXVlc3QaHS5iYXNpc2RiLmt2LnYxLlN0YXR1c1Jlc3BvbnNlEl0KDkxpc3ROYW1lc3BhY2VzEiQuYmFzaXNkYi5rdi52MS5MaXN0TmFtZXNwYWNlc1JlcXVlc3QaJS5iYXNpc2RiLmt2LnYxLkxpc3ROYW1lc3BhY2VzUmVzcG9uc2USPwoETGlzdBIaLmJhc2lzZGIua3YudjEuTGlzdFJlcXVlc3QaGy5iYXNpc2RiLmt2LnYxLkxpc3RSZXNwb25zZWIGcHJvdG8z");
+  fileDesc("ChZiYXNpc2RiL2t2L3YxL2t2LnByb3RvEg1iYXNpc2RiLmt2LnYxIhgKFlJlZ2lzdGVyU2Vzc2lvblJlcXVlc3QiLAoXUmVnaXN0ZXJTZXNzaW9uUmVzcG9uc2USEQoJY2xpZW50X2lkGAEgASgEIi0KC0hlYWRSZXF1ZXN0EhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkiXgoMSGVhZFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQiLAoKR2V0UmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJImsKC0dldFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQSDAoEYm9keRgGIAEoDCKIAQoKUHV0UmVxdWVzdBIRCgljbGllbnRfaWQYASABKAQSEAoIc2VxdWVuY2UYAiABKAQSEQoJbmFtZXNwYWNlGAMgASgJEgsKA2tleRgEIAEoCRIMCgRib2R5GAUgASgMEhAKCGlmX21hdGNoGAYgASgJEhUKDWlmX25vbmVfbWF0Y2gYByABKAgiXQoLUHV0UmVzcG9uc2USEQoJbmFtZXNwYWNlGAEgASgJEgsKA2tleRgCIAEoCRIMCgRldGFnGAMgASgJEhIKCmdlbmVyYXRpb24YBCABKAQSDAoEc2l6ZRgFIAEoBCJmCg1EZWxldGVSZXF1ZXN0EhEKCWNsaWVudF9pZBgBIAEoBBIQCghzZXF1ZW5jZRgCIAEoBBIRCgluYW1lc3BhY2UYAyABKAkSCwoDa2V5GAQgASgJEhAKCGlmX21hdGNoGAUgASgJImMKDkRlbGV0ZVJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEg8KB2RlbGV0ZWQYBSABKAgiDwoNU3RhdHVzUmVxdWVzdCJCCg5TdGF0dXNSZXNwb25zZRIPCgdub2RlX2lkGAEgASgEEgwKBG1vZGUYAiABKAkSEQoJa2V5X2NvdW50GAMgASgEIjsKFUxpc3ROYW1lc3BhY2VzUmVxdWVzdBITCgtzdGFydF9hZnRlchgBIAEoCRINCgVsaW1pdBgCIAEoDSIsCglOYW1lc3BhY2USDAoEbmFtZRgBIAEoCRIRCglrZXlfY291bnQYAiABKAQiYAoWTGlzdE5hbWVzcGFjZXNSZXNwb25zZRIsCgpuYW1lc3BhY2VzGAEgAygLMhguYmFzaXNkYi5rdi52MS5OYW1lc3BhY2USGAoQbmV4dF9zdGFydF9hZnRlchgCIAEoCSJUCgtMaXN0UmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSDgoGcHJlZml4GAIgASgJEhMKC3N0YXJ0X2FmdGVyGAMgASgJEg0KBWxpbWl0GAQgASgNIlYKDExpc3RSZXNwb25zZRIsCgdlbnRyaWVzGAEgAygLMhsuYmFzaXNkYi5rdi52MS5IZWFkUmVzcG9uc2USGAoQbmV4dF9zdGFydF9hZnRlchgCIAEoCSJmCghLZXlWYWx1ZRILCgNrZXkYASABKAwSDQoFdmFsdWUYAiABKAwSFwoPY3JlYXRlX3JldmlzaW9uGAMgASgEEhQKDG1vZF9yZXZpc2lvbhgEIAEoBBIPCgd2ZXJzaW9uGAUgASgEInYKDFJhbmdlUmVxdWVzdBILCgNrZXkYASABKAwSEQoJcmFuZ2VfZW5kGAIgASgMEg0KBWxpbWl0GAMgASgEEhAKCHJldmlzaW9uGAQgASgEEhEKCWtleXNfb25seRgFIAEoCBISCgpjb3VudF9vbmx5GAYgASgIImQKDVJhbmdlUmVzcG9uc2USEAoIcmV2aXNpb24YASABKAQSJAoDa3ZzGAIgAygLMhcuYmFzaXNkYi5rdi52MS5LZXlWYWx1ZRIMCgRtb3JlGAMgASgIEg0KBWNvdW50GAQgASgEIjQKBVB1dE9wEgsKA2tleRgBIAEoDBINCgV2YWx1ZRgCIAEoDBIPCgdwcmV2X2t2GAMgASgIIjcKC1B1dE9wUmVzdWx0EigKB3ByZXZfa3YYASABKAsyFy5iYXNpc2RiLmt2LnYxLktleVZhbHVlIkAKDURlbGV0ZVJhbmdlT3ASCwoDa2V5GAEgASgMEhEKCXJhbmdlX2VuZBgCIAEoDBIPCgdwcmV2X2t2GAMgASgIIlEKE0RlbGV0ZVJhbmdlT3BSZXN1bHQSDwoHZGVsZXRlZBgBIAEoBBIpCghwcmV2X2t2cxgCIAMoCzIXLmJhc2lzZGIua3YudjEuS2V5VmFsdWUimAMKB0NvbXBhcmUSLQoGcmVzdWx0GAEgASgOMh0uYmFzaXNkYi5rdi52MS5Db21wYXJlLlJlc3VsdBItCgZ0YXJnZXQYAiABKA4yHS5iYXNpc2RiLmt2LnYxLkNvbXBhcmUuVGFyZ2V0EgsKA2tleRgDIAEoDBIRCgd2ZXJzaW9uGAQgASgESAASGQoPY3JlYXRlX3JldmlzaW9uGAUgASgESAASFgoMbW9kX3JldmlzaW9uGAYgASgESAASDwoFdmFsdWUYByABKAxIABIRCglyYW5nZV9lbmQYCCABKAwiVQoGUmVzdWx0EhAKDFJFU1VMVF9FUVVBTBAAEhIKDlJFU1VMVF9HUkVBVEVSEAESDwoLUkVTVUxUX0xFU1MQAhIUChBSRVNVTFRfTk9UX0VRVUFMEAMiUQoGVGFyZ2V0EhIKDlRBUkdFVF9WRVJTSU9OEAASEQoNVEFSR0VUX0NSRUFURRABEg4KClRBUkdFVF9NT0QQAhIQCgxUQVJHRVRfVkFMVUUQA0IOCgx0YXJnZXRfdW5pb24isAEKAk9wEjQKDXJlcXVlc3RfcmFuZ2UYASABKAsyGy5iYXNpc2RiLmt2LnYxLlJhbmdlUmVxdWVzdEgAEisKC3JlcXVlc3RfcHV0GAIgASgLMhQuYmFzaXNkYi5rdi52MS5QdXRPcEgAEjwKFHJlcXVlc3RfZGVsZXRlX3JhbmdlGAMgASgLMhwuYmFzaXNkYi5rdi52MS5EZWxldGVSYW5nZU9wSABCCQoHcmVxdWVzdCLHAQoIT3BSZXN1bHQSNgoOcmVzcG9uc2VfcmFuZ2UYASABKAsyHC5iYXNpc2RiLmt2LnYxLlJhbmdlUmVzcG9uc2VIABIyCgxyZXNwb25zZV9wdXQYAiABKAsyGi5iYXNpc2RiLmt2LnYxLlB1dE9wUmVzdWx0SAASQwoVcmVzcG9uc2VfZGVsZXRlX3JhbmdlGAMgASgLMiIuYmFzaXNkYi5rdi52MS5EZWxldGVSYW5nZU9wUmVzdWx0SABCCgoIcmVzcG9uc2UiogEKClR4blJlcXVlc3QSJwoHY29tcGFyZRgBIAMoCzIWLmJhc2lzZGIua3YudjEuQ29tcGFyZRIiCgdzdWNjZXNzGAIgAygLMhEuYmFzaXNkYi5rdi52MS5PcBIiCgdmYWlsdXJlGAMgAygLMhEuYmFzaXNkYi5rdi52MS5PcBIRCgljbGllbnRfaWQYBCABKAQSEAoIc2VxdWVuY2UYBSABKAQiXgoLVHhuUmVzcG9uc2USEAoIcmV2aXNpb24YASABKAQSEQoJc3VjY2VlZGVkGAIgASgIEioKCXJlc3BvbnNlcxgDIAMoCzIXLmJhc2lzZGIua3YudjEuT3BSZXN1bHQiRgoMV2F0Y2hSZXF1ZXN0EgsKA2tleRgBIAEoDBIRCglyYW5nZV9lbmQYAiABKAwSFgoOc3RhcnRfcmV2aXNpb24YAyABKAQikgEKBUV2ZW50EiwKBHR5cGUYASABKA4yHi5iYXNpc2RiLmt2LnYxLkV2ZW50LkV2ZW50VHlwZRIjCgJrdhgCIAEoCzIXLmJhc2lzZGIua3YudjEuS2V5VmFsdWUiNgoJRXZlbnRUeXBlEhIKDkVWRU5UX1RZUEVfUFVUEAASFQoRRVZFTlRfVFlQRV9ERUxFVEUQASJHCg1XYXRjaFJlc3BvbnNlEhAKCHJldmlzaW9uGAEgASgEEiQKBmV2ZW50cxgCIAMoCzIULmJhc2lzZGIua3YudjEuRXZlbnQiIgoOQ29tcGFjdFJlcXVlc3QSEAoIcmV2aXNpb24YASABKAQiIwoPQ29tcGFjdFJlc3BvbnNlEhAKCHJldmlzaW9uGAEgASgEMuoGCglLdlNlcnZpY2USYAoPUmVnaXN0ZXJTZXNzaW9uEiUuYmFzaXNkYi5rdi52MS5SZWdpc3RlclNlc3Npb25SZXF1ZXN0GiYuYmFzaXNkYi5rdi52MS5SZWdpc3RlclNlc3Npb25SZXNwb25zZRI/CgRIZWFkEhouYmFzaXNkYi5rdi52MS5IZWFkUmVxdWVzdBobLmJhc2lzZGIua3YudjEuSGVhZFJlc3BvbnNlEjwKA0dldBIZLmJhc2lzZGIua3YudjEuR2V0UmVxdWVzdBoaLmJhc2lzZGIua3YudjEuR2V0UmVzcG9uc2USPAoDUHV0EhkuYmFzaXNkYi5rdi52MS5QdXRSZXF1ZXN0GhouYmFzaXNkYi5rdi52MS5QdXRSZXNwb25zZRJFCgZEZWxldGUSHC5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJlcXVlc3QaHS5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJlc3BvbnNlEkUKBlN0YXR1cxIcLmJhc2lzZGIua3YudjEuU3RhdHVzUmVxdWVzdBodLmJhc2lzZGIua3YudjEuU3RhdHVzUmVzcG9uc2USXQoOTGlzdE5hbWVzcGFjZXMSJC5iYXNpc2RiLmt2LnYxLkxpc3ROYW1lc3BhY2VzUmVxdWVzdBolLmJhc2lzZGIua3YudjEuTGlzdE5hbWVzcGFjZXNSZXNwb25zZRI/CgRMaXN0EhouYmFzaXNkYi5rdi52MS5MaXN0UmVxdWVzdBobLmJhc2lzZGIua3YudjEuTGlzdFJlc3BvbnNlEkIKBVJhbmdlEhsuYmFzaXNkYi5rdi52MS5SYW5nZVJlcXVlc3QaHC5iYXNpc2RiLmt2LnYxLlJhbmdlUmVzcG9uc2USPAoDVHhuEhkuYmFzaXNkYi5rdi52MS5UeG5SZXF1ZXN0GhouYmFzaXNkYi5rdi52MS5UeG5SZXNwb25zZRJECgVXYXRjaBIbLmJhc2lzZGIua3YudjEuV2F0Y2hSZXF1ZXN0GhwuYmFzaXNkYi5rdi52MS5XYXRjaFJlc3BvbnNlMAESSAoHQ29tcGFjdBIdLmJhc2lzZGIua3YudjEuQ29tcGFjdFJlcXVlc3QaHi5iYXNpc2RiLmt2LnYxLkNvbXBhY3RSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message basisdb.kv.v1.RegisterSessionRequest
@@ -493,6 +493,635 @@ export const ListResponseSchema: GenMessage<ListResponse> = /*@__PURE__*/
   messageDesc(file_basisdb_kv_v1_kv, 16);
 
 /**
+ * @generated from message basisdb.kv.v1.KeyValue
+ */
+export type KeyValue = Message<"basisdb.kv.v1.KeyValue"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: bytes value = 2;
+   */
+  value: Uint8Array;
+
+  /**
+   * Revision of the write that last created the key.
+   *
+   * @generated from field: uint64 create_revision = 3;
+   */
+  createRevision: bigint;
+
+  /**
+   * Revision of the write that last changed the key.
+   *
+   * @generated from field: uint64 mod_revision = 4;
+   */
+  modRevision: bigint;
+
+  /**
+   * Number of writes since the key was last created. A delete resets it.
+   *
+   * @generated from field: uint64 version = 5;
+   */
+  version: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.KeyValue.
+ * Use `create(KeyValueSchema)` to create a new message.
+ */
+export const KeyValueSchema: GenMessage<KeyValue> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 17);
+
+/**
+ * @generated from message basisdb.kv.v1.RangeRequest
+ */
+export type RangeRequest = Message<"basisdb.kv.v1.RangeRequest"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: bytes range_end = 2;
+   */
+  rangeEnd: Uint8Array;
+
+  /**
+   * At most this many keys. Zero means no limit.
+   *
+   * @generated from field: uint64 limit = 3;
+   */
+  limit: bigint;
+
+  /**
+   * Read at this revision. Zero means the current linearizable revision.
+   *
+   * @generated from field: uint64 revision = 4;
+   */
+  revision: bigint;
+
+  /**
+   * Return keys without values.
+   *
+   * @generated from field: bool keys_only = 5;
+   */
+  keysOnly: boolean;
+
+  /**
+   * Return only the count.
+   *
+   * @generated from field: bool count_only = 6;
+   */
+  countOnly: boolean;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.RangeRequest.
+ * Use `create(RangeRequestSchema)` to create a new message.
+ */
+export const RangeRequestSchema: GenMessage<RangeRequest> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 18);
+
+/**
+ * @generated from message basisdb.kv.v1.RangeResponse
+ */
+export type RangeResponse = Message<"basisdb.kv.v1.RangeResponse"> & {
+  /**
+   * The revision the read was served at.
+   *
+   * @generated from field: uint64 revision = 1;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.KeyValue kvs = 2;
+   */
+  kvs: KeyValue[];
+
+  /**
+   * More keys exist past `limit`.
+   *
+   * @generated from field: bool more = 3;
+   */
+  more: boolean;
+
+  /**
+   * Keys in the range at the revision.
+   *
+   * @generated from field: uint64 count = 4;
+   */
+  count: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.RangeResponse.
+ * Use `create(RangeResponseSchema)` to create a new message.
+ */
+export const RangeResponseSchema: GenMessage<RangeResponse> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 19);
+
+/**
+ * @generated from message basisdb.kv.v1.PutOp
+ */
+export type PutOp = Message<"basisdb.kv.v1.PutOp"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: bytes value = 2;
+   */
+  value: Uint8Array;
+
+  /**
+   * Return the previous key-value pair, if any.
+   *
+   * @generated from field: bool prev_kv = 3;
+   */
+  prevKv: boolean;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.PutOp.
+ * Use `create(PutOpSchema)` to create a new message.
+ */
+export const PutOpSchema: GenMessage<PutOp> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 20);
+
+/**
+ * @generated from message basisdb.kv.v1.PutOpResult
+ */
+export type PutOpResult = Message<"basisdb.kv.v1.PutOpResult"> & {
+  /**
+   * @generated from field: basisdb.kv.v1.KeyValue prev_kv = 1;
+   */
+  prevKv?: KeyValue | undefined;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.PutOpResult.
+ * Use `create(PutOpResultSchema)` to create a new message.
+ */
+export const PutOpResultSchema: GenMessage<PutOpResult> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 21);
+
+/**
+ * @generated from message basisdb.kv.v1.DeleteRangeOp
+ */
+export type DeleteRangeOp = Message<"basisdb.kv.v1.DeleteRangeOp"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: bytes range_end = 2;
+   */
+  rangeEnd: Uint8Array;
+
+  /**
+   * Return the deleted key-value pairs.
+   *
+   * @generated from field: bool prev_kv = 3;
+   */
+  prevKv: boolean;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.DeleteRangeOp.
+ * Use `create(DeleteRangeOpSchema)` to create a new message.
+ */
+export const DeleteRangeOpSchema: GenMessage<DeleteRangeOp> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 22);
+
+/**
+ * @generated from message basisdb.kv.v1.DeleteRangeOpResult
+ */
+export type DeleteRangeOpResult = Message<"basisdb.kv.v1.DeleteRangeOpResult"> & {
+  /**
+   * @generated from field: uint64 deleted = 1;
+   */
+  deleted: bigint;
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.KeyValue prev_kvs = 2;
+   */
+  prevKvs: KeyValue[];
+};
+
+/**
+ * Describes the message basisdb.kv.v1.DeleteRangeOpResult.
+ * Use `create(DeleteRangeOpResultSchema)` to create a new message.
+ */
+export const DeleteRangeOpResultSchema: GenMessage<DeleteRangeOpResult> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 23);
+
+/**
+ * @generated from message basisdb.kv.v1.Compare
+ */
+export type Compare = Message<"basisdb.kv.v1.Compare"> & {
+  /**
+   * @generated from field: basisdb.kv.v1.Compare.Result result = 1;
+   */
+  result: Compare_Result;
+
+  /**
+   * @generated from field: basisdb.kv.v1.Compare.Target target = 2;
+   */
+  target: Compare_Target;
+
+  /**
+   * @generated from field: bytes key = 3;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from oneof basisdb.kv.v1.Compare.target_union
+   */
+  targetUnion: {
+    /**
+     * @generated from field: uint64 version = 4;
+     */
+    value: bigint;
+    case: "version";
+  } | {
+    /**
+     * @generated from field: uint64 create_revision = 5;
+     */
+    value: bigint;
+    case: "createRevision";
+  } | {
+    /**
+     * @generated from field: uint64 mod_revision = 6;
+     */
+    value: bigint;
+    case: "modRevision";
+  } | {
+    /**
+     * @generated from field: bytes value = 7;
+     */
+    value: Uint8Array;
+    case: "value";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * When set, the compare must hold for every key in [key, range_end).
+   *
+   * @generated from field: bytes range_end = 8;
+   */
+  rangeEnd: Uint8Array;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.Compare.
+ * Use `create(CompareSchema)` to create a new message.
+ */
+export const CompareSchema: GenMessage<Compare> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 24);
+
+/**
+ * @generated from enum basisdb.kv.v1.Compare.Result
+ */
+export enum Compare_Result {
+  /**
+   * @generated from enum value: RESULT_EQUAL = 0;
+   */
+  EQUAL = 0,
+
+  /**
+   * @generated from enum value: RESULT_GREATER = 1;
+   */
+  GREATER = 1,
+
+  /**
+   * @generated from enum value: RESULT_LESS = 2;
+   */
+  LESS = 2,
+
+  /**
+   * @generated from enum value: RESULT_NOT_EQUAL = 3;
+   */
+  NOT_EQUAL = 3,
+}
+
+/**
+ * Describes the enum basisdb.kv.v1.Compare.Result.
+ */
+export const Compare_ResultSchema: GenEnum<Compare_Result> = /*@__PURE__*/
+  enumDesc(file_basisdb_kv_v1_kv, 24, 0);
+
+/**
+ * @generated from enum basisdb.kv.v1.Compare.Target
+ */
+export enum Compare_Target {
+  /**
+   * @generated from enum value: TARGET_VERSION = 0;
+   */
+  VERSION = 0,
+
+  /**
+   * @generated from enum value: TARGET_CREATE = 1;
+   */
+  CREATE = 1,
+
+  /**
+   * @generated from enum value: TARGET_MOD = 2;
+   */
+  MOD = 2,
+
+  /**
+   * @generated from enum value: TARGET_VALUE = 3;
+   */
+  VALUE = 3,
+}
+
+/**
+ * Describes the enum basisdb.kv.v1.Compare.Target.
+ */
+export const Compare_TargetSchema: GenEnum<Compare_Target> = /*@__PURE__*/
+  enumDesc(file_basisdb_kv_v1_kv, 24, 1);
+
+/**
+ * @generated from message basisdb.kv.v1.Op
+ */
+export type Op = Message<"basisdb.kv.v1.Op"> & {
+  /**
+   * @generated from oneof basisdb.kv.v1.Op.request
+   */
+  request: {
+    /**
+     * @generated from field: basisdb.kv.v1.RangeRequest request_range = 1;
+     */
+    value: RangeRequest;
+    case: "requestRange";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.PutOp request_put = 2;
+     */
+    value: PutOp;
+    case: "requestPut";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.DeleteRangeOp request_delete_range = 3;
+     */
+    value: DeleteRangeOp;
+    case: "requestDeleteRange";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message basisdb.kv.v1.Op.
+ * Use `create(OpSchema)` to create a new message.
+ */
+export const OpSchema: GenMessage<Op> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 25);
+
+/**
+ * @generated from message basisdb.kv.v1.OpResult
+ */
+export type OpResult = Message<"basisdb.kv.v1.OpResult"> & {
+  /**
+   * @generated from oneof basisdb.kv.v1.OpResult.response
+   */
+  response: {
+    /**
+     * @generated from field: basisdb.kv.v1.RangeResponse response_range = 1;
+     */
+    value: RangeResponse;
+    case: "responseRange";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.PutOpResult response_put = 2;
+     */
+    value: PutOpResult;
+    case: "responsePut";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.DeleteRangeOpResult response_delete_range = 3;
+     */
+    value: DeleteRangeOpResult;
+    case: "responseDeleteRange";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message basisdb.kv.v1.OpResult.
+ * Use `create(OpResultSchema)` to create a new message.
+ */
+export const OpResultSchema: GenMessage<OpResult> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 26);
+
+/**
+ * @generated from message basisdb.kv.v1.TxnRequest
+ */
+export type TxnRequest = Message<"basisdb.kv.v1.TxnRequest"> & {
+  /**
+   * @generated from field: repeated basisdb.kv.v1.Compare compare = 1;
+   */
+  compare: Compare[];
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.Op success = 2;
+   */
+  success: Op[];
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.Op failure = 3;
+   */
+  failure: Op[];
+
+  /**
+   * Retry identity from RegisterSession. When set, a retried transaction
+   * with the same sequence returns the first result instead of applying twice.
+   *
+   * @generated from field: uint64 client_id = 4;
+   */
+  clientId: bigint;
+
+  /**
+   * @generated from field: uint64 sequence = 5;
+   */
+  sequence: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.TxnRequest.
+ * Use `create(TxnRequestSchema)` to create a new message.
+ */
+export const TxnRequestSchema: GenMessage<TxnRequest> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 27);
+
+/**
+ * @generated from message basisdb.kv.v1.TxnResponse
+ */
+export type TxnResponse = Message<"basisdb.kv.v1.TxnResponse"> & {
+  /**
+   * The revision of the entry that applied the transaction.
+   *
+   * @generated from field: uint64 revision = 1;
+   */
+  revision: bigint;
+
+  /**
+   * Every compare held, so the success ops ran.
+   *
+   * @generated from field: bool succeeded = 2;
+   */
+  succeeded: boolean;
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.OpResult responses = 3;
+   */
+  responses: OpResult[];
+};
+
+/**
+ * Describes the message basisdb.kv.v1.TxnResponse.
+ * Use `create(TxnResponseSchema)` to create a new message.
+ */
+export const TxnResponseSchema: GenMessage<TxnResponse> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 28);
+
+/**
+ * @generated from message basisdb.kv.v1.WatchRequest
+ */
+export type WatchRequest = Message<"basisdb.kv.v1.WatchRequest"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: bytes range_end = 2;
+   */
+  rangeEnd: Uint8Array;
+
+  /**
+   * Deliver changes from this revision on. Zero means changes after the
+   * current revision.
+   *
+   * @generated from field: uint64 start_revision = 3;
+   */
+  startRevision: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.WatchRequest.
+ * Use `create(WatchRequestSchema)` to create a new message.
+ */
+export const WatchRequestSchema: GenMessage<WatchRequest> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 29);
+
+/**
+ * @generated from message basisdb.kv.v1.Event
+ */
+export type Event = Message<"basisdb.kv.v1.Event"> & {
+  /**
+   * @generated from field: basisdb.kv.v1.Event.EventType type = 1;
+   */
+  type: Event_EventType;
+
+  /**
+   * For a delete, the key and its mod_revision. The value is empty.
+   *
+   * @generated from field: basisdb.kv.v1.KeyValue kv = 2;
+   */
+  kv?: KeyValue | undefined;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.Event.
+ * Use `create(EventSchema)` to create a new message.
+ */
+export const EventSchema: GenMessage<Event> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 30);
+
+/**
+ * @generated from enum basisdb.kv.v1.Event.EventType
+ */
+export enum Event_EventType {
+  /**
+   * @generated from enum value: EVENT_TYPE_PUT = 0;
+   */
+  PUT = 0,
+
+  /**
+   * @generated from enum value: EVENT_TYPE_DELETE = 1;
+   */
+  DELETE = 1,
+}
+
+/**
+ * Describes the enum basisdb.kv.v1.Event.EventType.
+ */
+export const Event_EventTypeSchema: GenEnum<Event_EventType> = /*@__PURE__*/
+  enumDesc(file_basisdb_kv_v1_kv, 30, 0);
+
+/**
+ * @generated from message basisdb.kv.v1.WatchResponse
+ */
+export type WatchResponse = Message<"basisdb.kv.v1.WatchResponse"> & {
+  /**
+   * The revision of the newest event in this message.
+   *
+   * @generated from field: uint64 revision = 1;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: repeated basisdb.kv.v1.Event events = 2;
+   */
+  events: Event[];
+};
+
+/**
+ * Describes the message basisdb.kv.v1.WatchResponse.
+ * Use `create(WatchResponseSchema)` to create a new message.
+ */
+export const WatchResponseSchema: GenMessage<WatchResponse> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 31);
+
+/**
+ * @generated from message basisdb.kv.v1.CompactRequest
+ */
+export type CompactRequest = Message<"basisdb.kv.v1.CompactRequest"> & {
+  /**
+   * @generated from field: uint64 revision = 1;
+   */
+  revision: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.CompactRequest.
+ * Use `create(CompactRequestSchema)` to create a new message.
+ */
+export const CompactRequestSchema: GenMessage<CompactRequest> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 32);
+
+/**
+ * @generated from message basisdb.kv.v1.CompactResponse
+ */
+export type CompactResponse = Message<"basisdb.kv.v1.CompactResponse"> & {
+  /**
+   * The compaction watermark after the request.
+   *
+   * @generated from field: uint64 revision = 1;
+   */
+  revision: bigint;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.CompactResponse.
+ * Use `create(CompactResponseSchema)` to create a new message.
+ */
+export const CompactResponseSchema: GenMessage<CompactResponse> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 33);
+
+/**
  * KvService is BasisDB's first implemented source dialect. The target
  * architecture lowers it through the shared transaction IR into point storage.
  *
@@ -578,6 +1207,61 @@ export const KvService: GenService<{
     methodKind: "unary";
     input: typeof ListRequestSchema;
     output: typeof ListResponseSchema;
+  },
+  /**
+   * The versioned operations below follow etcd's v3 KV API. Every committed
+   * write has a revision: the Raft log index of the entry that applied it. A
+   * read at revision r sees the newest version at or before r. Ranges use
+   * etcd's rules: with `range_end` empty the range is the single key `key`,
+   * with `range_end` "\0" it is every key at or above `key`, and otherwise it
+   * is [key, range_end).
+   * Range reads keys at one revision. Revision 0 reads at the leader's read
+   * index once it is applied, which makes the read linearizable. A revision
+   * below the compaction watermark fails with OUT_OF_RANGE.
+   *
+   * @generated from rpc basisdb.kv.v1.KvService.Range
+   */
+  range: {
+    methodKind: "unary";
+    input: typeof RangeRequestSchema;
+    output: typeof RangeResponseSchema;
+  },
+  /**
+   * Txn evaluates every compare against the latest state, then applies the
+   * success ops if all hold and the failure ops otherwise, in one Raft entry.
+   * A transaction carries at most 1,024 ops and 256 KiB of keys and values.
+   *
+   * @generated from rpc basisdb.kv.v1.KvService.Txn
+   */
+  txn: {
+    methodKind: "unary";
+    input: typeof TxnRequestSchema;
+    output: typeof TxnResponseSchema;
+  },
+  /**
+   * Watch streams every change to a range from a start revision, in revision
+   * order. A watcher that falls behind the server ends with RESOURCE_EXHAUSTED
+   * naming the last revision it received, so it can resume from the next one.
+   * A start revision below the compaction watermark fails with OUT_OF_RANGE.
+   *
+   * @generated from rpc basisdb.kv.v1.KvService.Watch
+   */
+  watch: {
+    methodKind: "server_streaming";
+    input: typeof WatchRequestSchema;
+    output: typeof WatchResponseSchema;
+  },
+  /**
+   * Compact discards history below a revision. Reads and watches below it fail
+   * with OUT_OF_RANGE. The newest version of each key at or below the revision
+   * is kept.
+   *
+   * @generated from rpc basisdb.kv.v1.KvService.Compact
+   */
+  compact: {
+    methodKind: "unary";
+    input: typeof CompactRequestSchema;
+    output: typeof CompactResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_basisdb_kv_v1_kv, 0);

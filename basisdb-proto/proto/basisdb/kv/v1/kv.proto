@@ -33,6 +33,33 @@ service KvService {
 
   // List returns key metadata in lexical order, without fetching value bodies.
   rpc List(ListRequest) returns (ListResponse);
+
+  // The versioned operations below follow etcd's v3 KV API. Every committed
+  // write has a revision: the Raft log index of the entry that applied it. A
+  // read at revision r sees the newest version at or before r. Ranges use
+  // etcd's rules: with `range_end` empty the range is the single key `key`,
+  // with `range_end` "\0" it is every key at or above `key`, and otherwise it
+  // is [key, range_end).
+  // Range reads keys at one revision. Revision 0 reads at the leader's read
+  // index once it is applied, which makes the read linearizable. A revision
+  // below the compaction watermark fails with OUT_OF_RANGE.
+  rpc Range(RangeRequest) returns (RangeResponse);
+
+  // Txn evaluates every compare against the latest state, then applies the
+  // success ops if all hold and the failure ops otherwise, in one Raft entry.
+  // A transaction carries at most 1,024 ops and 256 KiB of keys and values.
+  rpc Txn(TxnRequest) returns (TxnResponse);
+
+  // Watch streams every change to a range from a start revision, in revision
+  // order. A watcher that falls behind the server ends with RESOURCE_EXHAUSTED
+  // naming the last revision it received, so it can resume from the next one.
+  // A start revision below the compaction watermark fails with OUT_OF_RANGE.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+
+  // Compact discards history below a revision. Reads and watches below it fail
+  // with OUT_OF_RANGE. The newest version of each key at or below the revision
+  // is kept.
+  rpc Compact(CompactRequest) returns (CompactResponse);
 }
 
 message RegisterSessionRequest {}
@@ -135,4 +162,154 @@ message ListRequest {
 message ListResponse {
   repeated HeadResponse entries = 1;
   string next_start_after = 2;
+}
+
+message KeyValue {
+  bytes key = 1;
+  bytes value = 2;
+  // Revision of the write that last created the key.
+  uint64 create_revision = 3;
+  // Revision of the write that last changed the key.
+  uint64 mod_revision = 4;
+  // Number of writes since the key was last created. A delete resets it.
+  uint64 version = 5;
+}
+
+message RangeRequest {
+  bytes key = 1;
+  bytes range_end = 2;
+  // At most this many keys. Zero means no limit.
+  uint64 limit = 3;
+  // Read at this revision. Zero means the current linearizable revision.
+  uint64 revision = 4;
+  // Return keys without values.
+  bool keys_only = 5;
+  // Return only the count.
+  bool count_only = 6;
+}
+
+message RangeResponse {
+  // The revision the read was served at.
+  uint64 revision = 1;
+  repeated KeyValue kvs = 2;
+  // More keys exist past `limit`.
+  bool more = 3;
+  // Keys in the range at the revision.
+  uint64 count = 4;
+}
+
+message PutOp {
+  bytes key = 1;
+  bytes value = 2;
+  // Return the previous key-value pair, if any.
+  bool prev_kv = 3;
+}
+
+message PutOpResult {
+  KeyValue prev_kv = 1;
+}
+
+message DeleteRangeOp {
+  bytes key = 1;
+  bytes range_end = 2;
+  // Return the deleted key-value pairs.
+  bool prev_kv = 3;
+}
+
+message DeleteRangeOpResult {
+  uint64 deleted = 1;
+  repeated KeyValue prev_kvs = 2;
+}
+
+message Compare {
+  enum Result {
+    RESULT_EQUAL = 0;
+    RESULT_GREATER = 1;
+    RESULT_LESS = 2;
+    RESULT_NOT_EQUAL = 3;
+  }
+  enum Target {
+    TARGET_VERSION = 0;
+    TARGET_CREATE = 1;
+    TARGET_MOD = 2;
+    TARGET_VALUE = 3;
+  }
+  Result result = 1;
+  Target target = 2;
+  bytes key = 3;
+  oneof target_union {
+    uint64 version = 4;
+    uint64 create_revision = 5;
+    uint64 mod_revision = 6;
+    bytes value = 7;
+  }
+  // When set, the compare must hold for every key in [key, range_end).
+  bytes range_end = 8;
+}
+
+message Op {
+  oneof request {
+    RangeRequest request_range = 1;
+    PutOp request_put = 2;
+    DeleteRangeOp request_delete_range = 3;
+  }
+}
+
+message OpResult {
+  oneof response {
+    RangeResponse response_range = 1;
+    PutOpResult response_put = 2;
+    DeleteRangeOpResult response_delete_range = 3;
+  }
+}
+
+message TxnRequest {
+  repeated Compare compare = 1;
+  repeated Op success = 2;
+  repeated Op failure = 3;
+  // Retry identity from RegisterSession. When set, a retried transaction
+  // with the same sequence returns the first result instead of applying twice.
+  uint64 client_id = 4;
+  uint64 sequence = 5;
+}
+
+message TxnResponse {
+  // The revision of the entry that applied the transaction.
+  uint64 revision = 1;
+  // Every compare held, so the success ops ran.
+  bool succeeded = 2;
+  repeated OpResult responses = 3;
+}
+
+message WatchRequest {
+  bytes key = 1;
+  bytes range_end = 2;
+  // Deliver changes from this revision on. Zero means changes after the
+  // current revision.
+  uint64 start_revision = 3;
+}
+
+message Event {
+  enum EventType {
+    EVENT_TYPE_PUT = 0;
+    EVENT_TYPE_DELETE = 1;
+  }
+  EventType type = 1;
+  // For a delete, the key and its mod_revision. The value is empty.
+  KeyValue kv = 2;
+}
+
+message WatchResponse {
+  // The revision of the newest event in this message.
+  uint64 revision = 1;
+  repeated Event events = 2;
+}
+
+message CompactRequest {
+  uint64 revision = 1;
+}
+
+message CompactResponse {
+  // The compaction watermark after the request.
+  uint64 revision = 1;
 }
