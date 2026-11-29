@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use basisdb_raft::ConsensusConfig;
 use basisdb_storage::StorageOptions;
@@ -44,6 +45,8 @@ pub struct NodeConfig {
     pub snapshot_entries: u64,
     /// Address for SQL over the Postgres wire protocol, if served.
     pub sql_addr: Option<SocketAddr>,
+    /// Pause before each snapshot chunk sent; zero outside tests, which use it to slow transfers.
+    pub snapshot_chunk_delay: Duration,
 }
 
 impl NodeConfig {

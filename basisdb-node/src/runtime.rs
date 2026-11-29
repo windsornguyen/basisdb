@@ -145,7 +145,8 @@ impl RaftRuntime {
         }
         let node = RaftNode::restore(consensus, persistent);
         let (report_sender, snapshot_reports) = unbounded_channel();
-        let transport = PeerTransport::new(config.raft_key.clone(), report_sender);
+        let transport =
+            PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay, report_sender);
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
@@ -511,6 +512,7 @@ mod tests {
             join: false,
             snapshot_entries: 8192,
             sql_addr: None,
+            snapshot_chunk_delay: Duration::ZERO,
         }
     }
 }

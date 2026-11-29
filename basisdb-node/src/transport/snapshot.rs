@@ -31,7 +31,8 @@ use crate::auth::RaftSigner;
 use crate::runtime::RaftRuntime;
 use crate::snapshot;
 
-const SNAPSHOT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+// A transfer has no overall deadline, since a large snapshot may take minutes; only a stall fails it.
+const SNAPSHOT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SNAPSHOT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES: usize = 1024;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -87,20 +88,16 @@ impl PeerTransport {
             return;
         };
         let key = self.key.clone();
+        let delay = self.snapshot_chunk_delay;
         tokio::spawn(async move {
             let envelope = Envelope { from, term };
-            let sent = timeout(SNAPSHOT_RPC_TIMEOUT, post_snapshot(addr, &key, &envelope, &path));
-            let outcome = match sent.await {
-                Ok(Ok(())) => {
+            let outcome = match post_snapshot(addr, &key, &envelope, &path, delay).await {
+                Ok(()) => {
                     info!(to = to.0, "sent Raft snapshot");
                     SnapshotOutcome::Delivered
                 }
-                Ok(Err(error)) => {
+                Err(error) => {
                     warn!(error = %format!("{error:#}"), to = to.0, "failed to send Raft snapshot");
-                    SnapshotOutcome::Failed
-                }
-                Err(_) => {
-                    warn!(to = to.0, "timed out sending Raft snapshot");
                     SnapshotOutcome::Failed
                 }
             };
@@ -115,6 +112,7 @@ async fn post_snapshot(
     key: &RaftKey,
     envelope: &Envelope,
     path: &Path,
+    delay: Duration,
 ) -> Result<()> {
     let mut head = serde_json::to_vec(envelope).context("encoding snapshot header")?;
     head.push(b'\n');
@@ -134,16 +132,33 @@ async fn post_snapshot(
     }
     file.rewind().await.context("rewinding snapshot")?;
     let head_len = u64::try_from(head.len()).context("snapshot header length overflows u64")?;
-    let mut stream = connect(addr, "/raft/snapshot", &signer.finish(), head_len + file_len).await?;
-    stream.write_all(&head).await.context("writing snapshot header")?;
-    let copied = tokio::io::copy(&mut (&mut file).take(file_len), &mut stream)
-        .await
-        .context("writing snapshot body")?;
+    let signature = signer.finish();
+    let mut stream =
+        unstalled(connect(addr, "/raft/snapshot", &signature, head_len + file_len)).await?;
+    unstalled(async { stream.write_all(&head).await.context("writing snapshot header") }).await?;
+    let mut copied = 0_u64;
+    loop {
+        let read = file.read(&mut chunk).await.context("reading snapshot")?;
+        if read == 0 {
+            break;
+        }
+        tokio::time::sleep(delay).await;
+        let piece = &chunk[..read];
+        unstalled(async { stream.write_all(piece).await.context("writing snapshot body") }).await?;
+        copied += u64::try_from(read).context("snapshot chunk length overflows u64")?;
+    }
     anyhow::ensure!(
         copied == file_len,
-        "snapshot shrank from {file_len} to {copied} bytes while sending"
+        "snapshot changed from {file_len} to {copied} bytes while sending"
     );
-    expect_no_content(stream, addr).await
+    unstalled(expect_no_content(stream, addr)).await
+}
+
+/// Fail a step of the transfer that makes no progress for `SNAPSHOT_STALL_TIMEOUT`.
+async fn unstalled<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(SNAPSHOT_STALL_TIMEOUT, step)
+        .await
+        .with_context(|| format!("snapshot transfer stalled for {SNAPSHOT_STALL_TIMEOUT:?}"))?
 }
 
 pub(super) async fn receive(
@@ -158,7 +173,7 @@ pub(super) async fn receive(
     let signer = runtime.signer().ok_or_else(|| IncomingError::Signer.rejection())?;
     let envelope =
         stream_incoming(signer, body, &path, signature).await.map_err(|error| error.rejection())?;
-    let (meta, restored) = snapshot::read_file(&path)
+    let meta = snapshot::read_meta(&path)
         .map_err(|error| (StatusCode::BAD_REQUEST, format!("{:#}", anyhow::Error::new(error))))?;
     let message = Message {
         from: envelope.from,
@@ -169,7 +184,7 @@ pub(super) async fn receive(
     runtime
         .validate_message(&message)
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
-    runtime.install_snapshot(message, restored).await.map_err(internal)?;
+    runtime.install_snapshot(message).await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

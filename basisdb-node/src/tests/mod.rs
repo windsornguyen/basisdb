@@ -24,6 +24,7 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 
 mod incarnation;
+mod snapshot;
 mod tables;
 
 #[test]
@@ -216,6 +217,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             join: false,
             snapshot_entries: 8192,
             sql_addr: None,
+            snapshot_chunk_delay: Duration::ZERO,
         };
         let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await?);
         servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
@@ -271,6 +273,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         join: false,
         snapshot_entries: 8192,
         sql_addr: None,
+        snapshot_chunk_delay: Duration::ZERO,
     }
 }
 

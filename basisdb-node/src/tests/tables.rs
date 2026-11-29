@@ -207,6 +207,7 @@ impl Cluster {
                 join: false,
                 snapshot_entries,
                 sql_addr: None,
+                snapshot_chunk_delay: Duration::ZERO,
             };
             let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
             let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));

@@ -12,6 +12,7 @@ use antithesis_instrumentation as _;
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use basisdb_core::{SharedString, fs, install_diagnostics};
 use basisdb_node::{
@@ -307,6 +308,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         join: config.cluster.join,
         snapshot_entries: config.storage.snapshot_entries,
         sql_addr,
+        snapshot_chunk_delay: Duration::ZERO,
     })
 }
 

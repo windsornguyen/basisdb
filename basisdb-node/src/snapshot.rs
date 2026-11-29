@@ -92,16 +92,31 @@ pub(crate) fn install_incoming(dir: &Path) -> Result<(), SnapshotError> {
     Ok(())
 }
 
+/// Delete a received snapshot Raft did not install.
+pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
+    fs::remove_file(incoming_path(dir))?;
+    Ok(())
+}
+
 pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), SnapshotError> {
     let mut reader = BufReader::new(File::open(path)?);
+    let meta = read_header(&mut reader, path)?;
+    let state = serde_json::from_reader(reader).map_err(decode_error(path))?;
+    Ok((meta, state))
+}
+
+/// Read only what a snapshot covers, leaving its state undecoded.
+pub(crate) fn read_meta(path: &Path) -> Result<SnapshotMeta, SnapshotError> {
+    read_header(&mut BufReader::new(File::open(path)?), path)
+}
+
+fn read_header(reader: &mut BufReader<File>, path: &Path) -> Result<SnapshotMeta, SnapshotError> {
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line)?;
     if line.pop() != Some(b'\n') {
         return Err(SnapshotError::MissingMeta { path: path.to_path_buf() });
     }
-    let meta = serde_json::from_slice(&line).map_err(decode_error(path))?;
-    let state = serde_json::from_reader(reader).map_err(decode_error(path))?;
-    Ok((meta, state))
+    serde_json::from_slice(&line).map_err(decode_error(path))
 }
 
 /// JSON map keys must be strings, so `KvState::entries` travels as a list of pairs.

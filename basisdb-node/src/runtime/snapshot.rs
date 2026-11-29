@@ -14,7 +14,6 @@ use tracing::info;
 
 use super::{RaftRuntime, RuntimeError};
 use crate::auth::RaftSigner;
-use crate::command::KvState;
 use crate::snapshot;
 
 impl RaftRuntime {
@@ -33,24 +32,24 @@ impl RaftRuntime {
         Ok(Some(effects))
     }
 
-    /// Step the request for `snapshot/incoming` and swap the state in if Raft accepts it.
-    pub(crate) async fn install_snapshot(
-        &self,
-        message: Message,
-        restored: KvState,
-    ) -> Result<(), RuntimeError> {
+    /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it.
+    pub(crate) async fn install_snapshot(&self, message: Message) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = machine.node.step(message);
         let installed = async {
+            let dir = self.config.snapshot_dir();
             if let Some(meta) = effects.install_snapshot.take() {
-                snapshot::install_incoming(&self.config.snapshot_dir())?;
+                let (_, restored) = snapshot::read_file(&snapshot::incoming_path(&dir))?;
+                snapshot::install_incoming(&dir)?;
                 info!(index = meta.index, term = meta.term, "installed Raft snapshot");
                 for (id, addr) in &restored.peers {
                     self.transport.add(*id, *addr);
                 }
                 *self.state.write().await = restored;
+            } else {
+                snapshot::remove_incoming(&dir)?;
             }
             self.handle_effects(&mut machine, effects, was_leader).await
         };

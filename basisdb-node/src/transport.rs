@@ -51,13 +51,18 @@ struct Peer {
 pub(crate) struct PeerTransport {
     peers: RwLock<BTreeMap<Slot, Peer>>,
     key: RaftKey,
+    snapshot_chunk_delay: Duration,
     /// Where each snapshot transfer's outcome goes, for the runtime to report to Raft.
     snapshot_reports: UnboundedSender<SnapshotReport>,
 }
 
 impl PeerTransport {
-    pub(crate) fn new(key: RaftKey, snapshot_reports: UnboundedSender<SnapshotReport>) -> Self {
-        Self { peers: RwLock::new(BTreeMap::new()), key, snapshot_reports }
+    pub(crate) fn new(
+        key: RaftKey,
+        snapshot_chunk_delay: Duration,
+        snapshot_reports: UnboundedSender<SnapshotReport>,
+    ) -> Self {
+        Self { peers: RwLock::new(BTreeMap::new()), key, snapshot_chunk_delay, snapshot_reports }
     }
 
     /// Route messages for `slot` to `addr`, replacing any earlier address.
