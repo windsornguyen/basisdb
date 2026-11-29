@@ -1,6 +1,6 @@
 [node]
 id = 2
-host = "172.30.237.12"
+host = "10.237.0.12"
 client_port = 19090
 raft_port = 19091
 
@@ -10,7 +10,7 @@ data_dir = "/data"
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
-  { id = 1, host = "172.30.237.11", raft_port = 19091 },
-  { id = 2, host = "172.30.237.12", raft_port = 19091 },
-  { id = 3, host = "172.30.237.13", raft_port = 19091 },
+  { id = 1, host = "10.237.0.11", raft_port = 19091 },
+  { id = 2, host = "10.237.0.12", raft_port = 19091 },
+  { id = 3, host = "10.237.0.13", raft_port = 19091 },
 ]

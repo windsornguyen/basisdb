@@ -25,7 +25,7 @@ readonly COMMIT
 snouty launch --launcher basic_test --config "$CONFIG" \
   --test-name "$NAME" --description "$DESCRIPTION" --source bdb \
   --max-compute-hours "$HOURS" --fault-tolerance high_availability \
-  --fault-exclusions '^(driver|jepsen)$' --no-vcs \
+  --fault-exclusions '^(bdb-driver|bdb-jepsen)$' --no-vcs \
   --param attrs.project=bdb --param "attrs.source_commit=$COMMIT" \
   --param attrs.plugin_version=0.2.4 --param attrs.agent=claude-code \
   --param run.creator_name=windsor,claude --param run.team=bdb --json
