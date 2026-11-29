@@ -10,10 +10,15 @@ Set `HEGEL_TEST_CASES` to search longer. Run both from the repository root:
 cargo test --locked -p basisdb-tests --test property --test simulation
 ```
 
-`cluster/` runs three instrumented `bdb` processes and one Hegel driver.
-Each replica has a stable address and a separate persistent WAL volume. The
-driver writes immutable keys and checks that acknowledged values remain
-readable through the public KV API, including after a leader change.
+`cluster/` runs four instrumented `bdb` processes and one Hegel driver.
+Each replica has a stable address and a separate persistent volume. Nodes 1
+to 3 boot as the voters and list only each other in `cluster.peers`. Node 4
+sets `cluster.join = true`, so it boots outside the voter set until a leader
+adds it. Every node sets `storage.snapshot_entries = 64`, so any run that
+commits more than 64 entries compacts its log, and a node that falls behind
+or joins late installs a snapshot. The driver writes immutable keys and
+checks that acknowledged values remain readable through the public KV API,
+including after a leader change.
 
 `jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md),
 either against SSH-managed Linux nodes or, in its own container, against the
@@ -28,9 +33,9 @@ tests/cluster/smoke.sh
 ```
 
 It writes a key, kills its leader, reads from a replacement leader, restarts
-all three replicas, and checks the key again.
+every replica, and checks the key again.
 
-Run Jepsen against the same cluster while a random replica is killed and
+Run Jepsen against the same cluster while a random voter is killed and
 restarted every five seconds:
 
 ```sh
@@ -39,18 +44,29 @@ tests/cluster/jepsen.sh 60
 
 Its exit status is Jepsen's verdict.
 
-Each node also serves `basisdb.admin.v1.AdminService` on its client port.
-`Membership` reports the voters and learners a node follows, and
-`ChangeMembership` moves one server at a time among the ids in
-`cluster.peers`, returning once the change commits:
+Both scripts remove their containers and volumes on exit. Run one instance
+per Docker engine because the cluster uses a fixed subnet and fixed container
+names.
+
+Each node also serves `basisdb.admin.v1.AdminService` on its client port, and
+the leader answers every change once it commits:
+
+- `Membership` reports the voters and learners a node follows.
+- `ChangeMembership` moves one server at a time. `ADD_LEARNER` of a node the
+  cluster has no address for takes `raftAddr`, an IP address and port, and
+  replicates it to every server first.
+- `SetMembers` replaces the voters and learners in one request, through joint
+  consensus when more than one voter changes.
+- `TransferLeadership` hands leadership to a caught-up voter and returns the
+  leader the old one knows of afterwards.
+
+Node 4 joins the Compose cluster like this, sent to the leader:
 
 ```sh
 curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"change":"MEMBERSHIP_CHANGE_REMOVE_VOTER","nodeId":"2"}' \
-  http://node-3:19090/basisdb.admin.v1.AdminService/ChangeMembership
-``` Both scripts remove their containers and
-volumes on exit. Run one instance per Docker engine because the cluster uses a
-fixed subnet and fixed container names.
+  -d '{"change":"MEMBERSHIP_CHANGE_ADD_LEARNER","nodeId":"4","raftAddr":"10.237.0.14:19091"}' \
+  http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
+```
 
 ## Antithesis
 
@@ -61,15 +77,32 @@ tests/cluster/build.sh
 snouty validate tests/cluster/config --timeout 3m
 ```
 
-The driver reports setup complete after all three replicas answer Status
-and a leader serves a read. Besides writing and reading keys, its
-`reconfigure` rule changes Raft membership through `AdminService` at most
-every ten seconds: it promotes a learner, removes a voter from a full
-cluster, or adds the missing node back as a learner. Antithesis then
-injects faults while configurations change. Each timeline then runs one of two test
-templates: `main` starts the Hegel driver, and `jepsen` runs one Jepsen
-history with Antithesis injecting the faults, failing when Jepsen finds the
-history invalid.
+The driver reports setup complete after every replica answers Status and a
+leader serves a read. Besides writing and reading keys, it changes the Raft
+group through `AdminService`. Its four group rules share one cooldown, so at
+most one change starts every ten seconds:
+
+| Rule | What it does | Property |
+|---|---|---|
+| `reconfigure` | Promotes a learner, removes a voter from a full cluster, or adds a missing node back as a learner | `A membership change commits` |
+| `add_server` | Adds node 4 as a learner at its own address, then as a voter on a later call | `A node joins at a new address` |
+| `set_members` | Replaces the voters with three or four of the ids, keeping the rest as learners | `A joint membership change commits`, when more than one voter moves |
+| `transfer` | Hands leadership to another voter | `A leadership transfer completes`, when the target then reports itself leader |
+
+The `abandon_session` rule registers up to eight sessions and never uses
+them. Nodes expire a session after ten minutes of log time, sweeping once a
+minute, so once a session has been idle for eleven minutes by the driver's
+clock, a Put on it must be refused as an unknown session
+(`An abandoned session is refused as unknown`, and
+`An abandoned session expires` once that happens).
+
+Every rule treats `failed_precondition` and `aborted` from the group
+operations as an expected refusal, such as a learner that has not caught up
+or another change still in progress. Antithesis injects faults while all of
+this runs. Each timeline runs one of two test templates: `main` starts the
+Hegel driver, and `jepsen` runs one Jepsen history against all four nodes
+with Antithesis injecting the faults, failing when Jepsen finds the history
+invalid.
 
 Launch from a machine where snouty is logged in and `DOCKER_HOST` reaches the
 images:

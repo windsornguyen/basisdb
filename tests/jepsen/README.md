@@ -75,11 +75,13 @@ serving node-local state.
 
 ## Current Limit
 
-`bdb start` persists Raft hard state and log entries before sending network
-effects, then reconstructs KV state by replaying committed commands. Snapshot
-transfer, log compaction, read forwarding, and richer nemesis coverage are not
-complete yet. Without snapshot-backed reclamation, the WAL grows to its 4 GiB
-limit and the node then fails closed.
+Followers and candidates persist Raft hard state and log entries before they
+reply, and a leader writes its own log while it replicates (§10.2.1). Every
+`storage.snapshot_entries` applied entries a node snapshots its KV state and
+compacts its log, and a restart restores the snapshot and replays only the
+entries after it. The Compose cluster snapshots every 64 entries, so every
+history crosses snapshots. Read forwarding and richer nemesis coverage are
+not complete yet.
 
 Peer HMAC authenticates message bodies but does not provide confidentiality or
 replay protection. Keep this transport on an isolated test network until it is

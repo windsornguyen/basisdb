@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run Jepsen against the Compose cluster while killing and restarting a
-# random replica, so it sees leader changes and lost connections. Run it by
+# random voter, so it sees leader changes and lost connections. Run it by
 # hand from any directory, one instance per Docker engine: the cluster's
 # fixed subnet and container names admit only one. Its exit status is
 # Jepsen's verdict.
@@ -17,17 +17,19 @@ readonly SECONDS_OF_WORKLOAD=${1:-60}
 # Compose scoped to a project of its own, so cleanup removes only this run.
 readonly -a COMPOSE=(docker compose -p "basisdb-jepsen-$$" -f "$HERE/config/docker-compose.yaml")
 
-# The replicas, and how often one of them is killed.
-readonly -a REPLICAS=(node-1 node-2 node-3)
+# The replicas, the voters among them, and how often a voter is killed.
+# node-4 boots outside the voter set, and nothing adds it during this run.
+readonly -a REPLICAS=(node-1 node-2 node-3 node-4)
+readonly -a VOTERS=(node-1 node-2 node-3)
 readonly KILL_INTERVAL=5
 
-# Kill a random replica every KILL_INTERVAL seconds and start it again, for
+# Kill a random voter every KILL_INTERVAL seconds and start it again, for
 # as long as the script runs.
 kill_replicas() {
   local node
   while true; do
     sleep "$KILL_INTERVAL"
-    node=${REPLICAS[RANDOM % ${#REPLICAS[@]}]}
+    node=${VOTERS[RANDOM % ${#VOTERS[@]}]}
     "${COMPOSE[@]}" kill "$node" >/dev/null 2>&1 || true
     printf 'killed %s\n' "$node" >&2
     sleep 2

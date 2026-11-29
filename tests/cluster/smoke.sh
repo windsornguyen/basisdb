@@ -11,12 +11,13 @@ readonly HERE
 # Compose scoped to a project of its own, so cleanup removes only this run.
 readonly -a COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docker-compose.yaml")
 
-# The replicas, and a driver invocation that talks to them once.
-readonly -a REPLICAS=(node-1 node-2 node-3)
+# The replicas, and a driver invocation that talks to them once. node-4
+# boots outside the voter set and stays there, so it never leads.
+readonly -a REPLICAS=(node-1 node-2 node-3 node-4)
 readonly -a DRIVER=("${COMPOSE[@]}" run --rm --no-deps -T driver)
 
 # Print the replica that acknowledged the write described by the JSON in $1.
-# The cluster has three replicas, so any other value is an error.
+# Only the three voters can lead, so any other value is an error.
 writer_of() {
   jq -er '.writer | select(. == 1 or . == 2 or . == 3)' <<< "$1"
 }

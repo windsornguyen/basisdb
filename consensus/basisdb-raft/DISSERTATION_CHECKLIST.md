@@ -9,6 +9,31 @@ partitions and crash-restarts, and checks Figure 3.2's safety properties after
 every step. The Antithesis cluster in `tests/cluster` checks the same
 guarantees end to end.
 
+## Wired into the node
+
+Chapters 3 to 6 and §10.2 run in `bdb`, not only in the library. Each row
+names the simulator rule in `tests/raft/simulation.rs` that drives the
+library feature, and what checks the node end to end. The Compose cluster
+boots three voters and a fourth node outside the voter set, and snapshots
+every 64 entries. Jepsen timelines run the register workload against all
+four nodes, and the Antithesis driver (`tests/cluster/driver/workload.py`)
+runs the group rules. Both run under Antithesis faults.
+
+| Dissertation | Node | Simulator rule | Jepsen | Antithesis property |
+|---|---|---|---|---|
+| Ch. 3 election and replication | `RaftRuntime` in `basisdb-node/src/runtime.rs` | `tick`, `elapse`, `deliver`, `propose`, `crash`, `restart`, `partition` | linearizable register history | `Acknowledged immutable key returns the written value` |
+| §3.10 leadership transfer | `AdminService.TransferLeadership` | `transfer` | not exercised | `A leadership transfer completes` |
+| §4.1 single-server changes, with the 2015 guard | `AdminService.ChangeMembership` | `reconfigure` | not exercised | `A membership change commits` |
+| §4.2.1 a server at a new address | `raftAddr` on `ADD_LEARNER`, `KvCommand::SetPeer`, `cluster.join` | `reconfigure` adding a learner | not exercised | `A node joins at a new address` |
+| §4.3 joint consensus | `AdminService.SetMembers` | `reconfigure` drawing `SetMembers` | not exercised | `A joint membership change commits` |
+| Ch. 5 snapshots, sent and installed | `basisdb-node/src/runtime/snapshot.rs`, `snapshot.rs`, `store.rs` | `compact`, Snapshot Safety | every history crosses `snapshot_entries = 64` | `Acknowledged immutable key returns the written value` after compaction and install |
+| §6.2 check-quorum | `raft_config` keeps `check_quorum` | `partition` | linearizable register history | `Acknowledged immutable key returns the written value` |
+| §6.3 sessions and their expiry | `KvState` sessions in `basisdb-node/src/command.rs`, expired by log time | none; the node owns sessions | retries with the same sequence stay exactly-once | `An abandoned session is refused as unknown`, `An abandoned session expires` |
+| §6.4 read index | `RaftRuntime::read_index` | `read`, Read Index Safety | linearizable reads | `Acknowledged key is read from another leader` |
+| §6.4.1 leases | `[consensus] read = "lease"`, off by default | `raft_lease_safety` | not exercised | not exercised |
+| §10.2.1 parallel disk write | `handle_effects` sends before the leader's own fsync | none; the simulation sets `with_parallel_disk_write(false)` | linearizable register history | `Acknowledged immutable key returns the written value` |
+| §10.2.2 pipelining and batched proposals | library pipelining defaults, `flush_proposals` in `basisdb-node/src/runtime/propose.rs` | `deliver` of in-flight appends | linearizable register history | `Acknowledged immutable key returns the written value` |
+
 ## Chapter 3: Basic Raft Algorithm
 
 ### §3.2 Safety Properties (Figure 3.2)
@@ -194,10 +219,11 @@ guarantees end to end.
     the violation with the guard off and none with it on
 
 - [x] Membership changes in the running node
-  - Impl: `AdminService.ChangeMembership` and `Membership` in
-    `basisdb-node/src/admin.rs`, among the node ids in `cluster.peers`
-  - Test: the `reconfigure` rule of the Antithesis driver in
-    `tests/cluster/driver/workload.py`
+  - Impl: `AdminService.ChangeMembership`, `SetMembers` and `Membership` in
+    `basisdb-node/src/admin.rs`. `ADD_LEARNER` with `raft_addr` adds a node
+    the cluster has no address for
+  - Test: the `reconfigure`, `add_server` and `set_members` rules of the
+    Antithesis driver in `tests/cluster/driver/workload.py`
 
 ### §4.3 Joint Consensus (Arbitrary Changes)
 

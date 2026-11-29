@@ -9,5 +9,5 @@
 set -euo pipefail
 
 exec java -Djava.awt.headless=true -Xmx2g -jar /opt/jepsen/basisdb-jepsen.jar test \
-  --existing-cluster --no-ssh --nodes node-1,node-2,node-3 \
+  --existing-cluster --no-ssh --nodes node-1,node-2,node-3,node-4 \
   --time-limit "${JEPSEN_TIME_LIMIT:-60}" --concurrency 3n
