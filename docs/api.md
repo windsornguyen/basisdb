@@ -440,6 +440,31 @@ admin_token = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 | `aborted` | Another configuration change or a leadership transfer is in progress. |
 | `unavailable` | The new member did not catch up in time. |
 
+### Digest
+
+Returns the SHA-256 of every live key a read at `revision` sees on this node, its value and its
+create and mod revisions and version, in key order, with the log index the node has applied. Any
+node answers from its own state, so two replicas that report the same `digest` at one revision hold
+the same keys there. `revision` 0 reads at the latest revision the node applied.
+
+With the one key above at revision 3:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"3"}'
+{"digest":"1e810ec086ccaa437c85cb4f79c65eae7c45b701af390e86f62a5b9fb6fb2ebd","applied":"3"}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"9"}'
+{"code":"out_of_range","message":"revision 9 is ahead of applied 3"}
+```
+
+| Code | When |
+|---|---|
+| `out_of_range` | `revision` is ahead of what the node applied, or below the compaction watermark. |
+
 ## Versioned KV
 
 `Range`, `Txn`, `Watch` and `Compact` follow etcd's v3 KV API, on the same keys as the v1 calls.

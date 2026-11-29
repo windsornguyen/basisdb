@@ -8,14 +8,16 @@
 use std::net::SocketAddr;
 
 use basisdb_proto::generated::basisdb::admin::v1::{
-    AdminService, ChangeMembershipRequest, ChangeMembershipResponse, MembershipChange,
-    MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse, SetMembersRequest,
-    TransferLeadershipRequest, TransferLeadershipResponse,
+    AdminService, ChangeMembershipRequest, ChangeMembershipResponse, DigestRequest, DigestResponse,
+    MembershipChange, MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse,
+    SetMembersRequest, TransferLeadershipRequest, TransferLeadershipResponse,
 };
 use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
+use sha2::{Digest, Sha256};
 
-use crate::command::{KvApplyResult, KvCommand};
+use crate::auth::encode_hex;
+use crate::command::{KvApplyResult, KvCommand, version_error};
 use crate::incarnation::{MemberId, Slot};
 use crate::service::KvApi;
 
@@ -108,6 +110,29 @@ impl AdminService for KvApi {
         let client_addr = parse_addr("client_addr", request.client_addr)?;
         let index = self.runtime.admit(member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
+    }
+
+    async fn digest(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, DigestRequest>,
+    ) -> ServiceResult<DigestResponse> {
+        let state = self.state.read().await;
+        let at = state.readable(request.revision)?;
+        let pin = state.store.pin(at).map_err(version_error)?;
+        // An export at its own floor holds exactly what a read there sees, and
+        // replicas with one history export the same versions.
+        let mut hasher = Sha256::new();
+        for exported in pin.export(at) {
+            let encoded = serde_json::to_vec(&exported)
+                .map_err(|error| ConnectError::internal(format!("encoding a version: {error}")))?;
+            hasher.update(encoded);
+        }
+        Response::ok(DigestResponse {
+            digest: encode_hex(&hasher.finalize()),
+            applied: state.applied,
+            ..Default::default()
+        })
     }
 }
 
