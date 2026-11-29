@@ -1,5 +1,5 @@
 [workspace]
-members = ["basisdb", "basisdb-core", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "consensus/basisdb-raft-io", "tests"]
+members = ["basisdb", "basisdb-core", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
 resolver = "2"
 
 [workspace.package]
@@ -47,7 +47,6 @@ basisdb-core = { version = "0.0.1", path = "basisdb-core" }
 basisdb-storage = { version = "0.0.1", path = "basisdb-storage" }
 basisdb-wal = { version = "0.0.1", path = "basisdb-wal" }
 basisdb-raft = { version = "0.0.1", path = "consensus/basisdb-raft" }
-basisdb-raft-io = { version = "0.0.1", path = "consensus/basisdb-raft-io" }
 basisdb-proto = { version = "0.0.1", path = "basisdb-proto" }
 basisdb-node = { version = "0.0.1", path = "basisdb-node" }
 
@@ -56,7 +55,6 @@ anyhow = "1"
 thiserror = "2.0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "time"] }
-bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
@@ -82,6 +80,4 @@ loom = "0.7.2"
 proptest = "1.5"
 hegeltest = "=0.54.2"
 
-# Testing - concurrency (randomized)
-shuttle = "0.8"
 tempfile = "3.20"

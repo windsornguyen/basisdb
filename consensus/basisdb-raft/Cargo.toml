@@ -12,6 +12,5 @@ homepage = { workspace = true }
 workspace = true
 
 [dependencies]
-basisdb-core = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }

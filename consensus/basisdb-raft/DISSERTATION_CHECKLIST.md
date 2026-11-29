@@ -253,8 +253,7 @@ guarantees end to end.
 ### §6.3 Implementing Linearizable Semantics (Client Sessions)
 
 - [x] Clients assigned unique identifiers
-  - Impl: `ClientId` type in `basisdb-raft-io/session.rs`
-  - Test: `register_client_returns_unique_ids`
+  - Impl: `KvState::next_client_id` in `basisdb-node/src/command.rs`
 
 - [x] Requests carry client_id and sequence number
   - Impl: `SessionRequest<T>` struct
@@ -299,8 +298,7 @@ guarantees end to end.
   - Test: `raft_safety` in `tests/raft/simulation.rs`
 
 - [x] Heartbeat round confirms leadership before serving read
-  - Impl: `ReadIndexCoordinator` in `basisdb-raft-io/read_index.rs`
-  - Test: `read_completes_on_quorum`
+  - Impl: `Leader::request_read_index` in `src/raft/leader.rs`
 
 - [x] Read completes when majority acknowledges heartbeat
   - Impl: `ReadIndexCoordinator::record_ack()`, `check_quorum()`
@@ -380,7 +378,7 @@ Additional §9.4 behaviors tested in [the pre-vote suite](../../tests/raft/prevo
 
 ## Test Status
 
-Run: `cargo test --package basisdb-raft --package basisdb-raft-io`
+Run: `cargo test --package basisdb-raft --package basisdb-tests`
 
 Legend:
 - [ ] Not implemented

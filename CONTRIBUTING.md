@@ -33,7 +33,6 @@ is `basisdb.toml`.
 | `basisdb-storage/` | Storage configuration |
 | `basisdb-wal/` | Segmented write-ahead log and recovery |
 | `consensus/basisdb-raft/` | I/O-free Raft state machine |
-| `consensus/basisdb-raft-io/` | Consensus I/O contracts and client helpers |
 | `tests/` | Public-API tests, containerized fault tests, and the Jepsen harness |
 | `console/` | TypeScript developer console and generated API client |
 | `spec/` | Target architecture and implementation order |
