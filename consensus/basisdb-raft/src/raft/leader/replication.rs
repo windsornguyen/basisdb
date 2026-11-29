@@ -47,8 +47,8 @@ impl Leader {
     ) -> Effects {
         let Some(progress) = self.progress.get_mut(&to) else { return Effects::none() };
         let snapshot_index = core.log().snapshot_index();
-        // A follower in snapshot state gets no heartbeat until the transfer
-        // ends, though Figure 5.3's chunks would reset its election timer.
+        // A follower in snapshot state gets a heartbeat while the transfer
+        // runs, where Figure 5.3's chunks would reset its election timer.
         let window_open = match &progress.state {
             ProgressState::Snapshot { .. } if heartbeat == Heartbeat::Send => {
                 return Effects::none().with_message(Message {
@@ -66,8 +66,9 @@ impl Leader {
         };
 
         if progress.next_index <= snapshot_index {
-            // A paused probe after a failed transfer waits for the heartbeat before resending.
-            if !window_open {
+            // A paused probe after a failed transfer waits for the heartbeat before resending. A
+            // full window does not wait, since an answer to its lost appends may never come.
+            if progress.state == (ProgressState::Probe { paused: true }) {
                 return Effects::none();
             }
             progress.state = ProgressState::Snapshot { index: snapshot_index };
