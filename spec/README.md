@@ -77,6 +77,7 @@ correctness contract.
 12. [Catalogs, schemas, and projections](11-indexes-schema.md)
 13. [Implementation roadmap](12-implementation-roadmap.md)
 14. [Developer console](13-developer-console.md)
+15. [Storage and durability](14-storage.md)
 
 ## Specification Map
 
@@ -96,6 +97,7 @@ correctness contract.
 | [11-indexes-schema.md](11-indexes-schema.md) | Catalog, schema, index, and projection lifecycle |
 | [12-implementation-roadmap.md](12-implementation-roadmap.md) | Dependency-ordered delivery plan |
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
+| [14-storage.md](14-storage.md) | Log-as-database durability, snapshots in object storage, and epoch fencing |
 
 ## Status Language
 
