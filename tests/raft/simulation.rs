@@ -35,8 +35,9 @@ const NODES: usize = 4;
 
 // Mirrors basisdb_node::raft_config, so the simulation runs the production policy.
 fn config(id: NodeId, read_only: ReadOnly) -> Config {
-    let mut config = Config::new(id).with_parallel_disk_write(false).with_read_only(read_only);
-    config.max_entries_per_msg = 1;
+    let mut config = Config::new(id).with_read_only(read_only);
+    config.max_bytes_per_msg = 128 * 1024;
+    config.max_inflight_msgs = 16;
     config
 }
 
@@ -69,6 +70,13 @@ struct Cluster {
     commit_floor: Vec<LogIndex>,
     leader_logs: Vec<Option<(Term, Vec<Entry>)>>,
     reads: Vec<PendingRead>,
+    /// Whether each node led after its last step, which decides whether
+    /// its next save may follow its sends.
+    leading: Vec<bool>,
+    /// Nodes whose last save the disk has not yet completed.
+    unsynced: BTreeSet<usize>,
+    /// Every `TimeoutNow` sent, which the network may deliver again later.
+    timeout_nows: Vec<Message>,
     next_command: u64,
     read_only: ReadOnly,
     /// Clocks advance only together, the bounded drift leases assume (§6.4.1).
@@ -90,6 +98,9 @@ impl Cluster {
             commit_floor: vec![0; NODES],
             leader_logs: vec![None; NODES],
             reads: Vec::new(),
+            leading: vec![false; NODES],
+            unsynced: BTreeSet::new(),
+            timeout_nows: Vec::new(),
             next_command: 0,
             read_only,
             lockstep,
@@ -104,13 +115,23 @@ impl Cluster {
         tc.draw(gs::integers::<usize>().min_value(0).max_value(self.network.len() - 1))
     }
 
-    /// Persist, send, then apply, in the order the node runtime does. A
-    /// snapshot travels as the `InstallSnapshotRequest` the runtime sends
-    /// once its data has reached the follower.
+    /// Save, send and apply in the order the node runtime does. A node that
+    /// led before and after the step sends first, since a leader's appends
+    /// may replicate before its own write (§10.2.1), and the write lands in
+    /// `complete_disk_write`. Any other step saves first, so no vote or
+    /// acknowledgment leaves before it is durable. A leader counts its own
+    /// log only once told its write completed. A snapshot travels as the
+    /// `InstallSnapshotRequest` the runtime sends once its data has reached
+    /// the follower.
     fn absorb(&mut self, index: usize, effects: Effects) {
         let Some(node) = self.nodes[index].as_mut() else { return };
-        if effects.persist {
+        let parallel = self.leading[index] && node.is_leader();
+        self.leading[index] = node.is_leader();
+        if effects.persist && !parallel {
             self.disks[index] = node.persistent().clone();
+        }
+        if effects.persist && node.is_leader() {
+            self.unsynced.insert(index);
         }
         let snapshots = effects.send_snapshots.into_iter().map(|snapshot| Message {
             from: node.id(),
@@ -121,9 +142,13 @@ impl Cluster {
             }),
         });
         for message in effects.messages.into_iter().chain(snapshots) {
-            if !self.cut.contains(&(message.from, message.to)) {
-                self.network.push(message);
+            if self.cut.contains(&(message.from, message.to)) {
+                continue;
             }
+            if matches!(message.payload, Payload::TimeoutNow) {
+                self.timeout_nows.push(message.clone());
+            }
+            self.network.push(message);
         }
         let applied = node.committed().map(|entry| entry.index).last();
         if let Some(index) = applied {
@@ -135,6 +160,26 @@ impl Cluster {
         let commit = node.commit_index();
         node.advance(commit);
         self.check();
+    }
+
+    fn draw_from(tc: &TestCase, indices: &[usize]) -> usize {
+        tc.assume(!indices.is_empty());
+        let last = indices.len().saturating_sub(1);
+        indices[tc.draw(gs::integers::<usize>().min_value(0).max_value(last))]
+    }
+
+    fn crash_node(&mut self, index: usize) {
+        self.reads.retain(|read| read.node != index);
+        self.nodes[index] = None;
+        self.commit_floor[index] = 0;
+        self.leader_logs[index] = None;
+        self.leading[index] = false;
+        self.unsynced.remove(&index);
+    }
+
+    fn restart_node(&mut self, index: usize) {
+        let config = config(node_id(index), self.read_only);
+        self.nodes[index] = Some(RaftNode::restore(config, self.disks[index].clone()));
     }
 }
 
@@ -194,6 +239,31 @@ impl Cluster {
         self.network.push(message);
     }
 
+    /// Deliver a `TimeoutNow` sent at any earlier point once more, as a
+    /// network that delays and duplicates messages can, even after the
+    /// transfer that sent it has ended.
+    #[rule(weight = 1.0)]
+    fn replay_timeout_now(&mut self, tc: TestCase) {
+        tc.assume(!self.timeout_nows.is_empty());
+        let last = self.timeout_nows.len() - 1;
+        let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(last));
+        self.network.push(self.timeout_nows[at].clone());
+    }
+
+    /// Finish a node's pending disk write and signal it, as the runtime
+    /// does after each save (§10.2.1).
+    #[rule(weight = 4.0)]
+    fn complete_disk_write(&mut self, tc: TestCase) {
+        let pending: Vec<usize> = self.unsynced.iter().copied().collect();
+        let index = Self::draw_from(&tc, &pending);
+        self.unsynced.remove(&index);
+        let node = self.nodes[index].as_mut().expect("a crash discards its pending write");
+        self.disks[index] = node.persistent().clone();
+        let written = node.persistent().log.last_index();
+        let effects = node.disk_write_complete(written);
+        self.absorb(index, effects);
+    }
+
     #[rule(weight = 1.0)]
     fn drop_message(&mut self, tc: TestCase) {
         tc.assume(!self.network.is_empty());
@@ -249,12 +319,14 @@ impl Cluster {
         }
     }
 
-    /// Move leadership to a drawn voter (§3.10).
-    #[rule(weight = 0.3)]
+    /// Move leadership from a leader to a drawn voter (§3.10).
+    #[rule(weight = 1.0)]
     fn transfer(&mut self, tc: TestCase) {
-        let index = Self::draw_node(&tc);
-        let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
-        tc.assume(node.is_leader());
+        let leaders: Vec<usize> = (0..NODES)
+            .filter(|&at| self.nodes[at].as_ref().is_some_and(RaftNode::is_leader))
+            .collect();
+        let index = Self::draw_from(&tc, &leaders);
+        let node = self.nodes[index].as_mut().expect("a leader is live");
         let voters: Vec<NodeId> = node.configuration().voters().collect();
         let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(voters.len() - 1));
         if let Ok(effects) = node.transfer_leadership(voters[at]) {
@@ -293,10 +365,7 @@ impl Cluster {
     fn crash(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_some());
-        self.reads.retain(|read| read.node != index);
-        self.nodes[index] = None;
-        self.commit_floor[index] = 0;
-        self.leader_logs[index] = None;
+        self.crash_node(index);
         self.check();
     }
 
@@ -304,10 +373,18 @@ impl Cluster {
     fn restart(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_none());
-        self.nodes[index] = Some(RaftNode::restore(
-            config(node_id(index), self.read_only),
-            self.disks[index].clone(),
-        ));
+        self.restart_node(index);
+        self.check();
+    }
+
+    /// Crash a node and restart it before any clock advances, so it loses
+    /// the leader contact it may have acknowledged a moment before.
+    #[rule(weight = 0.5)]
+    fn reboot(&mut self, tc: TestCase) {
+        let index = Self::draw_node(&tc);
+        tc.assume(self.nodes[index].is_some());
+        self.crash_node(index);
+        self.restart_node(index);
         self.check();
     }
 

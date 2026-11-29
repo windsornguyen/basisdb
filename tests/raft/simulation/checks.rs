@@ -4,7 +4,7 @@
 //===----------------------------------------------------------------------===//
 //! The safety properties the simulation checks after every step.
 
-use basisdb_raft::raft::RaftNode;
+use basisdb_raft::raft::{RaftNode, ReadOnly};
 
 use super::{Cluster, Committed, NODES, node_id};
 
@@ -16,6 +16,31 @@ impl Cluster {
         self.check_log_matching();
         self.check_snapshots();
         self.check_reads();
+        self.check_leases();
+    }
+
+    /// Lease Safety (§6.4.1): once a later term has a leader, no leader of
+    /// an earlier term serves a read from its lease. A read the lease does
+    /// not cover starts a round, whose messages this probe drops as the
+    /// network may.
+    fn check_leases(&mut self) {
+        if self.read_only != ReadOnly::LeaseBased {
+            return;
+        }
+        let leaders = self.nodes.iter().flatten().filter(|node| node.is_leader());
+        let Some(newest) = leaders.map(RaftNode::term).max() else { return };
+        for node in self.nodes.iter_mut().flatten() {
+            if !node.is_leader() || node.term() == newest {
+                continue;
+            }
+            let Ok((read, effects)) = node.request_read_index() else { continue };
+            assert!(
+                !effects.messages.is_empty() || !node.read_index_ready(read),
+                "Lease Safety: {} serves a lease read in term {} while term {newest} has a leader",
+                node.id(),
+                node.term()
+            );
+        }
     }
 
     /// Snapshot Safety (§5): a snapshot holds only committed entries, so
