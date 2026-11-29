@@ -21,6 +21,7 @@ basisdb-storage = { workspace = true }
 basisdb-wal = { workspace = true }
 basisdb-proto = { workspace = true }
 connectrpc = { workspace = true, features = ["axum"] }
+fs-err = { workspace = true }
 hmac = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }

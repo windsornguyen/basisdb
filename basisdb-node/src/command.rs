@@ -41,10 +41,11 @@ pub(crate) enum KvApplyResult {
     Delete(DeleteResponse),
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct KvState {
     next_client_id: u64,
     next_generation: u64,
+    #[serde(with = "crate::snapshot::entries")]
     pub(crate) entries: BTreeMap<KvName, KvRecord>,
     sessions: HashMap<u64, SessionState>,
 }
@@ -231,7 +232,7 @@ impl KvState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct KvName {
     pub(crate) namespace: String,
     pub(crate) key: String,
@@ -255,34 +256,34 @@ impl KvName {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct KvRecord {
     pub(crate) body: Vec<u8>,
     pub(crate) etag: String,
     pub(crate) generation: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct SessionState {
     sequence: u64,
     request: Option<MutationRequest>,
     result: Option<MutationResult>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum MutationRequest {
     Put { name: KvName, body: Vec<u8>, if_match: String, if_none_match: bool },
     Delete { name: KvName, if_match: String },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 enum MutationResult {
     Put(PutResponse),
     Delete(DeleteResponse),
     Rejected(MutationRejection),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 enum MutationRejection {
     KeyExists,
     EtagMismatch,

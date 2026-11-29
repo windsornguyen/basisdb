@@ -12,6 +12,7 @@ mod command;
 mod config;
 mod runtime;
 mod service;
+mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;

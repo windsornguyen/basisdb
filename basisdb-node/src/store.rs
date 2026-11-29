@@ -2,21 +2,32 @@
 //!
 //! Each record stores the hard state plus only the changed log suffix. Recovery
 //! replays those deltas into the exact `Persistent` value consumed by Raft.
+//! Compaction moves the snapshot index, which no delta can express, so the
+//! store writes a fresh WAL holding one full base record and swaps it in.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use basisdb_raft::raft::{Entry, Persistent};
 use basisdb_raft::{LogIndex, NodeId};
 use basisdb_wal::{RecordKind, Wal, WalError, WalOptions};
+use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const RAFT_STATE_KIND: u16 = 1;
+const RAFT_BASE_KIND: u16 = 2;
+const NEXT_EXTENSION: &str = "next";
+const OLD_EXTENSION: &str = "old";
 
 #[derive(Debug, Error)]
 pub(crate) enum StoreError {
     #[error(transparent)]
     Wal(#[from] WalError),
+    #[error("Raft store directory I/O failed")]
+    Io(#[from] io::Error),
+    #[error("Raft directory {dir} has no parent directory")]
+    NoParent { dir: PathBuf },
     #[error("failed to encode Raft persistent state")]
     Encode(#[source] serde_json::Error),
     #[error("failed to decode Raft persistent state")]
@@ -29,8 +40,6 @@ pub(crate) enum StoreError {
     InvalidTruncation { index: LogIndex, last_index: LogIndex },
     #[error("Raft WAL entry index {found} is not the expected index {expected}")]
     NoncontiguousEntry { expected: LogIndex, found: LogIndex },
-    #[error("snapshot persistence is not implemented")]
-    SnapshotUnsupported,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,16 +52,21 @@ struct PersistentDelta {
 }
 
 pub(crate) struct RaftStore {
+    dir: PathBuf,
     wal: Wal,
-    kind: RecordKind,
+    delta_kind: RecordKind,
+    base_kind: RecordKind,
     durable: Persistent,
 }
 
 impl RaftStore {
-    pub(crate) fn open(path: &Path, initial: Persistent) -> Result<Self, StoreError> {
-        let wal = Wal::open(path, WalOptions::default())?;
-        let kind = RecordKind::new(RAFT_STATE_KIND)?;
-        let mut store = Self { wal, kind, durable: initial };
+    pub(crate) fn open(dir: &Path, initial: Persistent) -> Result<Self, StoreError> {
+        let dir = std::path::absolute(dir)?;
+        finish_swap(&dir)?;
+        let wal = Wal::open(&dir, WalOptions::default())?;
+        let delta_kind = RecordKind::new(RAFT_STATE_KIND)?;
+        let base_kind = RecordKind::new(RAFT_BASE_KIND)?;
+        let mut store = Self { dir, wal, delta_kind, base_kind, durable: initial };
         store.recover()?;
         Ok(store)
     }
@@ -62,9 +76,16 @@ impl RaftStore {
     }
 
     pub(crate) fn save(&mut self, current: &Persistent) -> Result<(), StoreError> {
-        if current.log.snapshot_index() != self.durable.log.snapshot_index() {
-            return Err(StoreError::SnapshotUnsupported);
+        if current.log.snapshot_index() == self.durable.log.snapshot_index() {
+            self.append_delta(current)?;
+        } else {
+            self.swap_in_base(current)?;
         }
+        self.durable = current.clone();
+        Ok(())
+    }
+
+    fn append_delta(&mut self, current: &Persistent) -> Result<(), StoreError> {
         let truncate_after = common_prefix(&self.durable, current);
         let entries = current.log.slice(truncate_after + 1, current.log.last_index()).to_vec();
         let delta = PersistentDelta {
@@ -75,24 +96,72 @@ impl RaftStore {
             entries,
         };
         let encoded = serde_json::to_vec(&delta).map_err(StoreError::Encode)?;
-        self.wal.append(self.kind, encoded)?;
+        self.wal.append(self.delta_kind, encoded)?;
         self.wal.sync()?;
-        self.durable = current.clone();
+        Ok(())
+    }
+
+    /// Swap in a WAL holding `current` as one base record; `finish_swap` settles a crash midway.
+    fn swap_in_base(&mut self, current: &Persistent) -> Result<(), StoreError> {
+        let next = self.dir.with_extension(NEXT_EXTENSION);
+        let old = self.dir.with_extension(OLD_EXTENSION);
+        let encoded = serde_json::to_vec(current).map_err(StoreError::Encode)?;
+        let mut base = Wal::open(&next, WalOptions::default())?;
+        base.append(self.base_kind, encoded)?;
+        base.sync()?;
+        drop(base);
+        fs::rename(&self.dir, &old)?;
+        fs::rename(&next, &self.dir)?;
+        sync_parent(&self.dir)?;
+        // Each directory has its own LOCK file, so the old WAL can stay open until replaced.
+        self.wal = Wal::open(&self.dir, WalOptions::default())?;
+        fs::remove_dir_all(&old)?;
         Ok(())
     }
 
     fn recover(&mut self) -> Result<(), StoreError> {
         for stored in self.wal.records()? {
             let stored = stored?;
-            if stored.record.kind != self.kind {
+            let payload = &stored.record.payload;
+            if stored.record.kind == self.base_kind {
+                self.durable = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+            } else if stored.record.kind == self.delta_kind {
+                let delta = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                apply_delta(&mut self.durable, delta)?;
+            } else {
                 return Err(StoreError::UnexpectedKind { found: stored.record.kind.get() });
             }
-            let delta =
-                serde_json::from_slice(&stored.record.payload).map_err(StoreError::Decode)?;
-            apply_delta(&mut self.durable, delta)?;
         }
         Ok(())
     }
+}
+
+/// Settle the directories a crash during `swap_in_base` can leave behind.
+fn finish_swap(dir: &Path) -> Result<(), StoreError> {
+    let next = dir.with_extension(NEXT_EXTENSION);
+    if fs::exists(&next)? {
+        if fs::exists(dir)? {
+            fs::remove_dir_all(&next)?;
+        } else {
+            fs::rename(&next, dir)?;
+            sync_parent(dir)?;
+        }
+    }
+    let old = dir.with_extension(OLD_EXTENSION);
+    if fs::exists(&old)? {
+        fs::remove_dir_all(&old)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+fn sync_parent(dir: &Path) -> Result<(), StoreError> {
+    let parent = dir.parent().ok_or_else(|| StoreError::NoParent { dir: dir.to_path_buf() })?;
+    sync_dir(parent)?;
+    Ok(())
 }
 
 fn common_prefix(durable: &Persistent, current: &Persistent) -> LogIndex {
