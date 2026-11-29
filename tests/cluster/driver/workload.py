@@ -3,14 +3,12 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""Check that acknowledged immutable keys and ingested table rows remain
-readable across Raft leaders, while membership, leadership and client
-sessions change underneath them."""
+"""Check that acknowledged keys, ingested rows and stream appends stay readable
+across Raft leaders, and that a watch delivers every append in order, while
+membership, leadership and client sessions change underneath them."""
 
 import base64
-import http.client
 import json
-import os
 import sys
 import time
 from collections import deque
@@ -18,20 +16,28 @@ from itertools import count
 from pathlib import Path
 from threading import Lock
 from typing import NamedTuple
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 
 import hegel
 from antithesis import assertions, lifecycle
 from hegel import generators
+from kv import (
+    ADMIN,
+    TRANSIENT_CODES,
+    MissingKey,
+    Refused,
+    Replica,
+    Unavailable,
+    call,
+    leader,
+    replicas,
+    rpc,
+    slot,
+)
+from streams import Streams
 
-SERVICE = "basisdb.kv.v1.KvService"
-ADMIN = "basisdb.admin.v1.AdminService"
 NAMESPACE = "fault-test"
 WORKLOAD_ACTIVE = Path("/workload-active")
-REQUEST_TIMEOUT_SECONDS = 1
-TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
 # A membership change can be refused for reasons the cluster expects: the
 # learner has not caught up, or another change has not committed yet.
 MEMBERSHIP_TRANSIENT_CODES = TRANSIENT_CODES | {"failed_precondition", "aborted"}
@@ -51,11 +57,6 @@ TABLE = "docs"
 FIELDS = ["a", "b", "nested", "tags"]
 
 
-class Replica(NamedTuple):
-    url: str
-    node_id: int
-
-
 class AcknowledgedWrite(NamedTuple):
     key: str
     body: str
@@ -67,91 +68,9 @@ class AbandonedSession(NamedTuple):
     registered: float
 
 
-class Unavailable(Exception):
-    """The request never obtained a definitive response."""
-
-
-class MissingKey(Exception):
-    """A serving leader reported that the key does not exist."""
-
-
-class Refused(Exception):
-    """The replica refused the request with an error the caller expects."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-
-
-def rpc(
-    url: str,
-    method: str,
-    request: dict[str, str | bool | list[str]],
-    service: str = SERVICE,
-    transient: set[str] = TRANSIENT_CODES,
-    refused: tuple[str, ...] = (),
-) -> dict[str, str]:
-    target = f"{url}/{service}/{method}"
-    return call(target, method, json.dumps(request).encode(), transient, refused)
-
-
-def call(
-    target: str,
-    method: str,
-    data: bytes | None,
-    transient: set[str] = TRANSIENT_CODES,
-    refused: tuple[str, ...] = (),
-) -> dict[str, str]:
-    """POST data to target, or GET it when data is None, and classify a
-    refusal by its Connect error code."""
-    message = Request(
-        target,
-        data=data,
-        headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1"},
-    )
-    try:
-        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return json.load(response)
-    except HTTPError as error:
-        try:
-            details = json.load(error)
-        except ValueError as undecodable:
-            raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
-        code = details.get("code", "")
-        if code in transient:
-            raise Unavailable(str(details)) from error
-        if code == "failed_precondition" and details.get("message", "").lower().startswith(
-            "not leader"
-        ):
-            raise Unavailable(str(details)) from error
-        if code == "not_found" and method in ("Get", "Count"):
-            raise MissingKey(str(details)) from error
-        message = details.get("message", "")
-        if any(text in message for text in refused):
-            raise Refused(code, message) from error
-        assertions.unreachable(
-            "KV API returns only expected error codes",
-            {"target": target, "method": method, "details": details},
-        )
-        raise Unavailable(str(details)) from error
-    except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
-        raise Unavailable(str(error)) from error
-
-
-def replicas() -> list[str]:
-    """Client URLs of every node, in node id order from 1."""
-    return os.environ["BASISDB_NODES"].split(",")
-
-
 def node_ids() -> list[int]:
     """Node slots, the ids in the node configurations."""
     return list(range(1, len(replicas()) + 1))
-
-
-def slot(member: int | str) -> int:
-    """The slot of a Raft member id, which packs the slot above the incarnation."""
-    return int(member) >> 32
 
 
 def member(node: int) -> str:
@@ -161,18 +80,6 @@ def member(node: int) -> str:
 
 def raft_addr(node: int) -> str:
     return f"{urlsplit(replicas()[node - 1]).hostname}:{RAFT_PORT}"
-
-
-def leader(start: int = 0) -> Replica:
-    urls = replicas()
-    for url in urls[start:] + urls[:start]:
-        try:
-            status = rpc(url, "Status", {})
-        except Unavailable:
-            continue
-        if status["mode"] == "leader":
-            return Replica(url, slot(status["nodeId"]))
-    raise Unavailable("no replica reports leadership")
 
 
 def write(replica: Replica, key: str, value: int) -> AcknowledgedWrite:
@@ -288,6 +195,7 @@ class Workload(hegel.StateMachine):
         # ambiguous ingest may or may not have added.
         self.rows_acknowledged = 0
         self.rows_sent = 0
+        self.streams = Streams()
 
     def take_reconfigure_turn(self) -> bool:
         """Admit one membership or leadership change per cooldown."""
@@ -518,6 +426,23 @@ class Workload(hegel.StateMachine):
         except Refused as refusal:
             return refusal.code, refusal.message
         return None
+
+    @hegel.rule(weight=2)
+    def txn_append(self, case: hegel.TestCase) -> None:
+        """Append to the stream with a Txn on the head's revision."""
+        try:
+            self.streams.append(leader(case.draw(generators.integers(0, len(replicas()) - 1))))
+        except Unavailable:
+            return
+
+    @hegel.rule(weight=1)
+    def follow(self, case: hegel.TestCase) -> None:
+        """Watch the stream on any replica from the last revision received."""
+        node = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            self.streams.follow(Replica(replicas()[node], node + 1))
+        except Unavailable:
+            return
 
     @hegel.rule(weight=3)
     def get(self, case: hegel.TestCase) -> None:

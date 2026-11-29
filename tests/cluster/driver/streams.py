@@ -1,0 +1,163 @@
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
+"""Append to one stream the way Flume does, and follow it with Watch.
+
+An append reads the stream's head, then commits a Txn that moves the head
+and writes the next record only if the head is still at the revision it
+read. A follower watches the records from the revision after the last one
+it received, on any replica, and checks what arrives against a Range at
+the last revision it received."""
+
+import base64
+import http.client
+import json
+import struct
+import time
+from itertools import pairwise
+from threading import Lock
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from antithesis import assertions
+from kv import REQUEST_TIMEOUT_SECONDS, SERVICE, Refused, Replica, Unavailable, rpc
+
+HEAD = base64.b64encode(b"s/head").decode()
+RECORDS = base64.b64encode(b"s/r/").decode()
+RECORDS_END = base64.b64encode(b"s/r0").decode()
+WATCH_SECONDS = 2
+# Connect ends a stream with a message whose flags have this bit set.
+END_STREAM = 0x02
+# Errors that end a watch or a read at a revision for reasons the cluster expects.
+EXPECTED_ENDS = {"out_of_range", "resource_exhausted", "unavailable"}
+REVISION_REFUSALS = ("is compacted", "is ahead of applied")
+
+
+def b64(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+def head(replica: Replica) -> tuple[int, int]:
+    """The head's mod revision and the sequence it names, 0 and 0 when the
+    stream is empty."""
+    kvs = rpc(replica.url, "Range", {"key": HEAD}).get("kvs", [])
+    if not kvs:
+        return 0, 0
+    return int(kvs[0]["modRevision"]), int(base64.b64decode(kvs[0]["value"]))
+
+
+def append_request(seq: int, head_revision: int) -> dict[str, object]:
+    record = {"key": b64(f"s/r/{seq:08}"), "value": b64(f"event-{seq}")}
+    return {
+        "compare": [{"target": "TARGET_MOD", "key": HEAD, "modRevision": str(head_revision)}],
+        "success": [
+            {"requestPut": {"key": HEAD, "value": b64(str(seq))}},
+            {"requestPut": record},
+        ],
+        "failure": [{"requestRange": {"key": HEAD}}],
+    }
+
+
+def watch(url: str, start: int) -> tuple[list[int], dict[str, str] | None]:
+    """The revisions of the record events a watch from `start` delivers in
+    `WATCH_SECONDS`, and the error that ended it early, if any."""
+    body = json.dumps({"key": RECORDS, "rangeEnd": RECORDS_END, "startRevision": str(start)})
+    framed = struct.pack(">BI", 0, len(body)) + body.encode()
+    message = Request(
+        f"{url}/{SERVICE}/Watch",
+        data=framed,
+        headers={"Content-Type": "application/connect+json", "Connect-Protocol-Version": "1"},
+    )
+    revisions: list[int] = []
+    try:
+        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            deadline = time.monotonic() + WATCH_SECONDS
+            while time.monotonic() < deadline:
+                flags, length = struct.unpack(">BI", response.read(5))
+                payload = json.loads(response.read(length))
+                if flags & END_STREAM:
+                    return revisions, payload.get("error")
+                for event in payload.get("events", []):
+                    revisions.append(int(event["kv"]["modRevision"]))
+    except TimeoutError:
+        # A quiet stream: the watch delivered what it had.
+        pass
+    except (HTTPError, URLError, ConnectionError, http.client.HTTPException, struct.error) as error:
+        if revisions:
+            return revisions, None
+        raise Unavailable(str(error)) from error
+    return revisions, None
+
+
+class Streams:
+    """The revision the next follow starts from."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.follow_from = 1
+
+    def append(self, replica: Replica) -> None:
+        head_revision, seq = head(replica)
+        response = rpc(replica.url, "Txn", append_request(seq + 1, head_revision))
+        details = {"seq": seq + 1, "head": head_revision, "response": response}
+        if response.get("succeeded"):
+            assertions.reachable("A stream append commits", details)
+            return
+        moved = response["responses"][0]["responseRange"].get("kvs", [])
+        moved_revision = int(moved[0]["modRevision"]) if moved else 0
+        assertions.always(
+            moved_revision != head_revision, "A refused append found the head moved", details
+        )
+        assertions.reachable("An append loses the head to another", details)
+
+    def follow(self, replica: Replica) -> None:
+        with self.lock:
+            start = self.follow_from
+        revisions, ended = watch(replica.url, start)
+        details = {
+            "start": start,
+            "revisions": revisions,
+            "ended": ended,
+            "replica": replica.node_id,
+        }
+        if ended is not None:
+            expected = ended.get("code") in EXPECTED_ENDS
+            assertions.always(expected, "A watch ends only for expected reasons", details)
+            if "is compacted" in ended.get("message", ""):
+                self.restart_after_compaction(replica)
+        ordered = all(earlier < later for earlier, later in pairwise(revisions))
+        assertions.always(ordered, "Watch events arrive in revision order", details)
+        if not revisions:
+            return
+        last = revisions[-1]
+        try:
+            ranged = rpc(
+                replica.url,
+                "Range",
+                {"key": RECORDS, "rangeEnd": RECORDS_END, "revision": str(last), "keysOnly": True},
+                refused=REVISION_REFUSALS,
+            )
+        except Refused:
+            return
+        committed = sorted(
+            revision
+            for revision in (int(kv["modRevision"]) for kv in ranged.get("kvs", []))
+            if start <= revision <= last
+        )
+        details["committed"] = committed
+        missed = committed != revisions
+        assertions.always(not missed, "A resumed watch misses no committed append", details)
+        with self.lock:
+            self.follow_from = max(self.follow_from, last + 1)
+        if start > 1:
+            assertions.reachable("A watch resumes from the last revision it received", details)
+
+    def restart_after_compaction(self, replica: Replica) -> None:
+        """History before the watermark is gone, so follow from the present."""
+        present = {"key": RECORDS, "rangeEnd": RECORDS_END, "countOnly": True}
+        revision = int(rpc(replica.url, "Range", present).get("revision", "0"))
+        with self.lock:
+            self.follow_from = max(self.follow_from, revision + 1)
+        assertions.reachable("A follower restarts after compaction", {"revision": revision})
