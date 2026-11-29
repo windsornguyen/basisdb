@@ -36,6 +36,7 @@ from kv import (
     rpc,
     slot,
 )
+from liveness import LivenessRules
 from probes import ProbeRules
 from streams import Streams
 from tables import Tables
@@ -182,7 +183,7 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
     return agrees
 
 
-class Workload(CycleRules, CheckRules, ProbeRules, hegel.StateMachine):
+class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.lock = Lock()
