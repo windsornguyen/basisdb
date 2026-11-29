@@ -15,7 +15,7 @@ use basisdb_raft::{Command, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::ConnectError;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock};
-use tokio::time::{Duration, sleep};
+use tokio::time::{Duration, Instant, sleep_until};
 
 use crate::command::{KvApplyResult, KvState};
 use crate::config::NodeConfig;
@@ -96,9 +96,17 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            sleep(TICK_INTERVAL).await;
-            self.tick_once().await?;
+            sleep_until(next_tick).await;
+            let now = Instant::now();
+            let mut ticks = 0;
+            // Count elapsed intervals, because one tick per late wake undercounts a stall.
+            while next_tick <= now {
+                next_tick += TICK_INTERVAL;
+                ticks += 1;
+            }
+            self.tick(ticks).await?;
         }
     }
 
@@ -147,10 +155,13 @@ impl RaftRuntime {
         .to_owned()
     }
 
-    async fn tick_once(&self) -> Result<(), RuntimeError> {
+    async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
-        let effects = machine.node.tick();
+        let mut effects = Effects::none();
+        for _ in 0..ticks {
+            effects = effects.merge(machine.node.tick());
+        }
         self.handle_effects(&mut machine, effects).await.map_err(|error| self.fail(error))
     }
 
