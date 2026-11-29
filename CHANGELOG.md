@@ -5,6 +5,120 @@ All notable changes to BasisDB will be documented in this file (or folder, in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0](https://github.com/dedalus-labs/basisdb/compare/v0.0.1...v0.1.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** rename cloud9 to basisdb
+
+### Features
+
+* **columnar:** define the columnar plan and a reference interpreter ([8b544b4](https://github.com/dedalus-labs/basisdb/commit/8b544b4fcd056754e77d24e54f2796b47323f859))
+* **columnar:** execute plans over segments in parallel ([b5e4ba1](https://github.com/dedalus-labs/basisdb/commit/b5e4ba12ab176eaef9b314c6138aeca57a68384c))
+* **columnar:** select rows without aggregation ([adea48e](https://github.com/dedalus-labs/basisdb/commit/adea48e7656d82a01a787dcd528b2f7c18ea6157))
+* **columnar:** shred NDJSON into typed column segments ([150f6aa](https://github.com/dedalus-labs/basisdb/commit/150f6aaf99479713137283caa50f60ddafb9c73f))
+* **consensus:** choose joint consensus for multi-voter changes ([ee092f6](https://github.com/dedalus-labs/basisdb/commit/ee092f66a87dc692509dc67cd3bdf9c7d87567ab))
+* **consensus:** compact the log and install snapshots ([86850d5](https://github.com/dedalus-labs/basisdb/commit/86850d5cc33575295a4f8bf2f1f7a3dd1f0afa79))
+* **consensus:** guard membership changes, check quorum, commit a no-op per term ([a933d29](https://github.com/dedalus-labs/basisdb/commit/a933d2992be0fa27dc4e9afa84e16ef9da949e1a))
+* **consensus:** heartbeat followers that are receiving a snapshot ([73abd66](https://github.com/dedalus-labs/basisdb/commit/73abd66315c1b281437f93d3c75a75e2da4157a2))
+* **consensus:** serve lease reads under bounded clock drift ([3baf5b3](https://github.com/dedalus-labs/basisdb/commit/3baf5b36d87a29c94423b5e7cda252ffc800c609))
+* **consensus:** track replication progress per follower ([e685a7b](https://github.com/dedalus-labs/basisdb/commit/e685a7bad1883faf6640c5a37028aaa6a8bedb12))
+* **consensus:** transfer leadership with a pending target ([c36b8f9](https://github.com/dedalus-labs/basisdb/commit/c36b8f9cf3cfff4036783fe6741dd39ca01efb8a))
+* **core:** add the typescript developer console ([6ff8e94](https://github.com/dedalus-labs/basisdb/commit/6ff8e94693589a23da42df139aeacf6eeea20196))
+* introduce core and consensus crates ([0de164c](https://github.com/dedalus-labs/basisdb/commit/0de164c299a2cb41cdce846ee56c54bec4955d6a))
+* **mvcc:** add the value tree ([7e3e32e](https://github.com/dedalus-labs/basisdb/commit/7e3e32ef6a7d9018e483f63b6555fe78c123af4c))
+* **mvcc:** export and import a store snapshot ([708db51](https://github.com/dedalus-labs/basisdb/commit/708db51c3ca77e3937bcb1746ff16f05c2a1518e))
+* **mvcc:** order versions in one concurrent keyspace ([01b58b3](https://github.com/dedalus-labs/basisdb/commit/01b58b347db13d6286388b536bf835f78d3e3b1b))
+* **mvcc:** report the events a transaction writes ([bfa2ac7](https://github.com/dedalus-labs/basisdb/commit/bfa2ac79bb439b906737737eb0c866febc304c2e))
+* **mvcc:** store versioned values with snapshot reads ([574e6d2](https://github.com/dedalus-labs/basisdb/commit/574e6d2c098c0db82e7aa4e56d51e54d0e2b9286))
+* **node:** add durable replicated KV foundation ([9eb92df](https://github.com/dedalus-labs/basisdb/commit/9eb92dfc67bd04b4717d0db3cfca48bca564eb08))
+* **node:** add paginated kv browsing ([b86aa91](https://github.com/dedalus-labs/basisdb/commit/b86aa91c76cd469a9734319e13be8a2e66fc3881))
+* **node:** add replicated KV service ([b566635](https://github.com/dedalus-labs/basisdb/commit/b5666358c845a24a3f7a46ffa698a1634c4938c1))
+* **node:** add servers at new addresses ([0630171](https://github.com/dedalus-labs/basisdb/commit/0630171fd2c5dbc817d417acf4c6b2a755225b48))
+* **node:** answer SQL over tables on the Postgres wire ([7c41c4b](https://github.com/dedalus-labs/basisdb/commit/7c41c4b247837682da4e51ff7a053e07fd1b0b9e))
+* **node:** choose index or lease reads in the configuration ([cc636d5](https://github.com/dedalus-labs/basisdb/commit/cc636d5a2706f891910ec6ca721d83788cd2cbe2))
+* **node:** expire client sessions by log time ([833899e](https://github.com/dedalus-labs/basisdb/commit/833899ece1f7d5824c11a1241497064554b3b9e1))
+* **node:** fence rolled-back machines with incarnations ([5eb9b9c](https://github.com/dedalus-labs/basisdb/commit/5eb9b9cf2984ba875e07705594bf0ba0af61d1e7))
+* **node:** generate man pages and shell completions ([eb5ab00](https://github.com/dedalus-labs/basisdb/commit/eb5ab002699cf5fe0f07bb5dece6a5a0babfc6be))
+* **node:** ingest NDJSON into tables without a schema ([bc1ca0b](https://github.com/dedalus-labs/basisdb/commit/bc1ca0b6e2744f646ad1b34a3b9c5df1f4068263))
+* **node:** keep keys in the MVCC store ([42935e9](https://github.com/dedalus-labs/basisdb/commit/42935e96995df855202467254e8c3aedb9a5f848))
+* **node:** log Raft snapshot sends and installs ([3c89edd](https://github.com/dedalus-labs/basisdb/commit/3c89edd82b605f2421a9f8063949dcfafc197db1))
+* **node:** name the leader's client address when refusing a write ([c7591cf](https://github.com/dedalus-labs/basisdb/commit/c7591cf44f9e53dd07966e9a64f950ab3dd5db62))
+* **node:** persist Raft state across log compaction ([5d24ab3](https://github.com/dedalus-labs/basisdb/commit/5d24ab3f206890dc68b96a6411e8af28aa7d4cef))
+* **node:** recover a cluster from one node's state ([c375cbb](https://github.com/dedalus-labs/basisdb/commit/c375cbb98a204665ed3749073a525d7e2c2bccfa))
+* **node:** replace a member that rejoins under a new incarnation ([4b27b57](https://github.com/dedalus-labs/basisdb/commit/4b27b575b1ef886545fdbdae0cef3a86f43611c8))
+* **node:** require tokens on the client and admin APIs ([315649b](https://github.com/dedalus-labs/basisdb/commit/315649b86b6350bd09b5f6ec19e61e9c52139e14))
+* **node:** serve Range, Txn, Watch and Compact ([d9f38e4](https://github.com/dedalus-labs/basisdb/commit/d9f38e4ef84637fabefd36313c384204c0d9bd01))
+* **node:** serve reads by read index and expose membership changes ([39ee010](https://github.com/dedalus-labs/basisdb/commit/39ee0106413b5057da97bf7747ddbf7c25d98452))
+* **node:** take, send and install snapshots ([79d7f3f](https://github.com/dedalus-labs/basisdb/commit/79d7f3fca31e3b7502730a76b6948499671b7551))
+* **node:** tick by elapsed time ([2aedb65](https://github.com/dedalus-labs/basisdb/commit/2aedb65fd1e02bf0317fbb4b1df1ea94c8eefcd0))
+* **node:** transfer leadership and replace members through the admin API ([9de4a90](https://github.com/dedalus-labs/basisdb/commit/9de4a90ec49f98663a19205d184be8d1248a20ed))
+* **node:** write the leader log in parallel and batch proposals ([7767480](https://github.com/dedalus-labs/basisdb/commit/7767480398635c2107938b66677c7e63a879cf9e))
+* **proto:** add versioned Range, Txn, Watch and Compact to KvService ([4ebaf80](https://github.com/dedalus-labs/basisdb/commit/4ebaf802a6dcb9aa1f82eee8959142214c6c66c5))
+* **sql:** lower Postgres JSON queries to columnar plans ([d567c41](https://github.com/dedalus-labs/basisdb/commit/d567c41232104a0343dfbe2d43a5a619cff8065d))
+* **sql:** lower SELECT with projection, order and limit ([07084d1](https://github.com/dedalus-labs/basisdb/commit/07084d1c9d6183b6f8c54a6be12335247512a1fc))
+* **sql:** serve queries over the Postgres wire protocol ([b9fb09e](https://github.com/dedalus-labs/basisdb/commit/b9fb09e61906e8bc6785f76acfe72ed72a24713d))
+* **storage:** add segmented write-ahead log ([b2200d0](https://github.com/dedalus-labs/basisdb/commit/b2200d05efa619c46cdbdba0e343143d81bd0b76))
+
+
+### Bug Fixes
+
+* **ci:** align dependency audit configuration ([1166945](https://github.com/dedalus-labs/basisdb/commit/11669458c3f57f1846260bc8f3072ab5c9fe1b44))
+* **ci:** install protobuf compiler ([b7e3adf](https://github.com/dedalus-labs/basisdb/commit/b7e3adf1eac4a9a67e7b460e3d04d64cb81072c2))
+* **ci:** reject false-green Jepsen recovery ([f4855fe](https://github.com/dedalus-labs/basisdb/commit/f4855fef117919f89a20cca6f8c4ea0a22582b02))
+* **consensus:** acknowledge only the entries an append covers ([449e7c8](https://github.com/dedalus-labs/basisdb/commit/449e7c809512fe4c4256e94d3ae0f59fd0f3d45a))
+* **consensus:** answer an append below the commit index with the commit ([9356013](https://github.com/dedalus-labs/basisdb/commit/9356013809744bd543083d201ee339977dd02803))
+* **consensus:** answer the vote request a step-down was caused by ([fe67b1a](https://github.com/dedalus-labs/basisdb/commit/fe67b1a05142c8ae22f743b36a1bb8ff3e7ad9dc))
+* **consensus:** bound uncommitted proposals ([4eae80f](https://github.com/dedalus-labs/basisdb/commit/4eae80f17eeec603a89a73efeb4d35f52d17e74f))
+* **consensus:** confirm each read index with its own quorum round ([da8e5b9](https://github.com/dedalus-labs/basisdb/commit/da8e5b9b52801048ac60b63c83e2559caecfa2d2))
+* **consensus:** fence lease reads after a leadership transfer ([0f32095](https://github.com/dedalus-labs/basisdb/commit/0f32095368bb7cf701833c9e7bc89e01ac44fecc))
+* **consensus:** fence read indexes ([094b8bb](https://github.com/dedalus-labs/basisdb/commit/094b8bbc98e8a5b1d078d1aa7ea06cb6a2a3d656))
+* **consensus:** grant votes without consulting the receiver's configuration ([07fe4f1](https://github.com/dedalus-labs/basisdb/commit/07fe4f19b433e48912ca69f92902b81908a6d595))
+* **consensus:** handle a leader's message on the step down it causes ([79e1f85](https://github.com/dedalus-labs/basisdb/commit/79e1f85b0fcfaa762e5add3e9ed1d4d1f253bc7c))
+* **consensus:** harden election transitions ([c64e06b](https://github.com/dedalus-labs/basisdb/commit/c64e06b2059cfda7394146b17fc0ca1903713bf4))
+* **consensus:** ignore disruptive vote requests while a leader holds a quorum ([16f27c3](https://github.com/dedalus-labs/basisdb/commit/16f27c3d08b3b31521335736ae25b4edb12ba249))
+* **consensus:** keep a restarted follower from voting inside a lease ([568ef2e](https://github.com/dedalus-labs/basisdb/commit/568ef2e50e324a5589d9fa643221cb3fc6a404ce))
+* **consensus:** leave snapshot state only on a reported outcome ([befeff9](https://github.com/dedalus-labs/basisdb/commit/befeff943e0611f507a7f00c1d696b7106bda465))
+* **consensus:** never lower a follower's commit index ([8d57bda](https://github.com/dedalus-labs/basisdb/commit/8d57bdaead5b4dbf8ab6a4677a6e102e481d03ef))
+* **consensus:** repair snapshot compaction ([941e903](https://github.com/dedalus-labs/basisdb/commit/941e9039c57538eb829242c7644a68f0ecd6df80))
+* **consensus:** send a snapshot to a follower whose window filled ([244b3fb](https://github.com/dedalus-labs/basisdb/commit/244b3fbcda397d9286af727eeffc35df11ce37e0))
+* **deps:** update dependencies flagged by rustsec ([6a3318d](https://github.com/dedalus-labs/basisdb/commit/6a3318d24b7d617631ad2478c3f4373e38bc71fc))
+* **node:** apply a retried ingest once through its client session ([9fbcfb0](https://github.com/dedalus-labs/basisdb/commit/9fbcfb083475cd7f4f0803431dcbae7220c3ec06))
+* **node:** catch lagging watchers up from history instead of ending them ([8eb865e](https://github.com/dedalus-labs/basisdb/commit/8eb865e95bfc53d56e740159010fb85f896fe2fb))
+* **node:** fail a deposed leader's proposals at once ([13f4160](https://github.com/dedalus-labs/basisdb/commit/13f4160a65f2ab71b47a2b5f41ef1a24c0369f01))
+* **node:** harden replicated request handling ([49d76bc](https://github.com/dedalus-labs/basisdb/commit/49d76bc8d46aa5271bc871647e704eb4b4b454bf))
+* **node:** harden runtime invariants ([8111779](https://github.com/dedalus-labs/basisdb/commit/811177956460ca7cdda91ddd50cb791bb4c5dc7a))
+* **node:** persist Raft runtime state ([9773f47](https://github.com/dedalus-labs/basisdb/commit/9773f47ac6877c2fb2d5e47bbafb4ba0b47b5810))
+* **node:** reject duplicate peer addresses ([047f7b1](https://github.com/dedalus-labs/basisdb/commit/047f7b1bf53d25c8647a9397ea52a3ac15ddd556))
+* **node:** save Raft state without cloning the log ([eec89c9](https://github.com/dedalus-labs/basisdb/commit/eec89c9ab43fb52d8c21e4da87ba70bfbf5167f3))
+* **node:** stream snapshots without a whole-transfer deadline ([2d0d1d1](https://github.com/dedalus-labs/basisdb/commit/2d0d1d18f8a8014664b61b63a25ba8d580615474))
+* **node:** wait for a new leader's no-op before a read ([583b4da](https://github.com/dedalus-labs/basisdb/commit/583b4dabb99f6a1806696d23f1b7d64f3b98f3d8))
+* **raft:** fence read indexes ([450619e](https://github.com/dedalus-labs/basisdb/commit/450619e1ca829596133debf95df579eaa4b72460))
+* **raft:** harden election transitions ([0c0ed13](https://github.com/dedalus-labs/basisdb/commit/0c0ed13d5356121324badd96b3fe85fcae911fc1))
+* **raft:** repair snapshot compaction ([484b1f2](https://github.com/dedalus-labs/basisdb/commit/484b1f270985b8acac7639292a97ed8a4a95163a))
+* rename cloud9 consensus dependencies ([8e65f4e](https://github.com/dedalus-labs/basisdb/commit/8e65f4e945d37d3c626a95dafb334bcc10bac683))
+* rename cloud9-consensus to cloud9-raft ([e51a298](https://github.com/dedalus-labs/basisdb/commit/e51a29859c6be51227fa657ce265a50d4aca1781))
+* **tests:** build cluster images without a shared target cache ([e6f3713](https://github.com/dedalus-labs/basisdb/commit/e6f37130d793c54b30c052d5e26da2db062f4dab))
+* **tests:** declare durability in every shipped configuration ([a0f5c6c](https://github.com/dedalus-labs/basisdb/commit/a0f5c6cc7c41ab2ee6a4f98811dddc4381b7d26c))
+* **tests:** keep the cluster off address ranges and names other stacks use ([52dbb9f](https://github.com/dedalus-labs/basisdb/commit/52dbb9f8965f9805b51cd341b3101077aad4fcf2))
+* **tests:** let each tree build cluster images under its own tag ([935a989](https://github.com/dedalus-labs/basisdb/commit/935a989e110dff40e21363674275a06c4055b4d9))
+* **tests:** name nodes by member id at the admin API ([2ffce76](https://github.com/dedalus-labs/basisdb/commit/2ffce7695a9967e9040d21ac7e5a70c4e88a0ae7))
+* **tests:** report unexpected API errors instead of crashing the driver ([38f5e8a](https://github.com/dedalus-labs/basisdb/commit/38f5e8a104802d9ab5e9d6ae76be2748dff59f66))
+
+
+### Performance
+
+* **columnar:** keep group keys as bytes in one arena per table ([816c743](https://github.com/dedalus-labs/basisdb/commit/816c743ffeb8c07ac188ea05a7f9d332761e5838))
+* **columnar:** merge groups in hash partitions and select the top K ([a7fb6e5](https://github.com/dedalus-labs/basisdb/commit/a7fb6e5cf10d4442594f3e34615461a45d0549b4))
+* **columnar:** parse NDJSON with sonic-rs and split lines with memchr ([603b6bd](https://github.com/dedalus-labs/basisdb/commit/603b6bd4d680379965e6db47b45eb882eec8a603))
+* **columnar:** read only the projected columns of each segment ([433fdc7](https://github.com/dedalus-labs/basisdb/commit/433fdc7a873f82837d074687c54a8a2fbd468919))
+
+
+### Refactoring
+
+* **core:** rename cloud9 to basisdb ([7ad1da8](https://github.com/dedalus-labs/basisdb/commit/7ad1da85abee2447591d5b186de7138022ff0b98))
+
 ## [Unreleased]
 
 ### Added
