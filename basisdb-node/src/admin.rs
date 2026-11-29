@@ -1,5 +1,7 @@
 //! Membership administration for the Raft group.
 
+use std::net::SocketAddr;
+
 use basisdb_proto::generated::basisdb::admin::v1::{
     AdminService, ChangeMembershipRequest, ChangeMembershipResponse, MembershipChange,
     MembershipRequest, MembershipResponse,
@@ -7,6 +9,7 @@ use basisdb_proto::generated::basisdb::admin::v1::{
 use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
 
+use crate::command::{KvApplyResult, KvCommand};
 use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
@@ -30,12 +33,7 @@ impl AdminService for KvApi {
         _ctx: RequestContext,
         request: ServiceRequest<'_, ChangeMembershipRequest>,
     ) -> ServiceResult<ChangeMembershipResponse> {
-        // The transport only knows the configured peers, so a change may only
-        // name one of them.
         let node = NodeId(request.node_id);
-        if !self.config.peers.contains_key(&node) {
-            return Err(ConnectError::invalid_argument("unknown node"));
-        }
         let change = match request.change.as_known() {
             Some(MembershipChange::MEMBERSHIP_CHANGE_ADD_LEARNER) => ConfigChange::AddLearner(node),
             Some(MembershipChange::MEMBERSHIP_CHANGE_ADD_VOTER) => ConfigChange::AddVoter(node),
@@ -49,7 +47,32 @@ impl AdminService for KvApi {
                 return Err(ConnectError::invalid_argument("membership change is unspecified"));
             }
         };
+        if let ConfigChange::AddLearner(node) = change {
+            self.route_new_node(node, request.raft_addr).await?;
+        }
         let index = self.runtime.change_membership(change).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
+    }
+}
+
+impl KvApi {
+    /// Replicate a node's Raft address before it joins, so every server can
+    /// reach it once the leader starts replicating to it.
+    async fn route_new_node(&self, node: NodeId, raft_addr: &str) -> Result<(), ConnectError> {
+        if raft_addr.is_empty() {
+            if self.runtime.knows_peer(node) {
+                return Ok(());
+            }
+            return Err(ConnectError::invalid_argument("unknown node needs raft_addr"));
+        }
+        let raft_addr = raft_addr.parse::<SocketAddr>().map_err(|_| {
+            ConnectError::invalid_argument("raft_addr is not an IP address and port")
+        })?;
+        match self.runtime.propose(KvCommand::SetPeer { id: node, raft_addr }).await? {
+            KvApplyResult::SetPeer => Ok(()),
+            KvApplyResult::RegisterSession(_)
+            | KvApplyResult::Put(_)
+            | KvApplyResult::Delete(_) => Err(ConnectError::internal("Raft peer command mismatch")),
+        }
     }
 }

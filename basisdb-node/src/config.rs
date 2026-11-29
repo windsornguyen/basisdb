@@ -18,7 +18,7 @@ pub struct NodeConfig {
     pub client_addr: SocketAddr,
     /// Address for authenticated Raft peer traffic.
     pub raft_addr: SocketAddr,
-    /// Complete mapping from Raft node IDs to peer addresses.
+    /// Raft addresses known at startup; the replicated log adds more.
     pub peers: BTreeMap<NodeId, SocketAddr>,
     /// Shared key used to authenticate peer messages.
     pub raft_key: RaftKey,
@@ -26,6 +26,8 @@ pub struct NodeConfig {
     pub storage: StorageOptions,
     /// Raft state-machine configuration.
     pub consensus: ConsensusConfig,
+    /// Start with no voters, to be added to an existing cluster by its leader.
+    pub join: bool,
 }
 
 impl NodeConfig {

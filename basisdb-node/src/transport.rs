@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, Result};
 use axum::Router as AxumRouter;
@@ -33,32 +33,39 @@ struct Peer {
 }
 
 pub(crate) struct PeerTransport {
-    peers: BTreeMap<NodeId, Peer>,
+    peers: RwLock<BTreeMap<NodeId, Peer>>,
     key: RaftKey,
 }
 
 impl PeerTransport {
-    pub(crate) fn new(node_id: NodeId, key: RaftKey, peers: &BTreeMap<NodeId, SocketAddr>) -> Self {
-        let peers = peers
-            .iter()
-            .filter(|(peer, _)| **peer != node_id)
-            .map(|(peer, addr)| {
-                (
-                    *peer,
-                    Peer { addr: *addr, permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)) },
-                )
-            })
-            .collect();
-        Self { peers, key }
+    pub(crate) fn new(key: RaftKey) -> Self {
+        Self { peers: RwLock::new(BTreeMap::new()), key }
     }
 
-    pub(crate) fn send(&self, message: Message) -> Result<(), NodeId> {
-        let peer = self.peers.get(&message.to).ok_or(message.to)?;
-        let Ok(permit) = peer.permits.clone().try_acquire_owned() else {
-            warn!(to = message.to.0, "dropping Raft message at peer concurrency limit");
-            return Ok(());
+    /// Route messages for `id` to `addr`, replacing any earlier address.
+    pub(crate) fn add(&self, id: NodeId, addr: SocketAddr) {
+        let peer = Peer { addr, permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)) };
+        write_peers(&self.peers).insert(id, peer);
+    }
+
+    pub(crate) fn contains(&self, id: NodeId) -> bool {
+        read_peers(&self.peers).contains_key(&id)
+    }
+
+    /// Send without waiting; Raft treats a dropped message as loss and retries.
+    pub(crate) fn send(&self, message: Message) {
+        let (addr, permit) = {
+            let peers = read_peers(&self.peers);
+            let Some(peer) = peers.get(&message.to) else {
+                warn!(to = message.to.0, "dropping Raft message for a node with no known address");
+                return;
+            };
+            let Ok(permit) = peer.permits.clone().try_acquire_owned() else {
+                warn!(to = message.to.0, "dropping Raft message at peer concurrency limit");
+                return;
+            };
+            (peer.addr, permit)
         };
-        let addr = peer.addr;
         let key = self.key.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -66,7 +73,24 @@ impl PeerTransport {
                 warn!(%error, to = message.to.0, "failed to send Raft message");
             }
         });
-        Ok(())
+    }
+}
+
+fn read_peers(
+    peers: &RwLock<BTreeMap<NodeId, Peer>>,
+) -> RwLockReadGuard<'_, BTreeMap<NodeId, Peer>> {
+    match peers.read() {
+        Ok(peers) => peers,
+        Err(_poisoned) => std::process::abort(),
+    }
+}
+
+fn write_peers(
+    peers: &RwLock<BTreeMap<NodeId, Peer>>,
+) -> RwLockWriteGuard<'_, BTreeMap<NodeId, Peer>> {
+    match peers.write() {
+        Ok(peers) => peers,
+        Err(_poisoned) => std::process::abort(),
     }
 }
 

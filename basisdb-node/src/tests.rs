@@ -201,6 +201,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
                 data_dir: SharedString::from(dir.path().join(id.to_string()).to_string_lossy()),
             },
             consensus: crate::raft_config(node_id),
+            join: false,
         };
         let runtime = Arc::new(RaftRuntime::open(config, state.clone())?);
         servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
@@ -252,6 +253,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
             data_dir: SharedString::from(path.to_string_lossy()),
         },
         consensus: crate::raft_config(node_id),
+        join: false,
     }
 }
 

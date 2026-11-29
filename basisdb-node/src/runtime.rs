@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{Duration, Instant, sleep_until};
 
-use crate::command::{KvApplyResult, KvState};
+use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
@@ -38,8 +38,6 @@ pub(crate) enum RuntimeError {
     Store(#[from] StoreError),
     #[error("Raft snapshot transport is not implemented")]
     SnapshotTransportUnsupported,
-    #[error("Raft emitted a message for unknown peer {peer}")]
-    UnknownPeer { peer: NodeId },
     #[error("Raft runtime previously failed")]
     Failed,
 }
@@ -78,11 +76,15 @@ impl RaftRuntime {
         state: Arc<RwLock<KvState>>,
     ) -> Result<Self, RuntimeError> {
         validate_config(&config)?;
-        let voters = config.peers.keys().copied().collect::<Vec<_>>();
+        // A joining node starts with no voters and learns its configuration from the leader's log.
+        let voters = if config.join { Vec::new() } else { config.peers.keys().copied().collect() };
         let initial = RaftNode::new(config.consensus.clone(), &voters);
         let store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
         let node = RaftNode::restore(config.consensus.clone(), store.persistent().clone());
-        let transport = PeerTransport::new(config.node_id, config.raft_key.clone(), &config.peers);
+        let transport = PeerTransport::new(config.raft_key.clone());
+        for (id, addr) in &config.peers {
+            transport.add(*id, *addr);
+        }
         Ok(Self {
             config,
             machine: Mutex::new(RaftMachine { node, store }),
@@ -96,6 +98,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
+        for (id, addr) in &self.state.read().await.peers {
+            self.transport.add(*id, *addr);
+        }
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
             sleep_until(next_tick).await;
@@ -127,7 +132,7 @@ impl RaftRuntime {
         if message.from == self.config.node_id {
             return Err(MessageError::SelfMessage);
         }
-        if !self.config.peers.contains_key(&message.from) {
+        if !self.transport.contains(message.from) {
             return Err(MessageError::UnknownSender { sender: message.from });
         }
         Ok(())
@@ -177,7 +182,7 @@ impl RaftRuntime {
             return Err(RuntimeError::SnapshotTransportUnsupported);
         }
         for message in effects.messages {
-            self.send_message(message)?;
+            self.transport.send(message);
         }
         self.apply_committed(&mut machine.node).await;
         self.progress.notify_waiters();
@@ -201,8 +206,11 @@ impl RaftRuntime {
     }
 
     async fn apply_command(&self, command: &Command) -> Result<KvApplyResult, ConnectError> {
-        let entry = serde_json::from_slice(&command.0)
+        let entry: KvEntry = serde_json::from_slice(&command.0)
             .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
+        if let KvCommand::SetPeer { id, raft_addr } = &entry.command {
+            self.transport.add(*id, *raft_addr);
+        }
         self.state.write().await.apply(entry)
     }
 
@@ -217,8 +225,8 @@ impl RaftRuntime {
         }
     }
 
-    fn send_message(&self, message: Message) -> Result<(), RuntimeError> {
-        self.transport.send(message).map_err(|peer| RuntimeError::UnknownPeer { peer })
+    pub(crate) fn knows_peer(&self, id: NodeId) -> bool {
+        self.transport.contains(id)
     }
 
     fn ensure_healthy(&self) -> Result<(), RuntimeError> {
@@ -276,7 +284,6 @@ mod tests {
     use tokio::time::timeout;
 
     use crate::RaftKey;
-    use crate::command::KvCommand;
 
     use super::*;
 
@@ -380,6 +387,7 @@ mod tests {
                 data_dir: SharedString::from(path.to_string_lossy()),
             },
             consensus: crate::raft_config(node_id),
+            join: false,
         }
     }
 }

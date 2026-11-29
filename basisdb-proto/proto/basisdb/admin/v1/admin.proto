@@ -3,8 +3,7 @@ syntax = "proto3";
 package basisdb.admin.v1;
 
 // AdminService changes the Raft group itself. Membership changes move one
-// server at a time (Raft dissertation §4.1) among the node ids the cluster
-// configuration already names.
+// server at a time (Raft dissertation §4.1).
 service AdminService {
   // Membership returns the configuration the node currently follows.
   rpc Membership(MembershipRequest) returns (MembershipResponse);
@@ -25,6 +24,10 @@ enum MembershipChange {
 message ChangeMembershipRequest {
   MembershipChange change = 1;
   uint64 node_id = 2;
+  // Raft address of the node, as an IP address and port. ADD_LEARNER
+  // requires it for a node the cluster has no address for, and replicates
+  // it to every server before the node is added.
+  string raft_addr = 3;
 }
 
 message ChangeMembershipResponse {

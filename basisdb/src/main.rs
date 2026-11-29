@@ -125,6 +125,8 @@ struct StorageSection {
 struct ClusterSection {
     raft_key: String,
     peers: Vec<PeerSection>,
+    #[serde(default)]
+    join: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -172,6 +174,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
             data_dir: SharedString::from(config.storage.data_dir),
         },
         consensus: raft_config(node_id),
+        join: config.cluster.join,
     })
 }
 
