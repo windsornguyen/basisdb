@@ -28,6 +28,8 @@ use basisdb_raft::{Command, LogIndex, NodeId, ReadIndex, Term};
 
 #[path = "simulation/checks.rs"]
 mod checks;
+#[path = "simulation/lease.rs"]
+mod lease;
 
 // Four nodes: the smallest cluster in which two single-server changes can
 // yield configurations with disjoint quorums (Ongaro's 2015 raft-dev bug).
@@ -83,6 +85,10 @@ struct Cluster {
     read_only: ReadOnly,
     /// Clocks advance only together, the bounded drift leases assume (§6.4.1).
     lockstep: bool,
+    /// Ticks `elapse` has advanced every clock by.
+    clock: u64,
+    /// When each node last acknowledged a read-index round, by `clock`.
+    lease_acks: Vec<Option<u64>>,
 }
 
 impl Cluster {
@@ -107,6 +113,8 @@ impl Cluster {
             next_command: 0,
             read_only,
             lockstep,
+            clock: 0,
+            lease_acks: vec![None; NODES],
         }
     }
 
@@ -149,6 +157,9 @@ impl Cluster {
             }
             if matches!(message.payload, Payload::TimeoutNow) {
                 self.timeout_nows.push(message.clone());
+            }
+            if matches!(message.payload, Payload::ReadIndexResponse(_)) {
+                self.lease_acks[index] = Some(self.clock);
             }
             self.network.push(message);
         }
@@ -223,6 +234,7 @@ impl Cluster {
     fn elapse(&mut self, tc: TestCase) {
         let ticks = tc.draw(gs::integers::<u32>().min_value(1).max_value(30));
         for _ in 0..ticks {
+            self.clock += 1;
             for index in 0..NODES {
                 let Some(node) = self.nodes[index].as_mut() else { continue };
                 let effects = node.tick();
@@ -428,6 +440,13 @@ impl Cluster {
         self.crash_node(index);
         self.restart_node(index);
         self.check();
+    }
+
+    /// Restart followers inside a lease, then let another node campaign.
+    #[rule(weight = 0.5)]
+    fn restart_inside_lease(&mut self, tc: TestCase) {
+        tc.assume(self.lockstep);
+        self.restart_acked_and_campaign(&tc);
     }
 
     #[rule(weight = 0.3)]
