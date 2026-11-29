@@ -78,10 +78,8 @@ impl Leader {
         }
     }
 
-    /// The target's election skips the voters' recent-leader guard, so the
-    /// lease that guard protects ends here.
     fn timeout_now(&mut self, core: &Core, target: NodeId) -> Message {
-        self.lease_expiry = 0;
+        self.lease_fenced = true;
         Message { from: core.id(), to: target, term: core.term(), payload: Payload::TimeoutNow }
     }
 

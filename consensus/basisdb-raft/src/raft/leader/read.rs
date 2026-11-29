@@ -56,6 +56,7 @@ impl Leader {
     ) -> Result<(LogIndex, Effects), ReadIndexError> {
         let committed_in_term = Self::current_term_commit_index(core).is_some();
         if core.config.read_only == ReadOnly::LeaseBased
+            && !self.lease_fenced
             && core.ticks < self.lease_expiry
             && committed_in_term
         {

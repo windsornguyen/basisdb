@@ -61,6 +61,10 @@ pub struct Leader {
     confirmed_read_index: LogIndex,
     /// Tick before which this leader may serve reads without a round (§6.4.1).
     lease_expiry: u64,
+    /// Set once this term sends `TimeoutNow`: the target's election skips
+    /// the voters' recent-leader guard, and a delayed copy can start it
+    /// after the transfer aborts, so no lease holds for the rest of the term.
+    lease_fenced: bool,
     /// Peers heard from in the current check-quorum window (§6.2).
     active: BTreeSet<NodeId>,
     /// Tick at which the current check-quorum window closes.
@@ -89,6 +93,7 @@ impl Leader {
             pending_read_index: None,
             confirmed_read_index: 0,
             lease_expiry: 0,
+            lease_fenced: false,
             active: BTreeSet::new(),
             quorum_deadline: core.ticks + core.config.election_timeout.0,
             transfer: None,
