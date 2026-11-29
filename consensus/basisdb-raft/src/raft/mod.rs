@@ -79,7 +79,7 @@ mod precandidate;
 mod progress;
 
 pub use candidate::Candidate;
-pub use core::{Config, Core, Persistent};
+pub use core::{Config, Core, Persistent, ReadOnly};
 pub use event::{
     AppendRequest, AppendResponse, Effects, Event, InstallSnapshotRequest, InstallSnapshotResponse,
     Message, Payload, PreVoteRequest, PreVoteResponse, ReadIndexRequest, ReadIndexResponse,

@@ -11,22 +11,23 @@
 //! - `progress`: match index, next index and flow state of each peer
 //! - `heartbeat_deadline`: when to send next heartbeat
 
+mod read;
 mod replication;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Command, LogIndex, NodeId, ReadIndexError};
+use crate::{Command, LogIndex, NodeId};
 
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    AppendResponse, Effects, Event, Message, Payload, PreVoteResponse, ReadIndexRequest,
-    ReadIndexResponse, VoteResponse,
+    AppendResponse, Effects, Event, Message, Payload, PreVoteResponse, VoteResponse,
 };
 use super::log::{Entry, EntryPayload};
-use super::membership::{ConfigChange, ConfigChangeError, Configuration};
+use super::membership::{ConfigChange, ConfigChangeError};
 use super::progress::Progress;
+use read::PendingReadIndex;
 use replication::Heartbeat;
 use transfer::Transfer;
 
@@ -38,14 +39,6 @@ enum ConfigCommitResult {
     StepDown(Effects),
     /// No config changes, done.
     Done,
-}
-
-#[derive(Debug, Clone)]
-struct PendingReadIndex {
-    id: u64,
-    read_index: LogIndex,
-    configuration: Configuration,
-    acks: BTreeSet<NodeId>,
 }
 
 /// Leader role state.
@@ -61,6 +54,8 @@ pub struct Leader {
     pending_read_index: Option<PendingReadIndex>,
     /// Highest read index confirmed by a quorum after the read was requested.
     confirmed_read_index: LogIndex,
+    /// Tick before which this leader may serve reads without a round (§6.4.1).
+    lease_expiry: u64,
     /// Peers heard from in the current check-quorum window (§6.2).
     active: BTreeSet<NodeId>,
     /// Tick at which the current check-quorum window closes.
@@ -88,6 +83,7 @@ impl Leader {
             next_read_id: 1,
             pending_read_index: None,
             confirmed_read_index: 0,
+            lease_expiry: 0,
             active: BTreeSet::new(),
             quorum_deadline: core.ticks + core.config.election_timeout.0,
             transfer: None,
@@ -121,73 +117,7 @@ impl Leader {
         self.heartbeat_deadline.saturating_sub(ticks)
     }
 
-    /// Check if this leader can serve a read at its current commit index (§6.4).
-    pub fn can_serve_reads(&self, core: &Core) -> bool {
-        Self::current_term_commit_index(core).is_some()
-            && self.confirmed_read_index >= core.commit_index
-            && core.last_applied >= core.commit_index
-    }
-
-    /// Get the highest read index confirmed by a quorum.
-    #[inline]
-    pub fn read_index(&self, _core: &Core) -> LogIndex {
-        self.confirmed_read_index
-    }
-
-    /// Check whether a requested read index is confirmed and applied.
-    pub fn read_index_ready(&self, core: &Core, read_index: LogIndex) -> bool {
-        self.confirmed_read_index >= read_index && core.last_applied >= read_index
-    }
-
-    /// Start a read-index quorum round (§6.4).
-    pub fn request_read_index(
-        &mut self,
-        core: &Core,
-    ) -> Result<(LogIndex, Effects), ReadIndexError> {
-        if let Some(pending) = &self.pending_read_index {
-            return Err(ReadIndexError::ReadInProgress { read_index: pending.read_index });
-        }
-
-        if Self::current_term_commit_index(core).is_none() {
-            return Err(ReadIndexError::CurrentTermNotCommitted);
-        }
-
-        let read_index = core.commit_index;
-        let id = self.next_read_id;
-        self.next_read_id += 1;
-
-        let pending = PendingReadIndex {
-            id,
-            read_index,
-            configuration: core.effective_config(),
-            acks: BTreeSet::from([core.id()]),
-        };
-
-        if pending.configuration.has_quorum(|voter| pending.acks.contains(&voter)) {
-            self.confirmed_read_index = self.confirmed_read_index.max(read_index);
-            return Ok((read_index, Effects::none()));
-        }
-
-        let effects = Self::read_index_requests(core, &pending);
-        self.pending_read_index = Some(pending);
-        Ok((read_index, effects))
-    }
-
-    fn read_index_requests(core: &Core, pending: &PendingReadIndex) -> Effects {
-        Effects::none().with_messages(pending.configuration.voter_peers(core.id()).map(|to| {
-            Message {
-                from: core.id(),
-                to,
-                term: core.term(),
-                payload: Payload::ReadIndexRequest(ReadIndexRequest {
-                    id: pending.id,
-                    read_index: pending.read_index,
-                }),
-            }
-        }))
-    }
-
-    fn current_term_commit_index(core: &Core) -> Option<LogIndex> {
+    pub(crate) fn current_term_commit_index(core: &Core) -> Option<LogIndex> {
         let term = core.term();
         for idx in (1..=core.commit_index).rev() {
             if core.log().term_at(idx) == term {
@@ -340,7 +270,7 @@ impl Leader {
                         self.handle_install_snapshot_response(core, msg.from, resp)
                     }
                     Payload::ReadIndexResponse(resp) => {
-                        self.handle_read_index_response(msg.from, resp)
+                        self.handle_read_index_response(core, msg.from, resp)
                     }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
                     _ => StepResult::none(),
@@ -387,35 +317,11 @@ impl Leader {
             for progress in self.progress.values_mut() {
                 progress.heartbeat();
             }
-            let mut effects = self.broadcast_append(core, Heartbeat::Send);
-            if let Some(pending) = &self.pending_read_index {
-                effects = effects.merge(Self::read_index_requests(core, pending));
-            }
-            StepResult::stay(effects)
+            let effects = self.broadcast_append(core, Heartbeat::Send);
+            StepResult::stay(effects.merge(self.heartbeat_reads(core)))
         } else {
             StepResult::none()
         }
-    }
-
-    fn handle_read_index_response(&mut self, from: NodeId, resp: ReadIndexResponse) -> StepResult {
-        let Some(pending) = &mut self.pending_read_index else {
-            return StepResult::none();
-        };
-        if !pending.configuration.is_voter(from) {
-            return StepResult::none();
-        }
-        if pending.id != resp.id || pending.read_index != resp.read_index {
-            return StepResult::none();
-        }
-
-        pending.acks.insert(from);
-        if pending.configuration.has_quorum(|voter| pending.acks.contains(&voter)) {
-            let read_index = pending.read_index;
-            self.confirmed_read_index = self.confirmed_read_index.max(read_index);
-            self.pending_read_index = None;
-        }
-
-        StepResult::none()
     }
 
     fn handle_vote_request(core: &Core, from: NodeId) -> StepResult {
@@ -570,9 +476,10 @@ mod tests {
 
     use super::super::Transition;
     use super::super::core::Config;
-    use super::super::event::InstallSnapshotResponse;
+    use super::super::event::{InstallSnapshotResponse, ReadIndexRequest, ReadIndexResponse};
     use super::super::log::EntryPayload;
     use super::super::membership::Configuration;
+    use crate::ReadIndexError;
 
     fn test_setup() -> (Core, Leader, Effects) {
         let config = Config::new(NodeId(0))

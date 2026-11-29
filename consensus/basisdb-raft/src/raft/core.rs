@@ -14,6 +14,18 @@ use super::event::SnapshotMeta;
 use super::log::Log;
 use super::membership::Configuration;
 
+/// How a leader confirms it still leads before serving a read (§6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadOnly {
+    /// A quorum confirms leadership after each read begins.
+    #[default]
+    Safe,
+    /// A quorum's confirmation grants a lease to serve reads without one,
+    /// which holds only while clocks drift within the bound the lease
+    /// assumes (§6.4.1).
+    LeaseBased,
+}
+
 /// Static configuration for a Raft node.
 ///
 /// # Timing Requirements (§3.9)
@@ -91,6 +103,8 @@ pub struct Config {
     /// Step down as leader when an election timeout passes without hearing
     /// from a quorum (§6.2), so a partitioned leader stops claiming the role.
     pub check_quorum: bool,
+    /// How reads confirm leadership; leases are off by default.
+    pub read_only: ReadOnly,
 }
 
 impl Config {
@@ -117,6 +131,7 @@ impl Config {
             parallel_disk_write: true,
             pipelining: true,
             check_quorum: true,
+            read_only: ReadOnly::Safe,
         }
     }
 
@@ -145,6 +160,13 @@ impl Config {
     #[must_use]
     pub fn with_check_quorum(mut self, enabled: bool) -> Self {
         self.check_quorum = enabled;
+        self
+    }
+
+    /// Choose how reads confirm leadership (§6.4).
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: ReadOnly) -> Self {
+        self.read_only = read_only;
         self
     }
 

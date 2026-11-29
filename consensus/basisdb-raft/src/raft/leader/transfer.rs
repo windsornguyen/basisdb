@@ -63,7 +63,7 @@ impl Leader {
             return Effects::none();
         }
         self.transfer = Some(Transfer { timeout_now_sent: true, ..transfer.clone() });
-        Effects::none().with_message(Self::timeout_now(core, target))
+        Effects::none().with_message(self.timeout_now(core, target))
     }
 
     /// Abort a transfer whose target has not won within an election timeout.
@@ -73,7 +73,10 @@ impl Leader {
         }
     }
 
-    fn timeout_now(core: &Core, target: NodeId) -> Message {
+    /// The target's election skips the voters' recent-leader guard, so the
+    /// lease that guard protects ends here.
+    fn timeout_now(&mut self, core: &Core, target: NodeId) -> Message {
+        self.lease_expiry = 0;
         Message { from: core.id(), to: target, term: core.term(), payload: Payload::TimeoutNow }
     }
 
@@ -82,7 +85,7 @@ impl Leader {
     /// Called when the leader is removed from the configuration. Finds the most
     /// caught-up voter in the new config and sends `TimeoutNow` to trigger immediate
     /// election.
-    pub(super) fn try_auto_transfer(&self, core: &Core, new_config: &Configuration) -> Effects {
+    pub(super) fn try_auto_transfer(&mut self, core: &Core, new_config: &Configuration) -> Effects {
         let last_index = core.log().last_index();
 
         // Find voters in the new config that are caught up (match_index == last_index)
@@ -113,7 +116,7 @@ impl Leader {
         if let Some((target, match_idx)) = best_target
             && match_idx >= last_index
         {
-            return Effects::none().with_message(Self::timeout_now(core, target));
+            return Effects::none().with_message(self.timeout_now(core, target));
         }
 
         // No suitable target found - just step down and let election happen

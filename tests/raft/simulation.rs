@@ -17,7 +17,7 @@ use hegel::generators as gs;
 
 use basisdb_raft::raft::{
     Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Members, Message, Payload,
-    Persistent, RaftNode,
+    Persistent, RaftNode, ReadOnly,
 };
 use basisdb_raft::{Command, LogIndex, NodeId, Term};
 
@@ -26,8 +26,8 @@ use basisdb_raft::{Command, LogIndex, NodeId, Term};
 const NODES: usize = 4;
 
 // Mirrors basisdb_node::raft_config, so the simulation runs the production policy.
-fn config(id: NodeId) -> Config {
-    let mut config = Config::new(id).with_parallel_disk_write(false);
+fn config(id: NodeId, read_only: ReadOnly) -> Config {
+    let mut config = Config::new(id).with_parallel_disk_write(false).with_read_only(read_only);
     config.max_entries_per_msg = 1;
     config
 }
@@ -63,13 +63,16 @@ struct Cluster {
     leader_logs: Vec<Option<(Term, Vec<Entry>)>>,
     reads: Vec<PendingRead>,
     next_command: u64,
+    read_only: ReadOnly,
+    /// Clocks advance only together, the bounded drift leases assume (§6.4.1).
+    lockstep: bool,
 }
 
 impl Cluster {
-    fn new() -> Self {
+    fn new(read_only: ReadOnly, lockstep: bool) -> Self {
         let voters: Vec<NodeId> = (0..NODES).map(node_id).collect();
         let nodes: Vec<RaftNode> =
-            voters.iter().map(|&id| RaftNode::new(config(id), &voters)).collect();
+            voters.iter().map(|&id| RaftNode::new(config(id, read_only), &voters)).collect();
         Cluster {
             disks: nodes.iter().map(|node| node.persistent().clone()).collect(),
             nodes: nodes.into_iter().map(Some).collect(),
@@ -81,6 +84,8 @@ impl Cluster {
             leader_logs: vec![None; NODES],
             reads: Vec::new(),
             next_command: 0,
+            read_only,
+            lockstep,
         }
     }
 
@@ -288,6 +293,7 @@ impl Cluster {
     /// Advance one node's clock alone, modelling clock skew.
     #[rule(weight = 1.0)]
     fn tick(&mut self, tc: TestCase) {
+        tc.assume(!self.lockstep);
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_some());
         let ticks = tc.draw(gs::integers::<u32>().min_value(1).max_value(30));
@@ -446,8 +452,10 @@ impl Cluster {
     fn restart(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_none());
-        self.nodes[index] =
-            Some(RaftNode::restore(config(node_id(index)), self.disks[index].clone()));
+        self.nodes[index] = Some(RaftNode::restore(
+            config(node_id(index), self.read_only),
+            self.disks[index].clone(),
+        ));
         self.check();
     }
 
@@ -468,5 +476,11 @@ impl Cluster {
 
 #[hegel::test]
 fn raft_safety(tc: TestCase) {
-    hegel::stateful::machine(Cluster::new()).steps(600).run(tc);
+    hegel::stateful::machine(Cluster::new(ReadOnly::Safe, false)).steps(600).run(tc);
+}
+
+/// Lease reads keep Read Index Safety while clocks advance in lockstep.
+#[hegel::test]
+fn raft_lease_safety(tc: TestCase) {
+    hegel::stateful::machine(Cluster::new(ReadOnly::LeaseBased, true)).steps(600).run(tc);
 }
