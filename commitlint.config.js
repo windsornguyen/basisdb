@@ -6,6 +6,7 @@ export default {
       "always",
       [
         // Crates
+        "columnar",
         "core",
         "mvcc",
         "consensus",

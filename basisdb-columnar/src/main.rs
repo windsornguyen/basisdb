@@ -1,0 +1,66 @@
+//! `bdb-columnar`: run columnar plans over JSON documents.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use flate2::read::MultiGzDecoder;
+use miette::{IntoDiagnostic, Result, WrapErr};
+
+use basisdb_columnar::jsonbench::jsonbench_plans;
+use basisdb_columnar::reference;
+
+#[derive(Parser)]
+#[command(name = "bdb-columnar", about = "Run columnar plans over JSON documents")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run `JSONBench` queries with the reference interpreter over gzipped NDJSON.
+    Reference {
+        /// A gzipped NDJSON file.
+        input: PathBuf,
+        /// Read at most this many lines.
+        #[arg(long)]
+        lines: Option<usize>,
+        /// The queries to run.
+        #[arg(required = true)]
+        queries: Vec<Query>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Query {
+    Q1,
+    Q2,
+    Q3,
+    Q4,
+    Q5,
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Reference { input, lines, queries } => run_reference(&input, lines, &queries),
+    }
+}
+
+fn run_reference(input: &PathBuf, limit: Option<usize>, queries: &[Query]) -> Result<()> {
+    let file = fs_err::File::open(input).into_diagnostic()?;
+    let lines: Vec<String> = BufReader::new(MultiGzDecoder::new(file))
+        .lines()
+        .take(limit.unwrap_or(usize::MAX))
+        .collect::<Result<_, _>>()
+        .into_diagnostic()
+        .wrap_err_with(|| format!("reading {}", input.display()))?;
+    let plans = jsonbench_plans();
+    let mut stdout = std::io::stdout().lock();
+    for &query in queries {
+        let table = reference::execute(&plans[query as usize], &lines).into_diagnostic()?;
+        writeln!(stdout, "-- q{}", query as usize + 1).into_diagnostic()?;
+        table.write_tsv(&mut stdout).into_diagnostic()?;
+    }
+    Ok(())
+}
