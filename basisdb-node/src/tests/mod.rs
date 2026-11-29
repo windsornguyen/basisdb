@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
+use connectrpc::{ConnectError, ErrorCode};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
@@ -295,6 +296,16 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         snapshot_chunk_delay: Duration::ZERO,
         store: StoreConfig::default(),
     }
+}
+
+/// A follower's refusal, so the command was never proposed.
+fn not_leader(error: &ConnectError) -> bool {
+    error.message.as_deref().is_some_and(|message| message.starts_with("not leader"))
+}
+
+/// A leader change or a timeout cut the proposal off, so it may still commit.
+fn outcome_unknown(error: &ConnectError) -> bool {
+    matches!(error.code, ErrorCode::Unavailable | ErrorCode::Aborted)
 }
 
 fn entry(command: KvCommand) -> KvEntry {
