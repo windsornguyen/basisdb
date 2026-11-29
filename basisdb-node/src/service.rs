@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use axum::Router as AxumRouter;
 use axum::routing::get;
+use basisdb_proto::generated::basisdb::admin::v1::AdminServiceExt;
 use basisdb_proto::generated::basisdb::kv::v1::{
     DeleteRequest, DeleteResponse, GetRequest, GetResponse, HeadRequest, HeadResponse, KvService,
     KvServiceExt, PutRequest, PutResponse, RegisterSessionRequest, RegisterSessionResponse,
@@ -30,9 +31,9 @@ use crate::transport::raft_app;
 
 #[derive(Clone)]
 pub(crate) struct KvApi {
-    config: NodeConfig,
+    pub(crate) config: NodeConfig,
     state: Arc<RwLock<KvState>>,
-    runtime: Arc<RaftRuntime>,
+    pub(crate) runtime: Arc<RaftRuntime>,
 }
 
 impl KvApi {
@@ -77,7 +78,8 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
 }
 
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
-    let connect = api.register(ConnectRouter::new());
+    let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
+    let connect = AdminServiceExt::register(api, kv);
     AxumRouter::new()
         .route("/healthz", get(|| async { "ok" }))
         .fallback_service(connect.into_axum_service())
@@ -92,7 +94,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<ListNamespacesResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_namespace_cursor(request.start_after)?;
-        self.runtime.read_barrier().await?;
+        self.runtime.read_index().await?;
         let state = self.state.read().await;
         Response::ok(crate::browse::namespaces(&state, request.start_after, limit)?)
     }
@@ -104,7 +106,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<ListResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_list(request.namespace, request.prefix, request.start_after)?;
-        self.runtime.read_barrier().await?;
+        self.runtime.read_index().await?;
         let state = self.state.read().await;
         Response::ok(crate::browse::entries(
             &state,
@@ -122,7 +124,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<RegisterSessionResponse> {
         match self.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
-            KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::ReadBarrier => {
+            KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
                 Err(ConnectError::internal("Raft session command mismatch"))
             }
         }
@@ -134,7 +136,7 @@ impl KvService for KvApi {
         request: ServiceRequest<'_, HeadRequest>,
     ) -> ServiceResult<HeadResponse> {
         let name = KvName::new(request.namespace, request.key)?;
-        self.runtime.read_barrier().await?;
+        self.runtime.read_index().await?;
         let state = self.state.read().await;
         let record = state.entries.get(&name).ok_or_else(key_not_found)?;
         Response::ok(HeadResponse {
@@ -153,7 +155,7 @@ impl KvService for KvApi {
         request: ServiceRequest<'_, GetRequest>,
     ) -> ServiceResult<GetResponse> {
         let name = KvName::new(request.namespace, request.key)?;
-        self.runtime.read_barrier().await?;
+        self.runtime.read_index().await?;
         let state = self.state.read().await;
         let record = state.entries.get(&name).ok_or_else(key_not_found)?;
         Response::ok(GetResponse {
@@ -188,9 +190,7 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Put(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Delete(_)
-            | KvApplyResult::ReadBarrier => {
+            KvApplyResult::RegisterSession(_) | KvApplyResult::Delete(_) => {
                 Err(ConnectError::internal("Raft put command mismatch"))
             }
         }
@@ -214,9 +214,7 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Delete(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Put(_)
-            | KvApplyResult::ReadBarrier => {
+            KvApplyResult::RegisterSession(_) | KvApplyResult::Put(_) => {
                 Err(ConnectError::internal("Raft delete command mismatch"))
             }
         }

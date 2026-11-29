@@ -5,6 +5,7 @@
 
 //! Top-level orchestration for BasisDB nodes.
 
+mod admin;
 mod auth;
 mod browse;
 mod command;

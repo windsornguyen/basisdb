@@ -17,7 +17,6 @@ pub(crate) const MAX_ETAG_BYTES: usize = 128;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum KvCommand {
     RegisterSession,
-    ReadBarrier,
     Put {
         client_id: u64,
         sequence: u64,
@@ -40,7 +39,6 @@ pub(crate) enum KvApplyResult {
     RegisterSession(RegisterSessionResponse),
     Put(PutResponse),
     Delete(DeleteResponse),
-    ReadBarrier,
 }
 
 #[derive(Default)]
@@ -65,7 +63,6 @@ impl KvState {
                     ..Default::default()
                 }))
             }
-            KvCommand::ReadBarrier => Ok(KvApplyResult::ReadBarrier),
             KvCommand::Put {
                 client_id,
                 sequence,

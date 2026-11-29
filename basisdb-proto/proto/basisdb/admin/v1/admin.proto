@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package basisdb.admin.v1;
+
+// AdminService changes the Raft group itself. Membership changes move one
+// server at a time (Raft dissertation §4.1) among the node ids the cluster
+// configuration already names.
+service AdminService {
+  // Membership returns the configuration the node currently follows.
+  rpc Membership(MembershipRequest) returns (MembershipResponse);
+
+  // ChangeMembership proposes one change on the leader and returns once it
+  // commits.
+  rpc ChangeMembership(ChangeMembershipRequest) returns (ChangeMembershipResponse);
+}
+
+enum MembershipChange {
+  MEMBERSHIP_CHANGE_UNSPECIFIED = 0;
+  MEMBERSHIP_CHANGE_ADD_LEARNER = 1;
+  MEMBERSHIP_CHANGE_ADD_VOTER = 2;
+  MEMBERSHIP_CHANGE_REMOVE_VOTER = 3;
+  MEMBERSHIP_CHANGE_REMOVE_LEARNER = 4;
+}
+
+message ChangeMembershipRequest {
+  MembershipChange change = 1;
+  uint64 node_id = 2;
+}
+
+message ChangeMembershipResponse {
+  // Log index of the committed configuration entry.
+  uint64 index = 1;
+}
+
+message MembershipRequest {}
+
+message MembershipResponse {
+  repeated uint64 voters = 1;
+  repeated uint64 learners = 2;
+  // True while the cluster is between two configurations (§4.3).
+  bool joint = 3;
+}

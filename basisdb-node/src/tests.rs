@@ -118,7 +118,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let client_id = match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => response.client_id,
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::ReadBarrier => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
             bail!("session proposal returned the wrong result")
         }
     };
@@ -155,7 +155,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
     let recovered = Arc::new(RaftRuntime::open(config, recovered_state.clone())?);
     let recovered_driver = tokio::spawn(recovered.clone().run());
     wait_for_runtime_leader(&recovered).await?;
-    recovered.read_barrier().await?;
+    recovered.read_index().await?;
 
     let state = recovered_state.read().await;
     let record = state
@@ -218,7 +218,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     servers[leader].abort();
     let survivors = (0..3).filter(|node| *node != leader).collect::<Vec<_>>();
     let replacement = wait_for_cluster_leader(&runtimes, &survivors).await?;
-    runtimes[replacement].read_barrier().await?;
+    runtimes[replacement].read_index().await?;
     let state = states[replacement].read().await;
     let record = state
         .entries
@@ -258,7 +258,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
 fn registered_client(state: &mut KvState) -> Result<u64> {
     match state.apply(KvCommand::RegisterSession)? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::ReadBarrier => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
             bail!("session command returned the wrong result")
         }
     }
@@ -267,7 +267,7 @@ fn registered_client(state: &mut KvState) -> Result<u64> {
 async fn registered_session(runtime: &RaftRuntime) -> Result<u64> {
     match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::ReadBarrier => {
+        KvApplyResult::Put(_) | KvApplyResult::Delete(_) => {
             bail!("session proposal returned the wrong result")
         }
     }

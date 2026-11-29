@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
 use basisdb_raft::raft::{Effects, Message};
-use basisdb_raft::{Command, LogIndex, NodeId, ProposeError, RaftNode};
+use basisdb_raft::{
+    Command, ConfigChange, ConfigChangeError, Configuration, LogIndex, NodeId, ProposeError,
+    RaftNode, ReadIndexError,
+};
 use connectrpc::ConnectError;
 use thiserror::Error;
-use tokio::sync::{Mutex, RwLock, oneshot};
-use tokio::time::{Duration, sleep, timeout};
+use tokio::sync::{Mutex, Notify, RwLock, oneshot};
+use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
 
 use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
@@ -102,6 +105,9 @@ pub(crate) struct RaftRuntime {
     next_proposal_id: AtomicU64,
     transport: PeerTransport,
     failed: AtomicBool,
+    /// Woken after every step, so reads and membership changes waiting on
+    /// commit or a read-index round re-check without polling.
+    progress: Notify,
 }
 
 impl RaftRuntime {
@@ -123,6 +129,7 @@ impl RaftRuntime {
             next_proposal_id: AtomicU64::new(1),
             transport,
             failed: AtomicBool::new(false),
+            progress: Notify::new(),
         })
     }
 
@@ -200,13 +207,100 @@ impl RaftRuntime {
         result
     }
 
-    pub(crate) async fn read_barrier(&self) -> Result<(), ConnectError> {
-        match self.propose(KvCommand::ReadBarrier).await? {
-            KvApplyResult::ReadBarrier => Ok(()),
-            KvApplyResult::RegisterSession(_)
-            | KvApplyResult::Put(_)
-            | KvApplyResult::Delete(_) => Err(ConnectError::internal("Raft read barrier mismatch")),
+    /// Wait until a read on this leader is linearizable (§6.4): a quorum has
+    /// confirmed leadership after the read began, and the state machine has
+    /// applied everything committed at that point.
+    pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
+        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
+        let index = loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut machine = self.machine.lock().await;
+                match machine.node.request_read_index() {
+                    Ok((index, effects)) => {
+                        self.handle_effects(&mut machine, effects).await.map_err(|error| {
+                            let error = self.fail(error);
+                            runtime_connect_error(&error)
+                        })?;
+                        break index;
+                    }
+                    // A round already in flight began before this read, so its
+                    // index could miss writes that finished since. Wait for it
+                    // to end and start a round of our own.
+                    Err(ReadIndexError::ReadInProgress { .. }) => {}
+                    Err(ReadIndexError::NotLeader { leader_hint }) => {
+                        return Err(not_leader(leader_hint));
+                    }
+                    Err(ReadIndexError::CurrentTermNotCommitted) => {
+                        return Err(ConnectError::unavailable(
+                            "leader has not committed an entry in its current term",
+                        ));
+                    }
+                }
+            }
+            wait_for(deadline, notified, "read index timed out").await?;
+        };
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                if machine.node.read_index_ready(index) {
+                    return Ok(());
+                }
+                if !machine.node.is_leader() {
+                    return Err(not_leader(machine.node.leader()));
+                }
+            }
+            wait_for(deadline, notified, "read index timed out").await?;
         }
+    }
+
+    /// Propose one membership change and wait until it commits.
+    pub(crate) async fn change_membership(
+        &self,
+        change: ConfigChange,
+    ) -> Result<LogIndex, ConnectError> {
+        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
+        let index = {
+            let mut machine = self.machine.lock().await;
+            let (index, effects) = match machine.node.propose_config_change(&change) {
+                Ok(proposed) => proposed,
+                Err(ConfigChangeError::NotLeader) => {
+                    return Err(not_leader(machine.node.leader()));
+                }
+                Err(error) => return Err(config_change_error(&error)),
+            };
+            self.handle_effects(&mut machine, effects).await.map_err(|error| {
+                let error = self.fail(error);
+                runtime_connect_error(&error)
+            })?;
+            index
+        };
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                if machine.node.commit_index() >= index {
+                    return Ok(index);
+                }
+                if !machine.node.is_leader() {
+                    return Err(not_leader(machine.node.leader()));
+                }
+            }
+            wait_for(deadline, notified, "membership change timed out").await?;
+        }
+    }
+
+    pub(crate) async fn configuration(&self) -> Configuration {
+        self.machine.lock().await.node.configuration()
     }
 
     pub(crate) async fn mode(&self) -> String {
@@ -245,18 +339,24 @@ impl RaftRuntime {
             self.send_message(message)?;
         }
         self.apply_committed(&mut machine.node).await;
+        self.progress.notify_waiters();
         Ok(())
     }
 
     async fn apply_committed(&self, node: &mut RaftNode) {
         loop {
             let Some(entry) = node.committed().next() else {
-                return;
+                break;
             };
             let result = self.apply_command(&entry.command).await;
             node.advance(entry.index);
             self.complete_waiter(entry.index, &entry.command, result);
         }
+        // Config and no-op entries carry no command, so the iterator skips
+        // them. Advancing past them is what lets read_index_ready see them
+        // applied.
+        let commit = node.commit_index();
+        node.advance(commit);
     }
 
     async fn apply_command(&self, command: &Command) -> Result<KvApplyResult, ConnectError> {
@@ -332,14 +432,35 @@ fn lock_waiters(
 
 fn propose_error(error: &ProposeError) -> ConnectError {
     match error {
-        ProposeError::NotLeader { leader_hint: Some(leader) } => {
-            ConnectError::failed_precondition(format!("not leader; leader is {}", leader.0))
-        }
-        ProposeError::NotLeader { leader_hint: None } => {
-            ConnectError::failed_precondition("not leader; leader unknown")
-        }
+        ProposeError::NotLeader { leader_hint } => not_leader(*leader_hint),
         ProposeError::Throttled => ConnectError::resource_exhausted("too many Raft proposals"),
     }
+}
+
+fn not_leader(leader_hint: Option<NodeId>) -> ConnectError {
+    match leader_hint {
+        Some(leader) => {
+            ConnectError::failed_precondition(format!("not leader; leader is {}", leader.0))
+        }
+        None => ConnectError::failed_precondition("not leader; leader unknown"),
+    }
+}
+
+fn config_change_error(error: &ConfigChangeError) -> ConnectError {
+    match error {
+        ConfigChangeError::ChangeInProgress => ConnectError::aborted(error.to_string()),
+        ConfigChangeError::CurrentTermNotCommitted => ConnectError::unavailable(error.to_string()),
+        _ => ConnectError::failed_precondition(error.to_string()),
+    }
+}
+
+/// Wait for the next step of the runtime, or fail once the deadline passes.
+async fn wait_for(
+    deadline: Instant,
+    notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    expired: &'static str,
+) -> Result<(), ConnectError> {
+    timeout_at(deadline, notified).await.map_err(|_| ConnectError::unavailable(expired))
 }
 
 fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
@@ -352,6 +473,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     use basisdb_core::SharedString;
+    use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
     use basisdb_storage::StorageOptions;
 
     use crate::RaftKey;
@@ -363,7 +485,10 @@ mod tests {
         let (sender, receiver) = oneshot::channel();
         let pending = PendingProposal { id: 1, command: b"original".to_vec(), sender };
 
-        pending.complete(&Command(b"replacement".to_vec()), Ok(KvApplyResult::ReadBarrier));
+        pending.complete(
+            &Command(b"replacement".to_vec()),
+            Ok(KvApplyResult::RegisterSession(RegisterSessionResponse::default())),
+        );
 
         assert!(receiver.await.unwrap().is_err());
     }
