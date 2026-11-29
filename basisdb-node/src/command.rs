@@ -118,6 +118,11 @@ impl KvState {
         Self { next_client_id: 1, ..Self::default() }
     }
 
+    /// An empty state whose watch feed holds `watch_buffer` entries.
+    pub(crate) fn with_feed(watch_buffer: usize) -> Self {
+        Self { changes: Changes::new(watch_buffer), ..Self::new() }
+    }
+
     /// Apply the entry at `index`, which every key it writes takes as its revision.
     pub(crate) fn apply(
         &mut self,

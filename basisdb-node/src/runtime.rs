@@ -37,6 +37,7 @@ use crate::range::RangeId;
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
+use crate::watch::Changes;
 use identity::{lock_std, retire};
 use jobs::{Applying, Job};
 use propose::PendingProposal;
@@ -165,7 +166,8 @@ impl RaftRuntime {
             }
         };
         let mut persistent = store.persistent().clone();
-        if let Some((meta, restored)) = crate::snapshot::read(&config.snapshot_dir())? {
+        if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
+            restored.changes = Changes::new(config.store.watch_buffer);
             restore_snapshot(&mut persistent, meta)?;
             *state.write().await = restored;
         }

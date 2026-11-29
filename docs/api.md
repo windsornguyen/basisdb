@@ -607,7 +607,9 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 
 A watcher that falls behind, because it reads slowly or the node writes other ranges faster than it
 reads, or because the node replaces its state from a snapshot, catches up from the stored history
-and then follows new writes again. It never skips or repeats a write. A watch ends only when
+and then follows new writes again. A watcher falls behind once it trails the node's feed by
+`[testing] watch_buffer` entries, 4,096 by default; tests set it as low as 4 so catch-up runs often.
+It never skips or repeats a write. A watch ends only when
 compaction passes the next revision it needs, when the connection drops, or when the node shuts
 down. To resume, watch again from the revision after the last one received.
 

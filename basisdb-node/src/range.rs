@@ -114,7 +114,7 @@ impl Ranges {
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
             let range_config = config.for_range(id);
-            let state = Arc::new(RwLock::new(KvState::new()));
+            let state = Arc::new(RwLock::new(KvState::with_feed(config.store.watch_buffer)));
             let runtime =
                 RaftRuntime::open(range_config, state.clone(), id, transport.clone()).await?;
             let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
