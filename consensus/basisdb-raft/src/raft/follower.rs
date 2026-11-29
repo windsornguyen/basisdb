@@ -199,6 +199,22 @@ impl Follower {
         // §3.4: valid RPCs from the leader keep this server a follower.
         self.reset_deadline(core);
 
+        // A committed prefix matches every leader's log (Leader Completeness, §3.6.3), so an
+        // append below it, whose entries this log may have compacted, is answered with the
+        // commit index, as etcd's handleAppendEntries does.
+        if req.prev_log_index < core.commit_index {
+            let resp = Message {
+                from: core.id(),
+                to: from,
+                term: core.term(),
+                payload: Payload::AppendResponse(AppendResponse {
+                    success: true,
+                    last_log_index: core.commit_index,
+                }),
+            };
+            return StepResult::stay(Effects::none().with_message(resp));
+        }
+
         // Figure 3.1, AppendEntries receiver step 2: reply false if the log has no
         // entry at prevLogIndex whose term matches prevLogTerm (§3.5 consistency check).
         if req.prev_log_index > 0

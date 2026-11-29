@@ -36,6 +36,8 @@ fn ids(count: u64) -> Vec<NodeId> {
 struct Cluster {
     nodes: BTreeMap<NodeId, RaftNode>,
     network: Vec<Message>,
+    /// Every message sent, which a delayed network may deliver again.
+    sent: Vec<Message>,
     /// Directed links that lose every message sent on them.
     cut: BTreeSet<(NodeId, NodeId)>,
     /// Snapshot transfers in flight, each the request its data would carry.
@@ -47,7 +49,13 @@ impl Cluster {
         let voters = ids(count);
         let nodes =
             voters.iter().map(|&id| (id, RaftNode::new(configure(config(id)), &voters))).collect();
-        Self { nodes, network: Vec::new(), cut: BTreeSet::new(), transfers: Vec::new() }
+        Self {
+            nodes,
+            network: Vec::new(),
+            sent: Vec::new(),
+            cut: BTreeSet::new(),
+            transfers: Vec::new(),
+        }
     }
 
     fn node(&mut self, id: NodeId) -> &mut RaftNode {
@@ -64,6 +72,7 @@ impl Cluster {
                 meta: snapshot.meta,
             }),
         }));
+        self.sent.extend(effects.messages.iter().cloned());
         let cut = &self.cut;
         self.network
             .extend(effects.messages.into_iter().filter(|m| !cut.contains(&(m.from, m.to))));
@@ -177,4 +186,35 @@ fn leader_snapshots_a_follower_whose_window_filled() {
     let commit = cluster.nodes[&leader].commit_index();
     let caught_up = cluster.nodes[&lagging].commit_index();
     assert_eq!(caught_up, commit, "{lagging} reached the leader's commit {commit}");
+}
+
+/// A follower's answers are lost while it appends and commits entries, and
+/// it compacts them. A late copy of an old append then reaches it, below
+/// its snapshot. Rejecting it would back the leader up to the same append
+/// forever, so the follower answers with its commit index, as etcd does.
+#[test]
+fn follower_answers_an_append_below_its_snapshot() {
+    let mut cluster = Cluster::new(3, |config| config);
+    let leader = cluster.elect();
+    let follower = ids(3).into_iter().find(|&id| id != leader).expect("three nodes");
+    let first_append = cluster.sent.len();
+
+    cluster.cut.insert((follower, leader));
+    for _ in 0..3 {
+        cluster.propose(leader);
+    }
+    cluster.run(2 * 3);
+    cluster.compact(follower);
+    let snapshot = cluster.nodes[&follower].persistent().log.snapshot_index();
+    let late = cluster.sent[first_append..]
+        .iter()
+        .find(|m| m.from == leader && m.to == follower)
+        .cloned()
+        .expect("the leader sent the follower an append");
+
+    cluster.cut.clear();
+    cluster.step(late);
+    cluster.run(ROUNDS);
+    let matched = cluster.nodes[&leader].match_index(follower).expect("leader tracks it");
+    assert!(matched >= snapshot, "the leader matched {follower} at {matched}, below {snapshot}");
 }
