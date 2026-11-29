@@ -61,6 +61,7 @@ pub(crate) struct RaftStore {
     wal: Wal,
     delta_kind: RecordKind,
     base_kind: RecordKind,
+    /// What `recover` would rebuild from the WAL, kept equal by replaying each saved delta.
     durable: Persistent,
 }
 
@@ -82,12 +83,10 @@ impl RaftStore {
 
     pub(crate) fn save(&mut self, current: &Persistent) -> Result<(), StoreError> {
         if current.log.snapshot_index() == self.durable.log.snapshot_index() {
-            self.append_delta(current)?;
+            self.append_delta(current)
         } else {
-            self.swap_in_base(current)?;
+            self.swap_in_base(current)
         }
-        self.durable = current.clone();
-        Ok(())
     }
 
     fn append_delta(&mut self, current: &Persistent) -> Result<(), StoreError> {
@@ -103,7 +102,7 @@ impl RaftStore {
         let encoded = serde_json::to_vec(&delta).map_err(StoreError::Encode)?;
         self.wal.append(self.delta_kind, encoded)?;
         self.wal.sync()?;
-        Ok(())
+        apply_delta(&mut self.durable, delta)
     }
 
     /// Swap in a WAL holding `current` as one base record; `finish_swap` settles a crash midway.
@@ -121,6 +120,7 @@ impl RaftStore {
         // Each directory has its own LOCK file, so the old WAL can stay open until replaced.
         self.wal = Wal::open(&self.dir, WalOptions::default())?;
         fs::remove_dir_all(&old)?;
+        self.durable = current.clone();
         Ok(())
     }
 
