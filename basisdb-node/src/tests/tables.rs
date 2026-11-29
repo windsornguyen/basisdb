@@ -37,13 +37,15 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 1).await?;
     let all = [0, 1, 2];
+    let client_id = register_session(&cluster, &all).await?;
 
     // Small requests keep each entry quick to replicate in a debug build.
     let numbered: Vec<String> = (0..=SEAL_ROWS).map(|i| format!("{{\"i\":{i}}}\n")).collect();
     let mut bodies: Vec<String> = numbered.chunks(SEAL_ROWS / 8).map(<[String]>::concat).collect();
     bodies.push(DRIFTING.to_owned());
-    for body in &bodies {
-        let (_, status, reply) = on_leader(&cluster, &all, "POST", "ingest", body).await?;
+    for (sequence, body) in (1..).zip(&bodies) {
+        let path = ingest_path(client_id, sequence);
+        let (_, status, reply) = on_leader(&cluster, &all, "POST", &path, body).await?;
         assert_eq!(200, status, "{reply}");
         assert!(reply.contains(&format!("\"rows\":{}", body.lines().count())), "{reply}");
     }
@@ -53,12 +55,12 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
         ("docs", &"\n".repeat(MAX_INGEST_BYTES + 1), "1 MiB"),
         ("docs", &format!("{{{}}}\n", "\t".repeat(MAX_INGEST_BYTES - 3)), "log entry"),
     ] {
-        let path = format!("/v1/tables/{table}/ingest");
+        let path = format!("/v1/tables/{table}/ingest?client_id={client_id}&sequence=1");
         let (status, reply) = request(cluster.configs[0].client_addr, "POST", &path, body)?;
         assert_eq!(400, status, "{reply}");
         assert!(reply.contains(message), "{reply}");
     }
-    let (leader, status, reply) = on_leader(&cluster, &all, "GET", "count", "").await?;
+    let (leader, status, reply) = on_leader(&cluster, &all, "GET", COUNT, "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
     assert_eq!(ROWS, sql_count(&*cluster.apis[leader], "docs").await?);
     let missing = parse("SELECT count(*) FROM missing")?;
@@ -77,7 +79,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
 
     cluster.kill(leader);
     let survivors = (0..3).filter(|node| *node != leader).collect::<Vec<_>>();
-    let (_, status, reply) = on_leader(&cluster, &survivors, "GET", "count", "").await?;
+    let (_, status, reply) = on_leader(&cluster, &survivors, "GET", COUNT, "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
 
     let snapshot = cluster.configs[follower].snapshot_dir();
@@ -89,6 +91,52 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let reopened = SegmentCache::new(cluster.configs[follower].tables_dir());
     let segments = reopened.scan("docs", &restored).await?;
     assert_eq!(ROWS, segments.iter().map(Segment::rows).sum::<usize>());
+    Ok(())
+}
+
+/// The invariant: an ingest applies once per session sequence (§6.3). The
+/// witness is the count after the committed request is sent again with its
+/// sequence, which must replay the first reply and add no rows. The same
+/// sequence with another body, an older sequence, an unknown session and a
+/// request with no session are refused and add nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_retried_ingest_applies_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cluster = Cluster::start(dir.path(), 8192).await?;
+    let all = [0, 1, 2];
+    let client_id = register_session(&cluster, &all).await?;
+    let send = |path: String, body: &'static str| {
+        let cluster = &cluster;
+        async move {
+            let (_, status, reply) = on_leader(cluster, &all, "POST", &path, body).await?;
+            anyhow::Ok((status, reply))
+        }
+    };
+    let count = || async {
+        let (_, status, reply) = on_leader(&cluster, &all, "GET", COUNT, "").await?;
+        anyhow::Ok((status, reply))
+    };
+
+    let first = send(ingest_path(client_id, 1), DRIFTING).await?;
+    assert_eq!(200, first.0, "{}", first.1);
+    let retried = send(ingest_path(client_id, 1), DRIFTING).await?;
+    assert_eq!((200, "{\"rows\":5}".to_owned()), count().await?);
+    assert_eq!(first, retried);
+
+    let reused = send(ingest_path(client_id, 1), "{}\n").await?;
+    assert_eq!(409, reused.0, "{}", reused.1);
+    assert!(reused.1.contains("sequence reused for different request"), "{}", reused.1);
+    assert_eq!(200, send(ingest_path(client_id, 2), "{}\n").await?.0);
+    let stale = send(ingest_path(client_id, 1), DRIFTING).await?;
+    assert_eq!(409, stale.0, "{}", stale.1);
+    assert!(stale.1.contains("stale client sequence"), "{}", stale.1);
+    let unknown = send(ingest_path(client_id + 1, 1), "{}\n").await?;
+    assert_eq!(400, unknown.0, "{}", unknown.1);
+    assert!(unknown.1.contains("unknown client session"), "{}", unknown.1);
+    let sessionless = send("/v1/tables/docs/ingest".to_owned(), "{}\n").await?;
+    assert_eq!(400, sessionless.0, "{}", sessionless.1);
+    assert!(sessionless.1.contains("client_id"), "{}", sessionless.1);
+    assert_eq!((200, "{\"rows\":6}".to_owned()), count().await?);
     Ok(())
 }
 
@@ -108,20 +156,36 @@ async fn sql_count(catalog: &impl Catalog, table: &str) -> Result<usize> {
     }
 }
 
-/// Send a request for table `docs` to the leader among `nodes`, finding the
-/// leader again while the reply says the node no longer leads. Returns the
-/// node that answered, and its reply.
+const COUNT: &str = "/v1/tables/docs/count";
+
+/// The route that ingests into `docs` as `sequence` of session `client_id`.
+fn ingest_path(client_id: u64, sequence: u64) -> String {
+    format!("/v1/tables/docs/ingest?client_id={client_id}&sequence={sequence}")
+}
+
+async fn register_session(cluster: &Cluster, nodes: &[usize]) -> Result<u64> {
+    let path = "/basisdb.kv.v1.KvService/RegisterSession";
+    let (_, status, reply) = on_leader(cluster, nodes, "POST", path, "{}").await?;
+    if status != 200 {
+        bail!("RegisterSession failed: {reply}");
+    }
+    let session: serde_json::Value = serde_json::from_str(&reply)?;
+    Ok(session["clientId"].as_str().unwrap_or_default().parse()?)
+}
+
+/// Send a request to the leader among `nodes`, unchanged to each new leader
+/// while the reply says the node no longer leads, so an ingest keeps its
+/// sequence. Returns the node that answered, and its reply.
 async fn on_leader(
     cluster: &Cluster,
     nodes: &[usize],
     method: &str,
-    route: &str,
+    path: &str,
     body: &str,
 ) -> Result<(usize, u16, String)> {
     for _ in 0..10 {
         let leader = wait_for_cluster_leader(&cluster.runtimes, nodes).await?;
-        let path = format!("/v1/tables/docs/{route}");
-        let (status, reply) = request(cluster.configs[leader].client_addr, method, &path, body)?;
+        let (status, reply) = request(cluster.configs[leader].client_addr, method, path, body)?;
         if !reply.contains("not leader") && !reply.contains("leadership changed; retry") {
             return Ok((leader, status, reply));
         }

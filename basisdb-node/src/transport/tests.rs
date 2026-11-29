@@ -32,9 +32,14 @@ fn invariant_largest_command_fits_one_raft_message() {
         if_none_match: false,
     };
     let table = "a".repeat(63);
-    let empty = KvCommand::Ingest { table: table.clone(), lines: vec![String::new()] };
-    let padding = MAX_COMMAND_BYTES - serde_json::to_vec(&empty).unwrap().len();
-    let ingest = KvCommand::Ingest { table, lines: vec!["a".repeat(padding)] };
+    let ingest = |line: String| KvCommand::Ingest {
+        client_id: u64::MAX,
+        sequence: u64::MAX,
+        table: table.clone(),
+        lines: vec![line],
+    };
+    let padding = MAX_COMMAND_BYTES - serde_json::to_vec(&ingest(String::new())).unwrap().len();
+    let ingest = ingest("a".repeat(padding));
     assert_eq!(MAX_COMMAND_BYTES, serde_json::to_vec(&ingest).unwrap().len());
     for command in [put, ingest] {
         let entry = KvEntry { at_ms: u64::MAX, command };

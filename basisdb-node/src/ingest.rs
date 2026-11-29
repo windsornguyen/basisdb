@@ -6,23 +6,27 @@
 //! HTTP routes for tables: ingest NDJSON with no schema, and count rows.
 //!
 //! An ingest is all or nothing. Every line must be a JSON object, or the
-//! request fails naming the first bad line and nothing is proposed.
+//! request fails naming the first bad line and nothing is proposed. Like a
+//! `Put`, an ingest names a client session and a sequence, here as the query
+//! parameters `client_id` and `sequence`, so a retry applies it once (§6.3).
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use basisdb_columnar::segment::{InvalidLines, Segment};
 use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvCommand};
 use crate::service::KvApi;
 use crate::tables::validate_table_name;
 use crate::transport::MAX_COMMAND_BYTES;
+use crate::v1::validate_mutation_request;
 
 /// Body bytes per ingest.
 pub(crate) const MAX_INGEST_BYTES: usize = 1 << 20;
@@ -30,6 +34,13 @@ pub(crate) const MAX_INGEST_BYTES: usize = 1 << 20;
 /// Ingests in flight per node. One proposal batch is one WAL record, which
 /// must fit a 64 MiB WAL segment.
 pub(crate) const MAX_INGESTS_IN_FLIGHT: usize = 4;
+
+/// The query parameters of an ingest.
+#[derive(Deserialize)]
+pub(crate) struct IngestSession {
+    client_id: u64,
+    sequence: u64,
+}
 
 #[derive(Serialize)]
 pub(crate) struct Ingested {
@@ -46,9 +57,17 @@ pub(crate) struct Count {
 pub(crate) async fn ingest(
     State(api): State<Arc<KvApi>>,
     Path(table): Path<String>,
+    session: Result<Query<IngestSession>, QueryRejection>,
     body: Body,
 ) -> Result<Json<Ingested>, ConnectError> {
     validate_table_name(&table)?;
+    let Query(IngestSession { client_id, sequence }) = session.map_err(|rejection| {
+        ConnectError::invalid_argument(format!(
+            "An ingest names its session as ?client_id=<id>&sequence=<n>: {}",
+            rejection.body_text()
+        ))
+    })?;
+    validate_mutation_request(client_id, sequence)?;
     let _permit = api.ingests.try_acquire().map_err(|_| {
         ConnectError::resource_exhausted(format!(
             "{MAX_INGESTS_IN_FLIGHT} ingests are already in flight on this node. \
@@ -56,7 +75,7 @@ pub(crate) async fn ingest(
         ))
     })?;
     let lines = read_lines(body).await?;
-    let command = KvCommand::Ingest { table, lines };
+    let command = KvCommand::Ingest { client_id, sequence, table, lines };
     check_entry_size(&command)?;
     match api.runtime.propose(command).await? {
         KvApplyResult::Ingest { index, rows } => Ok(Json(Ingested { index, rows })),

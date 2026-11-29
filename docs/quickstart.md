@@ -181,7 +181,9 @@ raft_port = 19091
 sql_port = 5433
 ```
 
-Send documents to the leader's client port. A request carries at most 1 MiB,
+Send documents to the leader's client port, as the next `sequence` of a
+session from `RegisterSession` (see [Sessions and retries](api.md#sessions-and-retries)).
+A request carries at most 1 MiB,
 cut at line boundaries, and every line must be a JSON object. A request with a
 bad line fails whole, naming the line, and adds nothing. One request becomes
 one log entry of at most 1,523,712 bytes once its lines are escaped as JSON
@@ -191,8 +193,11 @@ smaller. A table name matches
 `^[a-z][a-z0-9_]{0,62}$`.
 
 ```bash
-curl -H "Authorization: Bearer $CLIENT_TOKEN" \
-  --data-binary @events.ndjson http://127.0.0.1:19090/v1/tables/events/ingest
+curl -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}' \
+  http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession
+# {"clientId":"1"}
+curl -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson \
+  'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1'
 # {"index":42,"rows":1830}
 curl -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
 # {"rows":1830}
@@ -227,19 +232,19 @@ five JSONBench queries and two that return rows, and shows that a `SELECT`
 over every row is refused. It then streams a second million events into
 `bluesky2`, numbering each line with a `_demo_seq` field, and kills the leader
 after 150 of the 478 requests. The client follows the leader a refusing node
-names, or tries the next node. The ingest route has no idempotency key, so a
-request whose reply was lost is resent only after the new leader shows its
-first line absent. On the new leader the script checks that `bluesky2` holds
+names, or tries the next node. Each resend carries the request's sequence, so
+a request that committed before its reply was lost returns its first result
+instead of appending again. On the new leader the script checks that `bluesky2` holds
 every numbered line exactly once and that `bluesky` still holds its million
 rows. Then it runs the seven queries again, and their answers must match.
 
 ```text
 $ examples/demo.sh
 Three nodes are up. Node 1 leads.
-Ingested 1000000 rows in 9.069 s.
+Ingested 1000000 rows in 11.029 s.
 
 Queries on node 1, the leader:
-Query times in ms: 29.264 36.010 33.637 41.581 40.052 39.271 28.679
+Query times in ms: 31.365 39.819 33.565 41.574 44.114 41.669 30.190
 event|count
 app.bsky.feed.like|448944
 app.bsky.graph.follow|360374
@@ -304,18 +309,17 @@ A SELECT without LIMIT over all one million rows:
 ERROR:  The query would return 1000000 rows, more than the 100000 a query without aggregation may return. Add LIMIT 100000 or less.
 
 Ingesting 1000000 more rows into bluesky2 in 478 requests.
-Killed node 1 after 150 requests. Node 3 leads after 0.318 s.
-The load stalled at most 1.077 s. The leader acknowledged 1000000 rows.
-Requests sent on to the leader a node named: 1.
-Requests resent after the new leader showed them absent: 1.
-Requests whose replies were lost but which committed, so not resent: 0, of 0 rows.
-On node 3, bluesky2 holds 1000000 rows, 1000000 distinct sequence numbers from 1 to 1000000, checked in 4.193 s.
-Both tables hold 2000000 rows: 1000000 + 1000000 acknowledged or found committed, each once.
+Killed node 1 after 150 requests. Node 2 leads after 0.186 s.
+The load stalled at most 0.273 s. The leader acknowledged 1000000 rows.
+Requests sent on to the leader a node named: 0.
+Requests resent with their sequence after a failure: 1.
+On node 2, bluesky2 holds 1000000 rows, 1000000 distinct sequence numbers from 1 to 1000000, checked in 5.180 s.
+Both tables hold 2000000 rows: 1000000 + 1000000 acknowledged, each once.
 
-The same queries on node 3:
-Query times in ms: 28.794 35.677 30.793 40.574 38.429 42.033 29.389
+The same queries on node 2:
+Query times in ms: 52.190 42.658 37.148 47.221 40.286 44.069 30.996
 
-Node 3 gave the same answers as node 1.
+Node 2 gave the same answers as node 1.
 ```
 
 ### Limits

@@ -99,8 +99,8 @@ Find the leader with `Status`, which every node answers. Reads go through a Raft
 
 ### Sessions and retries
 
-`Put` and `Delete` carry a `clientId` from `RegisterSession` and a `sequence` that the client
-increases with every request. The node keeps the result of each session's latest request. A retry of
+`Put`, `Delete` and [table ingests](#ingest) carry a `clientId` from `RegisterSession` and a
+`sequence` that the client increases with every request. The node keeps the result of each session's latest request. A retry of
 that exact request returns the stored result without applying it again, so a write that ended in
 `unavailable` is safe to retry with the same `clientId` and `sequence`. An older `sequence`
 returns `aborted`, and so does the latest `sequence` with a different request.
@@ -611,3 +611,64 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 | `failed_precondition` | The node is not the leader. |
 | `out_of_range` | `revision` is ahead of what the node applied, or below the current watermark. |
 | `unavailable` | The proposal did not commit in time. |
+
+## Tables
+
+The table routes are plain HTTP on the same `client_port`, with the client token. A table holds
+JSON documents with no schema. [JSON in, SQL out](quickstart.md#json-in-sql-out) shows how to query
+one.
+
+### Ingest
+
+`POST /v1/tables/<name>/ingest?client_id=<id>&sequence=<n>` appends the body's lines to the table,
+one JSON object per line, as one log entry. `client_id` and `sequence` name a session and its next
+request, as in `Put`, and both are required. A retry with the same `sequence` and body returns the
+first reply and adds no rows. The table name matches `^[a-z][a-z0-9_]{0,62}$`. The examples
+continue from the `RegisterSession` example, whose session is `1`.
+
+```console
+$ printf '{"kind":"commit"}\n{"kind":"identity"}\n' > events.ndjson
+
+$ curl -sS 'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1' \
+    -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson
+{"index":3,"rows":2}
+
+$ curl -sS 'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1' \
+    -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson
+{"index":3,"rows":2}
+
+$ curl -sS 'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1' \
+    -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary '{"kind":"account"}'
+{"code":"aborted","message":"sequence reused for different request"}
+
+$ curl -sS http://127.0.0.1:19090/v1/tables/events/ingest \
+    -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson
+{"code":"invalid_argument","message":"An ingest names its session as ?client_id=<id>&sequence=<n>: Failed to deserialize query string: missing field `client_id`"}
+```
+
+| Code | When |
+|---|---|
+| `invalid_argument` | `client_id` or `sequence` is missing or 0, the session is unknown (`unknown client session`), the table name does not match, a line is not a JSON object, or the body is over 1 MiB or encodes to a log entry over the limit. |
+| `failed_precondition` | The node is not the leader. |
+| `aborted` | `sequence` is older than the session's latest (`stale client sequence`), or reuses it for a different body. |
+| `resource_exhausted` | Four ingests are already in flight on this node. |
+| `unavailable` | The proposal did not commit in time. Retry with the same `client_id` and `sequence`. |
+
+### Count
+
+`GET /v1/tables/<name>/count` returns the table's rows, read through a read index on the leader.
+
+```console
+$ curl -sS http://127.0.0.1:19090/v1/tables/events/count -H "Authorization: Bearer $CLIENT_TOKEN"
+{"rows":2}
+
+$ curl -sS http://127.0.0.1:19090/v1/tables/missing/count -H "Authorization: Bearer $CLIENT_TOKEN"
+{"code":"not_found","message":"Table missing does not exist."}
+```
+
+| Code | When |
+|---|---|
+| `invalid_argument` | The table name does not match. |
+| `failed_precondition` | The node is not the leader. |
+| `not_found` | The table does not exist. |
+| `unavailable` | The read index was not confirmed in time. |

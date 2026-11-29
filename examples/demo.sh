@@ -156,6 +156,13 @@ mode_of() {
     | jq -r .mode || true
 }
 
+# Print a new client session id from node $1, which must lead.
+register_session() {
+  curl -fsS -X POST -H "$AUTHORIZATION" -H 'Content-Type: application/json' -d '{}' \
+    "http://127.0.0.1:$((CLIENT_PORT + $1))/basisdb.kv.v1.KvService/RegisterSession" \
+    | jq -er .clientId
+}
+
 # Print the id of the running node that leads, waiting up to 30 seconds for
 # an election.
 leader() {
@@ -211,22 +218,6 @@ fetch() {
   fi
 }
 
-# Print 1 if node $1, leading, holds the second load's line numbered $2, 0 if
-# it does not. Fail if the node cannot answer, as a follower cannot, and
-# leave its error in $WORK/reply.
-holds_seq() {
-  local out
-  if out=$(sql "$1" -t -c \
-    "SELECT count(*) FROM $TABLE2 WHERE (data ->> '$SEQ_FIELD')::BIGINT = $2" 2>&1); then
-    printf '%s\n' "$out"
-  elif [[ "$out" == *"Relation $TABLE2 does not exist."* ]]; then
-    printf '0\n'
-  else
-    printf '%s\n' "$out" > "$WORK/reply"
-    return 1
-  fi
-}
-
 # Print the node id that a refusal in $WORK/reply names as leader, if any,
 # from its NotLeader error detail. The detail's debug field is its JSON form.
 leader_hint() {
@@ -234,43 +225,29 @@ leader_hint() {
     "$WORK/reply" 2>/dev/null || true
 }
 
-# Deliver chunk file $1 once, to whichever node leads, and log the outcome
-# with the number of times it was sent and the leader hints it followed.
-# Node $2 is the first one tried. A node that refuses as a follower names
-# the leader, and the request goes there next; any other failure tries the
-# next node. The ingest route has no idempotency key, so a request whose
-# outcome is unknown, because its node died or refused mid-request, is
-# resent only after the leader answers that the chunk's first line is
-# absent. One request is one log entry, so the first line stands for the
-# chunk.
+# Deliver chunk file $1 as sequence $2 of session $SESSION2, to whichever
+# node leads, and log the outcome with the number of times it was sent and
+# the leader hints it followed. Node $3 is the first one tried. A node that
+# refuses as a follower names the leader, and the request goes there next;
+# any other failure tries the next node. Every send carries the same
+# sequence, so a request that committed before its reply was lost returns
+# its first result instead of appending again.
 deliver() {
-  local chunk=$1 node=$2 unknown=0 sends=0 hops=0 deadline=$((SECONDS + CHUNK_DEADLINE_SECONDS))
-  local first rows code held hint
-  first=$(head -c 64 "$chunk" | grep -o "\"$SEQ_FIELD\":[0-9]*" | cut -d: -f2)
-  rows=$(wc -l < "$chunk")
+  local chunk=$1 sequence=$2 node=$3 sends=0 hops=0 deadline=$((SECONDS + CHUNK_DEADLINE_SECONDS))
+  local code hint
   while (( SECONDS < deadline )); do
-    if (( unknown )) && held=$(holds_seq "$node" "$first"); then
-      if (( held == 1 )); then
-        printf 'confirmed %s %s %s %s %s\n' "$first" "$rows" "$EPOCHREALTIME" "$sends" "$hops"
-        printf '%s\n' "$node" > "$WORK/target"
-        return
-      fi
-      unknown=0
+    sends=$((sends + 1))
+    code=$(curl -sS -o "$WORK/reply" -w '%{http_code}' -H "$AUTHORIZATION" --data-binary @"$chunk" \
+      "http://127.0.0.1:$((CLIENT_PORT + node))/v1/tables/$TABLE2/ingest?client_id=$SESSION2&sequence=$sequence" \
+      2>/dev/null) || code=000
+    if [[ "$code" == 200 ]]; then
+      printf 'acked %s %s %s %s %s\n' "$sequence" "$(jq -er .rows "$WORK/reply")" \
+        "$EPOCHREALTIME" "$sends" "$hops"
+      printf '%s\n' "$node" > "$WORK/target"
+      return
     fi
-    if (( ! unknown )); then
-      sends=$((sends + 1))
-      code=$(curl -sS -o "$WORK/reply" -w '%{http_code}' -H "$AUTHORIZATION" --data-binary @"$chunk" \
-        "http://127.0.0.1:$((CLIENT_PORT + node))/v1/tables/$TABLE2/ingest" 2>/dev/null) \
-        || code=000
-      if [[ "$code" == 200 ]]; then
-        printf 'acked %s %s %s %s %s\n' "$first" "$(jq -er .rows "$WORK/reply")" \
-          "$EPOCHREALTIME" "$sends" "$hops"
-        printf '%s\n' "$node" > "$WORK/target"
-        return
-      fi
-      if [[ "$code" == 000 ]]; then
-        : > "$WORK/reply"
-      fi
+    if [[ "$code" == 000 ]]; then
+      : > "$WORK/reply"
     fi
     hint=$(leader_hint)
     if [[ -n "$hint" && "$hint" != "$node" ]]; then
@@ -278,7 +255,6 @@ deliver() {
       hops=$((hops + 1))
       continue
     fi
-    unknown=1
     node=$((node % ${#NODES[@]} + 1))
     sleep 0.05
   done
@@ -290,9 +266,10 @@ deliver() {
 # one line per chunk to $WORK/ingest.log.
 ingest_second() {
   printf '%s\n' "$1" > "$WORK/target"
-  local chunk
+  local chunk sequence=0
   for chunk in "$WORK"/chunks/*; do
-    deliver "$chunk" "$(cat "$WORK/target")" >> "$WORK/ingest.log"
+    sequence=$((sequence + 1))
+    deliver "$chunk" "$sequence" "$(cat "$WORK/target")" >> "$WORK/ingest.log"
   done
 }
 
@@ -326,12 +303,16 @@ fetch file_0002.json.gz
 printf '%s\n' "$SELECTS" > "$WORK/selects.sql"
 
 # Stream the raw events to the leader in requests of at most 1 MiB, cut at
-# line boundaries. No table or schema is declared first.
-INGEST_URL=http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/ingest
+# line boundaries. No table or schema is declared first. split names the
+# requests x0001, x0002 and on, and each request's number is its sequence in
+# the load's session.
+SESSION=$(register_session "$LEADER")
+readonly SESSION
+INGEST_URL="http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/ingest?client_id=$SESSION"
 readonly INGEST_URL
 START=$EPOCHREALTIME
-gzip -dc "$DATA" | split -C "$CHUNK_BYTES" \
-  --filter="curl -fsS -H '$AUTHORIZATION' --data-binary @- '$INGEST_URL' > /dev/null"
+gzip -dc "$DATA" | split -C "$CHUNK_BYTES" -a 4 --numeric-suffixes=1 \
+  --filter="curl -fsS -H '$AUTHORIZATION' --data-binary @- \"$INGEST_URL&sequence=\$(expr \${FILE#x} + 0)\" > /dev/null"
 INGEST_SECONDS=$(seconds_since "$START")
 readonly INGEST_SECONDS
 ROWS=$(curl -fsS -H "$AUTHORIZATION" "http://127.0.0.1:$((CLIENT_PORT + LEADER))/v1/tables/$TABLE/count" | jq -er .rows)
@@ -363,6 +344,8 @@ CHUNKS2=$(find "$WORK/chunks" -type f | wc -l)
 readonly CHUNKS2
 printf '\nIngesting %s more rows into %s in %s requests.\n' "$LINES2" "$TABLE2" "$CHUNKS2"
 touch "$WORK/ingest.log"
+SESSION2=$(register_session "$LEADER")
+readonly SESSION2
 ingest_second "$LEADER" &
 INGEST_PID=$!
 
@@ -391,15 +374,13 @@ INGEST_PID=
 awk '
   NR > 1 && $4 - last > stall { stall = $4 - last }
   { last = $4 }
-  $1 == "acked" { acked += $3 }
-  $1 == "acked" && $5 > 1 { resent++ }
-  $1 == "confirmed" { confirmed += $3; found++ }
+  { acked += $3 }
+  $5 > 1 { resent++ }
   $6 > 0 { redirected++ }
   END {
     printf "The load stalled at most %.3f s. The leader acknowledged %d rows.\n", stall, acked
     printf "Requests sent on to the leader a node named: %d.\n", redirected
-    printf "Requests resent after the new leader showed them absent: %d.\n", resent
-    printf "Requests whose replies were lost but which committed, so not resent: %d, of %d rows.\n", found, confirmed
+    printf "Requests resent with their sequence after a failure: %d.\n", resent
   }' "$WORK/ingest.log"
 ACKED=$(awk '{ rows += $3 } END { print rows + 0 }' "$WORK/ingest.log")
 readonly ACKED
@@ -420,7 +401,7 @@ if (( FIRST_ROWS != ROWS || COUNT != ACKED || COUNT != LINES2 || DISTINCT != COU
     "$ROWS" "$TABLE" "$ACKED" "$LINES2" "$TABLE2" >&2
   exit 1
 fi
-printf 'Both tables hold %s rows: %s + %s acknowledged or found committed, each once.\n' \
+printf 'Both tables hold %s rows: %s + %s acknowledged, each once.\n' \
   "$((FIRST_ROWS + COUNT))" "$FIRST_ROWS" "$ACKED"
 
 # Ask the new leader the same queries, and fail unless the answers match.

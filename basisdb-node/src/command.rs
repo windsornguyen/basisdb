@@ -61,6 +61,8 @@ pub(crate) enum KvCommand {
     },
     /// Append JSON documents, one per line, to a table.
     Ingest {
+        client_id: u64,
+        sequence: u64,
         table: String,
         lines: Vec<String>,
     },
@@ -159,10 +161,8 @@ impl KvState {
             KvCommand::SetPeer { slot, raft_addr, client_addr, member } => {
                 self.set_peer(slot, raft_addr, client_addr, member)
             }
-            KvCommand::Ingest { table, lines } => {
-                let rows = lines.len();
-                self.tables.entry(table).or_default().extend(lines);
-                Ok(KvApplyResult::Ingest { index, rows })
+            KvCommand::Ingest { client_id, sequence, table, lines } => {
+                self.apply_ingest(index, client_id, sequence, table, lines)
             }
             KvCommand::Txn { client_id, sequence, txn } => {
                 self.apply_txn(index, client_id, sequence, txn)

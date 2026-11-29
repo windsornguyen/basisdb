@@ -28,13 +28,13 @@ from kv import (
     Refused,
     Replica,
     Unavailable,
-    call,
     leader,
     replicas,
     rpc,
     slot,
 )
 from streams import Streams
+from tables import Tables
 
 NAMESPACE = "fault-test"
 WORKLOAD_ACTIVE = Path("/workload-active")
@@ -52,7 +52,6 @@ UNKNOWN_SESSION = "unknown client session"
 # Nodes expire sessions idle for ten minutes of log time and sweep every minute.
 SESSION_EXPIRED_SECONDS = 11 * 60
 MAX_ABANDONED_SESSIONS = 8
-TABLE = "docs"
 # Few names, so the same field recurs across documents with a different type.
 FIELDS = ["a", "b", "nested", "tags"]
 
@@ -110,19 +109,6 @@ def read(replica: Replica, key: str) -> str | None:
         return response["body"]
     except MissingKey:
         return None
-
-
-def ingest(replica: Replica, documents: list[dict[str, object]]) -> None:
-    lines = "".join(json.dumps(document) + "\n" for document in documents)
-    call(f"{replica.url}/v1/tables/{TABLE}/ingest", "Ingest", lines.encode())
-
-
-def table_rows(replica: Replica) -> int:
-    """The rows a linearizable count reports; a table never ingested has none."""
-    try:
-        return int(call(f"{replica.url}/v1/tables/{TABLE}/count", "Count", None)["rows"])
-    except MissingKey:
-        return 0
 
 
 def value(case: hegel.TestCase, depth: int = 0) -> object:
@@ -200,10 +186,7 @@ class Workload(hegel.StateMachine):
         self.acknowledged: deque[AcknowledgedWrite] = deque(maxlen=256)
         self.last_reconfigure = 0.0
         self.abandoned: deque[AbandonedSession] = deque()
-        # Rows acknowledged by an ingest, and rows sent at all, which an
-        # ambiguous ingest may or may not have added.
-        self.rows_acknowledged = 0
-        self.rows_sent = 0
+        self.tables = Tables()
         self.streams = Streams()
 
     def take_reconfigure_turn(self) -> bool:
@@ -233,31 +216,14 @@ class Workload(hegel.StateMachine):
     @hegel.rule(weight=2)
     def ingest_documents(self, case: hegel.TestCase) -> None:
         """Ingest a few documents whose fields appear and change type, then
-        count the table on a leader. The count covers every acknowledged row
-        and never exceeds the rows sent."""
+        count the table on a leader. The count equals the acknowledged rows."""
         documents = [document(case) for _ in range(case.draw(generators.integers(1, 8)))]
-        with self.lock:
-            self.rows_sent += len(documents)
-        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        writer = case.draw(generators.integers(0, len(replicas()) - 1))
+        reader = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            ingest(leader(first_replica), documents)
+            self.tables.ingest_and_count(writer, reader, documents)
         except Unavailable:
             return
-        with self.lock:
-            self.rows_acknowledged += len(documents)
-            acknowledged = self.rows_acknowledged
-        try:
-            replica = leader(case.draw(generators.integers(0, len(replicas()) - 1)))
-            rows = table_rows(replica)
-        except Unavailable:
-            return
-        with self.lock:
-            sent = self.rows_sent
-        details = {"rows": rows, "acknowledged": acknowledged, "sent": sent, "reader": replica.node_id}
-        assertions.always(
-            acknowledged <= rows <= sent, "Ingested rows are never lost or duplicated", details
-        )
-        assertions.reachable("A table is queried after ingest", details)
 
     @hegel.rule(weight=1)
     def reconfigure(self, case: hegel.TestCase) -> None:

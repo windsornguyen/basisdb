@@ -9,6 +9,7 @@
 use std::cmp::Ordering;
 
 use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse, TxnResponse};
+use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,7 @@ pub(crate) enum MutationRequest {
     Put { name: KvName, body: Vec<u8>, if_match: String, if_none_match: bool },
     Delete { name: KvName, if_match: String },
     Txn(TxnCommand),
+    Ingest { table: String, lines_sha256: [u8; 32] },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ pub(crate) enum MutationResult {
     Put(PutResponse),
     Delete(DeleteResponse),
     Txn(TxnResponse),
+    Ingest { index: LogIndex, rows: usize },
     Rejected(MutationRejection),
 }
 
