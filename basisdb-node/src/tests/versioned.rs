@@ -187,6 +187,9 @@ async fn invariant_append_commits_on_the_head_it_read() -> Result<()> {
     let follower = (0..3).find(|node| *node != leader).unwrap_or_default();
     let refused = cluster.apis[follower].range_at(range(b"s/", b"s0", 0)).await;
     assert_refused(refused, ErrorCode::FailedPrecondition, "not leader");
+    // A quorum without this follower may have committed the revision it is about to serve.
+    wait_until(|| async { Ok(cluster.states[follower].read().await.applied >= revisions[0]) })
+        .await?;
     let at_follower = cluster.apis[follower].range_at(range(b"s/", b"s0", revisions[0])).await?;
     assert_eq!(values(&past), values(&at_follower), "a follower serves a past revision");
 
