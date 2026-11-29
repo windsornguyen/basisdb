@@ -453,6 +453,15 @@ class Workload(hegel.StateMachine):
         except Unavailable:
             return
 
+    @hegel.rule(weight=1)
+    def slow_follow(self, case: hegel.TestCase) -> None:
+        """Watch a range on any replica and stall the reader while other ranges are written."""
+        node = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            self.streams.slow_follow(Replica(replicas()[node], node + 1))
+        except Unavailable:
+            return
+
     @hegel.rule(weight=3)
     def get(self, case: hegel.TestCase) -> None:
         with self.lock:

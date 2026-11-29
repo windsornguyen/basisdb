@@ -9,13 +9,16 @@ An append reads the stream's head, then commits a Txn that moves the head
 and writes the next record only if the head is still at the revision it
 read. A follower watches the records from the revision after the last one
 it received, on any replica, and checks what arrives against a Range at
-the last revision it received."""
+the last revision it received. A slow follower stops reading its watch
+while writes to other ranges commit, so the node's feed passes it by, and
+checks that it still receives every write to its range."""
 
 import base64
 import http.client
 import json
 import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from threading import Lock
 from urllib.error import HTTPError, URLError
@@ -30,6 +33,7 @@ from kv import (
     Refused,
     Replica,
     Unavailable,
+    leader,
     rpc,
 )
 
@@ -39,9 +43,26 @@ RECORDS_END = base64.b64encode(b"s/r0").decode()
 WATCH_SECONDS = 2
 # Connect ends a stream with a message whose flags have this bit set.
 END_STREAM = 0x02
-# Errors that end a watch or a read at a revision for reasons the cluster expects.
-EXPECTED_ENDS = {"out_of_range", "resource_exhausted", "unavailable"}
+# A watch ends only when compaction passes the next revision it needs.
+EXPECTED_ENDS = {"out_of_range"}
 REVISION_REFUSALS = ("is compacted", "is ahead of applied")
+# Every key: a range_end of "\0" reads every key at or above the key.
+ALL_KEYS = base64.b64encode(b"\0").decode()
+SLOW = base64.b64encode(b"slow/").decode()
+SLOW_END = base64.b64encode(b"slow0").decode()
+# Large values, so the events a stalled reader leaves unread fill the socket
+# buffers and the node stops reading its feed for the watch.
+SLOW_VALUE = base64.b64encode(bytes(60_000)).decode()
+SLOW_WRITES = 96
+# Entries the node's feed holds for one watcher (basisdb-node/src/watch.rs).
+CHANGES_BUFFER = 4096
+# Writes to other ranges while the slow reader stalls. Hegel runs a round's
+# rules together and waits for all of them, so other rules do not write
+# while this one sleeps: the slow follower writes the burst itself.
+BURST_WRITES = CHANGES_BUFFER + 256
+BURST_KEYS = 64
+BURST_IN_FLIGHT = 16
+SLOW_READ_SECONDS = 10
 
 
 def b64(text: str) -> str:
@@ -69,10 +90,9 @@ def append_request(seq: int, head_revision: int) -> dict[str, object]:
     }
 
 
-def watch(url: str, start: int) -> tuple[list[int], dict[str, str] | None]:
-    """The revisions of the record events a watch from `start` delivers in
-    `WATCH_SECONDS`, and the error that ended it early, if any."""
-    body = json.dumps({"key": RECORDS, "rangeEnd": RECORDS_END, "startRevision": str(start)})
+def open_watch(url: str, key: str, range_end: str, start: int) -> http.client.HTTPResponse:
+    """A watch on [key, range_end) from `start`, once the node has subscribed it."""
+    body = json.dumps({"key": key, "rangeEnd": range_end, "startRevision": str(start)})
     framed = struct.pack(">BI", 0, len(body)) + body.encode()
     message = Request(
         f"{url}/{SERVICE}/Watch",
@@ -83,25 +103,71 @@ def watch(url: str, start: int) -> tuple[list[int], dict[str, str] | None]:
             "Connect-Protocol-Version": "1",
         },
     )
-    revisions: list[int] = []
     try:
-        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            deadline = time.monotonic() + WATCH_SECONDS
-            while time.monotonic() < deadline:
-                flags, length = struct.unpack(">BI", response.read(5))
-                payload = json.loads(response.read(length))
-                if flags & END_STREAM:
-                    return revisions, payload.get("error")
-                for event in payload.get("events", []):
-                    revisions.append(int(event["kv"]["modRevision"]))
+        return urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS)
+    except (HTTPError, URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+        raise Unavailable(str(error)) from error
+
+
+def read_events(
+    response: http.client.HTTPResponse, seconds: float, through: int | None = None
+) -> tuple[list[int], dict[str, str] | None]:
+    """The revisions of the events a watch delivers in `seconds`, or until
+    one at `through` or later arrives, and the error that ended it, if any."""
+    revisions: list[int] = []
+    deadline = time.monotonic() + seconds
+    try:
+        while time.monotonic() < deadline:
+            if through is not None and revisions and revisions[-1] >= through:
+                break
+            flags, length = struct.unpack(">BI", response.read(5))
+            payload = json.loads(response.read(length))
+            if flags & END_STREAM:
+                return revisions, payload.get("error")
+            for event in payload.get("events", []):
+                revisions.append(int(event["kv"]["modRevision"]))
     except TimeoutError:
         # A quiet stream: the watch delivered what it had.
         pass
-    except (HTTPError, URLError, ConnectionError, http.client.HTTPException, struct.error) as error:
+    except (ConnectionError, http.client.HTTPException, struct.error) as error:
         if revisions:
             return revisions, None
         raise Unavailable(str(error)) from error
     return revisions, None
+
+
+def watch(url: str, start: int) -> tuple[list[int], dict[str, str] | None]:
+    """The revisions of the record events a watch from `start` delivers in
+    `WATCH_SECONDS`, and the error that ended it early, if any."""
+    with open_watch(url, RECORDS, RECORDS_END, start) as response:
+        return read_events(response, WATCH_SECONDS)
+
+
+def present(replica: Replica) -> int:
+    """The revision a linearizable read on the replica is served at."""
+    return int(rpc(replica.url, "Range", {"key": SLOW, "countOnly": True}).get("revision", "0"))
+
+
+def put_slow(replica: Replica, key: str, value: str) -> int:
+    request = {"success": [{"requestPut": {"key": b64(key), "value": value}}]}
+    return int(rpc(replica.url, "Txn", request)["revision"])
+
+
+def burst(replica: Replica, n: int) -> None:
+    """One small write to another range. A write of unknown outcome is
+    left alone: `entries_between` counts what committed."""
+    try:
+        put_slow(replica, f"burst/{n % BURST_KEYS:02}", b64(str(n)))
+    except Unavailable:
+        pass
+
+
+def entries_between(replica: Replica, after: int, before: int) -> int:
+    """How many applied entries wrote a key after revision `after` and
+    before `before`: each sent the node's feed one entry."""
+    with open_watch(replica.url, ALL_KEYS, ALL_KEYS, after + 1) as response:
+        revisions, _ = read_events(response, SLOW_READ_SECONDS, through=before)
+    return len({revision for revision in revisions if revision < before})
 
 
 class Streams:
@@ -110,6 +176,8 @@ class Streams:
     def __init__(self) -> None:
         self.lock = Lock()
         self.follow_from = 1
+        # One slow follower at a time, since they share the slow range.
+        self.slow = Lock()
 
     def append(self, replica: Replica) -> None:
         """Append on `replica`, or once more on the leader a refusal names."""
@@ -183,3 +251,46 @@ class Streams:
         with self.lock:
             self.follow_from = max(self.follow_from, revision + 1)
         assertions.reachable("A follower restarts after compaction", {"revision": revision})
+
+    def slow_follow(self, replica: Replica) -> None:
+        """Watch a range that only this follower writes, fill it with large
+        values without reading, and stall while more writes to another range
+        commit than the node's feed holds, so the feed passes the watch by.
+        Then read: the watch is not ended, and every write to the range
+        arrives once, in order."""
+        if not self.slow.acquire(blocking=False):
+            return
+        try:
+            self.stall_and_read(replica, leader())
+        finally:
+            self.slow.release()
+
+    def stall_and_read(self, replica: Replica, writer: Replica) -> None:
+        with open_watch(replica.url, SLOW, SLOW_END, present(writer) + 1) as response:
+            written = [put_slow(writer, f"slow/{n:03}", SLOW_VALUE) for n in range(SLOW_WRITES)]
+            stalled = written[-1]
+            with ThreadPoolExecutor(BURST_IN_FLIGHT) as pool:
+                list(pool.map(lambda n: burst(writer, n), range(BURST_WRITES)))
+            written.append(put_slow(writer, "slow/end", b64("end")))
+            revisions, ended = read_events(response, SLOW_READ_SECONDS, through=written[-1])
+        details: dict[str, object] = {
+            "replica": replica.node_id,
+            "written": written,
+            "revisions": revisions,
+            "ended": ended,
+        }
+        assertions.always(
+            ended is None or ended.get("code") in EXPECTED_ENDS,
+            "A watch on a quiet range is never ended by other ranges' writes",
+            details,
+        )
+        if revisions[-1:] != written[-1:]:
+            return
+        delivered = revisions == written
+        assertions.always(
+            delivered, "A slow watch receives every write to its range once, in order", details
+        )
+        passed = entries_between(writer, stalled, written[-1])
+        details["passed"] = passed
+        if delivered and passed > CHANGES_BUFFER:
+            assertions.reachable("A watch falls behind and catches up", details)
