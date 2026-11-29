@@ -11,7 +11,7 @@ Install Rust 1.95 with rustfmt and clippy, plus `protoc` for generated RPC types
 The repository pins the Rust toolchain in `rust-toolchain.toml`.
 
 ```bash
-git clone https://github.com/windsornguyen/basisdb
+git clone https://github.com/dedalus-labs/basisdb
 cd basisdb
 cargo build --workspace --locked
 cargo run -p basisdb --bin bdb -- check-config --config basisdb.example.toml

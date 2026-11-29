@@ -202,7 +202,7 @@ export function App() {
         </nav>
         <div className="sidebar-footer">
           <a
-            href="https://github.com/windsornguyen/basisdb/tree/main/spec"
+            href="https://github.com/dedalus-labs/basisdb/tree/main/spec"
             target="_blank"
             rel="noreferrer"
           >

@@ -19,7 +19,7 @@ Build
 -----
 Requires Rust 1.95+ and protoc.
 
-    git clone https://github.com/windsornguyen/basisdb
+    git clone https://github.com/dedalus-labs/basisdb
     cd basisdb
     cargo build --release --locked
     cargo test --workspace --locked
