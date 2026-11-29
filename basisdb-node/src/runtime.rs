@@ -9,6 +9,7 @@
 //! network effects are released, then committed commands are applied in order.
 
 mod identity;
+mod jobs;
 mod propose;
 mod read;
 mod snapshot;
@@ -20,11 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
-use basisdb_raft::raft::{Effects, Message, SendSnapshot};
+use basisdb_raft::raft::{Effects, Message};
 use basisdb_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::{ConnectError, ErrorDetail};
 use thiserror::Error;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{Duration, Instant, sleep_until};
 use tracing::info;
@@ -33,10 +34,11 @@ use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
 use crate::snapshot::SnapshotError;
-use crate::store::{RaftStore, StoreError};
+use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
 use identity::{lock_std, retire};
-use propose::{PendingProposal, lock_waiters};
+use jobs::{Applying, Job};
+use propose::PendingProposal;
 pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
@@ -70,6 +72,8 @@ pub(crate) enum RuntimeError {
     SnapshotBehindLog { snapshot: LogIndex, log: LogIndex },
     #[error("Raft runtime previously failed")]
     Failed,
+    #[error("a blocking Raft runtime task panicked")]
+    WorkerPanicked,
 }
 
 #[derive(Debug, Error)]
@@ -84,7 +88,9 @@ pub(crate) enum MessageError {
 
 struct RaftMachine {
     node: RaftNode,
-    store: RaftStore,
+    staged: Staged,
+    /// The last index queued to apply, at or past the node's `last_applied`.
+    applying: LogIndex,
 }
 
 pub(crate) struct RaftRuntime {
@@ -95,6 +101,14 @@ pub(crate) struct RaftRuntime {
     /// Why this rejoining boot is not yet a member, reported as its mode.
     quorum_lost: StdMutex<Option<String>>,
     machine: Mutex<RaftMachine>,
+    /// Written only by the job task, so records reach the disk in the order steps staged them.
+    wal: Arc<StdMutex<RaftWal>>,
+    jobs: UnboundedSender<Job>,
+    pending_jobs: Mutex<UnboundedReceiver<Job>>,
+    applies: UnboundedSender<Applying>,
+    pending_applies: Mutex<UnboundedReceiver<Applying>>,
+    /// Held while a snapshot file is written, so an older one never replaces a newer one.
+    snapshot_file: Mutex<()>,
     state: Arc<RwLock<KvState>>,
     /// The client API of each slot, so a refusal can name the leader's.
     clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
@@ -150,6 +164,10 @@ impl RaftRuntime {
             *state.write().await = restored;
         }
         let node = RaftNode::restore(consensus, persistent);
+        let applying = node.last_applied();
+        let (staged, wal) = store.split();
+        let (jobs, pending_jobs) = unbounded_channel();
+        let (applies, pending_applies) = unbounded_channel();
         let (report_sender, snapshot_reports) = unbounded_channel();
         let transport =
             PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay, report_sender);
@@ -164,7 +182,13 @@ impl RaftRuntime {
             member,
             stale,
             quorum_lost: StdMutex::new(None),
-            machine: Mutex::new(RaftMachine { node, store }),
+            machine: Mutex::new(RaftMachine { node, staged, applying }),
+            wal: Arc::new(StdMutex::new(wal)),
+            jobs,
+            pending_jobs: Mutex::new(pending_jobs),
+            applies,
+            pending_applies: Mutex::new(pending_applies),
+            snapshot_file: Mutex::new(()),
             state,
             clients: StdRwLock::new(clients),
             waiters: Arc::new(StdMutex::new(HashMap::new())),
@@ -179,10 +203,13 @@ impl RaftRuntime {
         })
     }
 
-    /// Drive the clock, the proposal flusher, snapshot reports and any rejoin until one fails.
+    /// Drive the clock, the proposal flusher, the log writer and applier, snapshot reports and any
+    /// rejoin until one fails.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
         tokio::try_join!(
             self.clone().tick_forever(),
+            Box::pin(self.clone().write_log()),
+            Box::pin(self.clone().apply_log()),
             self.clone().flush_proposals(),
             self.clone().report_snapshots(),
             self.rejoin()
@@ -219,9 +246,7 @@ impl RaftRuntime {
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
-        self.handle_effects(&mut machine, effects, was_leader)
-            .await
-            .map_err(|error| self.fail(error))
+        self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 
     pub(crate) fn validate_message(&self, message: &Message) -> Result<(), MessageError> {
@@ -277,94 +302,24 @@ impl RaftRuntime {
         for _ in 0..ticks {
             effects = effects.merge(machine.node.tick());
         }
-        self.handle_effects(&mut machine, effects, was_leader)
-            .await
-            .map_err(|error| self.fail(error))
-    }
-
-    /// Only a leader's own effects leave before their fsync (§10.2.1); a vote or an ack never does
-    /// (Figure 3.1, State: "Updated on stable storage before responding to RPCs"; §3.8).
-    async fn handle_effects(
-        &self,
-        machine: &mut RaftMachine,
-        mut effects: Effects,
-        was_leader: bool,
-    ) -> Result<(), RuntimeError> {
-        loop {
-            let parallel = was_leader && machine.node.is_leader();
-            if effects.persist && !parallel {
-                machine.store.save(machine.node.persistent())?;
-            }
-            self.send_snapshots(&machine.node, effects.send_snapshots);
-            for message in effects.messages {
-                self.transport.send(message);
-            }
-            if effects.persist && parallel {
-                machine.store.save(machine.node.persistent())?;
-            }
-            // With parallel disk write, a leader's own log counts toward commit only once synced
-            // (§10.2.1: the leader's match index marks the latest entry durably on its disk).
-            if effects.persist && machine.node.is_leader() {
-                let written = machine.node.persistent().log.last_index();
-                effects = machine.node.disk_write_complete(written);
-                continue;
-            }
-            self.apply_committed(&mut machine.node).await;
-            let Some(compacted) = self.take_snapshot_if_due(&mut machine.node).await? else {
-                break;
-            };
-            effects = compacted;
-        }
-        if was_leader && !machine.node.is_leader() {
-            self.fail_waiters();
-        }
-        self.progress.notify_waiters();
-        Ok(())
-    }
-
-    fn send_snapshots(&self, node: &RaftNode, snapshots: Vec<SendSnapshot>) {
-        let path = crate::snapshot::current_path(&self.config.snapshot_dir());
-        for snapshot in snapshots {
-            self.transport.send_snapshot(snapshot.to, node.id(), node.term(), path.clone());
-        }
-    }
-
-    // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
-    async fn apply_committed(&self, node: &mut RaftNode) {
-        loop {
-            let Some(entry) = node.committed().next() else {
-                break;
-            };
-            let result = self.apply_command(entry.index, &entry.command, node.is_leader()).await;
-            node.advance(entry.index);
-            self.complete_waiter(entry.index, &entry.command, result);
-        }
-        // Config and no-op entries carry no command, so the iterator skips
-        // them. Advancing past them is what lets read_index_ready see them
-        // applied.
-        let commit = node.commit_index();
-        node.advance(commit);
+        self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 
     async fn apply_command(
         &self,
         index: LogIndex,
-        command: &Command,
+        command: Command,
         leading: bool,
-    ) -> Result<KvApplyResult, ConnectError> {
-        let entry: KvEntry = serde_json::from_slice(&command.0)
-            .map_err(|_| ConnectError::internal("invalid Raft command payload"))?;
-        let route = match &entry.command {
-            KvCommand::SetPeer { slot, raft_addr, client_addr, .. } => {
-                Some((*slot, *raft_addr, *client_addr))
-            }
-            _ => None,
-        };
-        let mut state = self.state.write().await;
-        let before = state.store.applied();
-        let result = state.apply(index, entry);
-        let after = state.store.applied();
-        drop(state);
+    ) -> Result<(Command, Result<KvApplyResult, ConnectError>), RuntimeError> {
+        let state = self.state.clone();
+        // Decoding and applying a large entry takes tens of milliseconds, too long for an async worker.
+        let (command, applied) = tokio::task::spawn_blocking(move || {
+            let applied = apply_entry(&mut state.blocking_write(), index, &command);
+            (command, applied)
+        })
+        .await
+        .map_err(|_| RuntimeError::WorkerPanicked)?;
+        let Applied { before, after, route, result } = applied;
         if leading {
             self.compact_history(before, after);
         }
@@ -372,18 +327,7 @@ impl RaftRuntime {
             self.transport.add(slot, raft_addr);
             self.route_client(slot, client_addr);
         }
-        result
-    }
-
-    fn complete_waiter(
-        &self,
-        index: LogIndex,
-        command: &Command,
-        result: Result<KvApplyResult, ConnectError>,
-    ) {
-        if let Some(pending) = lock_waiters(&self.waiters).remove(&index) {
-            pending.complete(command, result);
-        }
+        Ok((command, result))
     }
 
     pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
@@ -439,6 +383,30 @@ impl RaftRuntime {
         self.failed.store(true, Ordering::Release);
         error
     }
+}
+
+/// What applying one entry changed, for the runtime to act on.
+struct Applied {
+    before: LogIndex,
+    after: LogIndex,
+    route: Option<(Slot, SocketAddr, SocketAddr)>,
+    result: Result<KvApplyResult, ConnectError>,
+}
+
+fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
+    let before = state.store.applied();
+    let Ok(entry) = serde_json::from_slice::<KvEntry>(&command.0) else {
+        let result = Err(ConnectError::internal("invalid Raft command payload"));
+        return Applied { before, after: before, route: None, result };
+    };
+    let route = match &entry.command {
+        KvCommand::SetPeer { slot, raft_addr, client_addr, .. } => {
+            Some((*slot, *raft_addr, *client_addr))
+        }
+        _ => None,
+    };
+    let result = state.apply(index, entry);
+    Applied { before, after: state.store.applied(), route, result }
 }
 
 fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
