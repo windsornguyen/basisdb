@@ -4,6 +4,7 @@
 node arbitrary events. The simulation drives four nodes through randomized
 schedules of message loss, duplication, reordering, partitions and
 crash-restarts, and checks Figure 3.2's safety properties after every step.
+Fault-free stretches between faults check that every live voter catches up.
 Set `HEGEL_TEST_CASES` to search longer, and `HEGEL_STATISTICS=1` with
 `--nocapture` to see how many terms, commits and elections each case
 reached. Run both from the repository root:

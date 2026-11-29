@@ -351,7 +351,7 @@ impl Cluster {
         self.cut.clear();
     }
 
-    /// Run a stable stretch until a leader commits in its own term.
+    /// Run a stable stretch, then check that it caught every voter up.
     #[rule(weight = 2.0)]
     fn settle(&mut self, tc: TestCase) {
         tc.assume(self.quorum_live());
