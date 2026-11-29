@@ -12,7 +12,7 @@ use crate::{Command, LogIndex, NodeId, Term};
 
 use super::event::SnapshotMeta;
 use super::log::Log;
-use super::membership::{Configuration, MembershipMode};
+use super::membership::Configuration;
 
 /// Static configuration for a Raft node.
 ///
@@ -62,8 +62,6 @@ pub struct Config {
     pub max_uncommitted_entries: u64,
     /// Max command bytes across uncommitted log entries.
     pub max_uncommitted_bytes: u64,
-    /// How to handle membership changes.
-    pub membership_mode: MembershipMode,
     /// Enable `PreVote` protocol (§4.2.3).
     ///
     /// When enabled, nodes send a "pre-vote" request before starting a real
@@ -115,19 +113,11 @@ impl Config {
             snapshot_timeout: 20 * 300,
             max_uncommitted_entries: 1024,
             max_uncommitted_bytes: 64 * 1024 * 1024,
-            membership_mode: MembershipMode::default(),
             prevote: true,
             parallel_disk_write: true,
             pipelining: true,
             check_quorum: true,
         }
-    }
-
-    /// Set the membership mode.
-    #[must_use]
-    pub fn with_membership_mode(mut self, mode: MembershipMode) -> Self {
-        self.membership_mode = mode;
-        self
     }
 
     /// Set election timeout range.

@@ -16,8 +16,8 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_raft::raft::{
-    Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Message, Payload, Persistent,
-    RaftNode,
+    Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Members, Message, Payload,
+    Persistent, RaftNode,
 };
 use basisdb_raft::{Command, LogIndex, NodeId, Term};
 
@@ -354,7 +354,9 @@ impl Cluster {
         }
     }
 
-    /// Change membership one server at a time, within the four node ids:
+    /// Change membership within the four node ids. One draw in three sets a
+    /// random voter set, the other ids as learners, which goes through joint
+    /// consensus when more than one voter changes. Otherwise move one server:
     /// promote a learner, else shrink a full cluster, else add a learner.
     #[rule(weight = 0.5)]
     fn reconfigure(&mut self, tc: TestCase) {
@@ -363,7 +365,15 @@ impl Cluster {
         tc.assume(node.is_leader());
         let configuration = node.configuration();
         let voters: Vec<NodeId> = configuration.voters().collect();
-        let change = if let Some(learner) = configuration.learners().next() {
+        let change = if tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) == 0 {
+            // A non-empty subset of the ids, one bit per node.
+            let mask = tc.draw(gs::integers::<u32>().min_value(1).max_value((1 << NODES) - 1));
+            let (picked, learners): (Vec<usize>, Vec<usize>) =
+                (0..NODES).partition(|bit| mask & (1 << bit) != 0);
+            let members =
+                Members::new(picked.into_iter().map(node_id), learners.into_iter().map(node_id));
+            ConfigChange::SetMembers(members.expect("voters and learners are disjoint"))
+        } else if let Some(learner) = configuration.learners().next() {
             ConfigChange::AddVoter(learner)
         } else if voters.len() == NODES {
             let at = tc.draw(gs::integers::<usize>().min_value(0).max_value(voters.len() - 1));

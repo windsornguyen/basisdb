@@ -243,7 +243,7 @@ impl Leader {
 
         // Validate the change
         let current = core.effective_config();
-        change.validate(&current, core.config.membership_mode)?;
+        change.validate(&current)?;
 
         // Enforce learner catch-up before promotion.
         if let ConfigChange::AddVoter(id) = *change {
@@ -278,7 +278,7 @@ impl Leader {
         }
 
         // Apply the change to get new configuration
-        let new_config = change.apply(&current, core.config.membership_mode);
+        let new_config = change.apply(&current);
 
         // Create config entry
         let index = core.log().last_index() + 1;

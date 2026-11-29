@@ -88,7 +88,7 @@ pub use event::{
 pub use follower::Follower;
 pub use leader::Leader;
 pub use log::{Entry, EntryPayload, Log};
-pub use membership::{ConfigChange, ConfigChangeError, Configuration, Members, MembershipMode};
+pub use membership::{ConfigChange, ConfigChangeError, Configuration, Members};
 pub use precandidate::PreCandidate;
 
 use crate::{
@@ -654,8 +654,7 @@ mod tests {
     /// §4: Only one config change at a time
     #[test]
     fn rejects_concurrent_config_changes() {
-        let mut config = test_config(NodeId(0));
-        config.membership_mode = MembershipMode::JointConsensus;
+        let config = test_config(NodeId(0));
         let mut node = RaftNode::new(config, &[NodeId(0)]);
 
         // Become leader
@@ -663,7 +662,7 @@ mod tests {
             node.tick();
         }
 
-        // Start a config change (creates joint config in JointConsensus mode)
+        // Start a config change of one voter (applies as a simple config)
         let members = Members::new([NodeId(0), NodeId(1)], []).unwrap();
         let result = node.propose_config_change(&ConfigChange::SetMembers(members));
         assert!(result.is_ok());
@@ -733,8 +732,7 @@ mod tests {
     /// §4.3: Joint consensus requires majorities from both configs
     #[test]
     fn joint_consensus_requires_both_majorities() {
-        let mut config = test_config(NodeId(0));
-        config.membership_mode = MembershipMode::JointConsensus;
+        let config = test_config(NodeId(0));
         let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
         // Become leader
@@ -784,8 +782,7 @@ mod tests {
     /// §4.3: Joint consensus auto-completes to `C_new`
     #[test]
     fn joint_consensus_auto_completes() {
-        let mut config = test_config(NodeId(0));
-        config.membership_mode = MembershipMode::JointConsensus;
+        let config = test_config(NodeId(0));
         let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
         // Become leader
@@ -802,16 +799,16 @@ mod tests {
         assert!(node.is_leader());
         commit_noop(&mut node);
 
-        // Change config to remove NodeId(2): [0,1,2] → [0,1]
-        // Creates Joint{[0,1,2], [0,1]}
-        let members = Members::new([NodeId(0), NodeId(1)], []).unwrap();
+        // Replace NodeId(2) with NodeId(3): [0,1,2] → [0,1,3]
+        // Two voters change, so this creates Joint{[0,1,2], [0,1,3]}
+        let members = Members::new([NodeId(0), NodeId(1), NodeId(3)], []).unwrap();
         let result = node.propose_config_change(&ConfigChange::SetMembers(members));
         assert!(result.is_ok());
         assert!(node.core.effective_config().is_joint());
 
         let joint_index = node.core.log().last_index();
 
-        // For joint to commit: need 2/3 from [0,1,2] AND 2/2 from [0,1]
+        // For joint to commit: need 2/3 from [0,1,2] AND 2/3 from [0,1,3]
         // Leader (0) counts in both. NodeId(1) ack satisfies both majorities.
         let ack = Message {
             from: NodeId(1),
@@ -824,7 +821,7 @@ mod tests {
         };
         node.step(ack);
 
-        // Joint config should have committed and auto-completed to Simple{[0,1]}
+        // Joint config should have committed and auto-completed to Simple{[0,1,3]}
         // Log should now have: entry 1 = no-op, entry 2 = Joint, entry 3 = Simple (auto-appended)
         assert_eq!(node.core.log().last_index(), 3);
 
@@ -886,8 +883,7 @@ mod tests {
     /// Joint consensus requires majorities from BOTH configs (§4.3).
     #[test]
     fn joint_consensus_requires_dual_majorities() {
-        let mut config = test_config(NodeId(0));
-        config.membership_mode = MembershipMode::JointConsensus;
+        let config = test_config(NodeId(0));
         let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 
         // Become leader

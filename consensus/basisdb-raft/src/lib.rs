@@ -33,8 +33,8 @@ pub mod raft;
 
 // Re-export key Raft types at crate root for convenience
 pub use raft::{
-    Config as ConsensusConfig, ConfigChange, ConfigChangeError, Configuration, Members,
-    MembershipMode, RaftNode, SnapshotMeta,
+    Config as ConsensusConfig, ConfigChange, ConfigChangeError, Configuration, Members, RaftNode,
+    SnapshotMeta,
 };
 
 use std::fmt;

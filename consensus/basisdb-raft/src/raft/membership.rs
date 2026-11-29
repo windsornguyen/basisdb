@@ -1,13 +1,15 @@
 //! Cluster membership and configuration changes.
 //!
 //! Chapter 4 of the Raft dissertation describes two approaches for changing
-//! cluster membership safely:
+//! cluster membership safely, and a change picks one by its size:
 //!
-//! - **Single-server changes (§4.1-4.2)**: Only add or remove one server at a time.
-//!   This guarantees overlapping majorities between any two consecutive configs.
+//! - **Single-server changes (§4.1-4.2)**: A change of at most one voter
+//!   applies directly. Any two consecutive configurations then share a voter
+//!   in every pair of majorities.
 //!
-//! - **Joint consensus (§4.3)**: Arbitrary configuration changes via an intermediate
-//!   joint configuration that requires majorities from both old and new configs.
+//! - **Joint consensus (§4.3)**: A change of more voters goes through an
+//!   intermediate joint configuration that requires majorities from both old
+//!   and new configurations, then the leader appends the new one.
 //!
 //! Both approaches share key properties:
 //! - Configuration takes effect when the entry is *appended*, not when committed
@@ -19,25 +21,6 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::NodeId;
-
-/// How to handle membership changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MembershipMode {
-    /// Only allow adding or removing one server at a time (§4.1-4.2).
-    ///
-    /// Simpler and what most production systems use. The constraint that
-    /// only one server changes at a time guarantees that any majority of
-    /// the old config overlaps with any majority of the new config.
-    #[default]
-    SingleServer,
-
-    /// Allow arbitrary configuration changes via joint consensus (§4.3).
-    ///
-    /// More flexible but more complex. Changes go through an intermediate
-    /// joint configuration C_{old,new} that requires majorities from both
-    /// the old and new configurations for any decision.
-    JointConsensus,
-}
 
 /// A cluster configuration.
 ///
@@ -349,17 +332,14 @@ pub enum ConfigChange {
     AddLearner(NodeId),
     /// Remove a learner.
     RemoveLearner(NodeId),
-    /// Set a completely new configuration (only valid in `JointConsensus` mode).
+    /// Set a completely new configuration, through joint consensus when more
+    /// than one voter changes.
     SetMembers(Members),
 }
 
 impl ConfigChange {
-    /// Validate this change against the current configuration and mode.
-    pub fn validate(
-        &self,
-        current: &Configuration,
-        mode: MembershipMode,
-    ) -> Result<(), ConfigChangeError> {
+    /// Validate this change against the current configuration.
+    pub fn validate(&self, current: &Configuration) -> Result<(), ConfigChangeError> {
         // Can't change during joint consensus
         if current.is_joint() {
             return Err(ConfigChangeError::ChangeInProgress);
@@ -407,20 +387,6 @@ impl ConfigChange {
                 if new_voters == *voters && new_learners == *learners {
                     return Err(ConfigChangeError::NoChange);
                 }
-                if mode == MembershipMode::SingleServer {
-                    // Validate single-server constraint: at most one voter changes
-                    let added: Vec<_> =
-                        new_voters.iter().filter(|id| !voters.contains(id)).collect();
-                    let removed: Vec<_> =
-                        voters.iter().filter(|id| !new_voters.contains(id)).collect();
-
-                    if added.len() + removed.len() > 1 {
-                        return Err(ConfigChangeError::NotSingleChange {
-                            added: added.len(),
-                            removed: removed.len(),
-                        });
-                    }
-                }
                 if new_voters.is_empty() {
                     return Err(ConfigChangeError::WouldBeEmpty);
                 }
@@ -434,12 +400,9 @@ impl ConfigChange {
         Ok(())
     }
 
-    /// Apply this change to produce the next configuration.
-    ///
-    /// For `SingleServer` mode, returns the new simple configuration directly.
-    /// For `JointConsensus` mode, returns a joint configuration (for `SetMembers`)
-    /// or simple configuration (for Add/Remove which are single changes).
-    pub fn apply(&self, current: &Configuration, mode: MembershipMode) -> Configuration {
+    /// Apply this change to produce the next configuration: a joint one for
+    /// a `SetMembers` that changes more than one voter, else a simple one.
+    pub fn apply(&self, current: &Configuration) -> Configuration {
         let (voters, learners): (BTreeSet<NodeId>, BTreeSet<NodeId>) = match current {
             Configuration::Simple { voters, learners } => (voters.clone(), learners.clone()),
             Configuration::Joint { new, learners, .. } => (new.clone(), learners.clone()),
@@ -471,11 +434,9 @@ impl ConfigChange {
             ConfigChange::SetMembers(members) => {
                 let new_voters: BTreeSet<_> = members.voters().iter().copied().collect();
                 let new_learners: BTreeSet<_> = members.learners().iter().copied().collect();
-                if mode == MembershipMode::JointConsensus && voters != new_voters {
-                    // Enter joint consensus
+                if voters.symmetric_difference(&new_voters).count() > 1 {
                     Configuration::Joint { old: voters, new: new_voters, learners: new_learners }
                 } else {
-                    // Single-server mode or no actual change
                     Configuration::Simple { voters: new_voters, learners: new_learners }
                 }
             }
@@ -506,8 +467,6 @@ pub enum ConfigChangeError {
     WouldBeEmpty,
     /// No actual change (voters and learners identical).
     NoChange,
-    /// `SingleServer` mode requires exactly one change at a time.
-    NotSingleChange { added: usize, removed: usize },
     /// This node is not the leader.
     NotLeader,
     /// The leader has not committed an entry in its current term, so a new
@@ -534,12 +493,6 @@ impl std::fmt::Display for ConfigChangeError {
             Self::NotLearner(id) => write!(f, "{id} is not a learner"),
             Self::WouldBeEmpty => write!(f, "change would result in empty cluster"),
             Self::NoChange => write!(f, "configuration unchanged"),
-            Self::NotSingleChange { added, removed } => {
-                write!(
-                    f,
-                    "single-server mode requires exactly one change, got {added} added and {removed} removed"
-                )
-            }
             Self::NotLeader => write!(f, "not the leader"),
             Self::CurrentTermNotCommitted => {
                 write!(f, "leader has not committed an entry in its current term")
@@ -603,9 +556,9 @@ mod tests {
             Configuration::simple_with_learners(vec![NodeId(0), NodeId(1)], vec![NodeId(2)]);
         let change = ConfigChange::AddVoter(NodeId(2));
 
-        assert!(change.validate(&current, MembershipMode::SingleServer).is_ok());
+        assert!(change.validate(&current).is_ok());
 
-        let new = change.apply(&current, MembershipMode::SingleServer);
+        let new = change.apply(&current);
         assert_eq!(new, Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]));
     }
 
@@ -614,14 +567,14 @@ mod tests {
         let current = Configuration::simple(vec![NodeId(0), NodeId(1), NodeId(2)]);
         let change = ConfigChange::RemoveVoter(NodeId(2));
 
-        assert!(change.validate(&current, MembershipMode::SingleServer).is_ok());
+        assert!(change.validate(&current).is_ok());
 
-        let new = change.apply(&current, MembershipMode::SingleServer);
+        let new = change.apply(&current);
         assert_eq!(new, Configuration::simple(vec![NodeId(0), NodeId(1)]));
     }
 
     #[test]
-    fn single_server_rejects_multiple_changes() {
+    fn multiple_voter_change_enters_joint_consensus() {
         let current = Configuration::simple(vec![NodeId(0), NodeId(1)]);
         let change = ConfigChange::SetMembers(
             Members::new(
@@ -631,8 +584,11 @@ mod tests {
             .unwrap(),
         );
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
-        assert!(matches!(err, ConfigChangeError::NotSingleChange { .. }));
+        assert!(change.validate(&current).is_ok());
+        assert_eq!(
+            change.apply(&current),
+            Configuration::joint(vec![NodeId(0), NodeId(1)], vec![NodeId(2), NodeId(3)])
+        );
     }
 
     #[test]
@@ -641,9 +597,9 @@ mod tests {
         let change =
             ConfigChange::SetMembers(Members::new(vec![NodeId(2), NodeId(3)], vec![]).unwrap());
 
-        assert!(change.validate(&current, MembershipMode::JointConsensus).is_ok());
+        assert!(change.validate(&current).is_ok());
 
-        let new = change.apply(&current, MembershipMode::JointConsensus);
+        let new = change.apply(&current);
         assert!(new.is_joint());
         assert_eq!(
             new,
@@ -656,7 +612,7 @@ mod tests {
         let current = Configuration::joint(vec![NodeId(0), NodeId(1)], vec![NodeId(1), NodeId(2)]);
         let change = ConfigChange::AddVoter(NodeId(3));
 
-        let err = change.validate(&current, MembershipMode::JointConsensus).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::ChangeInProgress);
     }
 
@@ -665,7 +621,7 @@ mod tests {
         let current = Configuration::simple(vec![NodeId(0), NodeId(1)]);
         let change = ConfigChange::AddVoter(NodeId(1));
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::AlreadyVoter(NodeId(1)));
     }
 
@@ -674,7 +630,7 @@ mod tests {
         let current = Configuration::simple(vec![NodeId(0), NodeId(1)]);
         let change = ConfigChange::RemoveVoter(NodeId(2));
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::NotVoter(NodeId(2)));
     }
 
@@ -683,7 +639,7 @@ mod tests {
         let current = Configuration::simple(vec![NodeId(0)]);
         let change = ConfigChange::RemoveVoter(NodeId(0));
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::WouldBeEmpty);
     }
 
@@ -716,13 +672,13 @@ mod tests {
     fn learners_can_be_added_and_promoted() {
         let current = Configuration::simple(vec![NodeId(0)]);
         let add = ConfigChange::AddLearner(NodeId(1));
-        let cfg = add.apply(&current, MembershipMode::SingleServer);
+        let cfg = add.apply(&current);
         assert!(cfg.is_learner(NodeId(1)));
         assert!(!cfg.is_voter(NodeId(1)));
 
         // Promote learner to voter automatically removes from learner list
         let promote = ConfigChange::AddVoter(NodeId(1));
-        let cfg = promote.apply(&cfg, MembershipMode::SingleServer);
+        let cfg = promote.apply(&cfg);
         assert!(cfg.is_voter(NodeId(1)));
         assert!(!cfg.is_learner(NodeId(1)));
     }
@@ -732,7 +688,7 @@ mod tests {
         let current = Configuration::simple_with_learners(vec![NodeId(0)], vec![NodeId(1)]);
         let change = ConfigChange::AddLearner(NodeId(1));
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::AlreadyLearner(NodeId(1)));
     }
 
@@ -744,11 +700,7 @@ mod tests {
             Members::new(vec![NodeId(0), NodeId(1)], vec![NodeId(2)]).unwrap(),
         );
 
-        let err = change.validate(&current, MembershipMode::SingleServer).unwrap_err();
-        assert_eq!(err, ConfigChangeError::NoChange);
-
-        // Same in JointConsensus mode
-        let err = change.validate(&current, MembershipMode::JointConsensus).unwrap_err();
+        let err = change.validate(&current).unwrap_err();
         assert_eq!(err, ConfigChangeError::NoChange);
     }
 }
