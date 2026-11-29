@@ -25,8 +25,9 @@ use crate::exec::bind::{Bound, boolean, int};
 use crate::plan::Scalar;
 use crate::segment::ScalarType;
 
-/// Fixed seeds, so every morsel hashes a value the same way and distinct
-/// sets from different morsels and segments can be unioned.
+/// Fixed seeds, so every morsel hashes a value the same way: distinct sets
+/// from different morsels can be unioned, and a group key lands in the same
+/// merge partition from every morsel.
 const DISTINCT_SEEDS: [u64; 4] =
     [0x243f_6a88_85a3_08d3, 0x1319_8a2e_0370_7344, 0xa409_3822_299f_31d0, 0x082e_fa98_ec4e_6c89];
 
@@ -269,7 +270,7 @@ impl Acc {
     }
 }
 
-pub(crate) fn distinct_hasher() -> RandomState {
+pub(crate) fn fixed_hasher() -> RandomState {
     let [a, b, c, d] = DISTINCT_SEEDS;
     RandomState::with_seeds(a, b, c, d)
 }

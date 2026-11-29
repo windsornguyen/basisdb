@@ -105,6 +105,26 @@ ClickHouse groups by a `Dynamic` key, and 4.7 to 7.5x slower than the
 hinted table. It is 15 times slower than the no-hints table on Q4 and Q5, which
 group 895,614 filtered rows into 327,190 groups by `did`.
 
+## Performance ladder
+
+Each `perf(columnar)` commit removes the top cost of the last profile. Hot
+seconds at 10M, pinned and interleaved as above, with ClickHouse no-hints in
+the last row.
+
+| Step | Q1 | Q2 | Q3 | Q4 | Q5 |
+|---|---|---|---|---|---|
+| Before the ladder (`f84a374`) | 0.198 | 0.322 | 0.237 | 0.794 | 0.826 |
+| 1. Read only the projected columns | 0.030 | 0.171 | 0.056 | 0.650 | 0.725 |
+| 2. Partitioned merge and top-K | 0.027 | 0.150 | 0.058 | 0.238 | 0.278 |
+| ClickHouse no-hints | 1.067 | 1.036 | 0.653 | 0.042 | 0.050 |
+
+After step 2, Q5's profile has no serial tail: the busiest threads hold 390
+samples each. The kernel holds 61% of the samples, and 32% sits in
+`osq_lock` and `native_queued_spin_lock_slowpath`, reached from `malloc` and
+`realloc` through `mprotect`. glibc grows each thread's arena under the
+process's mmap lock, so the per-group key, string and state allocations
+contend on one lock.
+
 ## Where Q5 spends its time
 
 Before projection pushdown, one `perf record -g` of `bdb-columnar query` on

@@ -8,6 +8,8 @@
 use std::cmp::Ordering;
 use std::io::{self, Write};
 
+use rayon::prelude::*;
+
 use crate::plan::{Out, Plan, Scalar, Table};
 
 /// One finished group: its key values and its aggregate values, in plan order.
@@ -17,15 +19,22 @@ pub(crate) struct Group {
 }
 
 /// Evaluates `plan.output` for each group, then sorts and limits the rows.
-/// The plan must have passed `Plan::validate`.
+/// With a limit below the row count, only the first rows are sorted: a
+/// selection puts them in front first. The plan must have passed
+/// `Plan::validate`.
 pub(crate) fn finish(plan: &Plan, groups: Vec<Group>) -> Table {
     let mut rows: Vec<Vec<Scalar>> = groups
-        .into_iter()
+        .into_par_iter()
         .map(|group| plan.output.iter().map(|(_, out)| evaluate(out, &group)).collect())
         .collect();
-    rows.sort_by(|a, b| compare_rows(plan, a, b));
-    if let Some(limit) = plan.limit {
-        rows.truncate(limit);
+    let compare = |a: &Vec<Scalar>, b: &Vec<Scalar>| compare_rows(plan, a, b);
+    match plan.limit {
+        Some(limit) if limit < rows.len() => {
+            rows.select_nth_unstable_by(limit, compare);
+            rows.split_off(limit).into_par_iter().for_each(drop);
+            rows.sort_unstable_by(compare);
+        }
+        _ => rows.par_sort_unstable_by(compare),
     }
     Table { columns: plan.output.iter().map(|(name, _)| name.clone()).collect(), rows }
 }
