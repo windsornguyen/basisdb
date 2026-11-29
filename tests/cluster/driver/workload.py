@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""Check that acknowledged immutable keys remain readable across Raft leaders,
-while membership, leadership and client sessions change underneath them."""
+"""Check that acknowledged immutable keys and ingested table rows remain
+readable across Raft leaders, while membership, leadership and client
+sessions change underneath them."""
 
 import base64
 import http.client
@@ -43,6 +44,9 @@ UNKNOWN_SESSION = "unknown client session"
 # Nodes expire sessions idle for ten minutes of log time and sweep every minute.
 SESSION_EXPIRED_SECONDS = 11 * 60
 MAX_ABANDONED_SESSIONS = 8
+TABLE = "docs"
+# Few names, so the same field recurs across documents with a different type.
+FIELDS = ["a", "b", "nested", "tags"]
 
 
 class Replica(NamedTuple):
@@ -86,9 +90,22 @@ def rpc(
     transient: set[str] = TRANSIENT_CODES,
     refused: tuple[str, ...] = (),
 ) -> dict[str, str]:
+    target = f"{url}/{service}/{method}"
+    return call(target, method, json.dumps(request).encode(), transient, refused)
+
+
+def call(
+    target: str,
+    method: str,
+    data: bytes | None,
+    transient: set[str] = TRANSIENT_CODES,
+    refused: tuple[str, ...] = (),
+) -> dict[str, str]:
+    """POST data to target, or GET it when data is None, and classify a
+    refusal by its Connect error code."""
     message = Request(
-        f"{url}/{service}/{method}",
-        data=json.dumps(request).encode(),
+        target,
+        data=data,
         headers={"Content-Type": "application/json", "Connect-Protocol-Version": "1"},
     )
     try:
@@ -106,7 +123,7 @@ def rpc(
             "not leader"
         ):
             raise Unavailable(str(details)) from error
-        if code == "not_found" and method == "Get":
+        if code == "not_found" and method in ("Get", "Count"):
             raise MissingKey(str(details)) from error
         message = details.get("message", "")
         if any(text in message for text in refused):
@@ -171,6 +188,43 @@ def read(replica: Replica, key: str) -> str | None:
         return None
 
 
+def ingest(replica: Replica, documents: list[dict[str, object]]) -> None:
+    lines = "".join(json.dumps(document) + "\n" for document in documents)
+    call(f"{replica.url}/v1/tables/{TABLE}/ingest", "Ingest", lines.encode())
+
+
+def table_rows(replica: Replica) -> int:
+    """The rows a linearizable count reports; a table never ingested has none."""
+    try:
+        return int(call(f"{replica.url}/v1/tables/{TABLE}/count", "Count", None)["rows"])
+    except MissingKey:
+        return 0
+
+
+def value(case: hegel.TestCase, depth: int = 0) -> object:
+    """A JSON value of a drawn type, nesting at most twice."""
+    kinds = ["int", "text", "bool", "null"] + (["list", "object"] if depth < 2 else [])
+    kind = case.draw(generators.sampled_from(kinds))
+    if kind == "int":
+        return case.draw(generators.integers(min_value=-1_000_000, max_value=1_000_000))
+    if kind == "text":
+        return f"t{case.draw(generators.integers(min_value=0, max_value=100))}"
+    if kind == "bool":
+        return case.draw(generators.sampled_from([True, False]))
+    if kind == "list":
+        return [value(case, depth + 1) for _ in range(case.draw(generators.integers(0, 3)))]
+    if kind == "object":
+        return document(case, depth + 1)
+    return None
+
+
+def document(case: hegel.TestCase, depth: int = 0) -> dict[str, object]:
+    """A JSON object over a few recurring fields and, now and then, a new one."""
+    names = FIELDS + [f"f{case.draw(generators.integers(min_value=0, max_value=1_000))}"]
+    count_fields = case.draw(generators.integers(min_value=0, max_value=4))
+    return {case.draw(generators.sampled_from(names)): value(case, depth) for _ in range(count_fields)}
+
+
 def membership(replica: Replica) -> tuple[list[int], list[int]]:
     """The voters and learners the replica follows."""
     response = rpc(replica.url, "Membership", {}, service=ADMIN)
@@ -217,6 +271,10 @@ class Workload(hegel.StateMachine):
         self.acknowledged: deque[AcknowledgedWrite] = deque(maxlen=256)
         self.last_reconfigure = 0.0
         self.abandoned: deque[AbandonedSession] = deque()
+        # Rows acknowledged by an ingest, and rows sent at all, which an
+        # ambiguous ingest may or may not have added.
+        self.rows_acknowledged = 0
+        self.rows_sent = 0
 
     def take_reconfigure_turn(self) -> bool:
         """Admit one membership or leadership change per cooldown."""
@@ -241,6 +299,35 @@ class Workload(hegel.StateMachine):
         with self.lock:
             self.acknowledged.append(acknowledged)
         assertions.reachable("A Put is acknowledged")
+
+    @hegel.rule(weight=2)
+    def ingest_documents(self, case: hegel.TestCase) -> None:
+        """Ingest a few documents whose fields appear and change type, then
+        count the table on a leader. The count covers every acknowledged row
+        and never exceeds the rows sent."""
+        documents = [document(case) for _ in range(case.draw(generators.integers(1, 8)))]
+        with self.lock:
+            self.rows_sent += len(documents)
+        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            ingest(leader(first_replica), documents)
+        except Unavailable:
+            return
+        with self.lock:
+            self.rows_acknowledged += len(documents)
+            acknowledged = self.rows_acknowledged
+        try:
+            replica = leader(case.draw(generators.integers(0, len(replicas()) - 1)))
+            rows = table_rows(replica)
+        except Unavailable:
+            return
+        with self.lock:
+            sent = self.rows_sent
+        details = {"rows": rows, "acknowledged": acknowledged, "sent": sent, "reader": replica.node_id}
+        assertions.always(
+            acknowledged <= rows <= sent, "Ingested rows are never lost or duplicated", details
+        )
+        assertions.reachable("A table is queried after ingest", details)
 
     @hegel.rule(weight=1)
     def reconfigure(self, case: hegel.TestCase) -> None:
