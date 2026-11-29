@@ -12,14 +12,11 @@ use axum::Router as AxumRouter;
 use axum::routing::get;
 use basisdb_proto::generated::basisdb::admin::v1::AdminServiceExt;
 use basisdb_proto::generated::basisdb::kv::v1::{
-    DeleteRequest, DeleteResponse, GetRequest, GetResponse, HeadRequest, HeadResponse, KvService,
-    KvServiceExt, PutRequest, PutResponse, RegisterSessionRequest, RegisterSessionResponse,
-    StatusRequest, StatusResponse,
-};
-use basisdb_proto::generated::basisdb::kv::v1::{
-    CompactRequest, CompactResponse, ListNamespacesRequest, ListNamespacesResponse, ListRequest,
-    ListResponse, RangeRequest, RangeResponse, TxnRequest, TxnResponse, WatchRequest,
-    WatchResponse,
+    CompactRequest, CompactResponse, DeleteRequest, DeleteResponse, GetRequest, GetResponse,
+    HeadRequest, HeadResponse, KvService, KvServiceExt, ListNamespacesRequest,
+    ListNamespacesResponse, ListRequest, ListResponse, PutRequest, PutResponse, RangeRequest,
+    RangeResponse, RegisterSessionRequest, RegisterSessionResponse, StatusRequest, StatusResponse,
+    TxnRequest, TxnResponse, WatchRequest, WatchResponse,
 };
 use connectrpc::{
     ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceRequest, ServiceResult,
