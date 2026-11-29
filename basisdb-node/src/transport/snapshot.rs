@@ -134,8 +134,12 @@ async fn post_snapshot(
     let head_len = u64::try_from(head.len()).context("snapshot header length overflows u64")?;
     let signature = signer.finish();
     let mut stream =
-        unstalled(connect(addr, "/raft/snapshot", &signature, head_len + file_len)).await?;
-    unstalled(async { stream.write_all(&head).await.context("writing snapshot header") }).await?;
+        within_stall_timeout(connect(addr, "/raft/snapshot", &signature, head_len + file_len))
+            .await?;
+    within_stall_timeout(async {
+        stream.write_all(&head).await.context("writing snapshot header")
+    })
+    .await?;
     let mut copied = 0_u64;
     loop {
         let read = file.read(&mut chunk).await.context("reading snapshot")?;
@@ -144,18 +148,21 @@ async fn post_snapshot(
         }
         tokio::time::sleep(delay).await;
         let piece = &chunk[..read];
-        unstalled(async { stream.write_all(piece).await.context("writing snapshot body") }).await?;
+        within_stall_timeout(async {
+            stream.write_all(piece).await.context("writing snapshot body")
+        })
+        .await?;
         copied += u64::try_from(read).context("snapshot chunk length overflows u64")?;
     }
     anyhow::ensure!(
         copied == file_len,
         "snapshot changed from {file_len} to {copied} bytes while sending"
     );
-    unstalled(expect_no_content(stream, addr)).await
+    within_stall_timeout(expect_no_content(stream, addr)).await
 }
 
 /// Fail a step of the transfer that makes no progress for `SNAPSHOT_STALL_TIMEOUT`.
-async fn unstalled<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
+async fn within_stall_timeout<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
     timeout(SNAPSHOT_STALL_TIMEOUT, step)
         .await
         .with_context(|| format!("snapshot transfer stalled for {SNAPSHOT_STALL_TIMEOUT:?}"))?
