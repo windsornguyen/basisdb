@@ -33,7 +33,12 @@ class Replica(NamedTuple):
 
 
 class Unavailable(Exception):
-    """The request never obtained a definitive response."""
+    """The request never obtained a definitive response; `code` is the
+    Connect code of a transient refusal, empty for any other cause."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class NotLeader(Unavailable):
@@ -101,7 +106,7 @@ def call(
             raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
         code = details.get("code", "")
         if code in transient:
-            raise Unavailable(str(details)) from error
+            raise Unavailable(str(details), code) from error
         refusal = not_leader(details)
         if code == "failed_precondition" and refusal is not None:
             assertions.reachable(
