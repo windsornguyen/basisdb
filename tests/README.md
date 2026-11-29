@@ -119,6 +119,10 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 | `check_history` | Reads up to 64 keys at a drawn revision, then reads one at its create revision and just before its last write | `A key's revisions are ordered`, `A key reads as new at its create revision`, `A key's version counts its writes` |
 | `fill_store` | Puts values of up to 64 KiB until the store refuses one, and sometimes deletes them all | `A put is refused because the store is full` |
 | `slow_watch` | Watches a drawn range from up to 2,000 revisions back on a thread, pausing up to 5 ms between messages | `A watcher lags 1,000 revisions and catches up`, `A compaction passes a live watch`, `A follower installs a snapshot while a watch is open on it` |
+| `eventually` | Now and then, in a group of its own: stops faults, waits for every replica, then checks within 10 s each that a write commits, a fresh watch on every member receives it, no member campaigns, every member applies through the leader's index and node 4 agrees on its membership, and that replicas agree. It then ends the timeline | `The liveness check ran` and one `always` each |
+
+`BASISDB_EVENTUALLY=off` turns the eventually off, as `soak.sh` does, and
+`BASISDB_EVENTUALLY_AFTER=<seconds>` runs it after that much workload.
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up
