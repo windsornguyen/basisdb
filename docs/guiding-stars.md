@@ -6,7 +6,7 @@ result below. Each star answers a problem people hit with databases today.
 
 | Star | Problem it answers | Script | Status |
 |------|--------------------|--------|--------|
-| JSON in, SQL out | Migrations, and a second database for analytics | `examples/demo.sh` | Planned |
+| JSON in, SQL out | Migrations, and a second database for analytics | `examples/demo.sh` | Done |
 | ClickHouse speed, no ClickHouse | Postgres JSON is slow, ETL into a warehouse | `bench/jsonbench/run.sh` | Measured |
 | An event log on BasisDB | `LISTEN`/`NOTIFY` and outbox tables for change feeds | `examples/event-log.sh` | Planned |
 | Shapes change, queries keep working | `ALTER TABLE` on a live system | `examples/evolving-shapes.sh` | Planned |
@@ -19,6 +19,32 @@ result below. Each star answers a problem people hit with databases today.
 Start three nodes, send one million raw Bluesky events as NDJSON with no
 `CREATE TABLE`, and run SQL from `psql`. Then kill the leader and run the same
 queries against another node. The answers do not change.
+
+The script proves each of these on one host, or exits non-zero:
+
+- One million events ingest into `bluesky` with no DDL, and its count is one
+  million.
+- Seven queries answer through `psql`: the five JSONBench queries, a
+  projection with `WHERE`, `ORDER BY` and `LIMIT 5`, and `SELECT data LIMIT 3`,
+  which returns whole documents. A `SELECT` over all one million rows is
+  refused with the 100,000-row cap named.
+- A second million events, each line numbered by the client, stream into
+  `bluesky2` in 478 requests. The leader is killed with `SIGKILL` after 150
+  of them. The client follows a refusing node's leader hint, or tries the
+  next node. It resends a request whose reply was lost only after the new
+  leader shows the request's first line absent.
+- On the new leader, `bluesky2` holds exactly as many rows as were
+  acknowledged or found committed. Its sequence numbers are distinct and run
+  from 1 to the number of lines sent. `bluesky` still holds one million rows.
+- The seven queries give the same answers on the new leader as on the old
+  one.
+- The script prints the election time after the kill, the longest stall
+  between two finished requests, and the time of the final count check.
+
+The second load runs while the leader dies, so a lost reply is possible in
+every run. A request lost before its entry committed is resent. A request
+whose entry committed before the reply was lost is counted, not resent. Runs
+exercise both cases, depending on when the kill lands.
 
 ## ClickHouse speed, no ClickHouse
 

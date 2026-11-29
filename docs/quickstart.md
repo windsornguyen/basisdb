@@ -175,22 +175,42 @@ JSON operators, such as `data -> 'commit' ->> 'collection'`. A query sees every
 row acknowledged before it began, because the node confirms its leadership
 with a quorum first. An unknown table fails with `42P01`.
 
+A query without aggregation returns rows. `SELECT *` and `SELECT data` return
+each document as JSON text, and `data -> 'commit'` the JSON text of the value
+at that path. The text is rebuilt from the columns, so its object keys are
+sorted, and JSON nulls and empty objects are left out. `WHERE`, `ORDER BY` and
+`LIMIT` apply. Without `ORDER BY`, rows come in the order they were ingested.
+A query that would return more than 100,000 rows fails with SQLSTATE `54000`
+and asks for a `LIMIT`.
+
+```bash
+psql -h 127.0.0.1 -p 5433 -c "select data ->> 'did' as did from events order by did limit 10"
+psql -h 127.0.0.1 -p 5433 -c "select * from events limit 3"
+```
+
 Send SQL to the leader. In this alpha a follower serves no SQL: it refuses
 every query with SQLSTATE `57P03` and a message that names the leader, as the
 KV API does with `failed_precondition`.
 
-`examples/demo.sh` runs the whole path on one host. It starts three nodes,
-streams one million Bluesky events into a table named `bluesky`, runs the five
-JSONBench queries, kills the leader, and runs them again on the new leader.
-The answers must match.
+`examples/demo.sh` runs the whole path on one host. It starts three nodes and
+streams one million Bluesky events into a table named `bluesky`. It runs the
+five JSONBench queries and two that return rows, and shows that a `SELECT`
+over every row is refused. It then streams a second million events into
+`bluesky2`, numbering each line with a `_demo_seq` field, and kills the leader
+after 150 of the 478 requests. The client follows the leader a refusing node
+names, or tries the next node. The ingest route has no idempotency key, so a
+request whose reply was lost is resent only after the new leader shows its
+first line absent. On the new leader the script checks that `bluesky2` holds
+every numbered line exactly once and that `bluesky` still holds its million
+rows. Then it runs the seven queries again, and their answers must match.
 
 ```text
 $ examples/demo.sh
 Three nodes are up. Node 1 leads.
-Ingested 1000000 rows in 10.061 s.
+Ingested 1000000 rows in 9.069 s.
 
 Queries on node 1, the leader:
-Query times in ms: 32.737 36.504 31.022 43.967 39.209
+Query times in ms: 29.264 36.010 33.637 41.581 40.052 39.271 28.679
 event|count
 app.bsky.feed.like|448944
 app.bsky.graph.follow|360374
@@ -238,11 +258,33 @@ did:plc:tsyymlun4eqjuw7hqrhmwagd|813006
 did:plc:3ug235sfy2pz7cawmpsftb65|811602
 did:plc:doxhhgtxqiv47tmcovpbcqai|811404
 (3 rows)
+did|time_us|collection
+did:plc:iv7zoldxsiqk2vp5lj3w27eq|1732207162789926|app.bsky.graph.follow
+did:plc:z2sp374edfmpfr6g3xy47s6o|1732207162789515|app.bsky.feed.like
+did:plc:tzwdsm4glfm55qfashzsl4ul|1732207162789142|app.bsky.feed.like
+did:plc:ps6ytbha3ljh7eeyyaest42j|1732207162788702|app.bsky.feed.post
+did:plc:2ylhfjmgcnu4jswyggb22dsm|1732207162788452|app.bsky.graph.follow
+(5 rows)
+data
+{"commit":{"cid":"bafyreidblutgvj75o4q4akzyyejedjj6l3it6hgqwee6jpwv2wqph5fsgm","collection":"app.bsky.feed.post","operation":"create","record":{"$type":"app.bsky.feed.post","createdAt":"2024-11-21T16:09:27.095Z","langs":["en"],"reply":{"parent":{"cid":"bafyreibfglofvqou2yiqvwzk4rcgkhhxrbunyemshdjledgwymimqkg24e","uri":"at://did:plc:6tr6tuzlx2db3rduzr2d6r24/app.bsky.feed.post/3lbhqo2rtys2z"},"root":{"cid":"bafyreibfglofvqou2yiqvwzk4rcgkhhxrbunyemshdjledgwymimqkg24e","uri":"at://did:plc:6tr6tuzlx2db3rduzr2d6r24/app.bsky.feed.post/3lbhqo2rtys2z"}},"text":"aaaaah.  LIght shines in a corner of WTF...."},"rev":"3lbhtytnn2k2f","rkey":"3lbhtyteurk2y"},"did":"did:plc:yj3sjq3blzpynh27cumnp5ks","kind":"commit","time_us":1732206349000167}
+{"commit":{"cid":"bafyreia5l5vrkh5oj4cjyhcqby2dprhyvcyofo2q5562tijlae2pzih23m","collection":"app.bsky.feed.like","operation":"create","record":{"$type":"app.bsky.feed.like","createdAt":"2024-11-21T16:25:46.221Z","subject":{"cid":"bafyreidjvrcmckkm765mct5fph36x7kupkfo35rjklbf2k76xkzwyiauge","uri":"at://did:plc:azrv4rcbws6kmcga4fsbphg2/app.bsky.feed.post/3lbgjdpbiec2l"}},"rev":"3lbhuvzds6d2a","rkey":"3lbhuvzdked2a"},"did":"did:plc:3i4xf2v4wcnyktgv6satke64","kind":"commit","time_us":1732206349000644}
+{"commit":{"cid":"bafyreiew2p6cgirfaj45qoenm4fgumib7xoloclrap3jgkz5es7g7kby3i","collection":"app.bsky.graph.follow","operation":"create","record":{"$type":"app.bsky.graph.follow","createdAt":"2024-11-21T16:27:40.923Z","subject":"did:plc:r7cdh4sgzqbfdc6wcdxxti7c"},"rev":"3lbhuvze3gi2u","rkey":"3lbhuvzdtmi2u"},"did":"did:plc:gccfnqqizz4urhchsaie6jft","kind":"commit","time_us":1732206349001108}
+(3 rows)
 
-Killed node 1. Node 3 leads after 0.119 s.
+A SELECT without LIMIT over all one million rows:
+ERROR:  The query would return 1000000 rows, more than the 100000 a query without aggregation may return. Add LIMIT 100000 or less.
+
+Ingesting 1000000 more rows into bluesky2 in 478 requests.
+Killed node 1 after 150 requests. Node 3 leads after 0.318 s.
+The load stalled at most 1.077 s. The leader acknowledged 1000000 rows.
+Requests sent on to the leader a node named: 1.
+Requests resent after the new leader showed them absent: 1.
+Requests whose replies were lost but which committed, so not resent: 0, of 0 rows.
+On node 3, bluesky2 holds 1000000 rows, 1000000 distinct sequence numbers from 1 to 1000000, checked in 4.193 s.
+Both tables hold 2000000 rows: 1000000 + 1000000 acknowledged or found committed, each once.
 
 The same queries on node 3:
-Query times in ms: 2488.595 38.189 30.881 45.285 40.977
+Query times in ms: 28.794 35.677 30.793 40.574 38.429 42.033 29.389
 
 Node 3 gave the same answers as node 1.
 ```
