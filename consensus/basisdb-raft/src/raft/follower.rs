@@ -43,6 +43,16 @@ impl Follower {
         Self { leader, election_deadline: core.ticks + timeout, last_contact_tick: None }
     }
 
+    /// Create a follower from persisted state. It may have acknowledged a
+    /// leader's lease before it stopped, and keeps no record of that, so it
+    /// counts its restart as leader contact and refuses votes until a
+    /// minimum election timeout passes.
+    pub fn restored(core: &mut Core) -> Self {
+        let mut follower = Self::new(core, None);
+        follower.last_contact_tick = Some(core.ticks);
+        follower
+    }
+
     /// Create a follower after processing a leader-contacting RPC.
     pub fn after_leader_contact(core: &mut Core, leader: Option<NodeId>) -> Self {
         let mut follower = Self::new(core, leader);
@@ -370,9 +380,6 @@ impl Follower {
     }
 
     fn recently_heard_from_leader(&self, core: &Core) -> bool {
-        if self.leader.is_none() {
-            return false;
-        }
         let Some(last_contact_tick) = self.last_contact_tick else {
             return false;
         };

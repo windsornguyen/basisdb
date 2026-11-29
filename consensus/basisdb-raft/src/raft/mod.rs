@@ -205,7 +205,7 @@ impl RaftNode {
     /// Restore a node from persisted state.
     pub fn restore(config: Config, persistent: Persistent) -> Self {
         let mut core = Core::restore(config, persistent);
-        let follower = Follower::new(&mut core, None);
+        let follower = Follower::restored(&mut core);
         Self { core, role: RoleState::Follower(follower) }
     }
 

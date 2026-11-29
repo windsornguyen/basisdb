@@ -11,7 +11,7 @@
 //! leads a later term with commits the lease holder lacks. A failure here is a
 //! stale read the lease served.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use basisdb_raft::raft::{Config, Effects, Message, Payload, RaftNode, ReadOnly};
 use basisdb_raft::{Command, LogIndex, NodeId};
@@ -31,17 +31,21 @@ fn config(id: NodeId) -> Config {
 struct Cluster {
     nodes: BTreeMap<NodeId, RaftNode>,
     network: Vec<Message>,
+    /// Directed links that lose every message sent on them.
+    cut: BTreeSet<(NodeId, NodeId)>,
 }
 
 impl Cluster {
     fn new() -> Self {
         let nodes = IDS.iter().map(|&id| (id, RaftNode::new(config(id), &IDS))).collect();
-        Self { nodes, network: Vec::new() }
+        Self { nodes, network: Vec::new(), cut: BTreeSet::new() }
     }
 
     /// Send the node's messages, then apply what it committed so reads see it.
     fn absorb(&mut self, id: NodeId, effects: Effects) {
-        self.network.extend(effects.messages);
+        let cut = &self.cut;
+        let sent = effects.messages.into_iter().filter(|m| !cut.contains(&(m.from, m.to)));
+        self.network.extend(sent);
         let node = self.nodes.get_mut(&id).expect("node exists");
         let commit = node.commit_index();
         node.advance(commit);
@@ -210,4 +214,49 @@ fn delayed_timeout_now_after_abort_finds_no_lease() {
 
     cluster.assert_newer_leader_committed(old);
     cluster.assert_lease_safe(old);
+}
+
+/// A follower that acknowledged the lease crashes and restarts. It
+/// has lost its record of the leader's contact, so it would vote for a
+/// candidate cut off from the leader at once, inside the lease.
+#[test]
+fn restarted_follower_votes_for_no_one_inside_the_lease() {
+    let mut cluster = Cluster::new();
+    let old = cluster.elect();
+    let (follower, candidate) = Cluster::others(old);
+    cluster.cut.extend([(old, candidate), (candidate, old)]);
+    cluster.take(|m| m.from == candidate || m.to == candidate);
+
+    // The leader keeps its lease with `follower` alone while the cut-off
+    // candidate's election timer runs out. Hold its pre-votes back.
+    while !cluster.nodes[&candidate].is_precandidate() {
+        cluster.tick();
+        cluster.deliver(|m| m.from != candidate);
+    }
+
+    let persistent = cluster.nodes[&follower].persistent().clone();
+    cluster.nodes.insert(follower, RaftNode::restore(config(follower), persistent));
+
+    cluster.deliver(|m| m.to != old);
+    assert!(cluster.lease_read(old).is_some(), "{old} still serves reads from its lease");
+    cluster.assert_lease_safe(old);
+}
+
+/// Restored nodes refuse votes for a minimum election timeout, which their
+/// own election timers already wait out: a cluster restarted at once still
+/// elects a leader.
+#[test]
+fn full_cluster_restart_elects_a_leader() {
+    let mut cluster = Cluster::new();
+    let old = cluster.elect();
+    let term = cluster.nodes[&old].term();
+
+    let restored = IDS.map(|id| (id, cluster.nodes[&id].persistent().clone()));
+    for (id, persistent) in restored {
+        cluster.nodes.insert(id, RaftNode::restore(config(id), persistent));
+    }
+    cluster.network.clear();
+
+    let leader = cluster.elect();
+    assert!(cluster.nodes[&leader].term() > term, "the restarted cluster elects in a new term");
 }
