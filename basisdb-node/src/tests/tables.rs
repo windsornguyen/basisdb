@@ -122,7 +122,7 @@ async fn on_leader(
         let leader = wait_for_cluster_leader(&cluster.runtimes, nodes).await?;
         let path = format!("/v1/tables/docs/{route}");
         let (status, reply) = request(cluster.configs[leader].client_addr, method, &path, body)?;
-        if !reply.contains("not leader") {
+        if !reply.contains("not leader") && !reply.contains("leadership changed; retry") {
             return Ok((leader, status, reply));
         }
     }

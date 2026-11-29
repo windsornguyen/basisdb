@@ -19,6 +19,7 @@ use connectrpc::{ConnectError, ErrorCode};
 
 use super::cluster::Cluster;
 use super::wait_for_cluster_leader;
+use crate::command::{KvApplyResult, KvCommand};
 use crate::config::StoreConfig;
 use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS};
 
@@ -75,12 +76,15 @@ where
     for _ in 0..20 {
         let leader = wait_for_cluster_leader(&cluster.runtimes, nodes).await?;
         match call(leader).await {
-            Err(error) if error.message.as_deref().is_some_and(|m| m.starts_with("not leader")) => {
-            }
+            Err(error) if error.message.as_deref().is_some_and(leader_moved) => {}
             result => return Ok(result),
         }
     }
     bail!("the leader kept moving")
+}
+
+fn leader_moved(message: &str) -> bool {
+    message.starts_with("not leader") || message == "leadership changed; retry"
 }
 
 pub(super) async fn txn(
@@ -214,8 +218,12 @@ async fn invariant_append_commits_on_the_head_it_read() -> Result<()> {
 async fn invariant_retried_txn_applies_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 8192).await?;
-    let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
-    let client_id = super::registered_session(&cluster.runtimes[leader]).await?;
+    let register = |node: usize| cluster.runtimes[node].propose(KvCommand::RegisterSession);
+    let KvApplyResult::RegisterSession(session) = on_leader(&cluster, &ALL, register).await??
+    else {
+        bail!("session proposal returned the wrong result");
+    };
+    let client_id = session.client_id;
     let first = TxnRequest { client_id, sequence: 1, ..append(1, 0) };
     let applied = txn(&cluster, &ALL, first.clone()).await?;
     let retried = txn(&cluster, &ALL, first).await?;

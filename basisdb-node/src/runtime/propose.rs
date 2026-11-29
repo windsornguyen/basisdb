@@ -64,6 +64,14 @@ impl RaftRuntime {
         }
     }
 
+    /// A deposed leader cannot say when, or whether, its proposals apply, so their callers retry now.
+    pub(super) fn fail_waiters(&self) {
+        for (_, pending) in lock_waiters(&self.waiters).drain() {
+            let _ =
+                pending.sender.send(Err(ConnectError::unavailable("leadership changed; retry")));
+        }
+    }
+
     /// Queue a command for the flusher without waiting for it.
     pub(super) fn enqueue(&self, command: KvCommand) -> Result<(u64, Proposed), ConnectError> {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;

@@ -315,6 +315,9 @@ impl RaftRuntime {
             };
             effects = compacted;
         }
+        if was_leader && !machine.node.is_leader() {
+            self.fail_waiters();
+        }
         self.progress.notify_waiters();
         Ok(())
     }

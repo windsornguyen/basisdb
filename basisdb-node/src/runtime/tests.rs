@@ -8,6 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use basisdb_core::SharedString;
 use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
+use basisdb_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 use basisdb_storage::StorageOptions;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -98,6 +99,53 @@ async fn invariant_cancelled_delivery_does_not_reapply_a_command() {
     };
     assert_eq!(2, response.client_id);
     driver.abort();
+}
+
+/// The invariant: a leader that steps down fails its pending proposals at
+/// once with a retryable error, rather than leaving them to wait out
+/// `PROPOSAL_TIMEOUT` for an index it can no longer commit. The witness is a
+/// two-voter leader, elected by votes stepped by hand, whose proposal is
+/// refused once check-quorum deposes it, with no peer ever acking.
+#[tokio::test]
+async fn invariant_deposed_leader_fails_its_proposals_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.peers.insert(Slot(1), SocketAddr::from((Ipv4Addr::LOCALHOST, 19_093)));
+    let election_timeout = config.consensus.election_timeout.1;
+    let state = Arc::new(RwLock::new(KvState::new()));
+    let runtime = Arc::new(RaftRuntime::open(config, state).await.unwrap());
+    let flusher = tokio::spawn(runtime.clone().flush_proposals());
+    let peer = MemberId::first(Slot(1)).node();
+    let from_peer =
+        |term, payload| Message { from: peer, to: runtime.member.node(), term, payload };
+
+    runtime.tick(election_timeout).await.unwrap();
+    let term = runtime.machine.lock().await.node.term();
+    let granted = Payload::PreVoteResponse(PreVoteResponse { term, granted: true });
+    runtime.step(from_peer(term, granted)).await.unwrap();
+    let term = runtime.machine.lock().await.node.term();
+    let granted = Payload::VoteResponse(VoteResponse { granted: true });
+    runtime.step(from_peer(term, granted)).await.unwrap();
+    assert_eq!("leader", runtime.mode().await);
+
+    let proposing = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.propose(KvCommand::RegisterSession).await }
+    });
+    timeout(Duration::from_secs(1), async {
+        while runtime.waiters.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.tick(election_timeout).await.unwrap();
+    assert_eq!("follower", runtime.mode().await);
+    let Err(refused) = timeout(Duration::from_secs(1), proposing).await.unwrap().unwrap() else {
+        panic!("a leader no peer acked committed a proposal");
+    };
+    assert_eq!(Some("leadership changed; retry"), refused.message.as_deref());
+    flusher.abort();
 }
 
 fn test_config(path: &std::path::Path) -> NodeConfig {
