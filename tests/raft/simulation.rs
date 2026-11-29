@@ -24,7 +24,7 @@ use basisdb_raft::raft::{
     Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Members, Message, Payload,
     Persistent, RaftNode, ReadOnly,
 };
-use basisdb_raft::{Command, LogIndex, NodeId, Term};
+use basisdb_raft::{Command, LogIndex, NodeId, ReadIndex, Term};
 
 #[path = "simulation/checks.rs"]
 mod checks;
@@ -55,8 +55,7 @@ struct Committed {
 /// anywhere when it was made. A linearizable read must cover that index.
 struct PendingRead {
     node: usize,
-    term: Term,
-    read_index: LogIndex,
+    read: ReadIndex,
     floor: LogIndex,
 }
 
@@ -268,10 +267,9 @@ impl Cluster {
         let index = Self::draw_node(&tc);
         let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
         tc.assume(node.is_leader());
-        let term = node.term();
-        if let Ok((read_index, effects)) = node.request_read_index() {
+        if let Ok((read, effects)) = node.request_read_index() {
             let floor = self.committed.keys().max().copied().unwrap_or(0);
-            self.reads.push(PendingRead { node: index, term, read_index, floor });
+            self.reads.push(PendingRead { node: index, read, floor });
             self.absorb(index, effects);
         }
     }

@@ -180,6 +180,19 @@ impl fmt::Display for ProposeError {
 
 impl std::error::Error for ProposeError {}
 
+/// A read a leader accepted (§6.4). It is linearizable once a quorum has
+/// answered its read-index round, or a later one, in the term the read began,
+/// and the state machine has applied `index`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadIndex {
+    /// The commit index when the read began.
+    pub index: LogIndex,
+    /// The term the read began in.
+    pub term: Term,
+    /// The read-index round that confirms the read.
+    pub round: u64,
+}
+
 /// Error when requesting a linearizable read index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadIndexError {

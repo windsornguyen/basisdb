@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{LogIndex, NodeId, ReadIndexError};
+use crate::{LogIndex, NodeId, ReadIndex, ReadIndexError};
 
 use super::super::StepResult;
 use super::super::core::{Core, ReadOnly};
@@ -30,22 +30,13 @@ pub(super) struct PendingReadIndex {
 }
 
 impl Leader {
-    /// Check if this leader can serve a read at its current commit index (§6.4).
-    pub fn can_serve_reads(&self, core: &Core) -> bool {
-        Self::current_term_commit_index(core).is_some()
-            && self.confirmed_read_index >= core.commit_index
-            && core.last_applied >= core.commit_index
-    }
-
-    /// Get the highest read index confirmed by a quorum.
-    #[inline]
-    pub fn read_index(&self, _core: &Core) -> LogIndex {
-        self.confirmed_read_index
-    }
-
-    /// Check whether a requested read index is confirmed and applied.
-    pub fn read_index_ready(&self, core: &Core, read_index: LogIndex) -> bool {
-        self.confirmed_read_index >= read_index && core.last_applied >= read_index
+    /// Check whether a read is confirmed and applied. Only a round that
+    /// started after the read began confirms it: an earlier round's quorum
+    /// says nothing about entries a later leader committed since.
+    pub fn read_index_ready(&self, core: &Core, read: ReadIndex) -> bool {
+        read.term == core.term()
+            && self.confirmed_round >= read.round
+            && core.last_applied >= read.index
     }
 
     /// Start a read-index quorum round (§6.4), or confirm the read at once
@@ -53,15 +44,16 @@ impl Leader {
     pub fn request_read_index(
         &mut self,
         core: &Core,
-    ) -> Result<(LogIndex, Effects), ReadIndexError> {
+    ) -> Result<(ReadIndex, Effects), ReadIndexError> {
         let committed_in_term = Self::current_term_commit_index(core).is_some();
+        let (index, term) = (core.commit_index, core.term());
         if core.config.read_only == ReadOnly::LeaseBased
             && !self.lease_fenced
             && core.ticks < self.lease_expiry
             && committed_in_term
         {
-            self.confirmed_read_index = self.confirmed_read_index.max(core.commit_index);
-            return Ok((core.commit_index, Effects::none()));
+            let read = ReadIndex { index, term, round: self.confirmed_round };
+            return Ok((read, Effects::none()));
         }
 
         if let Some(pending) = &self.pending_read_index {
@@ -70,7 +62,8 @@ impl Leader {
         if !committed_in_term {
             return Err(ReadIndexError::CurrentTermNotCommitted);
         }
-        Ok((core.commit_index, self.start_read_index(core)))
+        let (round, effects) = self.start_read_index(core);
+        Ok((ReadIndex { index, term, round }, effects))
     }
 
     /// Resend a pending round on each heartbeat, or under leases start one,
@@ -82,12 +75,14 @@ impl Leader {
         if core.config.read_only == ReadOnly::LeaseBased
             && Self::current_term_commit_index(core).is_some()
         {
-            return self.start_read_index(core);
+            return self.start_read_index(core).1;
         }
         Effects::none()
     }
 
-    fn start_read_index(&mut self, core: &Core) -> Effects {
+    /// Start a round and return its id, which confirms reads that began
+    /// before it.
+    fn start_read_index(&mut self, core: &Core) -> (u64, Effects) {
         let id = self.next_read_id;
         self.next_read_id += 1;
         let pending = PendingReadIndex {
@@ -100,18 +95,18 @@ impl Leader {
 
         if pending.configuration.has_quorum(|voter| pending.acks.contains(&voter)) {
             self.confirm(core, &pending);
-            return Effects::none();
+            return (id, Effects::none());
         }
         let effects = Self::read_index_requests(core, &pending);
         self.pending_read_index = Some(pending);
-        effects
+        (id, effects)
     }
 
     /// A quorum acknowledged leadership after the round started, so no
     /// other leader can have committed before it, nor elected before the
     /// lease ends.
     fn confirm(&mut self, core: &Core, pending: &PendingReadIndex) {
-        self.confirmed_read_index = self.confirmed_read_index.max(pending.read_index);
+        self.confirmed_round = self.confirmed_round.max(pending.id);
         self.lease_expiry = pending.sent_at + core.config.election_timeout.0 / LEASE_DRIFT_FACTOR;
     }
 

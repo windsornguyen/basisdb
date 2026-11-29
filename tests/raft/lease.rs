@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
-//! Lease read scenarios (dissertation §6.4.1).
+//! Lease and read-index scenarios (dissertation §6.4, §6.4.1).
 #![allow(clippy::expect_used, clippy::panic)]
 //!
 //! Each test drives one interleaving by hand on a three-node cluster whose
@@ -104,8 +104,8 @@ impl Cluster {
     /// Serve a read from `id`'s lease: confirmed at once, with no round.
     fn lease_read(&mut self, id: NodeId) -> Option<LogIndex> {
         let node = self.nodes.get_mut(&id).expect("node exists");
-        let (index, effects) = node.request_read_index().ok()?;
-        (effects.messages.is_empty() && node.read_index_ready(index)).then_some(index)
+        let (read, effects) = node.request_read_index().ok()?;
+        (effects.messages.is_empty() && node.read_index_ready(read)).then_some(read.index)
     }
 
     /// The leader of a term later than `old`'s, with its commit index.
@@ -177,6 +177,36 @@ fn round_sent_before_timeout_now_grants_no_lease() {
 
     cluster.assert_newer_leader_committed(old);
     cluster.assert_lease_safe(old);
+}
+
+/// A read that falls back to a read-index round once the lease is fenced
+/// waits for that round's own quorum. A round confirmed before the read began
+/// proves nothing about entries a later leader has committed since (§6.4).
+#[test]
+fn read_waits_for_its_own_round() {
+    let mut cluster = Cluster::new();
+    let old = cluster.elect();
+    let (target, _) = Cluster::others(old);
+
+    // A heartbeat round reaches its quorum, then the leader hands off.
+    while !cluster.network.iter().any(is_read_index_request) {
+        cluster.tick();
+    }
+    cluster.deliver_all();
+    let effects = cluster.nodes.get_mut(&old).expect("leader").transfer_leadership(target);
+    cluster.absorb(old, effects.expect("transfer starts"));
+    cluster.deliver(|m| m.to != old);
+    cluster.assert_newer_leader_committed(old);
+    let (leader, term, commit) = cluster.newer_leader(old).expect("a later term has a leader");
+
+    let node = cluster.nodes.get_mut(&old).expect("node exists");
+    let (read, effects) = node.request_read_index().expect("the old leader still leads");
+    assert!(!effects.messages.is_empty(), "the fenced lease falls back to a round");
+    assert!(
+        !node.read_index_ready(read),
+        "stale read: {old} reported a read at index {read:?} ready before its own round reached \
+         a quorum, while {leader} leads term {term} with commit {commit}"
+    );
 }
 
 /// After a transfer aborts, a heartbeat round renews the lease, then

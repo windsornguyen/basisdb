@@ -41,21 +41,21 @@ impl Cluster {
     /// reflects every entry committed before the read began.
     fn check_reads(&mut self) {
         let nodes = &self.nodes;
-        self.reads.retain(|read| {
-            let Some(node) = nodes[read.node].as_ref() else { return false };
-            if !node.is_leader() || node.term() != read.term {
+        self.reads.retain(|pending| {
+            let Some(node) = nodes[pending.node].as_ref() else { return false };
+            if !node.is_leader() || node.term() != pending.read.term {
                 return false;
             }
-            if !node.read_index_ready(read.read_index) {
+            if !node.read_index_ready(pending.read) {
                 return true;
             }
             assert!(
-                read.read_index >= read.floor,
+                pending.read.index >= pending.floor,
                 "Read Index Safety: read at {} misses committed index {} on {} in term {}",
-                read.read_index,
-                read.floor,
+                pending.read.index,
+                pending.floor,
                 node.id(),
-                read.term
+                pending.read.term
             );
             false
         });

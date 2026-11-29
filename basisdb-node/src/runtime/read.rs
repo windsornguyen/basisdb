@@ -20,21 +20,21 @@ impl RaftRuntime {
     pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
         let deadline = Instant::now() + PROPOSAL_TIMEOUT;
-        let index = loop {
+        let read = loop {
             let notified = self.progress.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
                 let mut machine = self.machine.lock().await;
                 match machine.node.request_read_index() {
-                    Ok((index, effects)) => {
+                    Ok((read, effects)) => {
                         self.handle_effects(&mut machine, effects, true).await.map_err(
                             |error| {
                                 let error = self.fail(error);
                                 runtime_connect_error(&error)
                             },
                         )?;
-                        break index;
+                        break read;
                     }
                     // A round already in flight began before this read, so its
                     // index could miss writes that finished since. A new leader
@@ -57,7 +57,7 @@ impl RaftRuntime {
             notified.as_mut().enable();
             {
                 let machine = self.machine.lock().await;
-                if machine.node.read_index_ready(index) {
+                if machine.node.read_index_ready(read) {
                     return Ok(());
                 }
                 if !machine.node.is_leader() {

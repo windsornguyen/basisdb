@@ -57,8 +57,8 @@ pub struct Leader {
     next_read_id: u64,
     /// Read-index quorum round waiting for follower confirmations.
     pending_read_index: Option<PendingReadIndex>,
-    /// Highest read index confirmed by a quorum after the read was requested.
-    confirmed_read_index: LogIndex,
+    /// Highest read-index round a quorum has answered.
+    confirmed_round: u64,
     /// Tick before which this leader may serve reads without a round (§6.4.1).
     lease_expiry: u64,
     /// Set once this term sends `TimeoutNow`: the target's election skips
@@ -91,7 +91,7 @@ impl Leader {
             heartbeat_deadline: core.ticks + core.config.heartbeat_interval,
             next_read_id: 1,
             pending_read_index: None,
-            confirmed_read_index: 0,
+            confirmed_round: 0,
             lease_expiry: 0,
             lease_fenced: false,
             active: BTreeSet::new(),
@@ -602,17 +602,18 @@ mod tests {
             payload: EntryPayload::Command(Command(vec![])),
         });
         core.persistent.term = 1;
-        let (leader, _) = Leader::new(&mut core);
+        let (mut leader, _) = Leader::new(&mut core);
 
         // No entries committed yet
-        assert!(!leader.can_serve_reads(&core));
+        assert!(matches!(
+            leader.request_read_index(&core),
+            Err(ReadIndexError::CurrentTermNotCommitted)
+        ));
 
         // "Commit" the previous-term entry
         core.commit_index = 1;
 
         // Still can't serve reads - no current term entry committed
-        assert!(!leader.can_serve_reads(&core));
-        let mut leader = leader;
         assert!(matches!(
             leader.request_read_index(&core),
             Err(ReadIndexError::CurrentTermNotCommitted)
@@ -620,25 +621,54 @@ mod tests {
     }
 
     #[test]
-    fn can_serve_reads_after_current_term_commit_and_quorum() {
+    fn single_voter_confirms_read_at_once() {
         // Use single-node cluster where propose commits immediately
         let config = Config::new(NodeId(0)).with_parallel_disk_write(false).with_pipelining(false);
         let mut single_core = Core::new(config, &[NodeId(0)]);
         single_core.persistent.term = 1;
         let (mut single_leader, _) = Leader::new(&mut single_core);
 
-        // Initially can't serve reads
-        assert!(!single_leader.can_serve_reads(&single_core));
-
         // Propose commits immediately in single-node cluster
         single_leader.propose(&mut single_core, vec![Command(vec![42])]);
         single_core.last_applied = 2;
 
-        let (read_index, effects) = single_leader.request_read_index(&single_core).unwrap();
-        assert_eq!(read_index, 2);
+        let (read, effects) = single_leader.request_read_index(&single_core).unwrap();
+        assert_eq!(read.index, 2);
         assert!(effects.messages.is_empty());
-        assert!(single_leader.can_serve_reads(&single_core));
-        assert_eq!(single_leader.read_index(&single_core), 2);
+        assert!(single_leader.read_index_ready(&single_core, read));
+    }
+
+    /// A round confirmed before a read began does not confirm the read: a
+    /// newer leader may have committed since, so only the read's own round,
+    /// or a later one, proves this leader still led after the read began.
+    #[test]
+    fn earlier_round_does_not_confirm_a_later_read() {
+        let (mut core, mut leader, _) = test_setup();
+        core.log_mut().append(Entry {
+            term: 1,
+            index: 2,
+            payload: EntryPayload::Command(Command(vec![1])),
+        });
+        core.commit_index = 2;
+        core.last_applied = 2;
+        let ack = |id| {
+            Event::Message(Message {
+                from: NodeId(1),
+                to: NodeId(0),
+                term: 1,
+                payload: Payload::ReadIndexResponse(ReadIndexResponse { id, read_index: 2 }),
+            })
+        };
+
+        let (first, _) = leader.request_read_index(&core).unwrap();
+        leader.step(&mut core, ack(first.round));
+        assert!(leader.read_index_ready(&core, first));
+
+        let (second, _) = leader.request_read_index(&core).unwrap();
+        assert_eq!(second.index, first.index);
+        assert!(!leader.read_index_ready(&core, second));
+        leader.step(&mut core, ack(second.round));
+        assert!(leader.read_index_ready(&core, second));
     }
 
     #[test]
@@ -652,27 +682,28 @@ mod tests {
         core.commit_index = 2;
         core.last_applied = 2;
 
-        assert!(!leader.can_serve_reads(&core));
-        let (read_index, effects) = leader.request_read_index(&core).unwrap();
+        let (read, effects) = leader.request_read_index(&core).unwrap();
 
-        assert_eq!(read_index, 2);
+        assert_eq!(read.index, 2);
         assert_eq!(effects.messages.len(), 2);
         assert!(matches!(
             effects.messages[0].payload,
             Payload::ReadIndexRequest(ReadIndexRequest { id: 1, read_index: 2 })
         ));
-        assert!(!leader.read_index_ready(&core, read_index));
+        assert!(!leader.read_index_ready(&core, read));
 
         let msg = Message {
             from: NodeId(1),
             to: NodeId(0),
             term: 1,
-            payload: Payload::ReadIndexResponse(ReadIndexResponse { id: 1, read_index }),
+            payload: Payload::ReadIndexResponse(ReadIndexResponse {
+                id: 1,
+                read_index: read.index,
+            }),
         };
         leader.step(&mut core, Event::Message(msg));
 
-        assert!(leader.read_index_ready(&core, read_index));
-        assert!(leader.can_serve_reads(&core));
+        assert!(leader.read_index_ready(&core, read));
     }
 
     #[test]
@@ -686,16 +717,19 @@ mod tests {
         core.commit_index = 2;
         core.last_applied = 2;
 
-        let (read_index, _) = leader.request_read_index(&core).unwrap();
+        let (read, _) = leader.request_read_index(&core).unwrap();
         let stale = Message {
             from: NodeId(1),
             to: NodeId(0),
             term: 1,
-            payload: Payload::ReadIndexResponse(ReadIndexResponse { id: 99, read_index }),
+            payload: Payload::ReadIndexResponse(ReadIndexResponse {
+                id: 99,
+                read_index: read.index,
+            }),
         };
         leader.step(&mut core, Event::Message(stale));
 
-        assert!(!leader.read_index_ready(&core, read_index));
+        assert!(!leader.read_index_ready(&core, read));
     }
 
     #[test]
@@ -709,7 +743,7 @@ mod tests {
         core.commit_index = 2;
         core.last_applied = 2;
 
-        let (read_index, _) = leader.request_read_index(&core).unwrap();
+        let (read, _) = leader.request_read_index(&core).unwrap();
         leader.heartbeat_deadline = core.ticks;
 
         let StepResult { effects, .. } = leader.step(&mut core, Event::Tick);
@@ -726,10 +760,13 @@ mod tests {
                 from: NodeId(1),
                 to: NodeId(0),
                 term: 1,
-                payload: Payload::ReadIndexResponse(ReadIndexResponse { id: 1, read_index }),
+                payload: Payload::ReadIndexResponse(ReadIndexResponse {
+                    id: 1,
+                    read_index: read.index,
+                }),
             }),
         );
-        assert!(leader.read_index_ready(&core, read_index));
+        assert!(leader.read_index_ready(&core, read));
     }
 
     #[test]
@@ -743,7 +780,7 @@ mod tests {
         core.commit_index = 2;
         core.last_applied = 2;
 
-        let (read_index, _) = leader.request_read_index(&core).unwrap();
+        let (read, _) = leader.request_read_index(&core).unwrap();
         core.log_mut().append(Entry {
             term: 1,
             index: 3,
@@ -762,11 +799,14 @@ mod tests {
                 from: NodeId(1),
                 to: NodeId(0),
                 term: 1,
-                payload: Payload::ReadIndexResponse(ReadIndexResponse { id: 1, read_index }),
+                payload: Payload::ReadIndexResponse(ReadIndexResponse {
+                    id: 1,
+                    read_index: read.index,
+                }),
             }),
         );
 
-        assert!(leader.read_index_ready(&core, read_index));
+        assert!(leader.read_index_ready(&core, read));
     }
 
     #[test]
@@ -783,8 +823,8 @@ mod tests {
         core.last_applied = 4;
 
         assert_eq!(core.commit_index, 4);
-        let (read_index, _) = leader.request_read_index(&core).unwrap();
-        assert_eq!(read_index, 4);
-        assert_eq!(leader.read_index(&core), 4);
+        let (read, _) = leader.request_read_index(&core).unwrap();
+        assert_eq!(read.index, 4);
+        assert!(leader.read_index_ready(&core, read));
     }
 }

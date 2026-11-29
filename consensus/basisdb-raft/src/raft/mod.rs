@@ -97,8 +97,8 @@ pub use membership::{ConfigChange, ConfigChangeError, Configuration, Members};
 pub use precandidate::PreCandidate;
 
 use crate::{
-    Command, CommittedEntry, CompactError, LogIndex, NodeId, ProposeError, ReadIndexError,
-    TransferError,
+    Command, CommittedEntry, CompactError, LogIndex, NodeId, ProposeError, ReadIndex,
+    ReadIndexError, TransferError,
 };
 
 /// Role transition result.
@@ -378,17 +378,17 @@ impl RaftNode {
     }
 
     /// Start a linearizable read-index quorum round (leader only).
-    pub fn request_read_index(&mut self) -> Result<(LogIndex, Effects), ReadIndexError> {
+    pub fn request_read_index(&mut self) -> Result<(ReadIndex, Effects), ReadIndexError> {
         match &mut self.role {
             RoleState::Leader(leader) => leader.request_read_index(&self.core),
             _ => Err(ReadIndexError::NotLeader { leader_hint: self.leader() }),
         }
     }
 
-    /// Whether a previously requested read index is confirmed and applied.
-    pub fn read_index_ready(&self, read_index: LogIndex) -> bool {
+    /// Whether a read this leader accepted is confirmed and applied.
+    pub fn read_index_ready(&self, read: ReadIndex) -> bool {
         match &self.role {
-            RoleState::Leader(leader) => leader.read_index_ready(&self.core, read_index),
+            RoleState::Leader(leader) => leader.read_index_ready(&self.core, read),
             _ => false,
         }
     }
