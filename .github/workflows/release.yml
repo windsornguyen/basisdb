@@ -54,6 +54,9 @@ jobs:
       - name: License headers
         run: ci/check-headers.sh
         shell: bash
+      - name: Driver lint
+        run: pipx run ruff==0.16.8 check tests/cluster/driver
+        shell: bash
   console:
     name: Console
     runs-on: ubuntu-24.04

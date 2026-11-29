@@ -130,7 +130,7 @@ def call(
             raise Refused(code, message) from error
         assertions.unreachable(
             "KV API returns only expected error codes",
-            {"url": url, "method": method, "details": details},
+            {"target": target, "method": method, "details": details},
         )
         raise Unavailable(str(details)) from error
     except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:

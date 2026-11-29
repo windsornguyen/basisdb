@@ -187,6 +187,7 @@ export const release = workflow({
         {name: 'Dependencies', run: cargo('deny', 'check')},
         {name: 'Spelling', uses: typosV1, with: {config: 'typos.toml'}},
         {name: 'License headers', run: run('ci/check-headers.sh')},
+        {name: 'Driver lint', run: run('pipx', 'run', 'ruff==0.16.8', 'check', 'tests/cluster/driver')},
       ],
     }),
     console: job({
