@@ -1,6 +1,8 @@
 //! Linearizable reads and membership changes, which wait on runtime progress.
 
-use basisdb_raft::{ConfigChange, ConfigChangeError, LogIndex, ReadIndexError};
+use basisdb_raft::{
+    ConfigChange, ConfigChangeError, LogIndex, Members, NodeId, ReadIndexError, TransferError,
+};
 use connectrpc::ConnectError;
 use tokio::time::{Instant, timeout_at};
 
@@ -97,6 +99,60 @@ impl RaftRuntime {
                 }
             }
             wait_for(deadline, notified, "membership change timed out").await?;
+        }
+    }
+
+    /// Replace the voters and learners, through joint consensus when more than one voter changes.
+    pub(crate) async fn set_members(
+        &self,
+        voters: Vec<NodeId>,
+        learners: Vec<NodeId>,
+    ) -> Result<LogIndex, ConnectError> {
+        let members =
+            Members::new(voters, learners).map_err(|error| config_change_error(&error))?;
+        self.change_membership(ConfigChange::SetMembers(members)).await
+    }
+
+    /// Hand leadership to `target` and wait until this node steps down.
+    pub(crate) async fn transfer_leadership(
+        &self,
+        target: NodeId,
+    ) -> Result<Option<NodeId>, ConnectError> {
+        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
+        {
+            let mut machine = self.machine.lock().await;
+            let effects = match machine.node.transfer_leadership(target) {
+                Ok(effects) => effects,
+                Err(TransferError::NotLeader) => return Err(not_leader(machine.node.leader())),
+                Err(error) => return Err(transfer_error(&error)),
+            };
+            self.handle_effects(&mut machine, effects, true).await.map_err(|error| {
+                let error = self.fail(error);
+                runtime_connect_error(&error)
+            })?;
+        }
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                if !machine.node.is_leader() {
+                    return Ok(machine.node.leader());
+                }
+            }
+            wait_for(deadline, notified, "leadership transfer timed out").await?;
+        }
+    }
+}
+
+fn transfer_error(error: &TransferError) -> ConnectError {
+    match error {
+        TransferError::TransferInProgress => ConnectError::aborted(error.to_string()),
+        TransferError::TargetIsSelf => ConnectError::invalid_argument(error.to_string()),
+        TransferError::NotLeader | TransferError::TargetNotVoter => {
+            ConnectError::failed_precondition(error.to_string())
         }
     }
 }

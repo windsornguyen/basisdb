@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 
 use basisdb_proto::generated::basisdb::admin::v1::{
     AdminService, ChangeMembershipRequest, ChangeMembershipResponse, MembershipChange,
-    MembershipRequest, MembershipResponse,
+    MembershipRequest, MembershipResponse, SetMembersRequest, TransferLeadershipRequest,
+    TransferLeadershipResponse,
 };
 use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
@@ -52,6 +53,36 @@ impl AdminService for KvApi {
         }
         let index = self.runtime.change_membership(change).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
+    }
+
+    async fn set_members(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, SetMembersRequest>,
+    ) -> ServiceResult<ChangeMembershipResponse> {
+        let voters = request.voters.iter().copied().map(NodeId).collect::<Vec<_>>();
+        let learners = request.learners.iter().copied().map(NodeId).collect::<Vec<_>>();
+        if let Some(node) = voters.iter().chain(&learners).find(|id| !self.runtime.knows_peer(**id))
+        {
+            return Err(ConnectError::invalid_argument(format!(
+                "node {} has no Raft address; add it with ADD_LEARNER and raft_addr first",
+                node.0
+            )));
+        }
+        let index = self.runtime.set_members(voters, learners).await?;
+        Response::ok(ChangeMembershipResponse { index, ..Default::default() })
+    }
+
+    async fn transfer_leadership(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, TransferLeadershipRequest>,
+    ) -> ServiceResult<TransferLeadershipResponse> {
+        let leader = self.runtime.transfer_leadership(NodeId(request.node_id)).await?;
+        Response::ok(TransferLeadershipResponse {
+            leader: leader.map_or(0, |id| id.0),
+            ..Default::default()
+        })
     }
 }
 

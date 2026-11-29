@@ -11,6 +11,15 @@ service AdminService {
   // ChangeMembership proposes one change on the leader and returns once it
   // commits.
   rpc ChangeMembership(ChangeMembershipRequest) returns (ChangeMembershipResponse);
+
+  // SetMembers replaces the voters and learners in one request. A change of
+  // more than one voter goes through joint consensus (§4.3). Every named node
+  // must already have a Raft address.
+  rpc SetMembers(SetMembersRequest) returns (ChangeMembershipResponse);
+
+  // TransferLeadership hands leadership to a caught-up voter (§3.10) and
+  // returns once this node has stepped down.
+  rpc TransferLeadership(TransferLeadershipRequest) returns (TransferLeadershipResponse);
 }
 
 enum MembershipChange {
@@ -33,6 +42,20 @@ message ChangeMembershipRequest {
 message ChangeMembershipResponse {
   // Log index of the committed configuration entry.
   uint64 index = 1;
+}
+
+message SetMembersRequest {
+  repeated uint64 voters = 1;
+  repeated uint64 learners = 2;
+}
+
+message TransferLeadershipRequest {
+  uint64 node_id = 1;
+}
+
+message TransferLeadershipResponse {
+  // The leader this node knows of after stepping down, or 0 if none yet.
+  uint64 leader = 1;
 }
 
 message MembershipRequest {}
