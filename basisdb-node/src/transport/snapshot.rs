@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::time::{Duration, timeout};
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{PeerTransport, Rejection, connect, expect_no_content, signature_header};
 use crate::RaftKey;
@@ -84,7 +84,7 @@ impl PeerTransport {
             let envelope = Envelope { from, term };
             let sent = timeout(SNAPSHOT_RPC_TIMEOUT, post_snapshot(addr, &key, &envelope, &path));
             match sent.await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => info!(to = to.0, "sent Raft snapshot"),
                 Ok(Err(error)) => {
                     warn!(error = %format!("{error:#}"), to = to.0, "failed to send Raft snapshot");
                 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use basisdb_raft::raft::{Effects, Message};
 use basisdb_raft::{NodeId, RaftNode};
 use tokio::sync::MutexGuard;
+use tracing::info;
 
 use super::{RaftRuntime, RuntimeError};
 use crate::auth::RaftSigner;
@@ -38,8 +39,9 @@ impl RaftRuntime {
         let was_leader = machine.node.is_leader();
         let mut effects = machine.node.step(message);
         let installed = async {
-            if effects.install_snapshot.take().is_some() {
+            if let Some(meta) = effects.install_snapshot.take() {
                 snapshot::install_incoming(&self.config.snapshot_dir())?;
+                info!(index = meta.index, term = meta.term, "installed Raft snapshot");
                 for (id, addr) in &restored.peers {
                     self.transport.add(*id, *addr);
                 }
