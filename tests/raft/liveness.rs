@@ -218,3 +218,31 @@ fn follower_answers_an_append_below_its_snapshot() {
     let matched = cluster.nodes[&leader].match_index(follower).expect("leader tracks it");
     assert!(matched >= snapshot, "the leader matched {follower} at {matched}, below {snapshot}");
 }
+
+/// With one of four voters down, an election needs every live vote. A
+/// pre-candidate that hears a higher-term vote request steps down, and as
+/// a follower it must still answer the request, as etcd's `Step` does on a
+/// higher term, or no candidate ever gathers a quorum.
+#[test]
+fn precandidate_answers_the_vote_request_it_steps_down_on() {
+    let mut cluster = Cluster::new(4, |config| config);
+    let leader = cluster.elect();
+    cluster.nodes.remove(&leader);
+    let live: Vec<NodeId> = cluster.nodes.keys().copied().collect();
+    let (waiting, campaigner, voter) = (live[0], live[1], live[2]);
+
+    // `waiting` becomes a pre-candidate whose own requests are lost.
+    while !cluster.nodes[&waiting].is_precandidate() {
+        cluster.tick(waiting);
+    }
+    cluster.network.clear();
+    for _ in 0..ELECTION_TIMEOUT.0 {
+        cluster.tick(voter);
+    }
+    while !cluster.nodes[&campaigner].is_precandidate() {
+        cluster.tick(campaigner);
+    }
+    cluster.network.retain(|m| m.from == campaigner);
+    cluster.deliver();
+    assert!(cluster.nodes[&campaigner].is_leader(), "{campaigner} won with every live vote");
+}
