@@ -8,8 +8,9 @@ RUN set -eu; \
     && rustup target add x86_64-unknown-linux-gnu
 WORKDIR /src
 COPY . .
+# No target cache mount: cargo trusts file mtimes, and trees synced from different
+# worktrees share mtimes, so a shared target served one tree's build to another.
 RUN --mount=type=cache,id=basisdb-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=basisdb-cargo-target,target=/src/target,sharing=locked \
     set -eu; \
     linker=cc; strip_binary=strip; \
     if [ "$BUILDARCH" != amd64 ]; then \
