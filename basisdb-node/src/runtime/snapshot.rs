@@ -17,11 +17,13 @@ use crate::auth::RaftSigner;
 use crate::snapshot;
 
 impl RaftRuntime {
-    // The file lands before the compacted log is saved, so on restart it never trails the WAL.
+    // The file lands before the compacted log is saved, so on restart it never trails the WAL
+    // (§5.1: store the restart state, then discard the log prefix).
     pub(super) async fn take_snapshot_if_due(
         &self,
         node: &mut RaftNode,
     ) -> Result<Option<Effects>, RuntimeError> {
+        // §5.1.2: snapshot when the log reaches a fixed size, counted in entries.
         let applied = node.last_applied();
         if applied.saturating_sub(node.snapshot_meta().index) < self.config.snapshot_entries {
             return Ok(None);
@@ -32,7 +34,8 @@ impl RaftRuntime {
         Ok(Some(effects))
     }
 
-    /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it.
+    /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it
+    /// (Figure 5.3 step 8: reset the state machine from the snapshot).
     pub(crate) async fn install_snapshot(&self, message: Message) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;

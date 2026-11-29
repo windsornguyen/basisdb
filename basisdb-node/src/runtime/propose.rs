@@ -72,7 +72,7 @@ impl RaftRuntime {
         }
     }
 
-    /// Propose queued commands in batches; new ones queue behind a batch's fsync (§10.2.1).
+    /// Propose queued commands in batches; new ones queue behind a batch's fsync (§10.2.2).
     pub(super) async fn flush_proposals(self: Arc<Self>) -> Result<(), RuntimeError> {
         loop {
             self.flush.notified().await;
@@ -120,7 +120,8 @@ fn lock_queue(queue: &StdMutex<Vec<PendingProposal>>) -> StdMutexGuard<'_, Vec<P
     }
 }
 
-// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock.
+// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock
+// (§6.3: "the leader augments each command that it appends to the Raft log with its current time").
 #[expect(clippy::disallowed_types, reason = "the leader stamps proposals with wall-clock time")]
 fn unix_time_ms() -> Result<u64, ConnectError> {
     let elapsed = std::time::SystemTime::now()

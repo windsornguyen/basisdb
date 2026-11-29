@@ -37,7 +37,8 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// Create a new follower with a random election deadline.
+    /// Create a new follower with a random election deadline (§3.4: timeouts
+    /// drawn from a fixed interval keep split votes rare).
     pub fn new(core: &mut Core, leader: Option<NodeId>) -> Self {
         let timeout = core.random_election_timeout();
         Self { leader, election_deadline: core.ticks + timeout, last_contact_tick: None }
@@ -46,7 +47,8 @@ impl Follower {
     /// Create a follower from persisted state. It may have acknowledged a
     /// leader's lease before it stopped, and keeps no record of that, so it
     /// counts its restart as leader contact and refuses votes until a
-    /// minimum election timeout passes.
+    /// minimum election timeout passes (§6.4.1: a quorum's acknowledgment
+    /// promises no other leader for about an election timeout).
     pub fn restored(core: &mut Core) -> Self {
         let mut follower = Self::new(core, None);
         follower.last_contact_tick = Some(core.ticks);
@@ -72,9 +74,10 @@ impl Follower {
             // DiskWriteComplete is only relevant for leader
             Event::DiskWriteComplete(_) => StepResult::none(),
             Event::Message(msg) => {
-                // Guard against disruptive elections (§4): if we've heard from a leader
-                // recently, do not update term or grant a vote.
-                // A transfer election bypasses it, as etcd's campaignTransfer does.
+                // §4.2.3: within the minimum election timeout of hearing from a
+                // leader, neither update the term nor grant a vote. A transfer
+                // election has the leader's permission to disrupt it (§4.2.3),
+                // as etcd's campaignTransfer does.
                 if matches!(
                     msg.payload,
                     Payload::VoteRequest(VoteRequest { transfer: false, .. })
@@ -91,7 +94,7 @@ impl Follower {
                     ));
                 }
 
-                // Higher term: update and reset
+                // Figure 3.1, All Servers: a term T > currentTerm sets currentTerm = T.
                 let mut term_updated = false;
                 if msg.term > core.term() {
                     term_updated = core.maybe_update_term(msg.term);
@@ -104,7 +107,7 @@ impl Follower {
                     }
                 }
 
-                // Stale term: reject
+                // Figure 3.1, receivers step 1: reply false if term < currentTerm (§3.3).
                 if msg.term < core.term() {
                     return StepResult::stay(Self::reject_stale(core, &msg));
                 }
@@ -118,12 +121,14 @@ impl Follower {
                     Payload::InstallSnapshotRequest(req) => {
                         self.handle_install_snapshot(core, msg.from, req)
                     }
+                    // §3.10: TimeoutNow has the effect of the election timer firing.
                     Payload::TimeoutNow if self.leader == Some(msg.from) => {
                         StepResult::to_transfer_candidate(Effects::none())
                     }
                     _ => StepResult::none(),
                 };
 
+                // Figure 3.1, State: currentTerm is on stable storage before replying (§3.8).
                 if term_updated {
                     effects = effects.with_persist();
                 }
@@ -134,8 +139,10 @@ impl Follower {
 
     fn handle_tick(&mut self, core: &mut Core) -> StepResult {
         core.ticks += 1;
+        // Figure 3.1, Followers: an election timeout with no AppendEntries from
+        // the leader and no vote granted converts to candidate (§3.4).
         if core.ticks >= self.election_deadline {
-            // Use PreVote if enabled (§4.2.3)
+            // §9.6: Pre-Vote asks a majority before the term is incremented.
             if core.config.prevote {
                 StepResult::to_precandidate(Effects::none())
             } else {
@@ -152,15 +159,20 @@ impl Follower {
         from: NodeId,
         req: VoteRequest,
     ) -> StepResult {
+        // §3.6.1: deny the vote if this log is more up-to-date than the candidate's.
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
+        // Stricter than §4.1, which grants votes to candidates outside the latest configuration.
         let candidate_is_voter = core.effective_config().is_voter(from);
+        // Figure 3.1, RequestVote receiver step 2: votedFor is null or candidateId (§3.4).
         let can_vote = core.can_vote_for(from);
         let granted = candidate_is_voter && can_vote && dominated;
 
         let mut effects = Effects::none();
         if granted {
             core.vote_for(from);
+            // Figure 3.1, Followers: granting a vote restarts the election timeout.
             self.reset_deadline(core);
+            // §3.8: votedFor is persisted before the reply, so a restart cannot vote twice.
             effects = effects.with_persist();
         }
 
@@ -179,17 +191,21 @@ impl Follower {
         from: NodeId,
         req: &AppendRequest,
     ) -> StepResult {
+        // §6.2: followers track the leader's identity to redirect clients.
         self.leader = Some(from);
         self.record_contact(core);
+        // §3.4: valid RPCs from the leader keep this server a follower.
         self.reset_deadline(core);
 
-        // Consistency check (§3.5)
+        // Figure 3.1, AppendEntries receiver step 2: reply false if the log has no
+        // entry at prevLogIndex whose term matches prevLogTerm (§3.5 consistency check).
         if req.prev_log_index > 0
             && (req.prev_log_index > core.log().last_index()
                 || core.log().term_at(req.prev_log_index) != req.prev_log_term)
         {
             // Hint below the rejected index, or a leader whose log is no longer
             // than this divergent one would retry the same index forever.
+            // §4.2.1: the follower's log length lets the leader cap nextIndex.
             let hint = core.log().last_index().min(req.prev_log_index - 1);
             let resp = Message {
                 from: core.id(),
@@ -203,14 +219,16 @@ impl Follower {
             return StepResult::stay(Effects::none().with_message(resp));
         }
 
-        // Append entries (truncate conflicts)
         let mut persist = false;
         for entry in &req.entries {
             let existing_term = core.log().term_at(entry.index);
+            // Figure 3.1, AppendEntries receiver step 3: delete a conflicting
+            // entry and all that follow it (§3.5).
             if existing_term != 0 && existing_term != entry.term {
-                // Conflict: truncate from here
                 core.log_mut().truncate_after(entry.index - 1);
             }
+            // Figure 3.1, AppendEntries receiver step 4: append entries not
+            // already in the log, so a repeated RPC is harmless (§3.7).
             if entry.index > core.log().last_index() {
                 core.log_mut().append(Entry {
                     term: entry.term,
@@ -218,14 +236,16 @@ impl Follower {
                     payload: entry.payload.clone(),
                 });
                 persist = true;
-                // Config entries take effect immediately (§4) - effective_config() reflects this
+                // §4.1: a configuration entry takes effect once it is in the log.
             }
         }
 
-        // Update commit index
+        // Figure 3.1, AppendEntries receiver step 5: commitIndex =
+        // min(leaderCommit, index of last new entry).
         let last_new = req.entries.last().map_or(req.prev_log_index, |entry| entry.index);
         core.commit_index = core.commit_index.max(req.leader_commit.min(last_new));
 
+        // §3.8: new entries are persisted before the reply counts them toward commitment.
         let mut effects = Effects::none();
         if persist {
             effects = effects.with_persist();
@@ -243,7 +263,8 @@ impl Follower {
         StepResult::stay(effects.with_message(resp))
     }
 
-    /// Handle read-index heartbeat request (§6.4).
+    /// Handle read-index heartbeat request (§6.4 step 3: acknowledge the
+    /// leader's new round of heartbeats).
     fn handle_read_index_request(
         &mut self,
         core: &mut Core,
@@ -266,16 +287,19 @@ impl Follower {
         StepResult::stay(Effects::none().with_message(resp))
     }
 
-    /// Handle `InstallSnapshot` RPC (§5, Figure 5.3).
+    /// Handle `InstallSnapshot` RPC (Figure 5.3).
     ///
-    /// Per Figure 5.3 receiver implementation:
-    /// 1. Reply immediately if term < currentTerm (handled by caller)
-    /// 2. Create/write snapshot file at given offset (delegated to I/O layer)
-    /// 3. If done is false, reply and wait for more chunks (delegated to I/O)
-    /// 4. If existing log entry has same index/term as snapshot's last entry,
-    ///    retain entries following it and reply
-    /// 5. Otherwise discard the log suffix
-    /// 6. Reset state machine using snapshot contents (delegated to I/O layer)
+    /// Figure 5.3, receiver implementation:
+    /// 1. Reply immediately if term < currentTerm (in `step`).
+    /// 2. to 4. Create the file, write each chunk at its offset, and wait for
+    ///    `done` (the node's transport receives the whole file first).
+    /// 5. If lastIndex is larger than the latest snapshot's, save the file and
+    ///    the Raft state (lastIndex, lastTerm, lastConfig).
+    /// 6. If an entry has lastIndex's index and term, discard the log through
+    ///    lastIndex, retain the entries after it, and reply.
+    /// 7. Otherwise discard the entire log.
+    /// 8. Reset the state machine from the snapshot and load lastConfig (the
+    ///    node, on the `install_snapshot` effect).
     fn handle_install_snapshot(
         &mut self,
         core: &mut Core,
@@ -301,6 +325,7 @@ impl Follower {
         };
 
         // Already covered: answer again so a retransmit cannot wedge the leader.
+        // Figure 5.3 step 5 saves only a snapshot past the latest one.
         if meta.index <= core.log().snapshot_index() {
             return StepResult::stay(reply(true));
         }
@@ -311,7 +336,8 @@ impl Follower {
             return StepResult::stay(reply(matches));
         }
 
-        // §5, step 5: Discard entire log and install snapshot metadata
+        // Figure 5.3 steps 5 to 7: save the metadata, keep a matching suffix,
+        // else discard the entire log.
         core.log_mut().install_snapshot(meta.index, meta.term, meta.configuration.clone());
         core.commit_index = meta.index;
         core.last_applied = core.last_applied.max(meta.index);
@@ -341,7 +367,7 @@ impl Follower {
     }
 
     fn reject_due_to_active_leader(core: &Core, msg: &Message) -> Effects {
-        // Deny vote without updating term to preserve the current leader.
+        // §4.2.3: deny the vote without updating the term, so the leader stays.
         let payload = match &msg.payload {
             Payload::PreVoteRequest(_) => {
                 Payload::PreVoteResponse(PreVoteResponse { term: core.term(), granted: false })
@@ -363,6 +389,8 @@ impl Follower {
         msg_term: u64,
         req: PreVoteRequest,
     ) -> Effects {
+        // §9.6: grant a pre-vote if the candidate's log is up-to-date enough and
+        // no leader was heard from for a baseline election timeout (in `step`).
         // Grant pre-vote if:
         // 1. Candidate's next_term is greater than our term
         // 2. Candidate's log is at least as up-to-date as ours

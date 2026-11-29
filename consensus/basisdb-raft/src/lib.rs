@@ -219,7 +219,7 @@ pub struct ReadIndex {
 pub enum ReadIndexError {
     /// This node is not the leader.
     NotLeader { leader_hint: Option<NodeId> },
-    /// The leader has not committed an entry from its current term yet.
+    /// The leader has not committed an entry from its current term yet (§6.4 step 1).
     CurrentTermNotCommitted,
     /// A previous read-index quorum round is still pending.
     ReadInProgress { read_index: LogIndex },
@@ -268,7 +268,7 @@ impl fmt::Display for TransferError {
 
 impl std::error::Error for TransferError {}
 
-/// Error when compacting the log into a snapshot (§5).
+/// Error when compacting the log into a snapshot (§5.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactError {
     /// The state machine has not applied the index, so a snapshot at it

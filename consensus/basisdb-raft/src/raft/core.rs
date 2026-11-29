@@ -42,10 +42,11 @@ pub enum ReadOnly {
 /// - `electionTimeout`: when followers start elections
 /// - `MTBF`: mean time between server failures (months)
 ///
-/// The dissertation recommends (Chapter 9):
+/// The dissertation recommends (§9.4):
 /// - Election timeout: 150–300ms ("conservative election timeout")
-/// - Heartbeat interval: ½ × minimum election timeout
-/// - Election randomness: ≥50ms range to avoid split votes
+/// - Heartbeat interval: ½ × minimum election timeout (the LAN benchmark's)
+/// - Election randomness: 5 ms already helps; a 50 ms range bounded the
+///   worst case at 513 ms
 ///
 /// Default values assume 1 tick = 1ms. Adjust if your tick rate differs.
 // Each flag toggles an independent dissertation feature or optimization.
@@ -56,19 +57,20 @@ pub struct Config {
     pub id: NodeId,
     /// Election timeout range in ticks: [min, max).
     ///
-    /// Per §3.9: "likely somewhere between 10–500ms"
-    /// Per Chapter 9: "We recommend using a conservative election timeout
-    /// such as 150–300ms"
+    /// Per §3.9: "likely to be somewhere between 10–500 ms"
+    /// Per §9.4: "We recommend using a conservative election timeout such as
+    /// 150–300 ms"
     pub election_timeout: (u64, u64),
     /// Heartbeat interval in ticks.
     ///
-    /// Per Chapter 9 benchmark: "heartbeat interval... was half of the
+    /// Per the §9.4 benchmark: "its heartbeat interval, which was half of the
     /// minimum election timeout"
     pub heartbeat_interval: u64,
     /// Max entries per `AppendEntries` message.
     pub max_entries_per_msg: u64,
     /// Max command bytes per `AppendEntries` message; a message always
-    /// carries at least one entry (§10.2.1 batching).
+    /// carries at least one entry (§10.2.2 batching; `LogCabin` caps one at a
+    /// megabyte).
     pub max_bytes_per_msg: u64,
     /// Max unacknowledged appends in flight to one follower (§10.2.2).
     pub max_inflight_msgs: usize,
@@ -76,7 +78,8 @@ pub struct Config {
     pub max_uncommitted_entries: u64,
     /// Max command bytes across uncommitted log entries.
     pub max_uncommitted_bytes: u64,
-    /// Enable `PreVote` protocol (§4.2.3).
+    /// Enable `PreVote` protocol (§9.6; §4.2.3 shows it alone does not stop
+    /// disruptive servers).
     ///
     /// When enabled, nodes send a "pre-vote" request before starting a real
     /// election. This prevents partitioned nodes from incrementing their term
@@ -103,7 +106,8 @@ pub struct Config {
     /// below `match_index + 1`, and the follower is probed again.
     pub pipelining: bool,
     /// Step down as leader when an election timeout passes without hearing
-    /// from a quorum (§6.2), so a partitioned leader stops claiming the role.
+    /// from a quorum (§6.2, Figure 6.1 Rules for Leaders), so a partitioned
+    /// leader stops claiming the role.
     pub check_quorum: bool,
     /// How reads confirm leadership; leases are off by default.
     pub read_only: ReadOnly,
@@ -113,9 +117,9 @@ impl Config {
     /// Create a new config with dissertation-recommended defaults.
     ///
     /// Assumes 1 tick = 1ms. Values from Ongaro's dissertation:
-    /// - Election timeout: 150–300ms (Chapter 9)
-    /// - Heartbeat interval: 75ms (half of min election timeout, Chapter 9)
-    /// - `PreVote`: enabled by default (§4.2.3)
+    /// - Election timeout: 150–300ms (§9.4)
+    /// - Heartbeat interval: 75ms (half of min election timeout, §9.4)
+    /// - `PreVote`: enabled by default (§9.6)
     /// - Parallel disk write: enabled by default (§10.2.1)
     /// - Pipelining: enabled by default (§10.2.2)
     pub fn new(id: NodeId) -> Self {
@@ -150,7 +154,7 @@ impl Config {
         self
     }
 
-    /// Enable or disable `PreVote` (§4.2.3).
+    /// Enable or disable `PreVote` (§9.6).
     #[must_use]
     pub fn with_prevote(mut self, enabled: bool) -> Self {
         self.prevote = enabled;
@@ -196,7 +200,8 @@ impl Default for Config {
 
 /// State that must be persisted to stable storage before responding to RPCs.
 ///
-/// From §3.8: "currentTerm, votedFor, and log[] must be persisted."
+/// Figure 3.1, State: `currentTerm`, `votedFor` and `log[]` are "Updated on
+/// stable storage before responding to RPCs"; §3.8 gives the reasons.
 /// Additionally, we persist the bootstrap configuration for recovery.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Persistent {
@@ -224,7 +229,8 @@ pub struct Core {
     // Persistent state (§3.8)
     pub persistent: Persistent,
 
-    // Volatile state - all servers
+    // Volatile state - all servers. §3.8: the commit index may restart at
+    // zero; `restore` starts it at the snapshot, which holds committed entries.
     pub commit_index: LogIndex,
     pub last_applied: LogIndex,
 
@@ -313,6 +319,8 @@ impl Core {
     /// Update term if the given term is higher. Returns true if term changed.
     ///
     /// Invariant: term is monotonically increasing.
+    /// Figure 3.1, All Servers: a term T > currentTerm sets currentTerm = T,
+    /// and the new term has no vote yet (§3.3).
     pub fn maybe_update_term(&mut self, term: Term) -> bool {
         if term > self.persistent.term {
             self.persistent.term = term;
@@ -324,6 +332,8 @@ impl Core {
     }
 
     /// Increment term and vote for self. Used when becoming candidate.
+    /// Figure 3.1, Candidates: increment currentTerm, vote for self (§3.4);
+    /// §4.2.2: only a member of the latest configuration votes for itself.
     pub fn start_election(&mut self) {
         let can_vote_for_self = self.is_voter();
         self.persistent.term += 1;
@@ -343,6 +353,8 @@ impl Core {
     }
 
     /// Check if we can vote for a candidate (haven't voted or voted for them).
+    /// Figure 3.1, `RequestVote` receiver step 2: "If votedFor is null or
+    /// candidateId"; §3.4: at most one vote per term.
     pub fn can_vote_for(&self, candidate: NodeId) -> bool {
         self.persistent.voted_for.is_none() || self.persistent.voted_for == Some(candidate)
     }
@@ -350,14 +362,16 @@ impl Core {
     /// Check if candidate's log is at least as up-to-date as ours.
     ///
     /// "Raft determines which of two logs is more up-to-date by comparing
-    /// the index and term of the last entries in the logs."
+    /// the index and term of the last entries in the logs." (§3.6.1)
     pub fn log_is_up_to_date(&self, last_term: Term, last_index: LogIndex) -> bool {
         let our_term = self.persistent.log.last_term();
         let our_index = self.persistent.log.last_index();
+        // §3.6.1: the later last term wins; with equal terms the longer log wins.
         (last_term, last_index) >= (our_term, our_index)
     }
 
     /// Generate a random election timeout in [min, max).
+    /// §3.4: "election timeouts are chosen randomly from a fixed interval".
     pub fn random_election_timeout(&mut self) -> u64 {
         let (min, max) = self.config.election_timeout;
         min + self.rand() % (max - min)
@@ -374,7 +388,8 @@ impl Core {
     /// Get the effective configuration.
     ///
     /// This is the latest configuration from the log, or the bootstrap config
-    /// if no config entries exist. Per §4, config takes effect when appended.
+    /// if no config entries exist. Per §4.1, each server uses the latest
+    /// configuration in its log, committed or not.
     pub fn effective_config(&self) -> Configuration {
         self.config_at(self.persistent.log.last_index())
     }
@@ -389,6 +404,7 @@ impl Core {
     }
 
     /// Check if there's a pending (uncommitted) configuration change.
+    /// §4.1: a new change waits until the previous one's entry commits.
     pub fn has_pending_config(&self) -> bool {
         self.persistent.log.pending_config_index(self.commit_index).is_some()
     }

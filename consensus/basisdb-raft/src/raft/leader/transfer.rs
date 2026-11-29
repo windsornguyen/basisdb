@@ -44,9 +44,11 @@ impl Leader {
             return Err(TransferError::TransferInProgress);
         }
 
+        // §3.10: abort if the transfer does not complete within about an election timeout.
         let deadline = core.ticks + core.config.election_timeout.1;
         self.transfer = Some(Transfer { target, deadline, timeout_now_sent: false });
         let timeout_now = self.timeout_now_if_caught_up(core);
+        // §3.10 step 2: bring the target's log up to date by normal replication.
         if timeout_now.messages.is_empty() {
             return Ok(self.send_append_to(core, target, Heartbeat::Send));
         }
@@ -54,13 +56,13 @@ impl Leader {
     }
 
     /// Whether a transfer is pending, during which the leader takes no
-    /// proposals, as §3.10 requires.
+    /// proposals, as §3.10 step 1 requires.
     pub(crate) fn transferring(&self) -> bool {
         self.transfer.is_some()
     }
 
     /// Send `TimeoutNow` once the pending transfer's target holds the
-    /// leader's whole log.
+    /// leader's whole log (§3.10 step 3).
     pub(super) fn timeout_now_if_caught_up(&mut self, core: &Core) -> Effects {
         let Some(transfer) = &self.transfer else { return Effects::none() };
         let target = transfer.target;
@@ -79,6 +81,7 @@ impl Leader {
     }
 
     fn timeout_now(&mut self, core: &Core, target: NodeId) -> Message {
+        // §6.4.1: a leader must expire its lease before transferring leadership.
         self.lease_fenced = true;
         Message { from: core.id(), to: target, term: core.term(), payload: Payload::TimeoutNow }
     }

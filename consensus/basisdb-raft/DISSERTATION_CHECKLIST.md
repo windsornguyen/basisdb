@@ -1,411 +1,194 @@
-# Raft Dissertation Implementation Checklist
-
-Tracking implementation against Diego Ongaro's dissertation verbatim.
-Each section maps to specific tests.
-
-Tests named below run in `cargo test`. `raft_safety` in `tests/raft/simulation.rs`
-drives three nodes through randomized message loss, duplication, reordering,
-partitions and crash-restarts, and checks Figure 3.2's safety properties after
-every step. The Antithesis cluster in `tests/cluster` checks the same
-guarantees end to end.
-
-## Wired into the node
-
-Chapters 3 to 6 and §10.2 run in `bdb`, not only in the library. Each row
-names the simulator rule in `tests/raft/simulation.rs` that drives the
-library feature, and what checks the node end to end. The Compose cluster
-boots three voters and a fourth node outside the voter set, and snapshots
-every 64 entries. Jepsen timelines run the register workload against all
-four nodes, and the Antithesis driver (`tests/cluster/driver/workload.py`)
-runs the group rules. Both run under Antithesis faults.
-
-| Dissertation | Node | Simulator rule | Jepsen | Antithesis property |
-|---|---|---|---|---|
-| Ch. 3 election and replication | `RaftRuntime` in `basisdb-node/src/runtime.rs` | `tick`, `elapse`, `deliver`, `propose`, `crash`, `restart`, `partition` | linearizable register history | `Acknowledged immutable key returns the written value` |
-| §3.10 leadership transfer | `AdminService.TransferLeadership` | `transfer` | not exercised | `A leadership transfer completes` |
-| §4.1 single-server changes, with the 2015 guard | `AdminService.ChangeMembership` | `reconfigure` | not exercised | `A membership change commits` |
-| §4.2.1 a server at a new address | `raftAddr` on `ADD_LEARNER`, `KvCommand::SetPeer`, `cluster.join` | `reconfigure` adding a learner | not exercised | `A node joins at a new address` |
-| §4.3 joint consensus | `AdminService.SetMembers` | `reconfigure` drawing `SetMembers` | not exercised | `A joint membership change commits` |
-| Ch. 5 snapshots, sent and installed | `basisdb-node/src/runtime/snapshot.rs`, `snapshot.rs`, `store.rs` | `compact`, Snapshot Safety | every history crosses `snapshot_entries = 64` | `Acknowledged immutable key returns the written value` after compaction and install |
-| §6.2 check-quorum | `raft_config` keeps `check_quorum` | `partition` | linearizable register history | `Acknowledged immutable key returns the written value` |
-| §6.3 sessions and their expiry | `KvState` sessions in `basisdb-node/src/command.rs`, expired by log time | none; the node owns sessions | retries with the same sequence stay exactly-once | `An abandoned session is refused as unknown`, `An abandoned session expires` |
-| §6.4 read index | `RaftRuntime::read_index` | `read`, Read Index Safety | linearizable reads | `Acknowledged key is read from another leader` |
-| §6.4.1 leases | `[consensus] read = "lease"`, off by default | `raft_lease_safety` | not exercised | not exercised |
-| §10.2.1 parallel disk write | `handle_effects` sends before the leader's own fsync | none; the simulation sets `with_parallel_disk_write(false)` | linearizable register history | `Acknowledged immutable key returns the written value` |
-| §10.2.2 pipelining and batched proposals | library pipelining defaults, `flush_proposals` in `basisdb-node/src/runtime/propose.rs` | `deliver` of in-flight appends | linearizable register history | `Acknowledged immutable key returns the written value` |
-
-## Chapter 3: Basic Raft Algorithm
-
-### §3.2 Safety Properties (Figure 3.2)
-
-- [x] **Election Safety**: At most one leader can be elected in a given term
-  - Test: `election_safety`, `cluster_election_safety` ✓
-
-- [x] **Leader Append-Only**: A leader never overwrites or deletes entries in its log; it only appends new entries
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] **Log Matching**: If two logs contain an entry with the same index and term, then the logs are identical in all entries up through the given index
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] **Leader Completeness**: If a log entry is committed in a given term, then that entry will be present in the logs of the leaders for all higher-numbered terms
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] **State Machine Safety**: If a server has applied a log entry at a given index to its state machine, no other server will ever apply a different log entry for the same index
-  - Guaranteed by: Log Matching + Leader Completeness + commit rules ✓
-
-### §3.3 Raft Basics
-
-- [x] Server states: follower, candidate, leader
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Terms are numbered with consecutive integers, increase monotonically
-  - Test: `term_never_decreases` ✓
-
-- [x] Each term begins with an election
-  - Structural: Candidate increments term when starting election ✓
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] At most one leader per term (some terms have no leader due to split vote)
-  - Test: `election_safety`, `cluster_election_safety` ✓
-
-- [x] Terms act as logical clock; servers exchange current term on every RPC
-  - Structural: All `Message` structs contain `term` field ✓
-
-- [x] If one server's term < other's, it updates to larger value
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] If candidate/leader discovers term is out of date, immediately reverts to follower
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Server rejects request with stale term number
-  - Test: `stale_messages_no_persistence` ✓
-
-### §3.4 Leader Election
-
-- [x] Servers start as followers
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Follower remains follower while receiving valid RPCs from leader/candidate
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Leaders send periodic heartbeats (empty AppendEntries)
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Election timeout triggers candidacy
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] To begin election: increment term, vote for self, send RequestVote to all
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Candidate wins with majority votes for same term
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Each server votes for at most one candidate per term (first-come-first-served)
-  - Test: `vote_once_per_term` ✓
-
-- [x] Candidate receiving AppendEntries from leader with term >= current: recognize leader, become follower
-  - Test: `candidate_steps_down_on_leader_heartbeat` ✓
-
-- [x] Split vote: no winner, new election after timeout
-  - Test: `split_vote_resolves_with_randomization` ✓
-
-- [x] Randomized election timeouts prevent repeated split votes
-  - Test: `simultaneous_elections_converge` ✓
-
-### §3.5 Log Replication
-
-- [x] Leader appends command to log, issues AppendEntries to all
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Entry committed once replicated on majority
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Commit also commits all preceding entries
-  - Structural: `commit_index` is monotonic; advancing it commits all prior entries ✓
-
-- [x] Leader tracks commitIndex, includes in AppendEntries
-  - Structural: `AppendRequest.leader_commit` field ✓
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Follower applies committed entries in log order
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Log Matching Property part 1: Same index+term → same command
-  - Structural: `Entry` contains `(term, index, payload)` - uniquely identified ✓
-
-- [x] Log Matching Property part 2: Same index+term → identical prefix
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] AppendEntries consistency check: prevLogIndex + prevLogTerm
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Leader maintains nextIndex per follower
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] On rejection, leader decrements nextIndex and retries
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Leader never overwrites/deletes own log entries
-  - Structural: Leader only appends; `log_entries_extended_not_conflicted` verifies ✓
-
-### §3.6 Safety
-
-#### §3.6.1 Election Restriction
-
-- [x] Voter denies vote if own log is more up-to-date than candidate's
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] "More up-to-date" = higher last term, or same term + longer
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-#### §3.6.2 Committing Entries from Previous Terms
-
-- [x] Leader cannot conclude old entry committed just by counting replicas
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-- [x] Only commit current-term entries by counting; prior entries commit indirectly
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-### §3.7 Follower and Candidate Crashes
-
-- [ ] RPCs retried indefinitely on failure
-  - (Implementation detail, not directly testable in pure state machine)
-
-- [x] RPCs are idempotent (repeated RPC causes no harm)
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
-### §3.8 Persisted State and Server Restarts
-
-- [x] Must persist: currentTerm, votedFor, log[]
-  - Impl: `Effects.persist` flag signals when persistence required ✓
-  - Test: `persistence_only_on_state_change`, `no_persist_for_readonly_operations` ✓
-
-- [x] commitIndex can be reinitialized to zero on restart
-  - Impl: `commit_index` is volatile; recovered from log scan after restart ✓
-
-### §3.9 Timing and Availability
-
-- [x] broadcastTime << electionTimeout << MTBF
-  - Impl: Configurable via `Config::with_election_timeout()`, `with_heartbeat_interval()` ✓
-  - Default: heartbeat=75ms, election=150-300ms (2:1 ratio minimum) ✓
-
-### §3.10 Leadership Transfer (Extension)
-
-- [x] TimeoutNow causes target to start election immediately
-  - Test: `raft_safety` in `tests/raft/simulation.rs` ✓
-
----
-
-## Chapter 4: Cluster Membership Changes
-
-### §4.1-4.2 Single-Server Changes
-
-- [x] Add one server at a time, guaranteeing overlapping majorities
-  - Impl: `MembershipMode::SingleServer` in `membership.rs`
-  - Test: `single_server_add_voter`, `single_server_remove_voter`
-
-- [x] Configuration takes effect when appended (not committed)
-  - Impl: `effective_config()` returns latest config from log
-
-- [x] Only one configuration change pending at a time
-  - Impl: `has_pending_config()` check in `propose_config_change()`
-  - Test: `rejects_change_during_joint`
-
-- [x] A leader proposes a change only after committing an entry in its term
-  (Ongaro's 2015 raft-dev correction to single-server changes)
-  - Impl: `current_term_commit_index()` guard in `propose_config_change()`
-  - Test: `raft_safety` in `tests/raft/simulation.rs` (four nodes, membership
-    changes under faults); `tests/tla/RaftReconfig.tla` with TLC, which finds
-    the violation with the guard off and none with it on
-
-- [x] Membership changes in the running node
-  - Impl: `AdminService.ChangeMembership`, `SetMembers` and `Membership` in
-    `basisdb-node/src/admin.rs`. `ADD_LEARNER` with `raft_addr` adds a node
-    the cluster has no address for
-  - Test: the `reconfigure`, `add_server` and `set_members` rules of the
-    Antithesis driver in `tests/cluster/driver/workload.py`
-
-### §4.3 Joint Consensus (Arbitrary Changes)
-
-- [x] C_{old,new} requires majorities from both old and new configs
-  - Impl: `Configuration::Joint` variant, `has_quorum()` checks both
-  - Test: `joint_config_quorum`
-
-- [x] Automatically append C_new when C_{old,new} commits
-  - Impl: `process_committed_configs()` → `append_transition_target()`
-
-- [x] Leader not in new config steps down after committing change
-  - Impl: `try_auto_transfer()` sends TimeoutNow before stepping down
-
-### §4.2.2 Learner Replicas
-
-- [x] Non-voting learners receive log but don't count in quorum
-  - Impl: `Configuration::learners`, `is_learner()`, `replication_peers()`
-  - Test: `learners_can_be_added_and_promoted`
-
-- [x] Must be learner before becoming voter (catch-up requirement)
-  - Impl: `ConfigChangeError::PromoteRequiresLearner`
-  - Test: `raft_safety` in `tests/raft/simulation.rs`
-
----
-
-## Chapter 5: Log Compaction
-
-### §5 Snapshotting
-
-- [x] Snapshot includes last included index and term
-  - Impl: `Log::snapshot_index`, `Log::snapshot_term`
-
-- [x] Log entries before snapshot can be discarded
-  - Impl: `Log::truncate_prefix()`
-  - Test: `raft_safety` in `tests/raft/simulation.rs`
-
-- [x] InstallSnapshot RPC for slow followers (Figure 5.3)
-  - Impl: `InstallSnapshotRequest`, `InstallSnapshotResponse` in `event.rs`
-  - Impl: `Follower::handle_install_snapshot()`
-
-- [x] Leader detects follower needing snapshot (next_index <= snapshot_index)
-  - Impl: `Leader::send_append_to()` emits `SendSnapshot` effect
-  - Test: `detects_slow_follower_needing_snapshot`
-
-- [x] Follower accepts snapshot if more recent than current state
-  - Impl: `Log::install_snapshot()`
-  - Test: `raft_safety` in `tests/raft/simulation.rs`
-
----
-
-## Chapter 6: Client Interaction
-
-### §6.3 Implementing Linearizable Semantics (Client Sessions)
-
-- [x] Clients assigned unique identifiers
-  - Impl: `KvState::next_client_id` in `basisdb-node/src/command.rs`
-
-- [x] Requests carry client_id and sequence number
-  - Impl: `SessionRequest<T>` struct
-  - Test: `session_request_creation`
-
-- [x] Track last completed sequence per client
-  - Impl: `SessionTracker`, `ClientSession`
-  - Test: `record_completion_ignores_lower_sequence`
-
-- [x] Duplicate requests return cached response
-  - Impl: `SessionTracker::check_duplicate()` → `DuplicateCheck::Duplicate`
-  - Test: `duplicate_request_returns_cached_response`
-
-- [x] Session state serializable for replication
-  - Impl: `SessionTracker` derives `Serialize, Deserialize`
-  - Test: `tracker_serialization`
-
-### §6.2 Leader Step-Down Without a Quorum
-
-- [x] A leader steps down when an election timeout passes without hearing
-  from a quorum (check-quorum)
-  - Impl: `Leader::handle_tick()` and `Config::check_quorum`
-  - Test: `isolated_leader_steps_down` in `tests/raft/efficiency.rs`; the
-    `StepDown` action in `tests/tla/RaftReconfig.tla`
-
-### §6.4 Processing Read-Only Queries
-
-- [x] A new leader commits a no-op entry at the start of its term
-  - Impl: `EntryPayload::Noop` appended in `Leader::new()`
-
-- [x] The node serves reads by read index instead of a log entry per read
-  - Impl: `RaftRuntime::read_index()` in `basisdb-node/src/runtime.rs`
-  - Test: Read Index Safety in `raft_safety`; the node's integration tests
-    and the Antithesis cluster read through it
-
-- [x] Leader must have committed entry from current term before serving reads
-  - Impl: `Leader::can_serve_reads()` in `basisdb-raft/leader.rs`
-  - Test: `cannot_serve_reads_without_current_term_commit`
-
-- [x] Read index = commit index at time of request
-  - Impl: `Leader::read_index()`
-  - Test: `raft_safety` in `tests/raft/simulation.rs`
-
-- [x] Heartbeat round confirms leadership before serving read
-  - Impl: `Leader::request_read_index` in `src/raft/leader.rs`
-
-- [x] Read completes when majority acknowledges heartbeat
-  - Impl: `ReadIndexCoordinator::record_ack()`, `check_quorum()`
-  - Test: `five_node_cluster_requires_three_acks`
-
----
-
-## Chapter 9: Leader Election Evaluation
-
-### §9.4 PreVote (Extension)
-
-Core PreVote mechanics tested in `src/raft/precandidate.rs` and `src/raft/mod.rs`:
-- [x] PreCandidate does NOT increment term until majority grants prevote
-- [x] PreCandidate sends PreVoteRequest (not VoteRequest)
-- [x] PreCandidate proceeds to Candidate on majority prevotes
-- [x] PreCandidate steps down on receiving heartbeat from leader
-- [x] Partitioned node term stays constant (no inflation)
-
-Additional §9.4 behaviors tested in [the pre-vote suite](../../tests/raft/prevote.rs):
-- [x] Voters deny prevote if they've recently heard from a leader
-  - Test: `follower_denies_prevote_if_recently_heard_from_leader` ✓
-
-- [x] Voters grant prevote after leader contact timeout expires
-  - Test: `follower_grants_prevote_after_leader_timeout` ✓
-
-- [x] Voters deny prevote if candidate's log is not up-to-date
-  - Test: `prevote_denied_if_log_not_up_to_date` ✓
-
-- [x] Voters grant prevote if candidate's log is up-to-date
-  - Test: `prevote_granted_if_log_up_to_date` ✓
-
-- [x] Leaders deny all prevotes (they are valid leaders)
-  - Test: `leader_denies_all_prevotes` ✓
-
-- [x] PreVote next_term must be greater than voter's term
-  - Test: `prevote_requires_higher_next_term` ✓
-
----
-
-## Chapter 10: Performance Optimizations
-
-### §10.2.1 Parallel Disk Write
-
-- [x] Leader writes to disk while simultaneously sending AppendEntries
-  - Impl: `Config::parallel_disk_write` toggle (default: true)
-  - Impl: `RaftNode::disk_write_complete()` for IO layer callback
-  - Test: `parallel_disk_write_correctness` ✓
-  - Test: `single_node_parallel_disk_write` ✓
-
-- [x] Leader's match_index updates on disk completion (not on append)
-  - Impl: `Leader::propose()` conditionally updates match_index
-  - Impl: `Event::DiskWriteComplete` handler updates leader's match_index
-  - Test: `naive_disk_write_blocks_until_self_written` (control) ✓
-
-### §10.2.2 Pipelining
-
-- [x] Leader updates next_index optimistically after sending
-  - Impl: `Config::pipelining` toggle (default: true)
-  - Impl: `Leader::send_append_to()` advances next_index without ACK
-  - Test: `pipelining_sends_without_waiting` ✓
-
-- [x] Multiple in-flight AppendEntries per follower
-  - Test: `pipelining_sends_without_waiting` (5 entries sent in parallel) ✓
-
-- [x] Rejection handling with pipelining
-  - Impl: `Leader::handle_append_response()` uses hint for next_index
-  - Test: `pipelining_handles_rejection` ✓
-
-### §10.2 Performance Comparison
-
-- [x] Optimized vs naive round-trip efficiency
-  - Test: `optimized_commit_efficiency` ✓
-  - Test: `naive_commit_efficiency` ✓
-  - Test: `optimization_provides_benefit` ✓
-
----
-
-## Test Status
-
-Run: `cargo test --package basisdb-raft --package basisdb-tests`
-
-Legend:
-- [ ] Not implemented
-- [x] Implemented and passing
+# Raft Dissertation Checklist
+
+This file maps each rule of Diego Ongaro's dissertation, *Consensus: Bridging
+Theory and Practice* (Stanford, 2014), to the function that implements it and
+the test that proves it. Section and figure numbers follow the dissertation
+text. One correction comes from outside it: Ongaro's raft-dev post "bug in
+single-server membership changes" (July 10, 2015).
+
+The code cites the same section at each rule site, as `// §3.6.2: ...` or
+`// Figure 3.1, ...`. Paths below are relative to the repository root. Library
+paths start at `consensus/basisdb-raft/src/`, and node paths at
+`basisdb-node/src/`.
+
+The test column names one of four kinds of check:
+
+- A simulator invariant. `raft_safety` and `raft_lease_safety` in
+  `tests/raft/simulation.rs` drive four nodes through message loss,
+  duplication, reordering, partitions, crashes, restarts, snapshots,
+  membership changes and leadership transfers. After every step,
+  `tests/raft/simulation/checks.rs` checks Election Safety, Leader
+  Append-Only, Log Matching, Leader Completeness, State Machine Safety, the
+  commit bound, Snapshot Safety, Read Index Safety and Lease Safety.
+- A scenario test, named by function, in `tests/raft/*.rs`, in a library
+  module's `tests`, or in `basisdb-node/src/tests/`.
+- The Jepsen `linearizable` checker, a Knossos compare-and-set register per
+  key under the `kill-leader` nemesis (`tests/jepsen/src/basisdb/jepsen.clj`).
+- An Antithesis property, quoted, from `tests/cluster/driver/workload.py`.
+
+"Untested" means no test asserts the rule, even if tests run the code.
+
+## Chapter 3: Basic Raft algorithm
+
+### Figure 3.2 safety properties
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| Election Safety: "At most one leader can be elected in a given term." | §3.4 | `raft/candidate.rs::Candidate::has_quorum`, `raft/core.rs::Core::can_vote_for` | `raft_safety` Election Safety; `cluster_election_safety` |
+| Leader Append-Only: "A leader never overwrites or deletes entries in its log." | §3.5 | `raft/leader.rs::Leader::propose`; the leader never calls `Log::truncate_after` | `raft_safety` Leader Append-Only |
+| Log Matching: same index and term means identical logs through that index | §3.5 | `raft/follower.rs::Follower::handle_append_request` | `raft_safety` Log Matching |
+| Leader Completeness: a committed entry is in every later leader's log | §3.6 | `raft/core.rs::Core::log_is_up_to_date`, `raft/leader.rs::Leader::advance_commit_index` | `raft_safety` Leader Completeness |
+| State Machine Safety: no two servers apply different entries at one index | §3.6.3 | the properties above | `raft_safety` State Machine Safety; Jepsen `linearizable`; "Acknowledged immutable key returns the written value" |
+
+### Figure 3.1 state, RPCs and rules for servers
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| State: `currentTerm`, `votedFor` and `log[]` are "Updated on stable storage before responding to RPCs" | Fig. 3.1, §3.8 | `raft/core.rs::Persistent`; `runtime.rs::RaftRuntime::handle_effects` saves before sending unless the leader overlaps its own write; `store.rs::RaftStore::append_delta` syncs | `persistence_only_on_state_change`, `stale_messages_no_persistence`; `raft_safety` with `crash` and `restart` from the last saved disk; `invariant_restart_recovers_committed_state` |
+| State: `commitIndex` and `lastApplied` are volatile | Fig. 3.1, §3.8 | `raft/core.rs::Core::restore` starts both at the snapshot index | `raft_safety` commit bound after `restart` |
+| Leader state: `nextIndex` = last log index + 1 and `matchIndex` = 0 after election | Fig. 3.1, §3.5 | `raft/leader.rs::Leader::new`, `raft/progress.rs::Progress::new` | untested |
+| RequestVote receiver 1: reply false if term < currentTerm | Fig. 3.1, §3.3 | `Follower::step`, `Candidate::step`, `Leader::step` via `reject_stale` | `stale_messages_no_persistence` |
+| RequestVote receiver 2: grant only if `votedFor` is null or the candidate | Fig. 3.1, §3.4 | `raft/core.rs::Core::can_vote_for`, `raft/follower.rs::Follower::handle_vote_request` | `vote_once_per_term`; `raft_safety` Election Safety |
+| RequestVote receiver 2: grant only if the candidate's log is at least as up-to-date | Fig. 3.1, §3.6.1 | `raft/core.rs::Core::log_is_up_to_date` | `raft_safety` Leader Completeness |
+| A granted vote is persisted before the reply | §3.8 | `Follower::handle_vote_request` (`with_persist`), `runtime.rs::RaftRuntime::handle_effects` | `persistence_only_on_state_change`; `raft_safety` with `reboot` |
+| AppendEntries receiver 1: reply false if term < currentTerm | Fig. 3.1, §3.3 | `Follower::step` via `reject_stale` | `stale_messages_no_persistence` |
+| AppendEntries receiver 2: reply false if no entry at `prevLogIndex` matches `prevLogTerm` | Fig. 3.1, §3.5 | `raft/follower.rs::Follower::handle_append_request` | `raft_safety` Log Matching |
+| AppendEntries receiver 3: delete a conflicting entry and all that follow it | Fig. 3.1, §3.5 | `Follower::handle_append_request`, `raft/log.rs::Log::truncate_after` | `raft_safety` Log Matching, State Machine Safety |
+| AppendEntries receiver 4: append any new entries not already in the log | Fig. 3.1, §3.5, §3.7 | `Follower::handle_append_request` | `redundant_append_entries_idempotent` |
+| AppendEntries receiver 5: `commitIndex = min(leaderCommit, index of last new entry)` | Fig. 3.1, §3.5 | `Follower::handle_append_request` | `raft_safety` commit bound, State Machine Safety |
+| All servers: apply `log[lastApplied]` while `commitIndex > lastApplied` | Fig. 3.1, §3.5 | `raft/mod.rs::RaftNode::committed`, `RaftNode::advance`; `runtime.rs::RaftRuntime::apply_committed` | `invariant_three_nodes_replicate_and_fail_over`, `invariant_cancelled_delivery_does_not_reapply_a_command` |
+| All servers: a term T > currentTerm sets currentTerm = T and converts to follower | Fig. 3.1, §3.3 | `raft/core.rs::Core::maybe_update_term`; `step` of every role | `term_never_decreases`; `raft_safety` Election Safety |
+| Followers: an election timeout with no leader contact and no vote granted converts to candidate | Fig. 3.1, §3.4 | `raft/follower.rs::Follower::handle_tick` | `cluster_elects_leader`, `election_bounded_messages` |
+| Candidates: increment currentTerm, vote for self, reset the timer, send RequestVote | Fig. 3.1, §3.4 | `raft/candidate.rs::Candidate::new`, `raft/core.rs::Core::start_election` | `election_bounded_messages`, `non_voter_candidate_does_not_vote_for_self` |
+| Candidates: votes from a majority make the candidate leader | Fig. 3.1, §3.4 | `Candidate::handle_vote_response`, `Candidate::has_quorum` | `duplicate_votes_ignored`, `cluster_election_safety` |
+| Candidates: AppendEntries from the new leader converts to follower | Fig. 3.1, §3.4 | `Candidate::handle_leader_contact`, the replay in `RaftNode::step` | `candidate_steps_down_on_leader_heartbeat` |
+| Candidates: an election timeout starts a new election | Fig. 3.1, §3.4 | `raft/candidate.rs::Candidate::handle_tick` | `split_vote_resolves_with_randomization` |
+| Leaders: send heartbeats upon election and during idle periods | Fig. 3.1, §3.4 | `raft/leader.rs::Leader::new`, `Leader::handle_tick` | untested |
+| Leaders: append a client command to the local log | Fig. 3.1, §3.5 | `raft/leader.rs::Leader::propose` | "A Put is acknowledged"; Jepsen `linearizable` |
+| Leaders: send entries from `nextIndex`; on success update `nextIndex` and `matchIndex` | Fig. 3.1, §3.5 | `raft/leader/replication.rs::Leader::send_append_to`, `Leader::handle_append_response`, `raft/progress.rs::Progress::acknowledge` | `parallel_disk_write_correctness`, `naive_waits_for_ack` |
+| Leaders: on a consistency failure, decrement `nextIndex` and retry | Fig. 3.1, §3.5 | `raft/progress.rs::Progress::reject`, using the follower's log length (§4.2.1) | `pipelining_handles_rejection` |
+| Leaders: commit N when a majority of `matchIndex` ≥ N and `log[N].term == currentTerm` | Fig. 3.1, §3.6.2 | `raft/leader.rs::Leader::advance_commit_index` | `raft_safety` Leader Completeness, State Machine Safety |
+
+### Sections 3.4 to 3.10
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| Election timeouts are chosen randomly from a fixed interval | §3.4 | `raft/core.rs::Core::random_election_timeout`, `Follower::new`, `Candidate::new` | `split_vote_resolves_with_randomization`, `simultaneous_elections_converge` |
+| "Up-to-date": the later last term wins; with equal terms, the longer log | §3.6.1 | `raft/core.rs::Core::log_is_up_to_date` | `prevote_denied_if_log_not_up_to_date`; `raft_safety` Leader Completeness |
+| Only current-term entries commit by counting replicas; earlier ones commit with them | §3.6.2 | `raft/leader.rs::Leader::advance_commit_index` | `raft_safety` Leader Completeness |
+| A repeated RPC has the same effect | §3.7 | `Follower::handle_append_request`, `Follower::handle_install_snapshot` | `redundant_append_entries_idempotent`, `rejects_stale_snapshot`; the simulator's `duplicate` rule |
+| Each server persists new log entries before they count toward commitment | §3.8 | `Follower::handle_append_request` (`with_persist`), `runtime.rs::RaftRuntime::handle_effects` | `raft_safety` with `crash`, `restart` and `reboot` |
+| `broadcastTime ≪ electionTimeout ≪ MTBF`; election timeout 10–500 ms | §3.9 | `raft/core.rs::Config::new` (150–300 ms, heartbeat 75 ms) | untested |
+| Transfer step 1: the prior leader stops accepting client requests | §3.10 | `raft/leader/transfer.rs::Leader::transferring`, `RaftNode::propose_batch` | untested |
+| Transfer step 2: the prior leader brings the target's log up to date | §3.10 | `Leader::transfer_leadership`, `Leader::timeout_now_if_caught_up` | `leadership_transfer_waits_for_lagging_target` |
+| Transfer step 3: `TimeoutNow` has the effect of the target's election timer firing | §3.10 | `Follower::step`, `PreCandidate::step` (`ToTransferCandidate`) | `timeout_now`, `timeout_now_triggers_election`, `timeout_now_skips_to_candidate`, `leadership_transfer_full_flow`; "A leadership transfer completes" |
+| A transfer that does not complete in about an election timeout aborts | §3.10 | `raft/leader/transfer.rs::Leader::expire_transfer` | `delayed_timeout_now_after_abort_finds_no_lease` |
+
+## Chapter 4: Cluster membership changes
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| Add or remove one server at a time; majorities of consecutive configurations overlap | §4.1, Fig. 4.3 | `raft/membership.rs::ConfigChange::apply` | `single_server_add_voter`, `single_server_remove_voter`; "A membership change commits" |
+| Each server uses the latest configuration in its log, committed or not | §4.1 | `raft/core.rs::Core::effective_config`, `raft/log.rs::Log::config_at` | `config_at_finds_latest`; `raft_safety` with `reconfigure` |
+| A new change waits until the previous configuration entry commits | §4.1, Fig. 4.1 AddServer 3 and RemoveServer 2 | `raft/leader.rs::Leader::propose_config_change` (`has_pending_config`), refused rather than delayed | `rejects_concurrent_config_changes`, `pending_config_index` |
+| A leader appends a configuration only after committing an entry in its current term | raft-dev, July 2015 | `Leader::propose_config_change` (`current_term_commit_index`) | `raft_safety`, whose four nodes reach the post's counterexamples, by State Machine Safety |
+| A server accepts AppendEntries from a leader outside its configuration | §4.1 | `raft/follower.rs::Follower::handle_append_request` checks no membership | untested |
+| A server grants votes to a candidate outside its configuration | §4.1 | not implemented: `Follower::handle_vote_request` refuses non-voters | `denies_vote_to_candidate_outside_config` asserts the deviation |
+| AddServer and RemoveServer step 1: reply `NOT_LEADER` | Fig. 4.1, §6.2 | `raft/mod.rs::RaftNode::propose_config_change` | untested |
+| A new server joins as a non-voting member and is promoted once caught up | §4.2.1 | `raft/membership.rs::Configuration::is_learner`, `Leader::propose_config_change` (`LearnerNotCaughtUp`), `runtime/identity.rs::RaftRuntime::wait_until_caught_up` | `learners_can_be_added_and_promoted`; "A node joins at a new address"; `LearnerNotCaughtUp` is untested |
+| AddServer step 2: catch up in rounds; abort if the last round exceeds an election timeout | Fig. 4.1, §4.2.1 | not implemented: promotion requires the whole log, and the node waits up to `CATCH_UP_TIMEOUT` | untested |
+| A follower's log length in a rejection caps `nextIndex` | §4.2.1 | `Follower::handle_append_request` (hint), `raft/progress.rs::Progress::reject` | `pipelining_handles_rejection` |
+| A removed leader steps down once C_new commits, not before | §4.2.2, Fig. 4.1 RemoveServer 4 | `raft/leader.rs::Leader::process_committed_configs` | `leader_steps_down_when_removed` |
+| A removed leader may first transfer leadership | §4.2.2, §3.10 | `raft/leader/transfer.rs::Leader::try_auto_transfer` | `auto_transfer_on_removal` |
+| A server outside its configuration still campaigns but does not count its own vote | §4.2.2 | `raft/core.rs::Core::start_election`, `Candidate::new`, `PreCandidate::new` | `non_voter_candidate_does_not_vote_for_self`, `non_voter_precandidate_does_not_prevote_for_self` |
+| Within the minimum election timeout of leader contact, neither update the term nor grant a vote | §4.2.3 | `Follower::step`, `Candidate::step`, `PreCandidate::step` (`recently_heard_from_leader`) | `follower_denies_prevote_if_recently_heard_from_leader`, `partitioned_server_rejoin_no_disruption` |
+| A transfer election carries permission to disrupt the leader | §4.2.3 | `raft/event.rs::VoteRequest::transfer` | `leadership_transfer_full_flow` |
+| A leader that heartbeats its configuration ignores higher-term RequestVote | §4.2.4 | not implemented: `Leader::step` steps down on any higher term | untested |
+| Joint consensus: elections and commitment need separate majorities of C_old and C_new | §4.3 | `raft/membership.rs::Configuration::has_quorum` | `joint_config_quorum`, `joint_consensus_requires_both_majorities`, `joint_consensus_requires_dual_majorities`; "A joint membership change commits" |
+| Once C_old,new commits, the leader appends C_new | §4.3 | `raft/leader.rs::Leader::append_transition_target` | `joint_consensus_auto_completes` |
+| A leader rejects a change while one is in progress | §4.3 | `raft/membership.rs::ConfigChange::validate` | `rejects_change_during_joint` |
+| Bootstrap one server with a configuration entry; add the rest through membership changes | §4.4 | not implemented: every server starts from `Persistent::bootstrap_config` | untested |
+
+## Chapter 5: Log compaction
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| The leader sends a snapshot when the next entry a follower needs is discarded | Ch. 5, Fig. 5.3 | `raft/leader/replication.rs::Leader::send_append_to` | `detects_slow_follower_needing_snapshot`; `invariant_slow_snapshot_transfer_still_installs` |
+| A snapshot covers only applied, committed entries | §5.1 | `raft/mod.rs::RaftNode::compact` | `raft_safety` Snapshot Safety |
+| Save the last included index, term and configuration, then discard the prefix | §5.1 | `raft/log.rs::Log::truncate_prefix`, `runtime/snapshot.rs::RaftRuntime::take_snapshot_if_due` | `truncate_prefix_preserves_snapshot_configuration`; `raft_safety` Snapshot Safety |
+| Write snapshots concurrently with normal operation | §5.1.1 | not implemented: the node writes under the state lock | untested |
+| Snapshot when the log reaches a fixed size | §5.1.2 | `runtime/snapshot.rs::RaftRuntime::take_snapshot_if_due` (`snapshot_entries`) | `invariant_slow_snapshot_transfer_still_installs`, `invariant_ingested_rows_replicate_and_survive_snapshots` |
+| Write a snapshot to a temporary file, flush, then rename | §5.1.3 | `snapshot.rs::write` | untested |
+| InstallSnapshot 1: reply immediately if term < currentTerm | Fig. 5.3 | `Follower::step`; the node checks only after receiving the whole file | untested |
+| InstallSnapshot 2 to 4: create the file, write chunks at offsets, wait for `done` | Fig. 5.3 | `transport/snapshot.rs::stream_incoming`, one stream instead of chunks | `invariant_slow_snapshot_transfer_still_installs` |
+| InstallSnapshot 5: save a snapshot only if `lastIndex` is past the latest one | Fig. 5.3 | `raft/follower.rs::Follower::handle_install_snapshot` | `rejects_stale_snapshot` |
+| InstallSnapshot 6: a matching entry at `lastIndex` keeps the entries after it | Fig. 5.3 | `raft/log.rs::Log::install_snapshot` | `install_snapshot_retains_matching_suffix` |
+| InstallSnapshot 7: otherwise discard the entire log | Fig. 5.3 | `Log::install_snapshot` | `install_snapshot_discards_conflicting_suffix`, `accepts_install_snapshot` |
+| InstallSnapshot 8: reset the state machine and load `lastConfig` | Fig. 5.3 | `runtime/snapshot.rs::RaftRuntime::install_snapshot`, `Log::install_snapshot` | `invariant_slow_snapshot_transfer_still_installs` |
+| Each chunk gives the follower a sign of life to reset its election timer | Fig. 5.3 | only once per transfer: `Follower::handle_install_snapshot` | `install_snapshot_resets_deadline` |
+| The leader treats an answered snapshot as replicated through its last index | Fig. 5.3 | `raft/progress.rs::Progress::snapshot_answered`, `Progress::snapshot_reported` | `install_snapshot_response_advances_follower_progress`, `stale_install_snapshot_response_does_not_regress_progress` |
+
+## Chapter 6: Client interaction
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| A non-leader rejects a request and returns the leader's address if known | §6.2, Fig. 6.1 | `raft/mod.rs::RaftNode::propose_batch`, `RaftNode::leader`; `runtime/read.rs::RaftRuntime::read_index` | untested |
+| A leader steps down if an election timeout passes without a successful round of heartbeats to a majority | §6.2, Fig. 6.1 | `raft/leader.rs::Leader::handle_tick` (`check_quorum`) | `isolated_leader_steps_down` |
+| Followers discard the leader's identity on a new election or term | §6.2 | `raft/mod.rs::RaftNode::leader`, `RaftNode::apply_transition` | untested |
+| Each client gets a unique identifier through RegisterClient | §6.3, Fig. 6.1 | `command.rs::KvState::apply` (`RegisterSession`), `KvState::next_client_id` | `invariant_mutation_sequence_identifies_exact_request` |
+| An executed serial number returns its stored response without re-execution | §6.3, Fig. 6.1 ClientRequest 4 | `command.rs::cached_mutation` | `invariant_mutation_sequence_identifies_exact_request`, `invariant_committed_failure_is_idempotent`; Jepsen `linearizable` with retries under one sequence |
+| Save the output with the serial number and discard the prior response | §6.3, Fig. 6.1 ClientRequest 6 | `command.rs::KvState::record` | `invariant_committed_failure_is_idempotent` |
+| A discarded response or unknown session is refused, not re-executed | §6.3, Fig. 6.1 ClientRequest 3 | `command.rs::KvState::session`, `cached_mutation` | "An abandoned session is refused as unknown" |
+| Session expiry is deterministic, by the leader's time committed with each entry | §6.3 | `runtime/propose.rs::unix_time_ms`, `command.rs::KvState::expire_sessions` | "An abandoned session expires" |
+| A session keeps a set of serial numbers for concurrent requests | §6.3 | not implemented: one outstanding serial number per session | untested |
+| Read index 1: the leader has committed an entry from its term; a no-op at term start provides it | §6.4, Fig. 6.1 Rules for Leaders | `raft/leader.rs::Leader::new` (no-op), `raft/leader/read.rs::Leader::request_read_index` refuses, `runtime/read.rs::RaftRuntime::read_index` waits | `cannot_serve_reads_without_current_term_commit` |
+| Read index 2: save the commit index as `readIndex` | §6.4 | `Leader::request_read_index` | `read_index_returns_confirmed_index`; `raft_safety` Read Index Safety |
+| Read index 3: a new round of heartbeats acknowledged by a majority | §6.4 | `Leader::start_read_index`, `Leader::handle_read_index_response`, `Follower::handle_read_index_request` | `read_index_waits_for_heartbeat_quorum`, `earlier_round_does_not_confirm_a_later_read`, `read_waits_for_its_own_round`; `raft_safety` Read Index Safety |
+| Read index 4: wait until the state machine applies through `readIndex` | §6.4 | `raft/leader/read.rs::Leader::read_index_ready` | `raft_safety` Read Index Safety; "Acknowledged key is read from another leader" |
+| Read index 5: process the query and reply | §6.4 | the node's read handlers after `RaftRuntime::read_index` | Jepsen `linearizable` |
+| Followers serve reads with a readIndex from the leader | §6.4 | not implemented | untested |
+| A lease lasts start + election timeout / clock drift bound | §6.4.1, Fig. 6.3 | `raft/leader/read.rs::Leader::confirm` (`LEASE_DRIFT_FACTOR`) | `raft_lease_safety` Lease Safety |
+| A leader expires its lease before transferring leadership | §6.4.1 | `raft/leader/transfer.rs::Leader::timeout_now` (`lease_fenced`) | `round_sent_before_timeout_now_grants_no_lease`, `delayed_timeout_now_after_abort_finds_no_lease` |
+| A restarted follower has forgotten the lease it acknowledged | §6.4.1 | `raft/follower.rs::Follower::restored` | `restarted_follower_votes_for_no_one_inside_the_lease`, `full_cluster_restart_elects_a_leader` |
+| Clients pass their latest seen index for sequential consistency | §6.4.1 | not implemented | untested |
+
+## Chapter 9: Leader election evaluation
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| Use a conservative election timeout such as 150–300 ms | §9.4 | `raft/core.rs::Config::new` | untested |
+| A candidate counts its own vote only once it is durable | §9.3 | `Candidate::new` returns its vote with `with_persist`, saved before any send | `raft_safety` with `reboot` |
+| Pre-Vote: increment the term only after a majority would grant a vote | §9.6 | `raft/precandidate.rs::PreCandidate::new`, `PreCandidate::handle_prevote_response` | `prevote_prevents_term_inflation_during_partition`, `duplicate_prevote_responses_ignored` |
+| Pre-Vote: grant if the log is up-to-date and no leader was heard from for a baseline election timeout | §9.6 | `Follower::handle_prevote_request` with the `step` guard | `prevote_granted_if_log_up_to_date`, `prevote_denied_if_log_not_up_to_date`, `follower_grants_prevote_after_leader_timeout`, `prevote_requires_higher_next_term` |
+| A leader denies pre-votes | §9.6 | `raft/leader.rs::Leader::deny_prevote` | `leader_denies_all_prevotes` |
+| A heartbeat returns a pre-candidate to follower in the same term | §9.6 | `raft/precandidate.rs::PreCandidate::handle_leader_contact` | `candidate_steps_down_on_leader_heartbeat` |
+
+## Chapter 10: Implementation and performance
+
+| Rule | Section | Implementing function | Test |
+|---|---|---|---|
+| The leader writes its disk in parallel with replication; its match index marks what is durable | §10.2.1 | `runtime.rs::RaftRuntime::handle_effects`, `raft/leader.rs::Leader::handle_disk_write_complete`, `Leader::record_own_append` | `parallel_disk_write_correctness`, `naive_disk_write_blocks_until_self_written`, `single_node_parallel_disk_write`; `raft_safety` with `complete_disk_write` |
+| The leader may commit before its own write if a majority of followers wrote the entry | §10.2.1 | `raft/leader.rs::Leader::advance_commit_index` | `parallel_disk_write_correctness` |
+| Batching: send many entries in one AppendEntries, up to a byte cap | §10.2.2 | `raft/leader/replication.rs::Leader::batch`, `runtime/propose.rs::RaftRuntime::flush_proposals` | `optimized_commit_efficiency`, `optimization_provides_benefit` |
+| Pipelining: advance `nextIndex` optimistically, before the acknowledgment | §10.2.2 | `Leader::send_append_to`, `raft/progress.rs::ProgressState::Replicate` | `pipelining_sends_without_waiting`, `naive_waits_for_ack` |
+| On a failed pipelined append, fall back and retry | §10.2.2 | `raft/progress.rs::Progress::reject` | `pipelining_handles_rejection` |
+
+## Known gaps
+
+- Followers in snapshot state get no heartbeats. `Leader::send_append_to`
+  sends nothing to a follower in `ProgressState::Snapshot`, and the node
+  steps one `InstallSnapshot` request per transfer, so a long transfer can
+  let the follower's election timer expire.
+- The simulator does not reach the restarted-follower lease gap. Only the
+  scenario test `restarted_follower_votes_for_no_one_inside_the_lease`
+  covers `Follower::restored`.
+- There is no formal proof. No TLA+ or other model of this code is checked.
+- There is one Raft group. Every node replicates the whole state machine.
+- Recovery after an unclean restart of a majority is not implemented. §3.8
+  leaves this to an administrator who accepts possible data loss.
+- The rows marked "not implemented" above: votes for candidates outside the
+  configuration (§4.1), the catch-up rounds (§4.2.1), the leader's §4.2.4
+  guard, single-server bootstrap (§4.4), concurrent snapshots (§5.1.1),
+  per-chunk timer resets and the early term check (Figure 5.3), concurrent
+  requests per session (§6.3), follower reads (§6.4) and client-tracked
+  indexes (§6.4.1).

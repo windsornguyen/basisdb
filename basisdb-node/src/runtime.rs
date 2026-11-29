@@ -269,7 +269,8 @@ impl RaftRuntime {
             .map_err(|error| self.fail(error))
     }
 
-    /// Only a leader's own effects leave before their fsync (§10.2.1); a vote or an ack never does.
+    /// Only a leader's own effects leave before their fsync (§10.2.1); a vote or an ack never does
+    /// (Figure 3.1, State: "Updated on stable storage before responding to RPCs"; §3.8).
     async fn handle_effects(
         &self,
         machine: &mut RaftMachine,
@@ -288,7 +289,8 @@ impl RaftRuntime {
             if effects.persist && parallel {
                 machine.store.save(machine.node.persistent())?;
             }
-            // With parallel disk write, a leader's own log counts toward commit only once synced.
+            // With parallel disk write, a leader's own log counts toward commit only once synced
+            // (§10.2.1: the leader's match index marks the latest entry durably on its disk).
             if effects.persist && machine.node.is_leader() {
                 let written = machine.node.persistent().log.last_index();
                 effects = machine.node.disk_write_complete(written);
@@ -311,6 +313,7 @@ impl RaftRuntime {
         }
     }
 
+    // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
     async fn apply_committed(&self, node: &mut RaftNode) {
         loop {
             let Some(entry) = node.committed().next() else {

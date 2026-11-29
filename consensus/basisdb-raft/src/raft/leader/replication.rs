@@ -27,6 +27,7 @@ pub(super) enum Heartbeat {
 
 impl Leader {
     /// Send `AppendEntries` to all peers.
+    /// §3.5: issued in parallel to every other server; §4.2.1: learners too.
     pub(super) fn broadcast_append(&mut self, core: &Core, heartbeat: Heartbeat) -> Effects {
         core.effective_config().replication_peers(core.id()).fold(Effects::none(), |eff, peer| {
             eff.merge(self.send_append_to(core, peer, heartbeat))
@@ -34,7 +35,9 @@ impl Leader {
     }
 
     /// Send the next append the follower's progress allows, or a snapshot
-    /// when the entries it needs are compacted (§5).
+    /// when the entries it needs are compacted (Chapter 5: "Raft detects this
+    /// when the next entry needed in `AppendEntries` has already been discarded
+    /// in the leader's log").
     pub(super) fn send_append_to(
         &mut self,
         core: &Core,
@@ -43,6 +46,8 @@ impl Leader {
     ) -> Effects {
         let Some(progress) = self.progress.get_mut(&to) else { return Effects::none() };
         let snapshot_index = core.log().snapshot_index();
+        // A follower in snapshot state gets no heartbeat until the transfer
+        // ends, though Figure 5.3's chunks would reset its election timer.
         let window_open = match &progress.state {
             ProgressState::Snapshot { .. } => return Effects::none(),
             ProgressState::Probe { paused } => !paused,
@@ -59,6 +64,9 @@ impl Leader {
                 .with_send_snapshot(SendSnapshot { to, meta: core.snapshot_meta() });
         }
 
+        // Figure 3.1, Leaders: if last log index ≥ nextIndex, send entries
+        // starting at nextIndex; prevLogIndex and prevLogTerm name the entry
+        // before them (§3.5).
         let prev_log_index = progress.next_index - 1;
         let entries = if window_open { Self::batch(core, progress.next_index) } else { Vec::new() };
         if entries.is_empty() && heartbeat == Heartbeat::Skip {
@@ -66,6 +74,7 @@ impl Leader {
         }
         match &mut progress.state {
             ProgressState::Probe { paused } => *paused = true,
+            // §10.2.2: pipelining advances nextIndex optimistically, before the ack.
             ProgressState::Replicate { inflight } => {
                 if let Some(last) = entries.last() {
                     inflight.push_back(last.index);
@@ -89,7 +98,8 @@ impl Leader {
     }
 
     /// Entries from `next`, at most `max_entries_per_msg` of them and no more
-    /// command bytes than `max_bytes_per_msg`, but always at least one.
+    /// command bytes than `max_bytes_per_msg`, but always at least one
+    /// (§10.2.2: batching, capped so heartbeats stay frequent).
     fn batch(core: &Core, next: u64) -> Vec<Entry> {
         let end =
             (next + core.config.max_entries_per_msg).saturating_sub(1).min(core.log().last_index());
@@ -116,11 +126,14 @@ impl Leader {
         }
         let Some(progress) = self.progress.get_mut(&from) else { return StepResult::none() };
 
+        // Figure 3.1, Leaders: if AppendEntries fails because of log
+        // inconsistency, decrement nextIndex and retry (§3.5).
         if !resp.success {
             progress.reject(resp.last_log_index);
             return StepResult::stay(self.send_append_to(core, from, Heartbeat::Send));
         }
 
+        // Figure 3.1, Leaders: if successful, update nextIndex and matchIndex (§3.5).
         progress.acknowledge(resp.last_log_index, core.config.pipelining);
         let (effects, should_step_down) = self.maybe_commit(core);
         if should_step_down {
@@ -130,7 +143,8 @@ impl Leader {
         StepResult::stay(effects.merge(self.timeout_now_if_caught_up(core)))
     }
 
-    /// Move a follower out of snapshot state once its transfer ends (§5).
+    /// Move a follower out of snapshot state once its transfer ends (§5.1.3:
+    /// the leader side of `InstallSnapshot`).
     pub(crate) fn report_snapshot(&mut self, to: NodeId, outcome: SnapshotOutcome) {
         if let Some(progress) = self.progress.get_mut(&to) {
             progress.snapshot_reported(outcome);
@@ -148,6 +162,7 @@ impl Leader {
         }
         let Some(progress) = self.progress.get_mut(&from) else { return StepResult::none() };
 
+        // An installed snapshot replicates everything through its last index (Figure 5.3).
         progress.snapshot_answered(resp.last_included_index, resp.success);
         if !resp.success {
             return StepResult::none();

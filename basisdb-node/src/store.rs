@@ -101,6 +101,7 @@ impl RaftStore {
         };
         let encoded = serde_json::to_vec(&delta).map_err(StoreError::Encode)?;
         self.wal.append(self.delta_kind, encoded)?;
+        // §3.8: term, vote and new entries are on stable storage before `save` returns.
         self.wal.sync()?;
         apply_delta(&mut self.durable, delta)
     }

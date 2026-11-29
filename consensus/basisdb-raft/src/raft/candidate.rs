@@ -43,8 +43,10 @@ impl Candidate {
     /// This increments the term, votes for self, and sends `RequestVote` to all
     /// peers. A `transfer` election runs on the leader's `TimeoutNow`.
     pub fn new(core: &mut Core, transfer: bool) -> (Self, Effects) {
+        // Figure 3.1, Candidates: increment currentTerm and vote for self (§3.4).
         core.start_election();
 
+        // §3.4: each candidate restarts its randomized election timeout.
         let timeout = core.random_election_timeout();
         let mut candidate = Self {
             votes: std::collections::BTreeSet::new(),
@@ -53,7 +55,7 @@ impl Candidate {
         };
 
         // A server outside its latest configuration may campaign, but it
-        // does not own a vote in that configuration.
+        // does not own a vote in that configuration (§4.2.2).
         if core.is_voter() {
             candidate.votes.insert(core.id());
         }
@@ -65,7 +67,8 @@ impl Candidate {
             return (candidate, Effects::none().with_persist());
         }
 
-        // Send RequestVote to all peers
+        // Figure 3.1, Candidates: send RequestVote to the other voters, carrying
+        // the last log entry's index and term for §3.6.1.
         let req = VoteRequest {
             last_log_index: core.log().last_index(),
             last_log_term: core.log().last_term(),
@@ -93,7 +96,8 @@ impl Candidate {
 
     /// Check if we have enough votes to win.
     ///
-    /// For joint consensus, requires majorities from both old and new configs.
+    /// Figure 3.1, Candidates: votes from a majority of servers win (§3.4).
+    /// For joint consensus, requires majorities from both old and new configs (§4.3).
     pub fn has_quorum(&self, core: &Core) -> bool {
         let config = core.effective_config();
         config.has_quorum(|voter| self.votes.contains(&voter))
@@ -112,7 +116,7 @@ impl Candidate {
                         | Payload::PreVoteRequest(_)
                 ) && self.recently_heard_from_leader(core)
                 {
-                    // Deny vote without updating term to avoid disruptive elections.
+                    // §4.2.3: deny the vote without updating the term after recent leader contact.
                     return StepResult::stay(Self::deny_vote(core, &msg));
                 }
 
@@ -123,7 +127,8 @@ impl Candidate {
                     ));
                 }
 
-                // Higher term: become follower
+                // Figure 3.1, All Servers: a term T > currentTerm sets currentTerm = T
+                // and converts to follower (§3.3).
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
                     let leader =
@@ -131,16 +136,19 @@ impl Candidate {
                     return StepResult::to_follower(leader, Effects::none().with_persist());
                 }
 
-                // Stale term: reject
+                // §3.4: a smaller term is rejected and the candidate continues.
                 if msg.term < core.term() {
                     return StepResult::stay(Self::reject_stale(core, &msg));
                 }
 
                 match msg.payload {
                     Payload::VoteResponse(resp) => self.handle_vote_response(core, msg.from, resp),
+                    // Figure 3.1, Candidates: AppendEntries from the new leader of
+                    // this term converts to follower (§3.4).
                     Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
                         self.handle_leader_contact(core, msg.from)
                     }
+                    // Figure 3.1, RequestVote receiver step 2: this term's vote went to self.
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
                     _ => StepResult::none(),
                 }
@@ -155,8 +163,9 @@ impl Candidate {
             self.election_deadline = core.ticks + core.random_election_timeout();
             return StepResult::none();
         }
+        // Figure 3.1, Candidates: if the election timeout elapses, start a new
+        // election; §3.4: a split vote resolves on the next randomized timeout.
         if core.ticks >= self.election_deadline {
-            // Election timeout: start new election
             StepResult::to_candidate(Effects::none())
         } else {
             StepResult::none()
@@ -173,10 +182,10 @@ impl Candidate {
             return StepResult::none();
         }
 
-        // Record vote
+        // A set: a duplicated grant counts once toward the majority.
         self.votes.insert(from);
 
-        // Check for victory
+        // Figure 3.1, Candidates: votes from a majority of servers make this server leader (§3.4).
         if self.has_quorum(core) {
             StepResult::to_leader(Effects::none())
         } else {
@@ -231,6 +240,7 @@ impl Candidate {
     ) -> Effects {
         // As a candidate, we've already voted for ourselves and incremented term.
         // Grant pre-vote only if their next_term is higher than ours and log is up-to-date.
+        // §9.6: the same log comparison as a vote (§3.6.1), without a term change.
         let dominated = core.log_is_up_to_date(req.last_log_term, req.last_log_index);
         let candidate_is_voter = core.effective_config().is_voter(from);
         let term_ok = req.next_term > core.term();

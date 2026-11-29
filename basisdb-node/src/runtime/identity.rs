@@ -182,7 +182,8 @@ impl RaftRuntime {
         self.set_members(voters, learners).await
     }
 
-    /// Wait until a learner holds everything committed when the wait began.
+    /// Wait until a learner holds everything committed when the wait began (§4.2.1:
+    /// catch a new server up as a non-voting member before it votes).
     async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
         let deadline = Instant::now() + CATCH_UP_TIMEOUT;
         loop {

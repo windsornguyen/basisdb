@@ -10,7 +10,7 @@
 //!
 //! Entries can be either state machine commands or configuration changes.
 //! Configuration entries are special: they take effect when appended
-//! (not when committed), per §4 of the dissertation.
+//! (not when committed), per §4.1 of the dissertation.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ pub enum EntryPayload {
     /// A configuration change (takes effect on append, not commit).
     Config(Configuration),
     /// The empty entry a new leader appends to commit an entry in its own
-    /// term (§6.4); it carries nothing for the state machine.
+    /// term (§6.4 step 1); it carries nothing for the state machine.
     Noop,
 }
 
@@ -61,23 +61,24 @@ pub struct Entry {
     pub payload: EntryPayload,
 }
 
-/// The replicated log (§3.5, §5).
+/// The replicated log (§3.5, Chapter 5).
 ///
 /// Invariants maintained:
 /// - Entries are contiguous starting at `snapshot_index + 1`
 /// - Entry at index i has `entry.index == i`
 /// - Append-only except for conflict resolution (truncate suffix, §3.5)
-/// - Prefix can be discarded after snapshotting (truncate prefix, §5)
+/// - Prefix can be discarded after snapshotting (truncate prefix, §5.1)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Log {
     entries: Vec<Entry>,
     /// Index of the last entry included in the snapshot (0 if no snapshot).
-    /// Corresponds to `lastIncludedIndex` in Figure 5.3.
+    /// Corresponds to `lastIndex` in Figure 5.3.
     snapshot_index: LogIndex,
     /// Term of the last entry included in the snapshot.
-    /// Corresponds to `lastIncludedTerm` in Figure 5.3.
+    /// Corresponds to `lastTerm` in Figure 5.3.
     snapshot_term: Term,
-    /// Latest configuration as of `snapshot_index`.
+    /// Latest configuration as of `snapshot_index` (`lastConfig`; Chapter 5
+    /// retains it "in order to support cluster membership changes").
     snapshot_config: Option<Configuration>,
 }
 
@@ -119,7 +120,8 @@ impl Log {
     /// Term at a given index, or 0 if index is 0 or entry is not available.
     ///
     /// Returns `snapshot_term` for `snapshot_index`, since leaders use that
-    /// entry as the consistency boundary after compaction.
+    /// entry as the consistency boundary after compaction (Chapter 5: the
+    /// retained index and term let the consistency check work).
     /// Callers should check `snapshot_index()` to distinguish missing vs discarded.
     #[inline]
     pub fn term_at(&self, index: LogIndex) -> Term {
@@ -151,6 +153,8 @@ impl Log {
     }
 
     /// Truncate log to keep only entries up to and including `index`.
+    /// Figure 3.1, `AppendEntries` receiver step 3 deletes a conflict and all
+    /// that follow it (§3.5).
     ///
     /// Cannot truncate before `snapshot_index`. If `index <= snapshot_index`,
     /// this clears all entries but preserves snapshot metadata.
@@ -166,6 +170,8 @@ impl Log {
     ///
     /// Updates snapshot metadata and removes entries from the log.
     /// The term should be the term of the entry at `index`.
+    /// §5.1: keep the last included index, term and configuration, then
+    /// discard the prefix through that index.
     pub fn truncate_prefix(&mut self, index: LogIndex, term: Term) {
         if index <= self.snapshot_index {
             return; // Already discarded
@@ -191,6 +197,8 @@ impl Log {
     /// Retains entries after the snapshot if the snapshot describes a prefix
     /// of this log; otherwise discards the suffix as superseded.
     pub fn install_snapshot(&mut self, index: LogIndex, term: Term, config: Configuration) {
+        // Figure 5.3 step 6: an entry matching lastIndex and lastTerm keeps the
+        // entries after it; step 7 otherwise discards the entire log.
         if index > self.snapshot_index && self.term_at(index) == term {
             self.truncate_prefix(index, term);
         } else {
@@ -242,6 +250,8 @@ impl Log {
     }
 
     /// Find the latest configuration entry at or before the given index.
+    /// §4.1: a server always uses the latest configuration in its log, and
+    /// falls back to the previous one if a suffix is removed.
     ///
     /// Searches available entries plus the snapshot configuration.
     /// Returns None if no config entry exists before or at `index`.

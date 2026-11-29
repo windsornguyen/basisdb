@@ -196,6 +196,8 @@ pub(super) async fn receive(
 }
 
 /// Write the body after its header line to `path`, verifying the signature over all of it.
+/// Figure 5.3 steps 2 to 4 as one stream: Raft sees the request, and checks its term
+/// (step 1), only after the whole file is on disk.
 async fn stream_incoming(
     mut signer: RaftSigner,
     mut body: Body,

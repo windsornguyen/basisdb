@@ -16,7 +16,8 @@ use super::super::membership::Configuration;
 use super::Leader;
 
 /// A lease lasts the minimum election timeout divided by this factor, the
-/// clock drift between servers the lease assumes at most (§6.4.1).
+/// clock drift between servers the lease assumes at most (§6.4.1, Figure 6.3:
+/// start + election timeout / clock drift bound).
 const LEASE_DRIFT_FACTOR: u64 = 2;
 
 #[derive(Debug, Clone)]
@@ -34,6 +35,8 @@ impl Leader {
     /// started after the read began confirms it: an earlier round's quorum
     /// says nothing about entries a later leader committed since.
     pub fn read_index_ready(&self, core: &Core, read: ReadIndex) -> bool {
+        // §6.4 step 3 (a quorum confirmed a round) and step 4 (the state
+        // machine has applied through readIndex).
         read.term == core.term()
             && self.confirmed_round >= read.round
             && core.last_applied >= read.index
@@ -45,8 +48,12 @@ impl Leader {
         &mut self,
         core: &Core,
     ) -> Result<(ReadIndex, Effects), ReadIndexError> {
+        // §6.4 step 1: the leader has committed an entry from its current term.
         let committed_in_term = Self::current_term_commit_index(core).is_some();
+        // §6.4 step 2: readIndex is the current commit index.
         let (index, term) = (core.commit_index, core.term());
+        // §6.4.1: while the lease holds, reply without a round of messages; a
+        // leader "would need to expire its lease before transferring leadership".
         if core.config.read_only == ReadOnly::LeaseBased
             && !self.lease_fenced
             && core.ticks < self.lease_expiry
@@ -59,9 +66,11 @@ impl Leader {
         if let Some(pending) = &self.pending_read_index {
             return Err(ReadIndexError::ReadInProgress { read_index: pending.read_index });
         }
+        // §6.4 step 1 waits for the no-op; this refuses, and the node waits and retries.
         if !committed_in_term {
             return Err(ReadIndexError::CurrentTermNotCommitted);
         }
+        // §6.4 step 3: a new round of heartbeats, acknowledged by a majority.
         let (round, effects) = self.start_read_index(core);
         Ok((ReadIndex { index, term, round }, effects))
     }
@@ -103,8 +112,8 @@ impl Leader {
     }
 
     /// A quorum acknowledged leadership after the round started, so no
-    /// other leader can have committed before it, nor elected before the
-    /// lease ends.
+    /// other leader can have committed before it (§6.4 step 3), nor elected
+    /// before the lease ends (§6.4.1).
     fn confirm(&mut self, core: &Core, pending: &PendingReadIndex) {
         self.confirmed_round = self.confirmed_round.max(pending.id);
         self.lease_expiry = pending.sent_at + core.config.election_timeout.0 / LEASE_DRIFT_FACTOR;
@@ -141,6 +150,7 @@ impl Leader {
         }
 
         pending.acks.insert(from);
+        // §6.4 step 3: acknowledgments from a majority of the cluster confirm leadership.
         if pending.configuration.has_quorum(|voter| pending.acks.contains(&voter))
             && let Some(pending) = self.pending_read_index.take()
         {

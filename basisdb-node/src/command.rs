@@ -22,7 +22,8 @@ pub(crate) const MAX_VALUE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_NAMESPACE_BYTES: usize = 255;
 pub(crate) const MAX_KEY_BYTES: usize = 1024;
 pub(crate) const MAX_ETAG_BYTES: usize = 128;
-// Every replica must expire the same sessions, so the timeout is not configurable.
+// Every replica must expire the same sessions, so the timeout is not configurable
+// (§6.3: "session expiry must be deterministic").
 const SESSION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 const SESSION_SWEEP_INTERVAL_MS: u64 = SESSION_TIMEOUT_MS / 10;
 
@@ -110,6 +111,7 @@ impl KvState {
         self.clock_ms = self.clock_ms.max(entry.at_ms);
         self.expire_sessions();
         match entry.command {
+            // §6.3, Figure 6.1 RegisterClient: allocate a session in log order.
             KvCommand::RegisterSession => {
                 let client_id = self.next_client_id()?;
                 Ok(KvApplyResult::RegisterSession(RegisterSessionResponse {
@@ -170,6 +172,7 @@ impl KvState {
         Ok(KvApplyResult::SetPeer)
     }
 
+    // §6.3: expire inactive sessions by the leader's time committed in the log.
     fn expire_sessions(&mut self) {
         if self.clock_ms.saturating_sub(self.last_sweep_ms) < SESSION_SWEEP_INTERVAL_MS {
             return;
@@ -307,12 +310,16 @@ impl KvState {
         Err(rejection.connect_error())
     }
 
+    // §6.3: a command with no record of its session is refused, not re-executed
+    // (Figure 6.1, ClientRequest step 3).
     fn session(&self, client_id: u64) -> Result<&SessionState, ConnectError> {
         self.sessions
             .get(&client_id)
             .ok_or_else(|| ConnectError::invalid_argument("unknown client session"))
     }
 
+    // Figure 6.1, ClientRequest step 6: save the output with sequenceNum and
+    // discard any prior response for the client (§6.3).
     fn record(
         &mut self,
         client_id: u64,
@@ -492,8 +499,11 @@ fn cached_mutation(
     request: &MutationRequest,
 ) -> Result<Option<MutationResult>, ConnectError> {
     match sequence.cmp(&session.sequence) {
+        // Figure 6.1, ClientRequest step 3: the response for this sequenceNum is discarded.
         Ordering::Less => Err(ConnectError::aborted("stale client sequence")),
         Ordering::Greater => Ok(None),
+        // §6.3, Figure 6.1 ClientRequest step 4: an executed sequenceNum gets its
+        // stored response without re-execution.
         Ordering::Equal => match (&session.request, &session.result) {
             (Some(cached), Some(result)) if cached == request => Ok(Some(result.clone())),
             (Some(_), Some(_)) => {

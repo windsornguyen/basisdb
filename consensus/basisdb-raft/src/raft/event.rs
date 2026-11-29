@@ -47,19 +47,19 @@ pub struct Message {
 /// Message payload variants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Payload {
-    /// `PreVote` RPC (§4.2.3) - checks if election would succeed without incrementing term.
+    /// `PreVote` RPC (§9.6) - checks if election would succeed without incrementing term.
     PreVoteRequest(PreVoteRequest),
     /// `PreVote` response
     PreVoteResponse(PreVoteResponse),
-    /// `RequestVote` RPC (§3.4)
+    /// `RequestVote` RPC (§3.4, Figure 3.1)
     VoteRequest(VoteRequest),
     /// `RequestVote` response
     VoteResponse(VoteResponse),
-    /// `AppendEntries` RPC (§3.5)
+    /// `AppendEntries` RPC (§3.5, Figure 3.1)
     AppendRequest(AppendRequest),
     /// `AppendEntries` response
     AppendResponse(AppendResponse),
-    /// `InstallSnapshot` RPC (§5) - sent when follower is too far behind.
+    /// `InstallSnapshot` RPC (Figure 5.3) - sent when follower is too far behind.
     InstallSnapshotRequest(InstallSnapshotRequest),
     /// `InstallSnapshot` response
     InstallSnapshotResponse(InstallSnapshotResponse),
@@ -71,7 +71,7 @@ pub enum Payload {
     TimeoutNow,
 }
 
-/// `PreVote` request (§4.2.3).
+/// `PreVote` request (§9.6).
 ///
 /// Like `VoteRequest` but doesn't increment the sender's term. Used to check
 /// if an election would succeed before disrupting the cluster.
@@ -131,11 +131,12 @@ pub struct ReadIndexResponse {
     pub read_index: LogIndex,
 }
 
-/// `InstallSnapshot` request (§5, Figure 5.3).
+/// `InstallSnapshot` request (Figure 5.3).
 ///
 /// Sent by the leader when a follower is too far behind and needs the snapshot
-/// rather than log entries (§5: "if a follower's log is so far behind the
-/// leader's that the leader has discarded the next entry it needs to send").
+/// rather than log entries (Figure 5.3: "Leaders resort to sending a snapshot
+/// only when they have already discarded the next log entry needed to
+/// replicate entries to the follower with `AppendEntries`").
 ///
 /// This message carries metadata only — actual snapshot data transfer is
 /// handled by the I/O layer. The full RPC in Figure 5.3 includes `offset`,
@@ -145,21 +146,22 @@ pub struct InstallSnapshotRequest {
     pub meta: SnapshotMeta,
 }
 
-/// What a snapshot covers (§5, Figure 5.3).
+/// What a snapshot covers (§5.1, Figure 5.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotMeta {
-    /// Index of the last entry included in the snapshot (`lastIncludedIndex`).
+    /// Index of the last entry included in the snapshot (`lastIndex`).
     pub index: LogIndex,
-    /// Term of the last entry included in the snapshot (`lastIncludedTerm`).
+    /// Term of the last entry included in the snapshot (`lastTerm`).
     pub term: Term,
-    /// Latest configuration as of `index`.
+    /// Latest configuration as of `index` (`lastConfig`).
     pub configuration: Configuration,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct InstallSnapshotResponse {
     /// True if the snapshot was accepted.
-    /// Per §5, follower should accept if snapshot is more recent than its log.
+    /// Per Figure 5.3 step 5, the follower saves a snapshot whose `lastIndex`
+    /// is larger than its latest snapshot's.
     pub success: bool,
     /// Index of the last entry included in the accepted snapshot.
     pub last_included_index: LogIndex,

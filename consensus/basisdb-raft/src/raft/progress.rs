@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Replication progress of one follower, as the leader tracks it (§10.2.2).
+//! Replication progress of one follower, as the leader tracks it: Figure
+//! 3.1's `nextIndex` and `matchIndex` (§3.5), with pipelining (§10.2.2).
 //!
 //! Modeled on etcd's `tracker.Progress`. A follower is probed with one append
 //! at a time until an acknowledgment shows where its log matches the leader's.
@@ -43,6 +44,8 @@ impl Progress {
 
     /// Record a successful append up to `index`.
     pub(crate) fn acknowledge(&mut self, index: LogIndex, pipelining: bool) {
+        // Figure 3.1, leader state: matchIndex increases monotonically, so a
+        // reordered ack cannot lower it.
         self.match_index = self.match_index.max(index);
         self.next_index = self.next_index.max(self.match_index + 1);
         match &mut self.state {
@@ -65,6 +68,8 @@ impl Progress {
         if matches!(self.state, ProgressState::Snapshot { .. }) {
             return;
         }
+        // §3.5: decrement nextIndex and retry; the follower's log length lets
+        // it skip many entries at once (§4.2.1), never below matchIndex + 1.
         self.next_index = (hint + 1).max(self.match_index + 1);
         self.probe();
     }

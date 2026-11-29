@@ -76,13 +76,16 @@ pub struct Leader {
 impl Leader {
     /// Create a new leader, sending initial heartbeats.
     pub fn new(core: &mut Core) -> (Self, Effects) {
-        // Commit an entry in this term at once (§6.4): reads and membership
-        // changes wait on it, and an idle cluster would otherwise never
-        // provide one.
+        // Commit an entry in this term at once (§6.4 step 1; Figure 6.1, Rules
+        // for Leaders: "Upon becoming leader, append no-op entry to log"):
+        // reads and membership changes wait on it, and an idle cluster would
+        // otherwise never provide one.
         let prev_last = core.log().last_index();
         let last_index = prev_last + 1;
         let term = core.term();
         core.log_mut().append(Entry { term, index: last_index, payload: EntryPayload::Noop });
+        // Figure 3.1, leader state: nextIndex starts at the leader's last log index
+        // + 1 (the no-op's), matchIndex at 0 (§3.5).
         let progress =
             core.effective_config().all_nodes().map(|id| (id, Progress::new(last_index))).collect();
 
@@ -101,6 +104,7 @@ impl Leader {
 
         leader.record_own_append(core);
         let (commit_effects, _) = leader.maybe_commit(core);
+        // Figure 3.1, Leaders: upon election, send AppendEntries to each server (§3.4).
         let effects =
             leader.broadcast_append(core, Heartbeat::Send).with_persist().merge(commit_effects);
 
@@ -108,7 +112,8 @@ impl Leader {
     }
 
     /// Without parallel disk write the caller persists before sending, so
-    /// the leader's own log counts toward a quorum as soon as it is appended.
+    /// the leader's own log counts toward a quorum as soon as it is appended
+    /// (§10.2.1: the leader's match index marks what its disk holds).
     fn record_own_append(&mut self, core: &Core) {
         if core.config.parallel_disk_write {
             return;
@@ -141,7 +146,8 @@ impl Leader {
         None
     }
 
-    /// Propose a batch of commands for replication (§10.2.1).
+    /// Propose a batch of commands for replication (§10.2.2 batching).
+    /// Figure 3.1, Leaders: a client command is appended to the local log (§3.5).
     ///
     /// Returns (index of the first command, effects, `should_step_down`). The
     /// caller should check `should_step_down` and transition to follower if true.
@@ -168,8 +174,9 @@ impl Leader {
 
     /// Propose a configuration change.
     ///
-    /// Per §4, the new configuration takes effect immediately when appended
+    /// Per §4.1, the new configuration takes effect immediately when appended
     /// (not when committed). Only one config change can be pending at a time.
+    /// Figure 4.1 gives the `AddServer` and `RemoveServer` receiver steps.
     ///
     /// Returns (index, effects, `should_step_down`) on success.
     pub fn propose_config_change(
@@ -185,7 +192,9 @@ impl Leader {
         let current = core.effective_config();
         change.validate(&current)?;
 
-        // Enforce learner catch-up before promotion.
+        // §4.2.1: a new server joins as a non-voting member and is promoted only
+        // once caught up. Stricter than Figure 4.1 AddServer step 2's rounds: the
+        // learner must hold the whole log, and the caller retries otherwise.
         if let ConfigChange::AddVoter(id) = *change {
             // If we're promoting a learner, ensure it is caught up.
             if current.is_learner(id) {
@@ -204,15 +213,17 @@ impl Leader {
             }
         }
 
-        // Check for pending config change
+        // Figure 4.1, AddServer step 3 and RemoveServer step 2: the previous
+        // configuration must be committed (§4.1); refused here, not waited on.
         if core.has_pending_config() {
             return Err(ConfigChangeError::ChangeInProgress);
         }
 
-        // Ongaro's 2015 correction to single-server changes: until this
-        // leader commits an entry in its term, an uncommitted configuration
-        // from an earlier leader may still win, and two configurations could
-        // have disjoint quorums.
+        // Ongaro's 2015 correction to single-server changes (raft-dev, "bug in
+        // single-server membership changes"): until this leader commits an
+        // entry in its term, an uncommitted configuration from an earlier
+        // leader may still win, and two configurations could have disjoint
+        // quorums.
         if Self::current_term_commit_index(core).is_none() {
             return Err(ConfigChangeError::CurrentTermNotCommitted);
         }
@@ -225,7 +236,8 @@ impl Leader {
         let entry = Entry { term: core.term(), index, payload: EntryPayload::Config(new_config) };
         core.log_mut().append(entry);
 
-        // Config takes effect immediately (§4) - effective_config() reflects this
+        // §4.1: the configuration takes effect once appended, and the entry is
+        // replicated to the new configuration's servers.
         self.reinit_progress(core);
 
         // Try to commit (important for single-node clusters)
@@ -258,7 +270,10 @@ impl Leader {
                     return StepResult::stay(Self::deny_prevote(core, msg.from));
                 }
 
-                // Higher term: step down
+                // Figure 3.1, All Servers: a term T > currentTerm sets currentTerm = T
+                // and converts to follower (§3.3). Unlike §4.2.4, a leader does not
+                // ignore a higher-term RequestVote; only followers and candidates
+                // apply the §4.2.3 guard.
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
                     let leader =
@@ -266,11 +281,12 @@ impl Leader {
                     return StepResult::to_follower(leader, Effects::none().with_persist());
                 }
 
-                // Stale term: reject
+                // Figure 3.1, receivers step 1: reply false if term < currentTerm (§3.3).
                 if msg.term < core.term() {
                     return StepResult::stay(Self::reject_stale(core, &msg));
                 }
 
+                // §6.2: any message of this term counts toward check-quorum.
                 self.active.insert(msg.from);
                 match msg.payload {
                     Payload::AppendResponse(resp) => {
@@ -311,6 +327,8 @@ impl Leader {
     fn handle_tick(&mut self, core: &mut Core) -> StepResult {
         core.ticks += 1;
         self.expire_transfer(core);
+        // §6.2, Figure 6.1 Rules for Leaders: step down if an election timeout
+        // elapses without a successful round of heartbeats to a majority.
         if core.config.check_quorum && core.ticks >= self.quorum_deadline {
             self.active.insert(core.id());
             let active = std::mem::take(&mut self.active);
@@ -319,6 +337,8 @@ impl Leader {
             }
             self.quorum_deadline = core.ticks + core.config.election_timeout.0;
         }
+        // Figure 3.1, Leaders: repeat heartbeats during idle periods to prevent
+        // election timeouts (§3.4).
         if core.ticks >= self.heartbeat_deadline {
             self.heartbeat_deadline = core.ticks + core.config.heartbeat_interval;
             for progress in self.progress.values_mut() {
@@ -332,7 +352,7 @@ impl Leader {
     }
 
     fn handle_vote_request(core: &Core, from: NodeId) -> StepResult {
-        // We're leader in this term, deny vote
+        // Figure 3.1, RequestVote receiver step 2: this term's vote went to self.
         let resp = Message {
             from: core.id(),
             to: from,
@@ -343,7 +363,8 @@ impl Leader {
     }
 
     fn deny_prevote(core: &Core, from: NodeId) -> Effects {
-        // As leader, always deny pre-votes - we're the authority for this term
+        // §9.6: a server hearing from a valid leader denies pre-votes, and a
+        // leader hears from itself.
         Effects::none().with_message(Message {
             from: core.id(),
             to: from,
@@ -410,16 +431,24 @@ impl Leader {
     /// Find the highest log index that has quorum and update `commit_index`.
     ///
     /// Only commits entries from the current term (§3.6.2).
+    /// Figure 3.1, Leaders: "If there exists an N such that N > commitIndex, a
+    /// majority of matchIndex[i] ≥ N, and log[N].term == currentTerm: set
+    /// commitIndex = N (§3.5, §3.6)."
     fn advance_commit_index(&self, core: &mut Core) {
+        // §4.1: the latest configuration decides commitment; a joint one
+        // needs both majorities (§4.3).
         let config = core.effective_config();
         let max_possible = core.log().last_index();
 
         // Search from highest to lowest, stopping at first quorum
         for candidate in (core.commit_index + 1..=max_possible).rev() {
+            // §3.6.2: commit only entries from the current term by counting
+            // replicas; earlier entries commit with them (Log Matching).
             if core.log().term_at(candidate) != core.term() {
                 continue; // Only commit entries from current term
             }
 
+            // §10.2.1: the leader's own match index counts only what its disk holds.
             let has_quorum = config.has_quorum(|voter| self.match_index(voter) >= candidate);
 
             if has_quorum {
@@ -441,15 +470,17 @@ impl Leader {
             let Some(entry) = core.log().get(idx) else { continue };
             let EntryPayload::Config(ref cfg) = entry.payload else { continue };
 
-            // Check if we're removed from the config
+            // §4.2.2, Figure 4.1 RemoveServer step 4: a removed leader steps
+            // down once C_new commits, not before.
             if !cfg.is_voter(core.id()) {
-                // Try to transfer leadership before stepping down (§4.2.2)
+                // Try to transfer leadership before stepping down (§4.2.2, §3.10)
                 let transfer_effects = self.try_auto_transfer(core, cfg);
                 return ConfigCommitResult::StepDown(transfer_effects);
             }
 
             // Auto-complete joint consensus (§4.3):
-            // When C_{old,new} commits, immediately append C_new
+            // once C_{old,new} commits, "it is now safe for the leader to create
+            // a log entry describing C_new"
             if let Some(target) = cfg.transition_target() {
                 let effects = self.append_transition_target(core, target);
                 return ConfigCommitResult::Continue(effects);

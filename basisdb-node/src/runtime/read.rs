@@ -15,8 +15,9 @@ use super::{PROPOSAL_TIMEOUT, RaftRuntime, not_leader, runtime_connect_error};
 
 impl RaftRuntime {
     /// Wait until a read on this leader is linearizable (§6.4): a quorum has
-    /// confirmed leadership after the read began, and the state machine has
-    /// applied everything committed at that point.
+    /// confirmed leadership after the read began (step 3), and the state machine
+    /// has applied everything committed at that point (step 4). The caller then
+    /// runs the query (step 5).
     pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
         self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
         let deadline = Instant::now() + PROPOSAL_TIMEOUT;
@@ -44,6 +45,7 @@ impl RaftRuntime {
                         ReadIndexError::ReadInProgress { .. }
                         | ReadIndexError::CurrentTermNotCommitted,
                     ) => {}
+                    // Figure 6.1, ClientQuery step 1: NOT_LEADER with a hint (§6.2).
                     Err(ReadIndexError::NotLeader { leader_hint }) => {
                         return Err(not_leader(leader_hint));
                     }

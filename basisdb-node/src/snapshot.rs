@@ -42,7 +42,8 @@ pub(crate) enum SnapshotError {
     MissingMeta { path: PathBuf },
 }
 
-/// Durably replace `dir/current` with this snapshot.
+/// Durably replace `dir/current` with this snapshot (§5.1.3: write a temporary
+/// file, flush it, then rename it, so no server loads a partial snapshot).
 pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
     let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);

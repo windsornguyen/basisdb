@@ -28,15 +28,15 @@
 //!
 //! All roles share `Core` (term, `voted_for`, log, `commit_index`, config).
 //!
-//! # Timing (§3.9, Chapter 9)
+//! # Timing (§3.9, §9.4)
 //!
 //! The library tracks logical ticks; the caller maps ticks to real time.
 //! Default configuration assumes **1 tick = 1 millisecond**.
 //!
 //! From the dissertation:
 //! - **Timing requirement (§3.9):** `broadcastTime ≪ electionTimeout ≪ MTBF`
-//! - **Election timeout (Chapter 9):** 150–300ms recommended ("conservative")
-//! - **Heartbeat interval (Chapter 9):** half of minimum election timeout
+//! - **Election timeout (§9.4):** 150–300ms recommended ("conservative")
+//! - **Heartbeat interval (§9.4):** half of minimum election timeout
 //!
 //! # Usage
 //!
@@ -44,7 +44,7 @@
 //! // Default config uses dissertation-recommended values:
 //! // - Election timeout: 150-300ms
 //! // - Heartbeat interval: 75ms
-//! // - PreVote: enabled (§4.2.3)
+//! // - PreVote: enabled (§9.6)
 //! let config = Config::new(NodeId(0));
 //! let mut node = RaftNode::new(config, &[NodeId(0), NodeId(1), NodeId(2)]);
 //!
@@ -202,7 +202,8 @@ impl RaftNode {
         Self { core, role: RoleState::Follower(follower) }
     }
 
-    /// Restore a node from persisted state.
+    /// Restore a node from persisted state (§3.8: term, vote and log survive
+    /// the restart; the rest is rebuilt).
     pub fn restore(config: Config, persistent: Persistent) -> Self {
         let mut core = Core::restore(config, persistent);
         let follower = Follower::restored(&mut core);
@@ -245,7 +246,8 @@ impl RaftNode {
         self.role.is_precandidate()
     }
 
-    /// Current leader, if known.
+    /// Current leader, if known (§6.2: the hint for redirecting clients;
+    /// candidates discard it).
     pub fn leader(&self) -> Option<NodeId> {
         match &self.role {
             RoleState::Leader(_) => Some(self.core.id()),
@@ -291,6 +293,7 @@ impl RaftNode {
     /// saved in a snapshot (§5.1).
     pub fn compact(&mut self, index: LogIndex) -> Result<Effects, CompactError> {
         let last_applied = self.core.last_applied;
+        // §5.1: a snapshot covers only committed entries the state machine has applied.
         if index > last_applied {
             return Err(CompactError::NotApplied { index, last_applied });
         }
@@ -332,6 +335,7 @@ impl RaftNode {
     /// Process a received message.
     pub fn step(&mut self, msg: Message) -> Effects {
         // A candidate or leader steps down on a leader's message unhandled; the follower handles it.
+        // Figure 3.1, Candidates: AppendEntries from a new leader converts to follower (§3.4).
         let from_leader =
             matches!(msg.payload, Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_));
         let replay = (from_leader && !self.is_follower()).then(|| msg.clone());
@@ -356,7 +360,7 @@ impl RaftNode {
         self.propose_batch(vec![cmd])
     }
 
-    /// Propose commands as one batch (leader only, §10.2.1): admission is
+    /// Propose commands as one batch (leader only, §10.2.2): admission is
     /// checked once for the whole batch, which is appended in order and
     /// replicated together. Returns the index of the first command.
     pub fn propose_batch(
@@ -381,11 +385,12 @@ impl RaftNode {
 
                 Ok((index, effects))
             }
+            // Figure 6.1, ClientRequest step 1: NOT_LEADER with a hint (§6.2).
             _ => Err(ProposeError::NotLeader { leader_hint: self.leader() }),
         }
     }
 
-    /// Start a linearizable read-index quorum round (leader only).
+    /// Start a linearizable read-index quorum round (leader only, §6.4).
     pub fn request_read_index(&mut self) -> Result<(ReadIndex, Effects), ReadIndexError> {
         match &mut self.role {
             RoleState::Leader(leader) => leader.request_read_index(&self.core),
@@ -403,7 +408,7 @@ impl RaftNode {
 
     /// Propose a configuration change (leader only).
     ///
-    /// Per §4, the new configuration takes effect immediately when appended.
+    /// Per §4.1, the new configuration takes effect immediately when appended.
     pub fn propose_config_change(
         &mut self,
         change: &ConfigChange,
@@ -421,6 +426,7 @@ impl RaftNode {
 
                 Ok((index, effects))
             }
+            // Figure 4.1, AddServer and RemoveServer step 1: NOT_LEADER (§6.2).
             _ => Err(ConfigChangeError::NotLeader),
         }
     }
@@ -448,7 +454,9 @@ impl RaftNode {
 
     /// Get committed entries ready to be applied.
     ///
-    /// Returns command entries in log order from `last_applied + 1` to `commit_index`.
+    /// Returns command entries in log order from `last_applied + 1` to `commit_index`
+    /// (Figure 3.1, All Servers: apply `log[lastApplied]` while `commitIndex >
+    /// lastApplied`, §3.5).
     /// Config entries are not returned (they take effect on append, not commit).
     /// Call `advance()` after applying to acknowledge.
     pub fn committed(&self) -> impl Iterator<Item = CommittedEntry> + '_ {
@@ -564,7 +572,8 @@ mod tests {
     }
 
     /// Commit the new leader's no-op with an ack from `NodeId(1)`, so
-    /// membership changes are admitted (§6.4, Ongaro 2015).
+    /// membership changes are admitted (§6.4 step 1's no-op; Ongaro's July
+    /// 2015 raft-dev fix to single-server changes).
     fn commit_noop(node: &mut RaftNode) {
         let noop_index = node.core.log().last_index();
         node.step(Message {
@@ -581,7 +590,7 @@ mod tests {
 
     // --- Dissertation safety properties ----------------------------------------
 
-    /// §3.2: Election Safety - at most one leader per term
+    /// Figure 3.2: Election Safety - at most one leader per term (§3.4)
     /// §3.6.2: Only commit current-term entries by counting
     /// §3.3: Terms increase monotonically
     /// §3.10: `TimeoutNow` triggers immediate election
@@ -682,7 +691,7 @@ mod tests {
         assert!(!node.core.effective_config().is_voter(NodeId(2)));
     }
 
-    /// §4: Only one config change at a time
+    /// §4.1: Only one config change at a time
     #[test]
     fn rejects_concurrent_config_changes() {
         let config = test_config(NodeId(0));
@@ -876,10 +885,10 @@ mod tests {
     // Tests derived from Ongaro's dissertation to verify safety properties
     // and ensure no redundant work occurs.
 
-    /// §3.4: Election restriction - candidates with stale logs are rejected quickly.
+    /// §3.6.1: Election restriction - candidates with stale logs are rejected quickly.
     /// Voters should reject candidates whose logs are less up-to-date.
-    /// §3.4: Up-to-date candidates win votes efficiently (single RPC).
-    /// §4 (disruptive elections): Candidate also respects leader contact.
+    /// §3.6.1: Up-to-date candidates win votes efficiently (single RPC).
+    /// §4.2.3 (disruptive servers): Candidate also respects leader contact.
     /// Randomized election timeouts produce different deadlines (prevents synchronized elections).
     /// After successful replication, leader doesn't re-send entries.
     /// After rejection with hint, leader jumps directly (no one-by-one decrement).
@@ -970,9 +979,9 @@ mod tests {
         assert!(node.commit_index() >= config_index, "should commit once both majorities achieved");
     }
 
-    // --- Leadership Transfer Tests (§3.11) --------------------------------------
+    // --- Leadership Transfer Tests (§3.10) --------------------------------------
 
-    /// §3.11: Leadership transfer sends `TimeoutNow` to caught-up target.
+    /// §3.10: Leadership transfer sends `TimeoutNow` to caught-up target.
     #[test]
     fn leadership_transfer_to_caught_up_peer() {
         let config = test_config(NodeId(0));
@@ -1058,7 +1067,7 @@ mod tests {
         );
     }
 
-    /// §3.11: Transfer fails if target is not a voter.
+    /// §3.10: Transfer fails if target is not a voter.
     #[test]
     fn leadership_transfer_fails_for_non_voter() {
         let config = test_config(NodeId(0));
@@ -1081,7 +1090,7 @@ mod tests {
         assert!(matches!(result, Err(TransferError::TargetNotVoter)));
     }
 
-    /// §3.11: Transfer fails if target is self.
+    /// §3.10: Transfer fails if target is self.
     #[test]
     fn leadership_transfer_fails_to_self() {
         let config = test_config(NodeId(0));
@@ -1103,7 +1112,7 @@ mod tests {
         assert!(matches!(result, Err(TransferError::TargetIsSelf)));
     }
 
-    /// §3.11: Transfer fails if not leader.
+    /// §3.10: Transfer fails if not leader.
     #[test]
     fn leadership_transfer_fails_if_not_leader() {
         let config = test_config(NodeId(0));
@@ -1116,7 +1125,7 @@ mod tests {
         assert!(matches!(result, Err(TransferError::NotLeader)));
     }
 
-    /// §3.11: Full transfer flow - target receives `TimeoutNow` and wins election.
+    /// §3.10: Full transfer flow - target receives `TimeoutNow` and wins election.
     #[test]
     fn leadership_transfer_full_flow() {
         let config0 = test_config(NodeId(0));

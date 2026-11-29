@@ -8,18 +8,20 @@
 //! Chapter 4 of the Raft dissertation describes two approaches for changing
 //! cluster membership safely, and a change picks one by its size:
 //!
-//! - **Single-server changes (§4.1-4.2)**: A change of at most one voter
+//! - **Single-server changes (§4.1, §4.2)**: A change of at most one voter
 //!   applies directly. Any two consecutive configurations then share a voter
-//!   in every pair of majorities.
+//!   in every pair of majorities (Figure 4.3).
 //!
 //! - **Joint consensus (§4.3)**: A change of more voters goes through an
 //!   intermediate joint configuration that requires majorities from both old
 //!   and new configurations, then the leader appends the new one.
 //!
 //! Both approaches share key properties:
-//! - Configuration takes effect when the entry is *appended*, not when committed
-//! - Only one configuration change can be in flight at a time
-//! - Leader not in new config must step down after committing the change
+//! - Configuration takes effect when the entry is *appended*, not when committed (§4.1)
+//! - Only one configuration change can be in flight at a time (§4.1, §4.3)
+//! - Leader not in new config must step down after committing the change (§4.2.2)
+//! - A leader changes membership only after committing an entry in its term
+//!   (Ongaro, raft-dev, July 2015, "bug in single-server membership changes")
 
 use std::collections::BTreeSet;
 
@@ -154,7 +156,8 @@ impl Configuration {
         }
     }
 
-    /// Check if a node is a learner.
+    /// Check if a node is a learner: §4.2.1's non-voting member, replicated to
+    /// but not counted toward majorities.
     pub fn is_learner(&self, id: NodeId) -> bool {
         match self {
             Self::Simple { learners, .. } | Self::Joint { learners, .. } => learners.contains(&id),
@@ -221,10 +224,13 @@ impl Configuration {
     /// `has_vote` is a function that returns true if the given node has voted/acked.
     pub fn has_quorum(&self, has_vote: impl Fn(NodeId) -> bool) -> bool {
         match self {
+            // §3.4, §3.5: a majority of the voters; learners never count (§4.2.1).
             Self::Simple { voters, .. } => {
                 let votes = voters.iter().filter(|&&id| has_vote(id)).count();
                 votes > voters.len() / 2
             }
+            // §4.3: "Agreement (for elections and entry commitment) requires
+            // separate majorities from both the old and new configurations."
             Self::Joint { old, new, .. } => {
                 let old_votes = old.iter().filter(|&&id| has_vote(id)).count();
                 let new_votes = new.iter().filter(|&&id| has_vote(id)).count();
@@ -345,7 +351,8 @@ pub enum ConfigChange {
 impl ConfigChange {
     /// Validate this change against the current configuration.
     pub fn validate(&self, current: &Configuration) -> Result<(), ConfigChangeError> {
-        // Can't change during joint consensus
+        // Can't change during joint consensus (§4.3: "a leader rejects additional
+        // configuration changes when a configuration change is already in progress")
         if current.is_joint() {
             return Err(ConfigChangeError::ChangeInProgress);
         }
@@ -439,6 +446,8 @@ impl ConfigChange {
             ConfigChange::SetMembers(members) => {
                 let new_voters: BTreeSet<_> = members.voters().iter().copied().collect();
                 let new_learners: BTreeSet<_> = members.learners().iter().copied().collect();
+                // §4.1: one voter added or removed switches directly; more go
+                // through C_{old,new} (§4.3).
                 if voters.symmetric_difference(&new_voters).count() > 1 {
                     Configuration::Joint { old: voters, new: new_voters, learners: new_learners }
                 } else {

@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! `PreCandidate` role (§4.2.3).
+//! `PreCandidate` role: the Pre-Vote algorithm of §9.6, first proposed in
+//! §4.2.3 for disruptive servers, which it does not solve alone.
 //!
 //! A pre-candidate:
 //! - Does NOT increment term (avoids disrupting the cluster)
@@ -51,7 +52,7 @@ impl PreCandidate {
         };
 
         // A server outside its latest configuration may run pre-vote, but it
-        // does not own a vote in that configuration.
+        // does not own a vote in that configuration (§4.2.2).
         if core.is_voter() {
             precandidate.pre_votes.insert(core.id());
         }
@@ -63,7 +64,7 @@ impl PreCandidate {
             return (precandidate, Effects::none());
         }
 
-        // Send PreVoteRequest to all peers
+        // §9.6: a candidate increments its term only after a majority would vote.
         // The "next_term" is what we would use if we become a real candidate
         let req = PreVoteRequest {
             next_term: core.term() + 1,
@@ -103,7 +104,7 @@ impl PreCandidate {
             // DiskWriteComplete is only relevant for leader
             Event::DiskWriteComplete(_) => StepResult::none(),
             Event::Message(msg) => {
-                // Handle pre-vote requests - use same disruptive vote guard
+                // §4.2.3: the same recent-leader guard as followers apply
                 if let Payload::PreVoteRequest(_)
                 | Payload::VoteRequest(VoteRequest { transfer: false, .. }) = msg.payload
                     && self.recently_heard_from_leader(core)
@@ -111,7 +112,8 @@ impl PreCandidate {
                     return StepResult::stay(Self::deny_vote(core, &msg));
                 }
 
-                // Higher term: become follower
+                // Figure 3.1, All Servers: a term T > currentTerm sets currentTerm = T
+                // and converts to follower (§3.3).
                 if msg.term > core.term() {
                     core.maybe_update_term(msg.term);
                     let leader =
@@ -123,6 +125,8 @@ impl PreCandidate {
                     Payload::PreVoteResponse(resp) => {
                         self.handle_prevote_response(core, msg.from, resp)
                     }
+                    // §9.6: a heartbeat from the leader returns the server to
+                    // follower in the same term.
                     Payload::AppendRequest(_) | Payload::InstallSnapshotRequest(_) => {
                         self.handle_leader_contact(core, msg.from)
                     }
@@ -130,7 +134,7 @@ impl PreCandidate {
                         Self::handle_prevote_request(core, msg.from, msg.term, req)
                     }
                     Payload::VoteRequest(_) => Self::handle_vote_request(core, msg.from),
-                    // Skip pre-vote: the leader of this term asks for the election.
+                    // Skip pre-vote: the leader of this term asks for the election (§3.10).
                     Payload::TimeoutNow if msg.term == core.term() => {
                         StepResult::to_transfer_candidate(Effects::none())
                     }
@@ -177,7 +181,7 @@ impl PreCandidate {
         // Record pre-vote
         self.pre_votes.insert(from);
 
-        // Check for victory - proceed to real election
+        // §9.6: a majority's pre-votes let the term increment and the real election start.
         if self.has_quorum(core) {
             StepResult::to_candidate(Effects::none())
         } else {
