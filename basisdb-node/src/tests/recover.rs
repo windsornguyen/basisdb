@@ -32,7 +32,7 @@ const ADMIN: &str = "admin-token";
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut configs = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3).await?;
+    let (mut configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
     for config in &mut configs {
         config.auth = ClientAuth::Token {
             client: TokenDigest::of(CLIENT.as_bytes()),
@@ -43,8 +43,8 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
         }
     }
     let mut nodes = Vec::new();
-    for config in &configs {
-        nodes.push(Some(Running::boot(config.clone()).await?));
+    for (config, sockets) in configs.iter().zip(&sockets) {
+        nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
     let survivor = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
@@ -61,7 +61,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     let alone = take(&mut nodes, survivor)?;
     assert!(alone.runtime.read_index().await.is_err(), "one of three nodes served a read");
     crash(alone).await?;
-    let restarted = Running::boot(configs[survivor].clone()).await?;
+    let restarted = Running::boot(configs[survivor].clone(), &sockets[survivor]).await?;
     wait_for_mode(&restarted.runtime, "quorum lost").await?;
     crash(restarted).await?;
 
@@ -70,14 +70,14 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     assert_eq!(MemberId::new(slot, 3), recovered.member);
     assert_eq!(data_dir(&configs[survivor]).join("stale-1"), recovered.from);
 
-    let leader = Running::boot(configs[survivor].clone()).await?;
+    let leader = Running::boot(configs[survivor].clone(), &sockets[survivor]).await?;
     assert_eq!(recovered.member, leader.runtime.member());
     wait_for_runtime_leader(&leader.runtime).await?;
     leader.runtime.read_index().await?;
     assert!(leader.state.read().await.record(&KvName::new("test", "key")?)?.is_some());
     let mut rejoined = Vec::new();
     for node in &crashed {
-        rejoined.push(Running::boot(configs[*node].clone()).await?);
+        rejoined.push(Running::boot(configs[*node].clone(), &sockets[*node]).await?);
     }
     let mut voters = vec![recovered.member.node(); 3];
     for node in &crashed {
@@ -85,9 +85,9 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     }
     wait_for_voters(&leader.runtime, &voters).await?;
     for node in rejoined {
-        drop(node.stop().await);
+        drop(node.stop().await?);
     }
-    drop(leader.stop().await);
+    drop(leader.stop().await?);
     Ok(())
 }
 
@@ -95,7 +95,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
 /// WAL lock the next boot or the recover then takes.
 async fn crash(node: Running) -> Result<()> {
     node.runtime.crash();
-    let runtime = node.stop().await;
+    let runtime = node.stop().await?;
     for _ in 0..500 {
         if Arc::strong_count(&runtime) == 1 {
             return Ok(());
