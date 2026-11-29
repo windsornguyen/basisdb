@@ -10,6 +10,7 @@ use super::{Cluster, Committed, NODES, node_id};
 
 impl Cluster {
     pub(super) fn check(&mut self) {
+        self.stats.checks += 1;
         for index in 0..NODES {
             self.check_node(index);
         }

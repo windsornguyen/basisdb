@@ -69,11 +69,7 @@ impl Cluster {
             }
         }
         while let Some(at) = self.network.iter().position(|message| Self::campaigns(id, message)) {
-            let message = self.network.swap_remove(at);
-            let to = (message.to.0 - 1) as usize;
-            let Some(node) = self.nodes[to].as_mut() else { continue };
-            let effects = node.step(message);
-            self.absorb(to, effects);
+            self.deliver_at(at);
         }
     }
 

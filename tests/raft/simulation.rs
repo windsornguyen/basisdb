@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Deterministic simulation of a three-node Raft cluster.
+//! Deterministic simulation of a four-node Raft cluster.
 //!
 //! Hegel drives the public `RaftNode` API through every schedule a lossy,
 //! reordering network and crashing nodes can produce: messages are delivered
@@ -12,8 +12,15 @@
 //! checked against the safety properties of Figure 3.2 of Ongaro's
 //! dissertation, plus the follower invariants that broke in practice.
 
-// Hegel's rules take their `TestCase` by value, and node ids are 1..=3.
-#![allow(clippy::needless_pass_by_value, clippy::cast_possible_truncation, clippy::expect_used)]
+// Hegel's rules take their `TestCase` by value, node ids are 1..=4, the
+// statistics are counts far below 2^52, and a livelocked network panics.
+#![allow(
+    clippy::needless_pass_by_value,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::expect_used,
+    clippy::panic
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,15 +28,22 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_raft::raft::{
-    Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Members, Message, Payload,
-    Persistent, RaftNode, ReadOnly, SnapshotOutcome,
+    Config, ConfigChange, Entry, Members, Message, Persistent, RaftNode, ReadOnly, SnapshotOutcome,
 };
 use basisdb_raft::{Command, LogIndex, NodeId, ReadIndex, Term};
 
 #[path = "simulation/checks.rs"]
 mod checks;
+#[path = "simulation/cluster.rs"]
+mod cluster;
 #[path = "simulation/lease.rs"]
 mod lease;
+#[path = "simulation/settle.rs"]
+mod settle;
+#[path = "simulation/stats.rs"]
+mod stats;
+
+use stats::Stats;
 
 // Four nodes: the smallest cluster in which two single-server changes can
 // yield configurations with disjoint quorums (Ongaro's 2015 raft-dev bug).
@@ -85,133 +99,18 @@ struct Cluster {
     read_only: ReadOnly,
     /// Clocks advance only together, the bounded drift leases assume (§6.4.1).
     lockstep: bool,
-    /// Ticks `elapse` has advanced every clock by.
+    /// Ticks every clock has advanced together.
     clock: u64,
     /// When each node last acknowledged a read-index round, by `clock`.
     lease_acks: Vec<Option<u64>>,
-}
-
-impl Cluster {
-    fn new(read_only: ReadOnly, lockstep: bool) -> Self {
-        let voters: Vec<NodeId> = (0..NODES).map(node_id).collect();
-        let nodes: Vec<RaftNode> =
-            voters.iter().map(|&id| RaftNode::new(config(id, read_only), &voters)).collect();
-        Cluster {
-            disks: nodes.iter().map(|node| node.persistent().clone()).collect(),
-            nodes: nodes.into_iter().map(Some).collect(),
-            network: Vec::new(),
-            snapshots: Vec::new(),
-            cut: BTreeSet::new(),
-            leaders: BTreeMap::new(),
-            committed: BTreeMap::new(),
-            commit_floor: vec![0; NODES],
-            leader_logs: vec![None; NODES],
-            reads: Vec::new(),
-            leading: vec![false; NODES],
-            unsynced: BTreeSet::new(),
-            timeout_nows: Vec::new(),
-            next_command: 0,
-            read_only,
-            lockstep,
-            clock: 0,
-            lease_acks: vec![None; NODES],
-        }
-    }
-
-    fn draw_node(tc: &TestCase) -> usize {
-        tc.draw(gs::integers::<usize>().min_value(0).max_value(NODES - 1))
-    }
-
-    fn draw_message(&self, tc: &TestCase) -> usize {
-        tc.draw(gs::integers::<usize>().min_value(0).max_value(self.network.len() - 1))
-    }
-
-    /// Save, send and apply in the order the node runtime does. A node that
-    /// led before and after the step sends first, since a leader's appends
-    /// may replicate before its own write (§10.2.1), and the write lands in
-    /// `complete_disk_write`. Any other step saves first, so no vote or
-    /// acknowledgment leaves before it is durable. A leader counts its own
-    /// log only once told its write completed. A snapshot becomes a transfer
-    /// that `deliver_snapshot` or `fail_snapshot` ends.
-    fn absorb(&mut self, index: usize, effects: Effects) {
-        let Some(node) = self.nodes[index].as_mut() else { return };
-        let parallel = self.leading[index] && node.is_leader();
-        self.leading[index] = node.is_leader();
-        if effects.persist && !parallel {
-            self.disks[index] = node.persistent().clone();
-        }
-        if effects.persist && node.is_leader() {
-            self.unsynced.insert(index);
-        }
-        self.snapshots.extend(effects.send_snapshots.into_iter().map(|snapshot| Message {
-            from: node.id(),
-            to: snapshot.to,
-            term: node.term(),
-            payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
-                meta: snapshot.meta,
-            }),
-        }));
-        for message in effects.messages {
-            if self.cut.contains(&(message.from, message.to)) {
-                continue;
-            }
-            if matches!(message.payload, Payload::TimeoutNow) {
-                self.timeout_nows.push(message.clone());
-            }
-            if matches!(message.payload, Payload::ReadIndexResponse(_)) {
-                self.lease_acks[index] = Some(self.clock);
-            }
-            self.network.push(message);
-        }
-        let applied = node.committed().map(|entry| entry.index).last();
-        if let Some(index) = applied {
-            node.advance(index);
-        }
-        // Config and no-op entries carry no command, so the iterator skips
-        // them. Advancing past them is what lets read_index_ready see them
-        // applied.
-        let commit = node.commit_index();
-        node.advance(commit);
-        self.check();
-    }
-
-    fn draw_snapshot(tc: &TestCase, len: usize) -> usize {
-        tc.draw(gs::integers::<usize>().min_value(0).max_value(len - 1))
-    }
-
-    fn report_snapshot(&mut self, from: NodeId, to: NodeId, outcome: SnapshotOutcome) {
-        let sender = (from.0 - 1) as usize;
-        let Some(node) = self.nodes[sender].as_mut() else { return };
-        node.report_snapshot(to, outcome);
-        self.check();
-    }
-
-    fn draw_from(tc: &TestCase, indices: &[usize]) -> usize {
-        tc.assume(!indices.is_empty());
-        let last = indices.len().saturating_sub(1);
-        indices[tc.draw(gs::integers::<usize>().min_value(0).max_value(last))]
-    }
-
-    fn crash_node(&mut self, index: usize) {
-        // A crashed sender's transfers die with it, and its next boot is no leader to report to.
-        self.snapshots.retain(|transfer| transfer.from != node_id(index));
-        self.reads.retain(|read| read.node != index);
-        self.nodes[index] = None;
-        self.commit_floor[index] = 0;
-        self.leader_logs[index] = None;
-        self.leading[index] = false;
-        self.unsynced.remove(&index);
-    }
-
-    fn restart_node(&mut self, index: usize) {
-        let config = config(node_id(index), self.read_only);
-        self.nodes[index] = Some(RaftNode::restore(config, self.disks[index].clone()));
-    }
+    stats: Stats,
 }
 
 // Weights keep the network busy relative to the clock, so leaders hold their
-// terms long enough to commit; disruptive events stay rare enough that each
-// schedule mixes stable stretches with crashes, partitions and duplicates.
+// terms long enough to commit, and proposals frequent enough that each term
+// commits several entries. Hegel's swarm testing still switches rules off
+// for stretches of a case, so `settle` supplies the stable stretches between
+// crashes, partitions and duplicates.
 #[hegel::state_machine]
 impl Cluster {
     /// Advance one node's clock alone, modelling clock skew.
@@ -222,9 +121,22 @@ impl Cluster {
         tc.assume(self.nodes[index].is_some());
         let ticks = tc.draw(gs::integers::<u32>().min_value(1).max_value(30));
         for _ in 0..ticks {
-            let Some(node) = self.nodes[index].as_mut() else { return };
-            let effects = node.tick();
-            self.absorb(index, effects);
+            self.tick_node(index);
+        }
+    }
+
+    /// Advance every clock but one by up to a maximum election timeout, as
+    /// when one node's clock runs slow: the others can time out and elect
+    /// a leader while the slow node still counts its lease (§6.4.1).
+    #[rule(weight = 0.5)]
+    fn skew(&mut self, tc: TestCase) {
+        tc.assume(!self.lockstep);
+        let slow = Self::draw_node(&tc);
+        let ticks = tc.draw(gs::integers::<u32>().min_value(1).max_value(300));
+        for _ in 0..ticks {
+            for index in (0..NODES).filter(|&index| index != slow) {
+                self.tick_node(index);
+            }
         }
     }
 
@@ -233,13 +145,9 @@ impl Cluster {
     #[rule(weight = 2.0)]
     fn elapse(&mut self, tc: TestCase) {
         let ticks = tc.draw(gs::integers::<u32>().min_value(1).max_value(30));
+        self.stats.elapsed(ticks);
         for _ in 0..ticks {
-            self.clock += 1;
-            for index in 0..NODES {
-                let Some(node) = self.nodes[index].as_mut() else { continue };
-                let effects = node.tick();
-                self.absorb(index, effects);
-            }
+            self.tick_all();
         }
     }
 
@@ -251,11 +159,8 @@ impl Cluster {
             if self.network.is_empty() {
                 return;
             }
-            let message = self.network.swap_remove(self.draw_message(&tc));
-            let index = (message.to.0 - 1) as usize;
-            let Some(node) = self.nodes[index].as_mut() else { continue };
-            let effects = node.step(message);
-            self.absorb(index, effects);
+            let at = self.draw_message(&tc);
+            self.deliver_at(at);
         }
     }
 
@@ -283,32 +188,14 @@ impl Cluster {
     fn complete_disk_write(&mut self, tc: TestCase) {
         let pending: Vec<usize> = self.unsynced.iter().copied().collect();
         let index = Self::draw_from(&tc, &pending);
-        self.unsynced.remove(&index);
-        let node = self.nodes[index].as_mut().expect("a crash discards its pending write");
-        self.disks[index] = node.persistent().clone();
-        let written = node.persistent().log.last_index();
-        let effects = node.disk_write_complete(written);
-        self.absorb(index, effects);
+        self.complete_write(index);
     }
 
-    /// Finish a snapshot transfer: the follower steps the request its data
-    /// carried, then the leader learns the transfer reached it, as the
-    /// runtime reports after the follower's reply. A cut link or a crashed
-    /// follower fails the transfer instead.
     #[rule(weight = 2.0)]
     fn deliver_snapshot(&mut self, tc: TestCase) {
         tc.assume(!self.snapshots.is_empty());
-        let transfer = self.snapshots.swap_remove(Self::draw_snapshot(&tc, self.snapshots.len()));
-        let (from, to) = (transfer.from, transfer.to);
-        let receiver = (to.0 - 1) as usize;
-        let reachable = !self.cut.contains(&(from, to)) && self.nodes[receiver].is_some();
-        if reachable {
-            let node = self.nodes[receiver].as_mut().expect("checked live");
-            let effects = node.step(transfer);
-            self.absorb(receiver, effects);
-        }
-        let outcome = if reachable { SnapshotOutcome::Delivered } else { SnapshotOutcome::Failed };
-        self.report_snapshot(from, to, outcome);
+        let at = Self::draw_snapshot(&tc, self.snapshots.len());
+        self.finish_transfer(at);
     }
 
     #[rule(weight = 0.5)]
@@ -323,9 +210,10 @@ impl Cluster {
         tc.assume(!self.network.is_empty());
         let at = self.draw_message(&tc);
         self.network.swap_remove(at);
+        self.stats.dropped += 1;
     }
 
-    #[rule(weight = 3.0)]
+    #[rule(weight = 6.0)]
     fn propose(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         let Some(node) = self.nodes[index].as_mut() else { return tc.assume(false) };
@@ -415,7 +303,7 @@ impl Cluster {
         self.absorb(index, effects);
     }
 
-    #[rule(weight = 0.3)]
+    #[rule(weight = 0.2)]
     fn crash(&mut self, tc: TestCase) {
         let index = Self::draw_node(&tc);
         tc.assume(self.nodes[index].is_some());
@@ -462,15 +350,27 @@ impl Cluster {
     fn heal(&mut self, _tc: TestCase) {
         self.cut.clear();
     }
+
+    /// Run a stable stretch until a leader commits in its own term.
+    #[rule(weight = 2.0)]
+    fn settle(&mut self, tc: TestCase) {
+        tc.assume(self.quorum_live());
+        self.stabilize();
+    }
+
+    #[invariant(always_run)]
+    fn observe(&mut self, _tc: TestCase) {
+        self.observe_step();
+    }
 }
 
 #[hegel::test]
 fn raft_safety(tc: TestCase) {
-    hegel::stateful::machine(Cluster::new(ReadOnly::Safe, false)).steps(600).run(tc);
+    hegel::stateful::machine(Cluster::new(ReadOnly::Safe, false, &tc)).steps(600).run(tc);
 }
 
 /// Lease reads keep Read Index Safety while clocks advance in lockstep.
 #[hegel::test]
 fn raft_lease_safety(tc: TestCase) {
-    hegel::stateful::machine(Cluster::new(ReadOnly::LeaseBased, true)).steps(600).run(tc);
+    hegel::stateful::machine(Cluster::new(ReadOnly::LeaseBased, true, &tc)).steps(600).run(tc);
 }
