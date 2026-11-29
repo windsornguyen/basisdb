@@ -310,9 +310,6 @@ impl Leader {
 
     fn handle_tick(&mut self, core: &mut Core) -> StepResult {
         core.ticks += 1;
-        for progress in self.progress.values_mut() {
-            progress.tick(core.ticks);
-        }
         self.expire_transfer(core);
         if core.config.check_quorum && core.ticks >= self.quorum_deadline {
             self.active.insert(core.id());
@@ -521,6 +518,8 @@ mod tests {
 
         // Follower is behind (next_index = 1, but entry 1 is gone)
         leader.progress.get_mut(&NodeId(1)).unwrap().next_index = 1;
+        // The heartbeat unpauses the probe Leader::new sent.
+        leader.progress.get_mut(&NodeId(1)).unwrap().heartbeat();
 
         // Attempt to send append - should detect snapshot needed
         let effects = leader.send_append_to(&core, NodeId(1), Heartbeat::Send);

@@ -22,6 +22,7 @@ use basisdb_raft::raft::{Effects, Message, SendSnapshot};
 use basisdb_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::ConnectError;
 use thiserror::Error;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{Duration, Instant, sleep_until};
 use tracing::info;
@@ -31,7 +32,7 @@ use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, digest};
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
-use crate::transport::PeerTransport;
+use crate::transport::{PeerTransport, SnapshotReport};
 use identity::{lock_std, retire};
 use propose::{PendingProposal, lock_waiters};
 use snapshot::restore_snapshot;
@@ -99,6 +100,8 @@ pub(crate) struct RaftRuntime {
     failed: AtomicBool,
     /// Held while a received snapshot streams into `snapshot/incoming`.
     incoming: Mutex<()>,
+    /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
+    snapshot_reports: Mutex<UnboundedReceiver<SnapshotReport>>,
     /// Woken after every step, so reads and membership changes waiting on
     /// commit or a read-index round re-check without polling.
     progress: Notify,
@@ -141,7 +144,8 @@ impl RaftRuntime {
             *state.write().await = restored;
         }
         let node = RaftNode::restore(consensus, persistent);
-        let transport = PeerTransport::new(config.raft_key.clone());
+        let (report_sender, snapshot_reports) = unbounded_channel();
+        let transport = PeerTransport::new(config.raft_key.clone(), report_sender);
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
@@ -160,17 +164,28 @@ impl RaftRuntime {
             transport,
             failed: AtomicBool::new(false),
             incoming: Mutex::new(()),
+            snapshot_reports: Mutex::new(snapshot_reports),
             progress: Notify::new(),
         })
     }
 
-    /// Drive the clock, the proposal flusher and any rejoin until one fails.
+    /// Drive the clock, the proposal flusher, snapshot reports and any rejoin until one fails.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
         tokio::try_join!(
             self.clone().tick_forever(),
             self.clone().flush_proposals(),
+            self.clone().report_snapshots(),
             self.rejoin()
         )?;
+        Ok(())
+    }
+
+    async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let mut reports = self.snapshot_reports.lock().await;
+        while let Some((to, outcome)) = reports.recv().await {
+            self.ensure_healthy()?;
+            self.machine.lock().await.node.report_snapshot(to, outcome);
+        }
         Ok(())
     }
 

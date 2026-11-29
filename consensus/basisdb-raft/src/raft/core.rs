@@ -72,9 +72,6 @@ pub struct Config {
     pub max_bytes_per_msg: u64,
     /// Max unacknowledged appends in flight to one follower (§10.2.2).
     pub max_inflight_msgs: usize,
-    /// Ticks the leader waits for an `InstallSnapshotResponse` before
-    /// probing the follower again.
-    pub snapshot_timeout: u64,
     /// Max uncommitted log entries accepted by a leader.
     pub max_uncommitted_entries: u64,
     /// Max command bytes across uncommitted log entries.
@@ -129,7 +126,6 @@ impl Config {
             max_entries_per_msg: 100,
             max_bytes_per_msg: 1024 * 1024,
             max_inflight_msgs: 64,
-            snapshot_timeout: 20 * 300,
             max_uncommitted_entries: 1024,
             max_uncommitted_bytes: 64 * 1024 * 1024,
             prevote: true,

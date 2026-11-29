@@ -187,12 +187,22 @@ pub struct Effects {
     pub install_snapshot: Option<SnapshotMeta>,
 }
 
-/// Request to send a snapshot to a slow follower.
+/// Request to send a snapshot to a slow follower. The I/O layer answers it
+/// with `RaftNode::report_snapshot` once the transfer ends either way.
 #[derive(Debug, Clone)]
 pub struct SendSnapshot {
     /// The follower that needs the snapshot.
     pub to: NodeId,
     pub meta: SnapshotMeta,
+}
+
+/// How a snapshot transfer the leader asked for ended, as etcd's `ReportSnapshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotOutcome {
+    /// The follower received all of it.
+    Delivered,
+    /// The transfer failed; the leader sends the snapshot again.
+    Failed,
 }
 
 impl Effects {

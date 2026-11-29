@@ -17,10 +17,11 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use basisdb_raft::NodeId;
 use basisdb_raft::raft::{Message, Payload};
+use basisdb_raft::{NodeId, SnapshotOutcome};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 use tracing::warn;
@@ -38,31 +39,30 @@ pub(crate) const MAX_COMMAND_BYTES: usize = (MAX_RAFT_MESSAGE_BYTES - 64 * 1024)
 pub(crate) const MAX_IN_FLIGHT_PER_PEER: usize = 16;
 const SIGNATURE_HEADER: &str = "x-basisdb-raft-signature";
 
+/// How a snapshot transfer to a follower ended.
+pub(crate) type SnapshotReport = (NodeId, SnapshotOutcome);
+
 struct Peer {
     addr: SocketAddr,
     permits: Arc<Semaphore>,
-    // One snapshot at a time, so a retransmit never streams beside the first copy.
-    snapshot_permit: Arc<Semaphore>,
 }
 
 /// Routes by slot, so a member's messages reach whichever incarnation serves its slot.
 pub(crate) struct PeerTransport {
     peers: RwLock<BTreeMap<Slot, Peer>>,
     key: RaftKey,
+    /// Where each snapshot transfer's outcome goes, for the runtime to report to Raft.
+    snapshot_reports: UnboundedSender<SnapshotReport>,
 }
 
 impl PeerTransport {
-    pub(crate) fn new(key: RaftKey) -> Self {
-        Self { peers: RwLock::new(BTreeMap::new()), key }
+    pub(crate) fn new(key: RaftKey, snapshot_reports: UnboundedSender<SnapshotReport>) -> Self {
+        Self { peers: RwLock::new(BTreeMap::new()), key, snapshot_reports }
     }
 
     /// Route messages for `slot` to `addr`, replacing any earlier address.
     pub(crate) fn add(&self, slot: Slot, addr: SocketAddr) {
-        let peer = Peer {
-            addr,
-            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)),
-            snapshot_permit: Arc::new(Semaphore::new(1)),
-        };
+        let peer = Peer { addr, permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)) };
         write_peers(&self.peers).insert(slot, peer);
     }
 
@@ -72,7 +72,7 @@ impl PeerTransport {
 
     /// Send without waiting; Raft treats a dropped message as loss and retries.
     pub(crate) fn send(&self, message: Message) {
-        let Some((addr, permit)) = self.reserve(message.to, |peer| &peer.permits) else {
+        let Some((addr, permit)) = self.reserve(message.to) else {
             return;
         };
         let key = self.key.clone();
@@ -85,21 +85,21 @@ impl PeerTransport {
     }
 
     /// Take a send slot for `to`, or log why the send is dropped.
-    fn reserve(
-        &self,
-        to: NodeId,
-        slots: impl Fn(&Peer) -> &Arc<Semaphore>,
-    ) -> Option<(SocketAddr, OwnedSemaphorePermit)> {
+    fn reserve(&self, to: NodeId) -> Option<(SocketAddr, OwnedSemaphorePermit)> {
         let peers = read_peers(&self.peers);
         let Some(peer) = peers.get(&MemberId::from(to).slot()) else {
             warn!(to = to.0, "dropping Raft message for a node with no known address");
             return None;
         };
-        let Ok(permit) = slots(peer).clone().try_acquire_owned() else {
+        let Ok(permit) = peer.permits.clone().try_acquire_owned() else {
             warn!(to = to.0, "dropping Raft message at peer concurrency limit");
             return None;
         };
         Some((peer.addr, permit))
+    }
+
+    fn address(&self, to: NodeId) -> Option<SocketAddr> {
+        read_peers(&self.peers).get(&MemberId::from(to).slot()).map(|peer| peer.addr)
     }
 }
 

@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 
+use super::event::SnapshotOutcome;
 use crate::LogIndex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,8 +21,8 @@ pub(crate) enum ProgressState {
     Probe { paused: bool },
     /// The last index of each unacknowledged append.
     Replicate { inflight: VecDeque<LogIndex> },
-    /// Paused until an `InstallSnapshotResponse` or the deadline tick.
-    Snapshot { index: LogIndex, deadline: u64 },
+    /// One snapshot in flight until its transfer is reported or answered.
+    Snapshot { index: LogIndex },
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +61,10 @@ impl Progress {
 
     /// Record a rejected append whose follower log ends at `hint`.
     pub(crate) fn reject(&mut self, hint: LogIndex) {
+        // The rejected append predates the snapshot, so only the snapshot's outcome moves this peer.
+        if matches!(self.state, ProgressState::Snapshot { .. }) {
+            return;
+        }
         self.next_index = (hint + 1).max(self.match_index + 1);
         self.probe();
     }
@@ -73,13 +78,15 @@ impl Progress {
         self.probe();
     }
 
-    /// Give up on a snapshot whose deadline passed.
-    pub(crate) fn tick(&mut self, ticks: u64) {
-        if let ProgressState::Snapshot { deadline, .. } = self.state
-            && ticks >= deadline
-        {
-            self.probe();
+    /// Leave snapshot state once the transfer ends. Both outcomes probe paused until the next
+    /// heartbeat, as etcd does: a delivered snapshot is assumed installed, so a lost
+    /// `InstallSnapshotResponse` cannot pin the peer here, and a failed one is sent again.
+    pub(crate) fn snapshot_reported(&mut self, outcome: SnapshotOutcome) {
+        let ProgressState::Snapshot { index } = self.state else { return };
+        if outcome == SnapshotOutcome::Delivered {
+            self.next_index = self.next_index.max(self.match_index + 1).max(index + 1);
         }
+        self.state = ProgressState::Probe { paused: true };
     }
 
     pub(crate) fn heartbeat(&mut self) {

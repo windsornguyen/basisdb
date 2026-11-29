@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use basisdb_raft::raft::{InstallSnapshotRequest, Message, Payload};
-use basisdb_raft::{NodeId, Term};
+use basisdb_raft::{NodeId, SnapshotOutcome, Term};
 use fs_err::tokio::File;
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
@@ -78,23 +78,34 @@ impl IncomingError {
 }
 
 impl PeerTransport {
-    /// Stream the snapshot file at `path` to `to` without waiting.
+    /// Stream the snapshot file at `path` to `to` without waiting, then report how it ended.
     pub(crate) fn send_snapshot(&self, to: NodeId, from: NodeId, term: Term, path: PathBuf) {
-        let Some((addr, permit)) = self.reserve(to, |peer| &peer.snapshot_permit) else {
+        let reports = self.snapshot_reports.clone();
+        let Some(addr) = self.address(to) else {
+            warn!(to = to.0, "failed to send Raft snapshot to a node with no known address");
+            let _ = reports.send((to, SnapshotOutcome::Failed));
             return;
         };
         let key = self.key.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let envelope = Envelope { from, term };
             let sent = timeout(SNAPSHOT_RPC_TIMEOUT, post_snapshot(addr, &key, &envelope, &path));
-            match sent.await {
-                Ok(Ok(())) => info!(to = to.0, "sent Raft snapshot"),
+            let outcome = match sent.await {
+                Ok(Ok(())) => {
+                    info!(to = to.0, "sent Raft snapshot");
+                    SnapshotOutcome::Delivered
+                }
                 Ok(Err(error)) => {
                     warn!(error = %format!("{error:#}"), to = to.0, "failed to send Raft snapshot");
+                    SnapshotOutcome::Failed
                 }
-                Err(_) => warn!(to = to.0, "timed out sending Raft snapshot"),
-            }
+                Err(_) => {
+                    warn!(to = to.0, "timed out sending Raft snapshot");
+                    SnapshotOutcome::Failed
+                }
+            };
+            // The runtime only stops listening once it has failed, when no report matters.
+            let _ = reports.send((to, outcome));
         });
     }
 }

@@ -11,7 +11,8 @@ use crate::NodeId;
 use super::super::StepResult;
 use super::super::core::Core;
 use super::super::event::{
-    AppendRequest, AppendResponse, Effects, InstallSnapshotResponse, Message, Payload, SendSnapshot,
+    AppendRequest, AppendResponse, Effects, InstallSnapshotResponse, Message, Payload,
+    SendSnapshot, SnapshotOutcome,
 };
 use super::super::log::Entry;
 use super::super::progress::ProgressState;
@@ -49,10 +50,11 @@ impl Leader {
         };
 
         if progress.next_index <= snapshot_index {
-            progress.state = ProgressState::Snapshot {
-                index: snapshot_index,
-                deadline: core.ticks + core.config.snapshot_timeout,
-            };
+            // A paused probe after a failed transfer waits for the heartbeat before resending.
+            if !window_open {
+                return Effects::none();
+            }
+            progress.state = ProgressState::Snapshot { index: snapshot_index };
             return Effects::none()
                 .with_send_snapshot(SendSnapshot { to, meta: core.snapshot_meta() });
         }
@@ -126,6 +128,13 @@ impl Leader {
         }
         let effects = effects.merge(self.send_append_to(core, from, Heartbeat::Skip));
         StepResult::stay(effects.merge(self.timeout_now_if_caught_up(core)))
+    }
+
+    /// Move a follower out of snapshot state once its transfer ends (§5).
+    pub(crate) fn report_snapshot(&mut self, to: NodeId, outcome: SnapshotOutcome) {
+        if let Some(progress) = self.progress.get_mut(&to) {
+            progress.snapshot_reported(outcome);
+        }
     }
 
     pub(super) fn handle_install_snapshot_response(

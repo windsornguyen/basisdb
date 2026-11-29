@@ -22,7 +22,7 @@ use hegel::generators as gs;
 
 use basisdb_raft::raft::{
     Config, ConfigChange, Effects, Entry, InstallSnapshotRequest, Members, Message, Payload,
-    Persistent, RaftNode, ReadOnly,
+    Persistent, RaftNode, ReadOnly, SnapshotOutcome,
 };
 use basisdb_raft::{Command, LogIndex, NodeId, ReadIndex, Term};
 
@@ -64,6 +64,8 @@ struct Cluster {
     nodes: Vec<Option<RaftNode>>,
     disks: Vec<Persistent>,
     network: Vec<Message>,
+    /// Snapshot transfers in flight, each the request its data would carry.
+    snapshots: Vec<Message>,
     cut: BTreeSet<(NodeId, NodeId)>,
     leaders: BTreeMap<Term, NodeId>,
     committed: BTreeMap<LogIndex, Committed>,
@@ -92,6 +94,7 @@ impl Cluster {
             disks: nodes.iter().map(|node| node.persistent().clone()).collect(),
             nodes: nodes.into_iter().map(Some).collect(),
             network: Vec::new(),
+            snapshots: Vec::new(),
             cut: BTreeSet::new(),
             leaders: BTreeMap::new(),
             committed: BTreeMap::new(),
@@ -120,9 +123,8 @@ impl Cluster {
     /// may replicate before its own write (§10.2.1), and the write lands in
     /// `complete_disk_write`. Any other step saves first, so no vote or
     /// acknowledgment leaves before it is durable. A leader counts its own
-    /// log only once told its write completed. A snapshot travels as the
-    /// `InstallSnapshotRequest` the runtime sends once its data has reached
-    /// the follower.
+    /// log only once told its write completed. A snapshot becomes a transfer
+    /// that `deliver_snapshot` or `fail_snapshot` ends.
     fn absorb(&mut self, index: usize, effects: Effects) {
         let Some(node) = self.nodes[index].as_mut() else { return };
         let parallel = self.leading[index] && node.is_leader();
@@ -133,15 +135,15 @@ impl Cluster {
         if effects.persist && node.is_leader() {
             self.unsynced.insert(index);
         }
-        let snapshots = effects.send_snapshots.into_iter().map(|snapshot| Message {
+        self.snapshots.extend(effects.send_snapshots.into_iter().map(|snapshot| Message {
             from: node.id(),
             to: snapshot.to,
             term: node.term(),
             payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest {
                 meta: snapshot.meta,
             }),
-        });
-        for message in effects.messages.into_iter().chain(snapshots) {
+        }));
+        for message in effects.messages {
             if self.cut.contains(&(message.from, message.to)) {
                 continue;
             }
@@ -162,6 +164,17 @@ impl Cluster {
         self.check();
     }
 
+    fn draw_snapshot(tc: &TestCase, len: usize) -> usize {
+        tc.draw(gs::integers::<usize>().min_value(0).max_value(len - 1))
+    }
+
+    fn report_snapshot(&mut self, from: NodeId, to: NodeId, outcome: SnapshotOutcome) {
+        let sender = (from.0 - 1) as usize;
+        let Some(node) = self.nodes[sender].as_mut() else { return };
+        node.report_snapshot(to, outcome);
+        self.check();
+    }
+
     fn draw_from(tc: &TestCase, indices: &[usize]) -> usize {
         tc.assume(!indices.is_empty());
         let last = indices.len().saturating_sub(1);
@@ -169,6 +182,8 @@ impl Cluster {
     }
 
     fn crash_node(&mut self, index: usize) {
+        // A crashed sender's transfers die with it, and its next boot is no leader to report to.
+        self.snapshots.retain(|transfer| transfer.from != node_id(index));
         self.reads.retain(|read| read.node != index);
         self.nodes[index] = None;
         self.commit_floor[index] = 0;
@@ -262,6 +277,33 @@ impl Cluster {
         let written = node.persistent().log.last_index();
         let effects = node.disk_write_complete(written);
         self.absorb(index, effects);
+    }
+
+    /// Finish a snapshot transfer: the follower steps the request its data
+    /// carried, then the leader learns the transfer reached it, as the
+    /// runtime reports after the follower's reply. A cut link or a crashed
+    /// follower fails the transfer instead.
+    #[rule(weight = 2.0)]
+    fn deliver_snapshot(&mut self, tc: TestCase) {
+        tc.assume(!self.snapshots.is_empty());
+        let transfer = self.snapshots.swap_remove(Self::draw_snapshot(&tc, self.snapshots.len()));
+        let (from, to) = (transfer.from, transfer.to);
+        let receiver = (to.0 - 1) as usize;
+        let reachable = !self.cut.contains(&(from, to)) && self.nodes[receiver].is_some();
+        if reachable {
+            let node = self.nodes[receiver].as_mut().expect("checked live");
+            let effects = node.step(transfer);
+            self.absorb(receiver, effects);
+        }
+        let outcome = if reachable { SnapshotOutcome::Delivered } else { SnapshotOutcome::Failed };
+        self.report_snapshot(from, to, outcome);
+    }
+
+    #[rule(weight = 0.5)]
+    fn fail_snapshot(&mut self, tc: TestCase) {
+        tc.assume(!self.snapshots.is_empty());
+        let transfer = self.snapshots.swap_remove(Self::draw_snapshot(&tc, self.snapshots.len()));
+        self.report_snapshot(transfer.from, transfer.to, SnapshotOutcome::Failed);
     }
 
     #[rule(weight = 1.0)]

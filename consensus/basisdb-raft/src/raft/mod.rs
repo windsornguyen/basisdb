@@ -88,7 +88,7 @@ pub use core::{Config, Core, Persistent, ReadOnly};
 pub use event::{
     AppendRequest, AppendResponse, Effects, Event, InstallSnapshotRequest, InstallSnapshotResponse,
     Message, Payload, PreVoteRequest, PreVoteResponse, ReadIndexRequest, ReadIndexResponse,
-    SendSnapshot, SnapshotMeta, VoteRequest, VoteResponse,
+    SendSnapshot, SnapshotMeta, SnapshotOutcome, VoteRequest, VoteResponse,
 };
 pub use follower::Follower;
 pub use leader::Leader;
@@ -422,6 +422,14 @@ impl RaftNode {
                 Ok((index, effects))
             }
             _ => Err(ConfigChangeError::NotLeader),
+        }
+    }
+
+    /// Report how a `SendSnapshot` transfer to `to` ended; only this, or the
+    /// follower's answer, takes the follower out of snapshot state.
+    pub fn report_snapshot(&mut self, to: NodeId, outcome: SnapshotOutcome) {
+        if let RoleState::Leader(leader) = &mut self.role {
+            leader.report_snapshot(to, outcome);
         }
     }
 
