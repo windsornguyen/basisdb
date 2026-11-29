@@ -27,7 +27,7 @@ use crate::{Command, LogIndex, NodeId};
 use super::StepResult;
 use super::core::Core;
 use super::event::{
-    AppendResponse, Effects, Event, Message, Payload, PreVoteResponse, VoteResponse,
+    AppendResponse, Effects, Event, Message, Payload, PreVoteResponse, VoteRequest, VoteResponse,
 };
 use super::log::{Entry, EntryPayload};
 use super::membership::{ConfigChange, ConfigChangeError};
@@ -275,6 +275,16 @@ impl Leader {
                 // ignore a higher-term RequestVote; only followers and candidates
                 // apply the §4.2.3 guard.
                 if msg.term > core.term() {
+                    // Check-quorum proves a quorum heard from this leader within an
+                    // election timeout, so such a vote request is disruptive (§4.2.3).
+                    if core.config.check_quorum
+                        && matches!(
+                            msg.payload,
+                            Payload::VoteRequest(VoteRequest { transfer: false, .. })
+                        )
+                    {
+                        return StepResult::none();
+                    }
                     core.maybe_update_term(msg.term);
                     let leader = matches!(
                         msg.payload,

@@ -128,3 +128,28 @@ fn voter_elects_a_server_it_has_not_seen_added() {
     }
     assert_eq!(cluster.leader(), Some(joining), "only {joining} holds every entry and can lead");
 }
+
+/// A server removed before it learned of its removal hears no more
+/// heartbeats, times out and asks for votes in ever higher terms. A leader
+/// that holds a quorum ignores those requests (§4.2.3), so it keeps its
+/// term and leadership.
+#[test]
+fn removed_server_does_not_depose_the_leader() {
+    let mut cluster =
+        Cluster::new(VOTERS.map(|id| RaftNode::new(config(id).with_prevote(false), &VOTERS)));
+    let leader = cluster.elect();
+    let term = cluster.nodes[&leader].term();
+    let removed = VOTERS.into_iter().find(|&id| id != leader).expect("three voters");
+
+    cluster.cut.insert(removed);
+    cluster.change(leader, &ConfigChange::RemoveVoter(removed));
+    cluster.cut.clear();
+
+    for _ in 0..20 * ELECTION_TIMEOUT.1 {
+        cluster.tick();
+        cluster.deliver_all();
+    }
+    assert!(cluster.nodes[&removed].term() > term, "{removed} campaigned in later terms");
+    assert_eq!(cluster.leader(), Some(leader), "{leader} still leads");
+    assert_eq!(cluster.nodes[&leader].term(), term, "{leader} kept term {term}");
+}
