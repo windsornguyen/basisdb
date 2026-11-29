@@ -3,7 +3,6 @@
 // Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
-
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(
     any(test, doctest),
