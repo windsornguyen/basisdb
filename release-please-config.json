@@ -4,6 +4,7 @@
   "prerelease": true,
   "versioning": "prerelease",
   "prerelease-type": "alpha",
+  "pull-request-title-pattern": "chore(release): release ${version}",
   "packages": {
     ".": {
       "component": "basisdb",

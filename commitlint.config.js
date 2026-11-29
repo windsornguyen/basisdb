@@ -22,6 +22,7 @@ export default {
         // Infrastructure
         "ci",
         "deps",
+        "release",
         // Documentation
         "docs",
         // Tests
