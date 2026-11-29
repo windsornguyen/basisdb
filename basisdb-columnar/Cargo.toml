@@ -17,9 +17,18 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+arrow-array = "60.2"
+arrow-ipc = { version = "60.2", features = ["zstd"] }
+arrow-schema = "60.2"
 clap = { workspace = true }
 flate2 = "1"
 fs-err = { version = "3", default-features = false }
+hashbrown = "0.17"
 miette = { workspace = true }
+rayon = "1.12"
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

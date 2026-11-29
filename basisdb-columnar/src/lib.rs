@@ -2,8 +2,12 @@
 //!
 //! Documents arrive with no declared schema. A [`plan::Plan`] reads them by
 //! path, and [`reference::execute`] defines what every plan means.
+//! [`segment::Segment`] shreds documents into typed Arrow columns, and
+//! [`store`] keeps them in Arrow IPC files.
 
 pub mod jsonbench;
 mod output;
 pub mod plan;
 pub mod reference;
+pub mod segment;
+pub mod store;

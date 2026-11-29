@@ -1,0 +1,200 @@
+//! Segment files and the catalog that lists them.
+//!
+//! A segment is one Arrow IPC file with zstd, `segment-NNNNNN.arrow`, holding
+//! one record batch. `catalog.json` lists the segments and their row counts.
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, BufWriter};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_ipc::CompressionType;
+use arrow_ipc::reader::FileReader;
+use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
+use arrow_schema::{ArrowError, Field, Schema};
+use flate2::read::MultiGzDecoder;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::plan::Path;
+use crate::segment::{Column, InvalidLines, SEGMENT_ROWS, Segment, ShredError, parse_column_name};
+
+const CATALOG: &str = "catalog.json";
+
+/// The segments of one table.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Catalog {
+    pub segments: Vec<SegmentEntry>,
+    /// Input lines left out because they were not JSON objects.
+    pub skipped_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentEntry {
+    pub file: String,
+    pub rows: usize,
+}
+
+/// What a load wrote.
+#[derive(Debug)]
+pub struct LoadReport {
+    pub rows: usize,
+    pub skipped_lines: usize,
+    pub segments: usize,
+    /// Distinct `(path, type)` columns across all segments.
+    pub columns: usize,
+    /// Segment and catalog bytes on disk.
+    pub bytes: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Arrow(#[from] ArrowError),
+    #[error(transparent)]
+    Catalog(#[from] serde_json::Error),
+    #[error("Reading {input}.")]
+    Shred {
+        input: PathBuf,
+        #[source]
+        source: ShredError,
+    },
+    #[error("{file} has a column named {name:?}, which is not a path and a type.")]
+    ColumnName { file: PathBuf, name: String },
+    #[error("{file} holds {batches} record batches; a segment file holds exactly one.")]
+    Batches { file: PathBuf, batches: usize },
+}
+
+/// Writes one segment file and returns its size in bytes.
+pub fn write_segment(segment: &Segment, file: &FsPath) -> Result<u64, StoreError> {
+    let fields: Vec<Field> = segment
+        .columns()
+        .iter()
+        .map(|column| Field::new(column.name(), column.array.data_type().clone(), true))
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    let arrays = segment.columns().iter().map(|column| Arc::clone(&column.array)).collect();
+    let options = RecordBatchOptions::new().with_row_count(Some(segment.rows()));
+    let batch = RecordBatch::try_new_with_options(Arc::clone(&schema), arrays, &options)?;
+    let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
+    let out = BufWriter::new(fs_err::File::create(file)?);
+    let mut writer = FileWriter::try_new_with_options(out, &schema, options)?;
+    writer.write(&batch)?;
+    writer.finish()?;
+    Ok(fs_err::metadata(file)?.len())
+}
+
+/// Reads one segment file. With `paths`, reads only the columns at those
+/// paths, of every type.
+pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, StoreError> {
+    let schema = FileReader::try_new(BufReader::new(fs_err::File::open(file)?), None)?.schema();
+    let mut projection = Vec::new();
+    let mut keys = Vec::new();
+    for (index, field) in schema.fields().iter().enumerate() {
+        let (path, ty) = parse_column_name(field.name()).ok_or_else(|| StoreError::ColumnName {
+            file: file.to_owned(),
+            name: field.name().clone(),
+        })?;
+        if paths.is_none_or(|paths| paths.contains(&path)) {
+            projection.push(index);
+            keys.push((path, ty));
+        }
+    }
+    let reader = FileReader::try_new(BufReader::new(fs_err::File::open(file)?), Some(projection))?;
+    let batches = reader.collect::<Result<Vec<_>, _>>()?;
+    let [batch] = batches.as_slice() else {
+        return Err(StoreError::Batches { file: file.to_owned(), batches: batches.len() });
+    };
+    let columns = keys
+        .into_iter()
+        .zip(batch.columns())
+        .map(|((path, ty), array)| Column { path, ty, array: Arc::clone(array) })
+        .collect();
+    Ok(Segment::from_columns(batch.num_rows(), columns))
+}
+
+pub fn read_catalog(dir: &FsPath) -> Result<Catalog, StoreError> {
+    Ok(serde_json::from_slice(&fs_err::read(dir.join(CATALOG))?)?)
+}
+
+/// Reads every segment of the table in `dir`, in parallel.
+pub fn read_table(dir: &FsPath, paths: Option<&[Path]>) -> Result<Vec<Segment>, StoreError> {
+    read_catalog(dir)?
+        .segments
+        .par_iter()
+        .map(|entry| read_segment(&dir.join(&entry.file), paths))
+        .collect()
+}
+
+/// Loads gzipped NDJSON files into a new table in `dir`. Files load in
+/// parallel, and each file becomes segments of at most `SEGMENT_ROWS` lines.
+pub fn load(
+    dir: &FsPath,
+    inputs: &[PathBuf],
+    invalid: InvalidLines,
+) -> Result<LoadReport, StoreError> {
+    fs_err::create_dir_all(dir)?;
+    let next = AtomicUsize::new(0);
+    let loaded: Vec<Vec<Loaded>> = inputs
+        .par_iter()
+        .map(|input| load_file(dir, input, invalid, &next))
+        .collect::<Result<_, _>>()?;
+    let mut loaded: Vec<Loaded> = loaded.into_iter().flatten().collect();
+    loaded.sort_by(|a, b| a.entry.file.cmp(&b.entry.file));
+    let columns: BTreeSet<&String> = loaded.iter().flat_map(|loaded| &loaded.columns).collect();
+    let report = LoadReport {
+        rows: loaded.iter().map(|loaded| loaded.entry.rows).sum(),
+        skipped_lines: loaded.iter().map(|loaded| loaded.skipped).sum(),
+        segments: loaded.len(),
+        columns: columns.len(),
+        bytes: 0,
+    };
+    let catalog = Catalog {
+        segments: loaded.iter().map(|loaded| loaded.entry.clone()).collect(),
+        skipped_lines: report.skipped_lines,
+    };
+    fs_err::write(dir.join(CATALOG), serde_json::to_vec_pretty(&catalog)?)?;
+    let bytes = loaded.iter().map(|loaded| loaded.bytes).sum::<u64>()
+        + fs_err::metadata(dir.join(CATALOG))?.len();
+    Ok(LoadReport { bytes, ..report })
+}
+
+struct Loaded {
+    entry: SegmentEntry,
+    skipped: usize,
+    bytes: u64,
+    columns: Vec<String>,
+}
+
+fn load_file(
+    dir: &FsPath,
+    input: &FsPath,
+    invalid: InvalidLines,
+    next: &AtomicUsize,
+) -> Result<Vec<Loaded>, StoreError> {
+    let mut lines = BufReader::new(MultiGzDecoder::new(fs_err::File::open(input)?)).lines();
+    let mut loaded = Vec::new();
+    let mut first_line = 1;
+    loop {
+        let chunk: Vec<String> = lines.by_ref().take(SEGMENT_ROWS).collect::<Result<_, _>>()?;
+        if chunk.is_empty() {
+            return Ok(loaded);
+        }
+        let built = Segment::build(&chunk, first_line, invalid)
+            .map_err(|source| StoreError::Shred { input: input.to_owned(), source })?;
+        first_line += chunk.len();
+        drop(chunk);
+        let file = format!("segment-{:06}.arrow", next.fetch_add(1, Ordering::Relaxed));
+        let bytes = write_segment(&built.segment, &dir.join(&file))?;
+        loaded.push(Loaded {
+            entry: SegmentEntry { file, rows: built.segment.rows() },
+            skipped: built.skipped,
+            bytes,
+            columns: built.segment.columns().iter().map(Column::name).collect(),
+        });
+    }
+}

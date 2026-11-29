@@ -1,0 +1,366 @@
+//! Shredding JSON documents into typed columns, one segment at a time.
+//!
+//! Every scalar leaf becomes a column keyed by its path and its type, so one
+//! path with values of several types has several columns, like `ClickHouse`'s
+//! `Variant`. An array is not shredded: it is kept as JSON text in a column of
+//! type `Json` at the array's path.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use arrow_array::builder::{
+    BooleanBuilder, Float64Builder, Int64Builder, StringBuilder, StringDictionaryBuilder,
+};
+use arrow_array::types::Int32Type;
+use arrow_array::{Array, ArrayRef, StringArray};
+use hashbrown::HashMap;
+use rayon::prelude::*;
+use serde_json::Value;
+
+use crate::plan::Path;
+
+/// The most rows one segment holds.
+pub const SEGMENT_ROWS: usize = 1 << 20;
+
+/// Lines are parsed in parallel this many at a time, which bounds the parsed
+/// documents held in memory.
+const PARSE_BATCH: usize = 1 << 16;
+
+/// A string column becomes a dictionary when it has fewer distinct values
+/// than its rows divided by this.
+const DICTIONARY_RATIO: usize = 8;
+
+/// Joins path components in column names. JSON keys rarely contain it, and a
+/// key that does is rejected rather than renamed.
+pub const PATH_SEPARATOR: char = '\u{1f}';
+
+/// The type of one column's values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScalarType {
+    Bool,
+    Int,
+    Float,
+    Str,
+    /// The JSON text of an array.
+    Json,
+}
+
+impl ScalarType {
+    const ALL: [Self; 5] = [Self::Bool, Self::Int, Self::Float, Self::Str, Self::Json];
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Str => "str",
+            Self::Json => "json",
+        }
+    }
+
+    pub fn from_suffix(suffix: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|ty| ty.suffix() == suffix)
+    }
+}
+
+/// One shredded column: every row of the segment, `Null` where the document
+/// has no value of this type at this path.
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub path: Path,
+    pub ty: ScalarType,
+    pub array: ArrayRef,
+}
+
+impl Column {
+    /// The column's name in a segment file: each path component followed by
+    /// the separator, then the type suffix.
+    pub fn name(&self) -> String {
+        column_name(&self.path, self.ty)
+    }
+}
+
+pub(crate) fn column_name(path: &[String], ty: ScalarType) -> String {
+    let mut name = String::new();
+    for key in path {
+        name.push_str(key);
+        name.push(PATH_SEPARATOR);
+    }
+    name.push_str(ty.suffix());
+    name
+}
+
+/// Splits a column name back into its path and type.
+pub(crate) fn parse_column_name(name: &str) -> Option<(Path, ScalarType)> {
+    let (path, suffix) = name.rsplit_once(PATH_SEPARATOR)?;
+    let ty = ScalarType::from_suffix(suffix)?;
+    Some((path.split(PATH_SEPARATOR).map(str::to_owned).collect(), ty))
+}
+
+/// A failure to shred one line.
+#[derive(Debug, thiserror::Error)]
+pub enum ShredError {
+    #[error("Line {line} is not a JSON document.")]
+    Parse {
+        line: usize,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("Line {line} is a JSON value but not an object.")]
+    NotAnObject { line: usize },
+    #[error("Line {line} has a key containing U+001F, which separates path components.")]
+    SeparatorInKey { line: usize },
+    #[error("A segment holds at most {SEGMENT_ROWS} rows, and {rows} were given.")]
+    TooManyRows { rows: usize },
+}
+
+/// What to do with a line that is not a JSON object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidLines {
+    Reject,
+    /// Leave the line out and count it, as `ClickHouse` does with
+    /// `input_format_allow_errors_ratio`.
+    Skip,
+}
+
+/// A built segment and the number of lines it left out.
+#[derive(Debug)]
+pub struct Built {
+    pub segment: Segment,
+    pub skipped: usize,
+}
+
+/// A set of documents stored as columns, all of the same length.
+#[derive(Debug, Clone)]
+pub struct Segment {
+    pub(crate) rows: usize,
+    /// Sorted by path, then type.
+    pub(crate) columns: Vec<Column>,
+}
+
+impl Segment {
+    /// Parses one JSON object per line and shreds the documents into columns.
+    /// `first_line` numbers the lines in errors.
+    pub fn build<S: AsRef<str> + Sync>(
+        lines: &[S],
+        first_line: usize,
+        invalid: InvalidLines,
+    ) -> Result<Built, ShredError> {
+        if lines.len() > SEGMENT_ROWS {
+            return Err(ShredError::TooManyRows { rows: lines.len() });
+        }
+        let mut shredder = Shredder::default();
+        let mut rows = 0;
+        let mut skipped = 0;
+        for (batch, chunk) in lines.chunks(PARSE_BATCH).enumerate() {
+            let documents: Vec<Result<Value, serde_json::Error>> =
+                chunk.par_iter().map(|line| serde_json::from_str(line.as_ref())).collect();
+            for (index, document) in documents.into_iter().enumerate() {
+                let line = first_line + batch * PARSE_BATCH + index;
+                let object = match (document, invalid) {
+                    (Ok(Value::Object(object)), _) => object,
+                    (Ok(_) | Err(_), InvalidLines::Skip) => {
+                        skipped += 1;
+                        continue;
+                    }
+                    (Ok(_), InvalidLines::Reject) => return Err(ShredError::NotAnObject { line }),
+                    (Err(source), InvalidLines::Reject) => {
+                        return Err(ShredError::Parse { line, source });
+                    }
+                };
+                shredder
+                    .object(&object, rows)
+                    .map_err(|SeparatorInKey| ShredError::SeparatorInKey { line })?;
+                rows += 1;
+            }
+        }
+        Ok(Built { segment: shredder.seal(rows), skipped })
+    }
+
+    pub(crate) fn from_columns(rows: usize, mut columns: Vec<Column>) -> Self {
+        columns.sort_by(|a, b| (&a.path, a.ty).cmp(&(&b.path, b.ty)));
+        Self { rows, columns }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// The column for `path` holding values of type `ty`, if any row has one.
+    pub fn column(&self, path: &[String], ty: ScalarType) -> Option<&ArrayRef> {
+        self.columns
+            .binary_search_by(|column| (column.path.as_slice(), column.ty).cmp(&(path, ty)))
+            .ok()
+            .map(|index| &self.columns[index].array)
+    }
+}
+
+struct SeparatorInKey;
+
+/// The Arrow builders the shredder fills, one per scalar type.
+trait LeafBuilder: Default {
+    fn append_nulls(&mut self, count: usize);
+    fn finish_array(&mut self) -> ArrayRef;
+}
+
+macro_rules! leaf_builder {
+    ($($builder:ty),*) => {$(
+        impl LeafBuilder for $builder {
+            fn append_nulls(&mut self, count: usize) {
+                <$builder>::append_nulls(self, count);
+            }
+            fn finish_array(&mut self) -> ArrayRef {
+                Arc::new(self.finish())
+            }
+        }
+    )*};
+}
+
+leaf_builder!(BooleanBuilder, Int64Builder, Float64Builder, StringBuilder);
+
+/// A column under construction. `rows` counts the rows it covers, so a value
+/// for a later row first pads the rows between with nulls.
+struct Slot<B> {
+    path: Path,
+    builder: B,
+    rows: usize,
+}
+
+/// The columns of one type, keyed by the path prefix so a lookup allocates
+/// nothing.
+struct Columns<B> {
+    slots: HashMap<String, Slot<B>>,
+}
+
+impl<B> Default for Columns<B> {
+    fn default() -> Self {
+        Self { slots: HashMap::new() }
+    }
+}
+
+impl<B: LeafBuilder> Columns<B> {
+    /// The builder for `prefix`, padded so its next value lands on `row`.
+    fn at(&mut self, prefix: &str, path: &Path, row: usize) -> &mut B {
+        let slot = self.slots.entry_ref(prefix).or_insert_with(|| Slot {
+            path: path.clone(),
+            builder: B::default(),
+            rows: 0,
+        });
+        slot.builder.append_nulls(row - slot.rows);
+        slot.rows = row + 1;
+        &mut slot.builder
+    }
+
+    /// Pads every column to `rows` and finishes it.
+    fn finish(self, ty: ScalarType, rows: usize, columns: &mut Vec<Column>) {
+        for mut slot in self.slots.into_values() {
+            slot.builder.append_nulls(rows - slot.rows);
+            columns.push(Column { path: slot.path, ty, array: slot.builder.finish_array() });
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shredder {
+    bools: Columns<BooleanBuilder>,
+    ints: Columns<Int64Builder>,
+    floats: Columns<Float64Builder>,
+    strs: Columns<StringBuilder>,
+    jsons: Columns<StringBuilder>,
+    /// The current path's components, each followed by the separator.
+    prefix: String,
+    path: Path,
+}
+
+impl Shredder {
+    fn object(
+        &mut self,
+        object: &serde_json::Map<String, Value>,
+        row: usize,
+    ) -> Result<(), SeparatorInKey> {
+        for (key, value) in object {
+            if key.contains(PATH_SEPARATOR) {
+                return Err(SeparatorInKey);
+            }
+            let length = self.prefix.len();
+            self.prefix.push_str(key);
+            self.prefix.push(PATH_SEPARATOR);
+            self.path.push(key.clone());
+            self.value(value, row)?;
+            self.path.pop();
+            self.prefix.truncate(length);
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, value: &Value, row: usize) -> Result<(), SeparatorInKey> {
+        let (prefix, path) = (self.prefix.as_str(), &self.path);
+        match value {
+            Value::Null => {}
+            Value::Object(object) => return self.object(object, row),
+            Value::Bool(value) => self.bools.at(prefix, path, row).append_value(*value),
+            Value::Number(number) => match number.as_i64() {
+                Some(value) => self.ints.at(prefix, path, row).append_value(value),
+                None => {
+                    if let Some(value) = number.as_f64() {
+                        self.floats.at(prefix, path, row).append_value(value);
+                    }
+                }
+            },
+            Value::String(value) => self.strs.at(prefix, path, row).append_value(value),
+            Value::Array(_) => self.jsons.at(prefix, path, row).append_value(value.to_string()),
+        }
+        Ok(())
+    }
+
+    fn seal(self, rows: usize) -> Segment {
+        let mut columns = Vec::new();
+        self.bools.finish(ScalarType::Bool, rows, &mut columns);
+        self.ints.finish(ScalarType::Int, rows, &mut columns);
+        self.floats.finish(ScalarType::Float, rows, &mut columns);
+        self.strs.finish(ScalarType::Str, rows, &mut columns);
+        self.jsons.finish(ScalarType::Json, rows, &mut columns);
+        let columns = columns
+            .into_par_iter()
+            .map(|column| match column.ty {
+                ScalarType::Str => Column { array: dictionary_encode(column.array), ..column },
+                _ => column,
+            })
+            .collect();
+        Segment::from_columns(rows, columns)
+    }
+}
+
+/// Dictionary-encodes a string column whose distinct values number under
+/// 1/8 of its rows, and returns any other column unchanged.
+fn dictionary_encode(array: ArrayRef) -> ArrayRef {
+    let Some(strings) = array.as_any().downcast_ref::<StringArray>() else {
+        return array;
+    };
+    let limit = strings.len() / DICTIONARY_RATIO;
+    let mut distinct = HashSet::new();
+    for value in strings.iter().flatten() {
+        distinct.insert(value);
+        if distinct.len() >= limit {
+            return array;
+        }
+    }
+    let mut builder = StringDictionaryBuilder::<Int32Type>::with_capacity(
+        strings.len(),
+        distinct.len(),
+        distinct.iter().map(|value| value.len()).sum(),
+    );
+    for value in strings {
+        match value {
+            Some(value) => {
+                builder.append_value(value);
+            }
+            None => builder.append_null(),
+        }
+    }
+    Arc::new(builder.finish())
+}

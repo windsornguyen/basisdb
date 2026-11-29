@@ -1,7 +1,7 @@
 //! `bdb-columnar`: run columnar plans over JSON documents.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use flate2::read::MultiGzDecoder;
@@ -9,6 +9,8 @@ use miette::{IntoDiagnostic, Result, WrapErr};
 
 use basisdb_columnar::jsonbench::jsonbench_plans;
 use basisdb_columnar::reference;
+use basisdb_columnar::segment::InvalidLines;
+use basisdb_columnar::store;
 
 #[derive(Parser)]
 #[command(name = "bdb-columnar", about = "Run columnar plans over JSON documents")]
@@ -19,6 +21,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Shred gzipped NDJSON files into a new table of segment files.
+    Load {
+        /// The table directory to create.
+        dir: PathBuf,
+        /// Gzipped NDJSON files.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Leave out lines that are not JSON objects instead of failing.
+        #[arg(long)]
+        skip_invalid: bool,
+    },
     /// Run `JSONBench` queries with the reference interpreter over gzipped NDJSON.
     Reference {
         /// A gzipped NDJSON file.
@@ -43,11 +56,27 @@ enum Query {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Load { dir, inputs, skip_invalid } => run_load(&dir, &inputs, skip_invalid),
         Command::Reference { input, lines, queries } => run_reference(&input, lines, &queries),
     }
 }
 
-fn run_reference(input: &PathBuf, limit: Option<usize>, queries: &[Query]) -> Result<()> {
+fn run_load(dir: &Path, inputs: &[PathBuf], skip_invalid: bool) -> Result<()> {
+    let invalid = if skip_invalid { InvalidLines::Skip } else { InvalidLines::Reject };
+    let report = store::load(dir, inputs, invalid).into_diagnostic()?;
+    writeln!(
+        std::io::stdout().lock(),
+        "rows {}\nskipped_lines {}\nsegments {}\ncolumns {}\nbytes {}",
+        report.rows,
+        report.skipped_lines,
+        report.segments,
+        report.columns,
+        report.bytes
+    )
+    .into_diagnostic()
+}
+
+fn run_reference(input: &Path, limit: Option<usize>, queries: &[Query]) -> Result<()> {
     let file = fs_err::File::open(input).into_diagnostic()?;
     let lines: Vec<String> = BufReader::new(MultiGzDecoder::new(file))
         .lines()
