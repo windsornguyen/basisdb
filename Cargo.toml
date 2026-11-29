@@ -1,5 +1,5 @@
 [workspace]
-members = ["basisdb", "basisdb-columnar", "basisdb-core", "basisdb-mvcc", "basisdb-node", "basisdb-proto", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
+members = ["basisdb", "basisdb-columnar", "basisdb-core", "basisdb-mvcc", "basisdb-node", "basisdb-proto", "basisdb-sql", "basisdb-storage", "basisdb-wal", "consensus/basisdb-raft", "tests"]
 resolver = "2"
 
 [workspace.package]
@@ -43,6 +43,7 @@ unimplemented = "warn"
 
 [workspace.dependencies]
 # Internal crates
+basisdb-columnar = { version = "0.0.1", path = "basisdb-columnar" }
 basisdb-core = { version = "0.0.1", path = "basisdb-core" }
 basisdb-storage = { version = "0.0.1", path = "basisdb-storage" }
 basisdb-wal = { version = "0.0.1", path = "basisdb-wal" }

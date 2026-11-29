@@ -7,6 +7,7 @@ export default {
       [
         // Crates
         "columnar",
+        "sql",
         "core",
         "mvcc",
         "consensus",

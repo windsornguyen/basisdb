@@ -433,6 +433,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "basisdb-sql"
+version = "0.0.1"
+dependencies = [
+ "basisdb-columnar",
+ "sqlparser",
+ "thiserror",
+]
+
+[[package]]
 name = "basisdb-storage"
 version = "0.0.1"
 dependencies = [
@@ -2001,6 +2010,15 @@ checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sqlparser"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
+dependencies = [
+ "log",
 ]
 
 [[package]]

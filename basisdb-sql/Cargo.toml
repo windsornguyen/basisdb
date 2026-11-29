@@ -1,0 +1,18 @@
+[package]
+name = "basisdb-sql"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+description = "SQL frontend for BasisDB: parse, bind to a logical IR, lower to columnar plans"
+
+[lints]
+workspace = true
+
+[dependencies]
+basisdb-columnar = { workspace = true }
+sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
+thiserror = { workspace = true }

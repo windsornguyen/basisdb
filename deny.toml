@@ -29,6 +29,7 @@ exceptions = [
     { allow = ["Apache-2.0"], crate = "miette-derive" },
     { allow = ["Apache-2.0"], crate = "ryu" },
     { allow = ["Apache-2.0"], crate = "smoothutf8" },
+    { allow = ["Apache-2.0"], crate = "sqlparser" },
     { allow = ["Apache-2.0"], crate = "supports-color" },
     { allow = ["Apache-2.0"], crate = "supports-hyperlinks" },
     { allow = ["Apache-2.0"], crate = "supports-unicode" },
