@@ -40,3 +40,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# dist-workspace.toml distributes no package unless it opts in.
+[package.metadata.dist]
+dist = true

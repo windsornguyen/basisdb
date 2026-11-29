@@ -4,7 +4,7 @@ members = ["cargo:."]
 # ci/release.ts owns the release workflow, so dist only builds the archives and the installer.
 [dist]
 cargo-dist-version = "0.34.0"
-packages = ["basisdb"]
+dist = false
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
 installers = ["shell"]
 hosting = ["github"]
