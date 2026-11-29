@@ -259,6 +259,16 @@ impl RaftNode {
         self.core.effective_config()
     }
 
+    /// Highest index known to be replicated on `id`, while this node leads.
+    pub fn match_index(&self, id: NodeId) -> Option<LogIndex> {
+        match &self.role {
+            RoleState::Leader(leader) => {
+                leader.progress.get(&id).map(|progress| progress.match_index)
+            }
+            _ => None,
+        }
+    }
+
     /// Current commit index.
     #[inline]
     pub fn commit_index(&self) -> LogIndex {

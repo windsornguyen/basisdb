@@ -276,7 +276,54 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     let rebooted = Running::boot(config.clone()).await?;
     assert_eq!(MemberId::new(Slot(0), 2), rebooted.runtime.member());
     assert!(data_dir(&config).join("stale-1/raft").exists());
+    wait_for_mode(&rebooted.runtime, "quorum lost: members {0} restarted without stable state")
+        .await?;
     drop(rebooted.stop().await);
+    Ok(())
+}
+
+/// Fresh rollback-mode nodes form a cluster; a member restored from an earlier
+/// copy of its disk rejoins as incarnation 2 and replaces its old identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let configs = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3).await?;
+    let mut nodes = Vec::new();
+    for config in &configs {
+        nodes.push(Some(Running::boot(config.clone()).await?));
+    }
+    let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    let client_id = registered_session(&runtimes[leader]).await?;
+    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
+    wait_for_replicated_key(&states).await?;
+
+    let victim = (leader + 1) % 3;
+    let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
+    drop(stopped.stop().await);
+    let epoch = dir.path().join("epoch");
+    copy_dir(&data_dir(&configs[victim]), &epoch)?;
+    let mut replace = put_command(client_id, 2, false);
+    if let KvCommand::Put { body, .. } = &mut replace {
+        *body = b"after the epoch".to_vec();
+    }
+    runtimes[leader].propose(replace).await?;
+    fs::remove_dir_all(data_dir(&configs[victim]))?;
+    copy_dir(&epoch, &data_dir(&configs[victim]))?;
+
+    let rejoined = Running::boot(configs[victim].clone()).await?;
+    let slot = Slot(u32::try_from(victim)?);
+    assert_eq!(MemberId::new(slot, 2), rejoined.runtime.member());
+    let mut expected = (0..3u32).map(|slot| MemberId::first(Slot(slot)).node()).collect::<Vec<_>>();
+    expected[victim] = MemberId::new(slot, 2).node();
+    wait_for_voters(&runtimes[leader], &expected).await?;
+    wait_for_stale_removed(&data_dir(&configs[victim])).await?;
+    wait_for_body(&rejoined.state, b"after the epoch").await?;
+    drop(rejoined.stop().await);
+    for node in nodes.into_iter().flatten() {
+        drop(node.stop().await);
+    }
     Ok(())
 }
 
@@ -365,6 +412,49 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
+    for _ in 0..300 {
+        if runtime.mode().await.starts_with(prefix) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bail!("mode never became `{prefix}`, it is `{}`", runtime.mode().await)
+}
+
+async fn wait_for_voters(runtime: &RaftRuntime, expected: &[basisdb_raft::NodeId]) -> Result<()> {
+    for _ in 0..1000 {
+        let configuration = runtime.configuration().await;
+        let voters = configuration.voters().collect::<Vec<_>>();
+        if !configuration.is_joint() && voters == expected {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bail!("voters never became {expected:?}: {:?}", runtime.configuration().await)
+}
+
+async fn wait_for_body(state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
+    let name = KvName::new("test", "key")?;
+    for _ in 0..500 {
+        if state.read().await.entries.get(&name).is_some_and(|record| record.body == body) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bail!("the rejoined member never received the write it missed")
+}
+
+async fn wait_for_stale_removed(dir: &std::path::Path) -> Result<()> {
+    for _ in 0..500 {
+        if !dir.join("stale-1").exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bail!("stale state outlived the member's voting entry")
 }
 
 fn test_config(path: &std::path::Path) -> NodeConfig {

@@ -25,6 +25,13 @@ service AdminService {
   // TransferLeadership hands leadership to a caught-up voter (§3.10) and
   // returns once this node has stepped down.
   rpc TransferLeadership(TransferLeadershipRequest) returns (TransferLeadershipResponse);
+
+  // Rejoin admits a node that booted under a new incarnation because its disk
+  // may have rolled back. The leader routes the slot to raft_addr, adds the
+  // member as a learner, and once it holds every committed entry replaces the
+  // slot's old member with it. It refuses a member no newer than one the slot
+  // already had.
+  rpc Rejoin(RejoinRequest) returns (RejoinResponse);
 }
 
 enum MembershipChange {
@@ -61,6 +68,20 @@ message TransferLeadershipRequest {
 message TransferLeadershipResponse {
   // The leader this node knows of after stepping down, or 0 if none yet.
   uint64 leader = 1;
+}
+
+message RejoinRequest {
+  // The configured node id.
+  uint64 slot = 1;
+  // The Raft member id, (slot << 32) | incarnation.
+  uint64 member_id = 2;
+  // Raft address of the node, as an IP address and port.
+  string raft_addr = 3;
+}
+
+message RejoinResponse {
+  // Log index of the committed configuration entry that made the member a voter.
+  uint64 index = 1;
 }
 
 message MembershipRequest {}

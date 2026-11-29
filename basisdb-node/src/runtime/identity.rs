@@ -3,18 +3,57 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Member identity across boots: clean shutdown and retiring unproven state.
+//! Member identity across boots: clean shutdown, retiring unproven state,
+//! rejoining under a new incarnation, and replacing a rejoined member on the leader.
 
+use std::fmt;
 use std::io;
-use std::path::Path;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
+use axum::http::Uri;
+use basisdb_proto::generated::basisdb::admin::v1::{AdminServiceClient, RejoinRequest};
+use basisdb_raft::{ConfigChange, LogIndex, NodeId};
+use connectrpc::ConnectError;
+use connectrpc::client::{ClientConfig, HttpClient};
 use fs_err as fs;
-use tracing::{info, warn};
+use thiserror::Error;
+use tokio::time::{Duration, Instant, sleep};
+use tracing::{error, info, warn};
 
-use super::{RaftMachine, RaftRuntime, RuntimeError};
-use crate::config::NodeConfig;
-use crate::incarnation::{MemberId, digest};
+use super::read::wait_for;
+use super::{RaftMachine, RaftRuntime, RuntimeError, not_leader};
+use crate::command::{KvApplyResult, KvCommand};
+use crate::config::{NodeConfig, STALE_PREFIX};
+use crate::incarnation::{Durability, MemberId, Rollback, Slot, digest};
 use crate::store::sync_dir;
+
+const REJOIN_INTERVAL: Duration = Duration::from_secs(1);
+/// Long enough for the leader to add the learner, catch it up and swap it in.
+const REJOIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Error)]
+#[error(
+    "quorum lost: members {members} restarted without stable state; stale state kept in {}",
+    stale.display()
+)]
+pub(crate) struct QuorumLost {
+    members: Slots,
+    stale: PathBuf,
+}
+
+/// Slots, printed as `{1, 2}`.
+#[derive(Debug)]
+struct Slots(Vec<Slot>);
+
+impl fmt::Display for Slots {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let slots = self.0.iter().map(ToString::to_string).collect::<Vec<_>>();
+        write!(formatter, "{{{}}}", slots.join(", "))
+    }
+}
 
 impl RaftRuntime {
     /// Persist the Raft state and vouch for it in the incarnation counter.
@@ -33,6 +72,144 @@ impl RaftRuntime {
     pub(crate) fn member(&self) -> MemberId {
         self.member
     }
+
+    /// On a rejoining boot, ask the other slots to admit this member until one
+    /// does, then drop the retired state once this member's voting entry applies.
+    /// It never bootstraps a cluster of its own.
+    pub(super) async fn rejoin(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let (Some(stale), Durability::Rollback(rollback)) = (self.stale, &self.config.durability)
+        else {
+            return Ok(());
+        };
+        let stale = self.config.stale_dir(stale);
+        while let Err(lost) = self.request_rejoin(rollback, &stale).await {
+            error!(error = %lost, "rejoin failed");
+            *lock_std(&self.quorum_lost) = Some(lost.to_string());
+            sleep(REJOIN_INTERVAL).await;
+        }
+        self.wait_until_voting().await;
+        *lock_std(&self.quorum_lost) = None;
+        remove_stale(&self.config).map_err(|source| RuntimeError::Retire { dir: stale, source })?;
+        info!(member = %self.member, "rejoined as a voter and removed stale state");
+        Ok(())
+    }
+
+    async fn request_rejoin(&self, rollback: &Rollback, stale: &Path) -> Result<(), QuorumLost> {
+        let request = RejoinRequest {
+            slot: u64::from(self.config.slot.0),
+            member_id: self.member.node().0,
+            raft_addr: self.config.raft_addr.to_string(),
+            ..Default::default()
+        };
+        let mut refused = Vec::new();
+        for (slot, addr) in
+            rollback.client_peers.iter().filter(|(slot, _)| **slot != self.config.slot)
+        {
+            match call_rejoin(*addr, request.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    warn!(%slot, %error, "peer did not admit this member");
+                    refused.push(*slot);
+                }
+            }
+        }
+        refused.push(self.config.slot);
+        refused.sort_unstable();
+        Err(QuorumLost { members: Slots(refused), stale: stale.to_path_buf() })
+    }
+
+    /// Wait until this member is a voter and the entry that made it one has applied.
+    async fn wait_until_voting(&self) {
+        let mut voting_by = None;
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                let node = &machine.node;
+                if voting_by.is_none() && node.configuration().is_voter(self.member.node()) {
+                    voting_by = Some(node.persistent().log.last_index());
+                }
+                if voting_by.is_some_and(|index| node.last_applied() >= index) {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// Replace the member serving `member`'s slot with `member` (§4.3), on the leader.
+    pub(crate) async fn admit(
+        &self,
+        member: MemberId,
+        raft_addr: SocketAddr,
+    ) -> Result<LogIndex, ConnectError> {
+        let configuration = {
+            let machine = self.machine.lock().await;
+            if !machine.node.is_leader() {
+                return Err(not_leader(machine.node.leader()));
+            }
+            machine.node.configuration()
+        };
+        if configuration.is_voter(member.node()) {
+            return Ok(self.machine.lock().await.node.commit_index());
+        }
+        if !configuration.is_learner(member.node()) {
+            let newest = configuration
+                .voters()
+                .chain(configuration.learners())
+                .map(MemberId::from)
+                .filter(|known| known.slot() == member.slot())
+                .map(MemberId::incarnation)
+                .max();
+            if let Some(newest) = newest.filter(|newest| *newest >= member.incarnation()) {
+                return Err(ConnectError::failed_precondition(format!(
+                    "member {member} is not newer than incarnation {newest} of its slot"
+                )));
+            }
+            let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, member };
+            let KvApplyResult::SetPeer = self.propose(route).await? else {
+                return Err(ConnectError::internal("Raft peer command mismatch"));
+            };
+            self.change_membership(ConfigChange::AddLearner(member.node())).await?;
+        }
+        self.wait_until_caught_up(member.node()).await?;
+        let configuration = self.configuration().await;
+        let other_slots = |id: &NodeId| MemberId::from(*id).slot() != member.slot();
+        let voters = configuration.voters().filter(other_slots).chain([member.node()]).collect();
+        let learners = configuration.learners().filter(other_slots).collect();
+        self.set_members(voters, learners).await
+    }
+
+    /// Wait until a learner holds everything committed when the wait began.
+    async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
+        let deadline = Instant::now() + CATCH_UP_TIMEOUT;
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                let Some(matched) = machine.node.match_index(learner) else {
+                    return Err(not_leader(machine.node.leader()));
+                };
+                if matched >= machine.node.commit_index() {
+                    return Ok(());
+                }
+            }
+            wait_for(deadline, notified, "rejoining member did not catch up").await?;
+        }
+    }
+}
+
+async fn call_rejoin(addr: SocketAddr, request: RejoinRequest) -> Result<(), ConnectError> {
+    let uri = format!("http://{addr}")
+        .parse::<Uri>()
+        .map_err(|_| ConnectError::invalid_argument(format!("{addr} is not a client address")))?;
+    let config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
+    AdminServiceClient::new(HttpClient::plaintext(), config).rejoin(request).await?;
+    Ok(())
 }
 
 /// Move the state an unproven boot found into `stale-<incarnation>`, never to be opened as Raft state.
@@ -51,4 +228,22 @@ pub(super) fn retire(config: &NodeConfig, incarnation: u32) -> Result<(), Runtim
     moved().map_err(|source| RuntimeError::Retire { dir: dir.clone(), source })?;
     warn!(dir = %dir.display(), "kept unproven Raft state aside");
     Ok(())
+}
+
+fn remove_stale(config: &NodeConfig) -> io::Result<()> {
+    let data_dir = Path::new(config.storage.data_dir.as_str());
+    for entry in fs::read_dir(data_dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(STALE_PREFIX) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    sync_dir(data_dir)
+}
+
+pub(super) fn lock_std<T>(mutex: &StdMutex<T>) -> StdMutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(_poisoned) => std::process::abort(),
+    }
 }

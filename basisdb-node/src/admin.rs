@@ -9,14 +9,14 @@ use std::net::SocketAddr;
 
 use basisdb_proto::generated::basisdb::admin::v1::{
     AdminService, ChangeMembershipRequest, ChangeMembershipResponse, MembershipChange,
-    MembershipRequest, MembershipResponse, SetMembersRequest, TransferLeadershipRequest,
-    TransferLeadershipResponse,
+    MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse, SetMembersRequest,
+    TransferLeadershipRequest, TransferLeadershipResponse,
 };
 use basisdb_raft::{ConfigChange, NodeId};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
 
 use crate::command::{KvApplyResult, KvCommand};
-use crate::incarnation::MemberId;
+use crate::incarnation::{MemberId, Slot};
 use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
@@ -89,6 +89,24 @@ impl AdminService for KvApi {
             leader: leader.map_or(0, |id| id.0),
             ..Default::default()
         })
+    }
+
+    async fn rejoin(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, RejoinRequest>,
+    ) -> ServiceResult<RejoinResponse> {
+        let member = MemberId::from(NodeId(request.member_id));
+        let slot = u32::try_from(request.slot).map(Slot);
+        if slot != Ok(member.slot()) || member.incarnation() == 0 {
+            return Err(ConnectError::invalid_argument(format!(
+                "member_id {} is not an incarnation of slot {}",
+                request.member_id, request.slot
+            )));
+        }
+        let raft_addr = parse_raft_addr(request.raft_addr)?;
+        let index = self.runtime.admit(member, raft_addr).await?;
+        Response::ok(RejoinResponse { index, ..Default::default() })
     }
 }
 

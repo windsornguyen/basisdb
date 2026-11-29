@@ -171,7 +171,7 @@ fn config_change_error(error: &ConfigChangeError) -> ConnectError {
 }
 
 /// Wait for the next step of the runtime, or fail once the deadline passes.
-async fn wait_for(
+pub(super) async fn wait_for(
     deadline: Instant,
     notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
     expired: &'static str,

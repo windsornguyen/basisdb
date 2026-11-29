@@ -32,7 +32,7 @@ use crate::incarnation::{Boot, IncarnationError, MemberId, digest};
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
-use identity::retire;
+use identity::{lock_std, retire};
 use propose::{PendingProposal, lock_waiters};
 use snapshot::restore_snapshot;
 
@@ -85,6 +85,10 @@ struct RaftMachine {
 pub(crate) struct RaftRuntime {
     config: NodeConfig,
     member: MemberId,
+    /// The incarnation whose state this boot retired, until this member is a voter.
+    stale: Option<u32>,
+    /// Why this rejoining boot is not yet a member, reported as its mode.
+    quorum_lost: StdMutex<Option<String>>,
     machine: Mutex<RaftMachine>,
     state: Arc<RwLock<KvState>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
@@ -121,12 +125,16 @@ impl RaftRuntime {
         info!(%member, ?boot, "decided Raft member");
         let mut consensus = config.consensus.clone();
         consensus.id = member.node();
-        if let Boot::Rejoin { stale, .. } = boot {
-            drop(store);
-            retire(&config, stale)?;
-            let empty = RaftNode::new(consensus.clone(), &[]);
-            store = RaftStore::open(&config.raft_dir(), empty.persistent().clone())?;
-        }
+        let stale = match boot {
+            Boot::Fresh(_) | Boot::Resume(_) => None,
+            Boot::Rejoin { stale, .. } => {
+                drop(store);
+                retire(&config, stale)?;
+                let empty = RaftNode::new(consensus.clone(), &[]);
+                store = RaftStore::open(&config.raft_dir(), empty.persistent().clone())?;
+                Some(stale)
+            }
+        };
         let mut persistent = store.persistent().clone();
         if let Some((meta, restored)) = crate::snapshot::read(&config.snapshot_dir())? {
             restore_snapshot(&mut persistent, meta)?;
@@ -141,6 +149,8 @@ impl RaftRuntime {
         Ok(Self {
             config,
             member,
+            stale,
+            quorum_lost: StdMutex::new(None),
             machine: Mutex::new(RaftMachine { node, store }),
             state,
             waiters: Arc::new(StdMutex::new(HashMap::new())),
@@ -154,9 +164,13 @@ impl RaftRuntime {
         })
     }
 
-    /// Drive the clock and the proposal flusher until either fails.
+    /// Drive the clock, the proposal flusher and any rejoin until one fails.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
-        tokio::try_join!(self.clone().tick_forever(), self.flush_proposals())?;
+        tokio::try_join!(
+            self.clone().tick_forever(),
+            self.clone().flush_proposals(),
+            self.rejoin()
+        )?;
         Ok(())
     }
 
@@ -210,6 +224,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn mode(&self) -> String {
+        if let Some(quorum_lost) = lock_std(&self.quorum_lost).clone() {
+            return quorum_lost;
+        }
         let machine = self.machine.lock().await;
         if machine.node.is_leader() {
             "leader"
