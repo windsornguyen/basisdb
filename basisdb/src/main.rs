@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use basisdb_core::{SharedString, fs, install_diagnostics};
 use basisdb_node::{NodeConfig, RaftKey, raft_config};
-use basisdb_raft::NodeId;
+use basisdb_raft::{NodeId, ReadOnly};
 use basisdb_storage::StorageOptions;
 use clap::{Parser, Subcommand};
 use miette::{Context, IntoDiagnostic, Result};
@@ -106,6 +106,34 @@ struct ConfigFile {
     node: NodeSection,
     storage: StorageSection,
     cluster: ClusterSection,
+    #[serde(default)]
+    consensus: ConsensusSection,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConsensusSection {
+    #[serde(default)]
+    read: ReadMode,
+}
+
+/// How a leader confirms it still leads before serving a read.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReadMode {
+    /// A quorum confirms each read (§6.4).
+    #[default]
+    Index,
+    /// A quorum's recent confirmation serves reads for a lease, safe only under bounded clock drift (§6.4.1).
+    Lease,
+}
+
+impl From<ReadMode> for ReadOnly {
+    fn from(mode: ReadMode) -> Self {
+        match mode {
+            ReadMode::Index => Self::Safe,
+            ReadMode::Lease => Self::LeaseBased,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,7 +209,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
             name: SharedString::from("default"),
             data_dir: SharedString::from(config.storage.data_dir),
         },
-        consensus: raft_config(node_id),
+        consensus: raft_config(node_id).with_read_only(config.consensus.read.into()),
         join: config.cluster.join,
         snapshot_entries: config.storage.snapshot_entries,
     })
