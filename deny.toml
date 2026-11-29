@@ -6,11 +6,13 @@ all-features = true
 [licenses]
 allow = ["MIT"]
 exceptions = [
+    { allow = ["Apache-2.0"], crate = "arrow-arith" },
     { allow = ["Apache-2.0"], crate = "arrow-array" },
     { allow = ["Apache-2.0"], crate = "arrow-buffer" },
     { allow = ["Apache-2.0"], crate = "arrow-cmp" },
     { allow = ["Apache-2.0"], crate = "arrow-data" },
     { allow = ["Apache-2.0"], crate = "arrow-ipc" },
+    { allow = ["Apache-2.0"], crate = "arrow-ord" },
     { allow = ["Apache-2.0"], crate = "arrow-schema" },
     { allow = ["Apache-2.0"], crate = "arrow-select" },
     { allow = ["Apache-2.0"], crate = "buffa" },

@@ -4,8 +4,8 @@
 //! A path reads the scalar at that position in each document. Objects and
 //! arrays are not scalars, so a path that ends at one reads `Scalar::Null`.
 //! Comparisons follow SQL: a `Null` operand makes the result `Null`, values of
-//! different types compare as `Null`, and a filter keeps only rows where it is
-//! `Bool(true)`.
+//! different types compare as `Null`, floats compare by `f64::total_cmp`, and
+//! a filter keeps only rows where it is `Bool(true)`.
 
 use std::cmp::Ordering;
 
@@ -116,6 +116,19 @@ impl Plan {
         }
     }
 
+    /// Every path the plan reads, once each, in first-use order.
+    pub fn paths(&self) -> Vec<Path> {
+        let mut paths = Vec::new();
+        let aggs = self.aggs.iter().filter_map(|agg| match agg {
+            Agg::CountStar => None,
+            Agg::CountDistinct(expr) | Agg::Min(expr) | Agg::Max(expr) => Some(expr),
+        });
+        for expr in self.filter.iter().chain(&self.group_by).chain(aggs) {
+            expr.collect_paths(&mut paths);
+        }
+        paths
+    }
+
     fn validate_out(&self, column: usize, out: &Out) -> Result<(), PlanError> {
         match out {
             Out::Group(index) if *index >= self.group_by.len() => {
@@ -131,6 +144,27 @@ impl Plan {
             }
             Out::DivInt(_, 0) => Err(PlanError::DivideByZero { column }),
             Out::DivInt(a, _) => self.validate_out(column, a),
+        }
+    }
+}
+
+impl Expr {
+    fn collect_paths(&self, paths: &mut Vec<Path>) {
+        match self {
+            Self::Path(path) => {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+            Self::Lit(_) => {}
+            Self::Eq(a, b) => {
+                a.collect_paths(paths);
+                b.collect_paths(paths);
+            }
+            Self::And(terms) => terms.iter().for_each(|term| term.collect_paths(paths)),
+            Self::In(value, _) | Self::CastInt(value) | Self::HourOfMicros(value) => {
+                value.collect_paths(paths);
+            }
         }
     }
 }

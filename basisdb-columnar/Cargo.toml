@@ -17,9 +17,14 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+ahash = "0.8"
+arrow-arith = "60.2"
 arrow-array = "60.2"
+arrow-buffer = "60.2"
 arrow-ipc = { version = "60.2", features = ["zstd"] }
+arrow-ord = "60.2"
 arrow-schema = "60.2"
+arrow-select = "60.2"
 clap = { workspace = true }
 flate2 = "1"
 fs-err = { version = "3", default-features = false }

@@ -8,9 +8,7 @@ use serde_json::Value;
 
 use crate::output::{Group, finish};
 use crate::plan::{Agg, Expr, Plan, PlanError, Scalar, Table};
-
-const MICROS_PER_HOUR: i64 = 3_600_000_000;
-const HOURS_PER_DAY: i64 = 24;
+use crate::scalar::{and, cast_int, equal, hour_of_micros, or};
 
 /// A failure to run a plan over NDJSON lines.
 #[derive(Debug, thiserror::Error)]
@@ -143,13 +141,8 @@ fn evaluate(expr: &Expr, document: &Value) -> Scalar {
             let value = evaluate(value, document);
             or(items.iter().map(|item| equal(&value, item)))
         }
-        Expr::CastInt(value) => cast_int(evaluate(value, document)),
-        Expr::HourOfMicros(value) => match evaluate(value, document) {
-            Scalar::Int(micros) => {
-                Scalar::Int(micros.div_euclid(MICROS_PER_HOUR).rem_euclid(HOURS_PER_DAY))
-            }
-            _ => Scalar::Null,
-        },
+        Expr::CastInt(value) => cast_int(&evaluate(value, document)),
+        Expr::HourOfMicros(value) => hour_of_micros(&evaluate(value, document)),
     }
 }
 
@@ -169,57 +162,5 @@ fn lookup(document: &Value, path: &[String]) -> Scalar {
         },
         Value::String(value) => Scalar::Str(value.clone()),
         Value::Null | Value::Array(_) | Value::Object(_) => Scalar::Null,
-    }
-}
-
-fn equal(a: &Scalar, b: &Scalar) -> Scalar {
-    match (a, b) {
-        (Scalar::Bool(a), Scalar::Bool(b)) => Scalar::Bool(a == b),
-        (Scalar::Int(a), Scalar::Int(b)) => Scalar::Bool(a == b),
-        #[allow(clippy::float_cmp, reason = "SQL equality on floats is exact")]
-        (Scalar::Float(a), Scalar::Float(b)) => Scalar::Bool(a == b),
-        (Scalar::Str(a), Scalar::Str(b)) => Scalar::Bool(a == b),
-        _ => Scalar::Null,
-    }
-}
-
-fn and(terms: impl Iterator<Item = Scalar>) -> Scalar {
-    let mut result = Scalar::Bool(true);
-    for term in terms {
-        match term {
-            Scalar::Bool(true) => {}
-            Scalar::Bool(false) => return Scalar::Bool(false),
-            _ => result = Scalar::Null,
-        }
-    }
-    result
-}
-
-fn or(terms: impl Iterator<Item = Scalar>) -> Scalar {
-    let mut result = Scalar::Bool(false);
-    for term in terms {
-        match term {
-            Scalar::Bool(true) => return Scalar::Bool(true),
-            Scalar::Bool(false) => {}
-            _ => result = Scalar::Null,
-        }
-    }
-    result
-}
-
-/// `i64::MAX as f64` rounds up to 2^63, which is out of range.
-const I64_UPPER_AS_F64: f64 = 9_223_372_036_854_775_808.0;
-
-fn cast_int(value: Scalar) -> Scalar {
-    match value {
-        Scalar::Int(value) => Scalar::Int(value),
-        Scalar::Str(text) => text.parse().map_or(Scalar::Null, Scalar::Int),
-        #[allow(clippy::cast_possible_truncation, reason = "the value is integral and in range")]
-        Scalar::Float(value)
-            if value.fract() == 0.0 && (-I64_UPPER_AS_F64..I64_UPPER_AS_F64).contains(&value) =>
-        {
-            Scalar::Int(value as i64)
-        }
-        _ => Scalar::Null,
     }
 }

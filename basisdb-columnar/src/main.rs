@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use flate2::read::MultiGzDecoder;
 use miette::{IntoDiagnostic, Result, WrapErr};
 
+use basisdb_columnar::exec;
 use basisdb_columnar::jsonbench::jsonbench_plans;
 use basisdb_columnar::reference;
 use basisdb_columnar::segment::InvalidLines;
@@ -31,6 +32,14 @@ enum Command {
         /// Leave out lines that are not JSON objects instead of failing.
         #[arg(long)]
         skip_invalid: bool,
+    },
+    /// Run `JSONBench` queries over a table, reading only the paths each reads.
+    Query {
+        /// The table directory.
+        dir: PathBuf,
+        /// The queries to run.
+        #[arg(required = true)]
+        queries: Vec<Query>,
     },
     /// Run `JSONBench` queries with the reference interpreter over gzipped NDJSON.
     Reference {
@@ -57,6 +66,7 @@ enum Query {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Load { dir, inputs, skip_invalid } => run_load(&dir, &inputs, skip_invalid),
+        Command::Query { dir, queries } => run_query(&dir, &queries),
         Command::Reference { input, lines, queries } => run_reference(&input, lines, &queries),
     }
 }
@@ -74,6 +84,19 @@ fn run_load(dir: &Path, inputs: &[PathBuf], skip_invalid: bool) -> Result<()> {
         report.bytes
     )
     .into_diagnostic()
+}
+
+fn run_query(dir: &Path, queries: &[Query]) -> Result<()> {
+    let plans = jsonbench_plans();
+    let mut stdout = std::io::stdout().lock();
+    for &query in queries {
+        let plan = &plans[query as usize];
+        let segments = store::read_table(dir, Some(&plan.paths())).into_diagnostic()?;
+        let table = exec::execute(plan, &segments).into_diagnostic()?;
+        writeln!(stdout, "-- q{}", query as usize + 1).into_diagnostic()?;
+        table.write_tsv(&mut stdout).into_diagnostic()?;
+    }
+    Ok(())
 }
 
 fn run_reference(input: &Path, limit: Option<usize>, queries: &[Query]) -> Result<()> {
