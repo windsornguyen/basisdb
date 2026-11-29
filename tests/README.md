@@ -127,6 +127,8 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 | `cycle_check` | Ranges the ring at a drawn revision on a drawn replica, or linearizably on the leader, and now and then below the compaction watermark | `The cycle is one ring of 32`, `A read below the compaction watermark is refused` |
 | `compare_replicas` | Asks every replica for `AdminService.Digest` at one revision, and notes snapshot installs and restarts from `Status` | `Replicas agree on the store at a revision`, `A follower installs a snapshot`, `A node restarts three times in one timeline`, `The cluster has applied 5,000 entries` |
 | `check_history` | Reads up to 64 keys at a drawn revision, then reads one at its create revision and just before its last write | `A key's revisions are ordered`, `A key reads as new at its create revision`, `A key's version counts its writes` |
+| `fill_store` | Puts values of up to 64 KiB until the store refuses one, and sometimes deletes them all | `A put is refused because the store is full` |
+| `slow_watch` | Watches a drawn range from up to 2,000 revisions back on a thread, pausing up to 5 ms between messages | `A watcher lags 1,000 revisions and catches up`, `A compaction passes a live watch`, `A follower installs a snapshot while a watch is open on it` |
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up
