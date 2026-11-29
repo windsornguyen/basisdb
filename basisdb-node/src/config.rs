@@ -60,6 +60,11 @@ impl NodeConfig {
     pub(crate) fn stale_dir(&self, incarnation: u32) -> PathBuf {
         Path::new(self.storage.data_dir.as_str()).join(format!("{STALE_PREFIX}{incarnation}"))
     }
+
+    #[must_use]
+    pub(crate) fn tables_dir(&self) -> PathBuf {
+        Path::new(self.storage.data_dir.as_str()).join("tables")
+    }
 }
 
 /// Prefix of the directories that keep state a rejoining boot could not prove current.

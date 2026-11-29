@@ -15,10 +15,12 @@ mod browse;
 mod command;
 mod config;
 mod incarnation;
+mod ingest;
 mod runtime;
 mod service;
 mod snapshot;
 mod store;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod transport;

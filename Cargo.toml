@@ -53,6 +53,7 @@ basisdb-node = { version = "0.0.1", path = "basisdb-node" }
 
 # External dependencies
 anyhow = "1"
+base64 = "0.22"
 thiserror = "2.0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "time"] }

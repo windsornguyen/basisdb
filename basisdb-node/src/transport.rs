@@ -32,6 +32,9 @@ use crate::runtime::RaftRuntime;
 const RAFT_RPC_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024;
 const MAX_RAFT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+/// The largest command one message carries: base64 grows it by a third, and
+/// 64 KiB stays free for the message around it.
+pub(crate) const MAX_COMMAND_BYTES: usize = (MAX_RAFT_MESSAGE_BYTES - 64 * 1024) / 4 * 3;
 pub(crate) const MAX_IN_FLIGHT_PER_PEER: usize = 16;
 const SIGNATURE_HEADER: &str = "x-basisdb-raft-signature";
 
@@ -223,12 +226,12 @@ mod tests {
 
     use super::*;
     use crate::command::{
-        KvCommand, MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES,
+        KvCommand, KvEntry, MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES,
     };
 
     #[test]
     fn invariant_largest_command_fits_one_raft_message() {
-        let command = KvCommand::Put {
+        let put = KvCommand::Put {
             client_id: u64::MAX,
             sequence: u64::MAX,
             namespace: "\u{1}".repeat(MAX_NAMESPACE_BYTES),
@@ -237,7 +240,18 @@ mod tests {
             if_match: "\u{1}".repeat(MAX_ETAG_BYTES),
             if_none_match: false,
         };
-        let command = Command(serde_json::to_vec(&command).unwrap());
+        let table = "a".repeat(63);
+        let empty = KvCommand::Ingest { table: table.clone(), lines: vec![String::new()] };
+        let padding = MAX_COMMAND_BYTES - serde_json::to_vec(&empty).unwrap().len();
+        let ingest = KvCommand::Ingest { table, lines: vec!["a".repeat(padding)] };
+        assert_eq!(MAX_COMMAND_BYTES, serde_json::to_vec(&ingest).unwrap().len());
+        for command in [put, ingest] {
+            let entry = KvEntry { at_ms: u64::MAX, command };
+            assert_fits(Command(serde_json::to_vec(&entry).unwrap()));
+        }
+    }
+
+    fn assert_fits(command: Command) {
         let message = Message {
             from: NodeId(u64::MAX),
             to: NodeId(u64::MAX),

@@ -435,6 +435,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "axum",
+ "basisdb-columnar",
  "basisdb-core",
  "basisdb-proto",
  "basisdb-raft",
@@ -471,6 +472,7 @@ dependencies = [
 name = "basisdb-raft"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "tracing",
 ]

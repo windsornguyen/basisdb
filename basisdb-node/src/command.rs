@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use basisdb_proto::generated::basisdb::kv::v1::{
     DeleteResponse, PutResponse, RegisterSessionResponse,
 };
+use basisdb_raft::LogIndex;
 use connectrpc::ConnectError;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,11 @@ pub(crate) enum KvCommand {
         raft_addr: SocketAddr,
         member: MemberId,
     },
+    /// Append JSON documents, one per line, to a table.
+    Ingest {
+        table: String,
+        lines: Vec<String>,
+    },
 }
 
 pub(crate) enum KvApplyResult {
@@ -64,6 +70,17 @@ pub(crate) enum KvApplyResult {
     Put(PutResponse),
     Delete(DeleteResponse),
     SetPeer,
+    Ingest { index: LogIndex, rows: usize },
+}
+
+impl KvApplyResult {
+    /// The result of the command applied at `index`.
+    pub(crate) fn at(self, index: LogIndex) -> Self {
+        match self {
+            Self::Ingest { rows, .. } => Self::Ingest { index, rows },
+            other => other,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -78,6 +95,9 @@ pub(crate) struct KvState {
     pub(crate) peers: BTreeMap<Slot, SocketAddr>,
     /// The highest incarnation each slot has been routed to; a lower one is never admitted again.
     pub(crate) incarnations: BTreeMap<Slot, u32>,
+    /// Every line ingested into each table, in log order.
+    #[serde(default)]
+    pub(crate) tables: BTreeMap<String, Vec<String>>,
 }
 
 impl KvState {
@@ -119,6 +139,11 @@ impl KvState {
             }
             KvCommand::SetPeer { slot, raft_addr, member } => {
                 self.set_peer(slot, raft_addr, member)
+            }
+            KvCommand::Ingest { table, lines } => {
+                let rows = lines.len();
+                self.tables.entry(table).or_default().extend(lines);
+                Ok(KvApplyResult::Ingest { index: 0, rows })
             }
         }
     }

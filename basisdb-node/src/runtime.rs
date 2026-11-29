@@ -300,7 +300,7 @@ impl RaftRuntime {
             let Some(entry) = node.committed().next() else {
                 break;
             };
-            let result = self.apply_command(&entry.command).await;
+            let result = self.apply_command(&entry.command).await.map(|r| r.at(entry.index));
             node.advance(entry.index);
             self.complete_waiter(entry.index, &entry.command, result);
         }

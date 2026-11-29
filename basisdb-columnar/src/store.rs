@@ -126,6 +126,15 @@ pub fn read_catalog(dir: &FsPath) -> Result<Catalog, StoreError> {
     Ok(serde_json::from_slice(&fs_err::read(dir.join(CATALOG))?)?)
 }
 
+/// Replaces the catalog in `dir`. It lands under a temporary name first, so a
+/// crash leaves the old catalog or the new one, never part of either.
+pub fn write_catalog(dir: &FsPath, catalog: &Catalog) -> Result<(), StoreError> {
+    let temp = dir.join(format!("{CATALOG}.tmp"));
+    fs_err::write(&temp, serde_json::to_vec_pretty(catalog)?)?;
+    fs_err::rename(&temp, dir.join(CATALOG))?;
+    Ok(())
+}
+
 /// Reads every segment of the table in `dir`, in parallel.
 pub fn read_table(dir: &FsPath, paths: Option<&[Path]>) -> Result<Vec<Segment>, StoreError> {
     read_catalog(dir)?
@@ -162,7 +171,7 @@ pub fn load(
         segments: loaded.iter().map(|loaded| loaded.entry.clone()).collect(),
         skipped_lines: report.skipped_lines,
     };
-    fs_err::write(dir.join(CATALOG), serde_json::to_vec_pretty(&catalog)?)?;
+    write_catalog(dir, &catalog)?;
     let bytes = loaded.iter().map(|loaded| loaded.bytes).sum::<u64>()
         + fs_err::metadata(dir.join(CATALOG))?.len();
     Ok(LoadReport { bytes, ..report })

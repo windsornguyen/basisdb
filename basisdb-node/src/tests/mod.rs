@@ -24,6 +24,7 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 
 mod incarnation;
+mod tables;
 
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {
@@ -125,7 +126,10 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let client_id = match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => response.client_id,
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
+        KvApplyResult::Put(_)
+        | KvApplyResult::Delete(_)
+        | KvApplyResult::SetPeer
+        | KvApplyResult::Ingest { .. } => {
             bail!("session proposal returned the wrong result")
         }
     };
@@ -275,7 +279,10 @@ fn entry(command: KvCommand) -> KvEntry {
 fn registered_client(state: &mut KvState) -> Result<u64> {
     match state.apply(entry(KvCommand::RegisterSession))? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
+        KvApplyResult::Put(_)
+        | KvApplyResult::Delete(_)
+        | KvApplyResult::SetPeer
+        | KvApplyResult::Ingest { .. } => {
             bail!("session command returned the wrong result")
         }
     }
@@ -284,7 +291,10 @@ fn registered_client(state: &mut KvState) -> Result<u64> {
 async fn registered_session(runtime: &RaftRuntime) -> Result<u64> {
     match runtime.propose(KvCommand::RegisterSession).await? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
-        KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
+        KvApplyResult::Put(_)
+        | KvApplyResult::Delete(_)
+        | KvApplyResult::SetPeer
+        | KvApplyResult::Ingest { .. } => {
             bail!("session proposal returned the wrong result")
         }
     }
@@ -356,10 +366,14 @@ async fn wait_for_leader(addr: SocketAddr) -> Result<()> {
 }
 
 fn post_json(addr: SocketAddr, method: &str, body: &str) -> Result<(u16, String)> {
+    request(addr, "POST", &format!("/basisdb.kv.v1.KvService/{method}"), body)
+}
+
+fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> Result<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let request = format!(
-        "POST /basisdb.kv.v1.KvService/{method} HTTP/1.1\r\n\
+        "{method} {path} HTTP/1.1\r\n\
          Host: {addr}\r\n\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\

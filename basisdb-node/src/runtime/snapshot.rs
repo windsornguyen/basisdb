@@ -66,6 +66,10 @@ impl RaftRuntime {
         self.config.snapshot_dir()
     }
 
+    pub(crate) fn tables_dir(&self) -> PathBuf {
+        self.config.tables_dir()
+    }
+
     pub(crate) fn node_id(&self) -> NodeId {
         self.member.node()
     }

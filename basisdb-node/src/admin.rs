@@ -133,7 +133,10 @@ impl KvApi {
             KvApplyResult::SetPeer => Ok(()),
             KvApplyResult::RegisterSession(_)
             | KvApplyResult::Put(_)
-            | KvApplyResult::Delete(_) => Err(ConnectError::internal("Raft peer command mismatch")),
+            | KvApplyResult::Delete(_)
+            | KvApplyResult::Ingest { .. } => {
+                Err(ConnectError::internal("Raft peer command mismatch"))
+            }
         }
     }
 }

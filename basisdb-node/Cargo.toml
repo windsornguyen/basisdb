@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
+basisdb-columnar = { workspace = true }
 basisdb-core = { workspace = true }
 basisdb-raft = { workspace = true }
 basisdb-storage = { workspace = true }

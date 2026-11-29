@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use axum::Router as AxumRouter;
-use axum::routing::get;
+use axum::routing::{get, post};
 use basisdb_proto::generated::basisdb::admin::v1::AdminServiceExt;
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, DeleteRequest, DeleteResponse, GetRequest, GetResponse,
@@ -24,7 +24,7 @@ use connectrpc::{
 };
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, Semaphore, watch};
 use tracing::{info, instrument};
 
 use crate::command::{
@@ -32,18 +32,24 @@ use crate::command::{
     validate_mutation_request, validate_put_preconditions, validate_value,
 };
 use crate::config::NodeConfig;
+use crate::ingest::MAX_INGESTS_IN_FLIGHT;
 use crate::runtime::RaftRuntime;
+use crate::tables::SegmentCache;
 use crate::transport::raft_app;
 
 #[derive(Clone)]
 pub(crate) struct KvApi {
-    state: Arc<RwLock<KvState>>,
+    pub(crate) state: Arc<RwLock<KvState>>,
     pub(crate) runtime: Arc<RaftRuntime>,
+    pub(crate) tables: Arc<SegmentCache>,
+    pub(crate) ingests: Arc<Semaphore>,
 }
 
 impl KvApi {
     pub(crate) fn new(state: Arc<RwLock<KvState>>, runtime: Arc<RaftRuntime>) -> Self {
-        Self { state, runtime }
+        let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
+        let ingests = Arc::new(Semaphore::new(MAX_INGESTS_IN_FLIGHT));
+        Self { state, runtime, tables, ingests }
     }
 }
 
@@ -119,9 +125,12 @@ async fn shutdown_signal() -> Result<()> {
 
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
-    let connect = AdminServiceExt::register(api, kv);
+    let connect = AdminServiceExt::register(api.clone(), kv);
     AxumRouter::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
+        .route("/v1/tables/{name}/count", get(crate::ingest::count))
+        .with_state(api)
         .fallback_service(connect.into_axum_service())
 }
 
@@ -164,7 +173,10 @@ impl KvService for KvApi {
     ) -> ServiceResult<RegisterSessionResponse> {
         match self.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
-            KvApplyResult::Put(_) | KvApplyResult::Delete(_) | KvApplyResult::SetPeer => {
+            KvApplyResult::Put(_)
+            | KvApplyResult::Delete(_)
+            | KvApplyResult::SetPeer
+            | KvApplyResult::Ingest { .. } => {
                 Err(ConnectError::internal("Raft session command mismatch"))
             }
         }
@@ -232,7 +244,10 @@ impl KvService for KvApi {
             KvApplyResult::Put(response) => Response::ok(response),
             KvApplyResult::RegisterSession(_)
             | KvApplyResult::Delete(_)
-            | KvApplyResult::SetPeer => Err(ConnectError::internal("Raft put command mismatch")),
+            | KvApplyResult::SetPeer
+            | KvApplyResult::Ingest { .. } => {
+                Err(ConnectError::internal("Raft put command mismatch"))
+            }
         }
     }
 
@@ -254,7 +269,10 @@ impl KvService for KvApi {
         };
         match self.runtime.propose(command).await? {
             KvApplyResult::Delete(response) => Response::ok(response),
-            KvApplyResult::RegisterSession(_) | KvApplyResult::Put(_) | KvApplyResult::SetPeer => {
+            KvApplyResult::RegisterSession(_)
+            | KvApplyResult::Put(_)
+            | KvApplyResult::SetPeer
+            | KvApplyResult::Ingest { .. } => {
                 Err(ConnectError::internal("Raft delete command mismatch"))
             }
         }
