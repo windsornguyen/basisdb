@@ -18,9 +18,9 @@ use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
-use super::{put_command, registered_session, wait_for_cluster_leader};
+use super::{not_leader, outcome_unknown, put_command, wait_for_cluster_leader};
 use crate::RaftKey;
-use crate::command::{KvApplyResult, KvState};
+use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::runtime::RaftRuntime;
@@ -98,11 +98,16 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         }
     }
 
-    let leader = wait_for_cluster_leader(&runtimes, &[0, 1]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
+    let KvApplyResult::RegisterSession(session) =
+        propose_on_leader(&runtimes, KvCommand::RegisterSession).await?
+    else {
+        bail!("the session proposal returned the wrong result");
+    };
+    let client_id = session.client_id;
     let mut last = None;
     for sequence in 1..=PUTS {
-        last = Some(runtimes[leader].propose(put_command(client_id, sequence, false)).await?);
+        let put = put_command(client_id, sequence, false);
+        last = Some(propose_on_leader(&runtimes, put).await?);
     }
     let Some(KvApplyResult::Put(last)) = last else { bail!("the last put returned no response") };
     let (listener, app) = late.ok_or_else(|| anyhow::anyhow!("node 2 has no listener"))?;
@@ -132,4 +137,21 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         bail!("late node never caught up within {INSTALL_DEADLINE:?}; it is {late_mode}");
     }
     Ok(())
+}
+
+/// Propose `command` on the leader of nodes 0 and 1, again on each new leader
+/// while the outcome is unknown. A put resent with its sequence applies once (§6.3).
+async fn propose_on_leader(
+    runtimes: &[Arc<RaftRuntime>],
+    command: KvCommand,
+) -> Result<KvApplyResult> {
+    for _ in 0..20 {
+        let leader = wait_for_cluster_leader(runtimes, &[0, 1]).await?;
+        match runtimes[leader].propose(command.clone()).await {
+            Ok(result) => return Ok(result),
+            Err(error) if not_leader(&error) || outcome_unknown(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("the leader kept moving")
 }

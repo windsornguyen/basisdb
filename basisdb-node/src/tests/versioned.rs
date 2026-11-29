@@ -18,7 +18,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{
 use connectrpc::{ConnectError, ErrorCode};
 
 use super::cluster::Cluster;
-use super::wait_for_cluster_leader;
+use super::{not_leader, outcome_unknown, wait_for_cluster_leader};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::StoreConfig;
 use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS};
@@ -104,14 +104,48 @@ pub(super) async fn append_all(
 ) -> Result<Vec<u64>> {
     let mut revisions = Vec::new();
     for seq in seqs {
-        let response = txn(cluster, nodes, append(seq, head)).await?;
-        if !response.succeeded {
-            bail!("append {seq} found the head moved from {head}");
-        }
-        head = response.revision;
+        head = append_once(cluster, nodes, seq, head).await?;
         revisions.push(head);
     }
     Ok(revisions)
+}
+
+/// Append record `seq` on `head` as a Flume client does, and return its
+/// revision. After an attempt whose outcome is unknown, the next attempt's
+/// failure branch re-reads the head: a head that names `seq` means the
+/// unknown attempt committed, and any other head is appended on again. A head
+/// that moved with no unknown attempt is an error.
+async fn append_once(cluster: &Cluster, nodes: &[usize], seq: u64, mut head: u64) -> Result<u64> {
+    let mut unknown = false;
+    for _ in 0..20 {
+        let leader = wait_for_cluster_leader(&cluster.runtimes, nodes).await?;
+        let response = match cluster.apis[leader].txn_apply(append(seq, head)).await {
+            Ok(response) => response,
+            Err(error) if not_leader(&error) => continue,
+            Err(error) if outcome_unknown(&error) => {
+                unknown = true;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if response.succeeded {
+            return Ok(response.revision);
+        }
+        if !unknown {
+            bail!("append {seq} found the head moved from {head}");
+        }
+        let Some(Response::ResponseRange(read)) = &response.responses[0].response else {
+            bail!("the failure branch of append {seq} returned {:?}", response.responses);
+        };
+        let Some(current) = read.kvs.first() else {
+            bail!("append {seq} found no head after the head moved from {head}");
+        };
+        if current.value == seq.to_string().as_bytes() {
+            return Ok(current.mod_revision);
+        }
+        head = current.mod_revision;
+    }
+    bail!("append {seq} found no stable leader")
 }
 
 /// Wait up to five seconds for `check` to hold.
