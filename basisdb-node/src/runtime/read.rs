@@ -1,0 +1,118 @@
+//! Linearizable reads and membership changes, which wait on runtime progress.
+
+use basisdb_raft::{ConfigChange, ConfigChangeError, LogIndex, ReadIndexError};
+use connectrpc::ConnectError;
+use tokio::time::{Instant, timeout_at};
+
+use super::{PROPOSAL_TIMEOUT, RaftRuntime, not_leader, runtime_connect_error};
+
+impl RaftRuntime {
+    /// Wait until a read on this leader is linearizable (§6.4): a quorum has
+    /// confirmed leadership after the read began, and the state machine has
+    /// applied everything committed at that point.
+    pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
+        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
+        let index = loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut machine = self.machine.lock().await;
+                match machine.node.request_read_index() {
+                    Ok((index, effects)) => {
+                        self.handle_effects(&mut machine, effects).await.map_err(|error| {
+                            let error = self.fail(error);
+                            runtime_connect_error(&error)
+                        })?;
+                        break index;
+                    }
+                    // A round already in flight began before this read, so its
+                    // index could miss writes that finished since. Wait for it
+                    // to end and start a round of our own.
+                    Err(ReadIndexError::ReadInProgress { .. }) => {}
+                    Err(ReadIndexError::NotLeader { leader_hint }) => {
+                        return Err(not_leader(leader_hint));
+                    }
+                    Err(ReadIndexError::CurrentTermNotCommitted) => {
+                        return Err(ConnectError::unavailable(
+                            "leader has not committed an entry in its current term",
+                        ));
+                    }
+                }
+            }
+            wait_for(deadline, notified, "read index timed out").await?;
+        };
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                if machine.node.read_index_ready(index) {
+                    return Ok(());
+                }
+                if !machine.node.is_leader() {
+                    return Err(not_leader(machine.node.leader()));
+                }
+            }
+            wait_for(deadline, notified, "read index timed out").await?;
+        }
+    }
+
+    /// Propose one membership change and wait until it commits.
+    pub(crate) async fn change_membership(
+        &self,
+        change: ConfigChange,
+    ) -> Result<LogIndex, ConnectError> {
+        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
+        let index = {
+            let mut machine = self.machine.lock().await;
+            let (index, effects) = match machine.node.propose_config_change(&change) {
+                Ok(proposed) => proposed,
+                Err(ConfigChangeError::NotLeader) => {
+                    return Err(not_leader(machine.node.leader()));
+                }
+                Err(error) => return Err(config_change_error(&error)),
+            };
+            self.handle_effects(&mut machine, effects).await.map_err(|error| {
+                let error = self.fail(error);
+                runtime_connect_error(&error)
+            })?;
+            index
+        };
+        loop {
+            let notified = self.progress.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let machine = self.machine.lock().await;
+                if machine.node.commit_index() >= index {
+                    return Ok(index);
+                }
+                if !machine.node.is_leader() {
+                    return Err(not_leader(machine.node.leader()));
+                }
+            }
+            wait_for(deadline, notified, "membership change timed out").await?;
+        }
+    }
+}
+
+fn config_change_error(error: &ConfigChangeError) -> ConnectError {
+    match error {
+        ConfigChangeError::ChangeInProgress => ConnectError::aborted(error.to_string()),
+        ConfigChangeError::CurrentTermNotCommitted => ConnectError::unavailable(error.to_string()),
+        _ => ConnectError::failed_precondition(error.to_string()),
+    }
+}
+
+/// Wait for the next step of the runtime, or fail once the deadline passes.
+async fn wait_for(
+    deadline: Instant,
+    notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+    expired: &'static str,
+) -> Result<(), ConnectError> {
+    timeout_at(deadline, notified).await.map_err(|_| ConnectError::unavailable(expired))
+}

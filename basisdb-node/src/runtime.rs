@@ -3,24 +3,25 @@
 //! Every step is serialized with its WAL. Persistent state is synced before
 //! network effects are released, then committed commands are applied in order.
 
+mod propose;
+mod read;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use basisdb_raft::raft::{Effects, Message};
-use basisdb_raft::{
-    Command, ConfigChange, ConfigChangeError, Configuration, LogIndex, NodeId, ProposeError,
-    RaftNode, ReadIndexError,
-};
+use basisdb_raft::{Command, Configuration, LogIndex, NodeId, RaftNode};
 use connectrpc::ConnectError;
 use thiserror::Error;
-use tokio::sync::{Mutex, Notify, RwLock, oneshot};
-use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
+use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::time::{Duration, sleep};
 
-use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
+use crate::command::{KvApplyResult, KvState};
 use crate::config::NodeConfig;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
+use propose::{PendingProposal, lock_waiters};
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -56,45 +57,6 @@ pub(crate) enum MessageError {
 struct RaftMachine {
     node: RaftNode,
     store: RaftStore,
-}
-
-struct PendingProposal {
-    id: u64,
-    command: Vec<u8>,
-    sender: oneshot::Sender<Result<KvApplyResult, ConnectError>>,
-}
-
-impl PendingProposal {
-    fn complete(self, command: &Command, result: Result<KvApplyResult, ConnectError>) {
-        let result = if self.command == command.0 {
-            result
-        } else {
-            Err(ConnectError::aborted("Raft proposal was superseded"))
-        };
-        let _ = self.sender.send(result);
-    }
-}
-
-struct PendingCleanup {
-    waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    index: LogIndex,
-    id: u64,
-    armed: bool,
-}
-
-impl PendingCleanup {
-    fn finish(mut self) {
-        remove_pending(&self.waiters, self.index, self.id);
-        self.armed = false;
-    }
-}
-
-impl Drop for PendingCleanup {
-    fn drop(&mut self) {
-        if self.armed {
-            remove_pending(&self.waiters, self.index, self.id);
-        }
-    }
 }
 
 pub(crate) struct RaftRuntime {
@@ -165,139 +127,6 @@ impl RaftRuntime {
 
     pub(crate) fn verify_signature(&self, body: &[u8], signature: &str) -> bool {
         self.config.raft_key.verify(body, signature)
-    }
-
-    pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
-        let proposal_id = self
-            .next_proposal_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
-        let entry = KvEntry { at_ms: unix_time_ms()?, command };
-        let bytes = serde_json::to_vec(&entry)
-            .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
-        let (receiver, cleanup) = {
-            let mut machine = self.machine.lock().await;
-            let (index, effects) = machine
-                .node
-                .propose(Command(bytes.clone()))
-                .map_err(|error| propose_error(&error))?;
-            let (sender, receiver) = oneshot::channel();
-            lock_waiters(&self.waiters)
-                .insert(index, PendingProposal { id: proposal_id, command: bytes, sender });
-            let cleanup = PendingCleanup {
-                waiters: self.waiters.clone(),
-                index,
-                id: proposal_id,
-                armed: true,
-            };
-            if let Err(error) = self.handle_effects(&mut machine, effects).await {
-                cleanup.finish();
-                let error = self.fail(error);
-                return Err(runtime_connect_error(&error));
-            }
-            (receiver, cleanup)
-        };
-
-        let result = match timeout(PROPOSAL_TIMEOUT, receiver).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
-            Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
-        };
-        cleanup.finish();
-        result
-    }
-
-    /// Wait until a read on this leader is linearizable (§6.4): a quorum has
-    /// confirmed leadership after the read began, and the state machine has
-    /// applied everything committed at that point.
-    pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
-        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
-        let index = loop {
-            let notified = self.progress.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let mut machine = self.machine.lock().await;
-                match machine.node.request_read_index() {
-                    Ok((index, effects)) => {
-                        self.handle_effects(&mut machine, effects).await.map_err(|error| {
-                            let error = self.fail(error);
-                            runtime_connect_error(&error)
-                        })?;
-                        break index;
-                    }
-                    // A round already in flight began before this read, so its
-                    // index could miss writes that finished since. Wait for it
-                    // to end and start a round of our own.
-                    Err(ReadIndexError::ReadInProgress { .. }) => {}
-                    Err(ReadIndexError::NotLeader { leader_hint }) => {
-                        return Err(not_leader(leader_hint));
-                    }
-                    Err(ReadIndexError::CurrentTermNotCommitted) => {
-                        return Err(ConnectError::unavailable(
-                            "leader has not committed an entry in its current term",
-                        ));
-                    }
-                }
-            }
-            wait_for(deadline, notified, "read index timed out").await?;
-        };
-        loop {
-            let notified = self.progress.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let machine = self.machine.lock().await;
-                if machine.node.read_index_ready(index) {
-                    return Ok(());
-                }
-                if !machine.node.is_leader() {
-                    return Err(not_leader(machine.node.leader()));
-                }
-            }
-            wait_for(deadline, notified, "read index timed out").await?;
-        }
-    }
-
-    /// Propose one membership change and wait until it commits.
-    pub(crate) async fn change_membership(
-        &self,
-        change: ConfigChange,
-    ) -> Result<LogIndex, ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
-        let deadline = Instant::now() + PROPOSAL_TIMEOUT;
-        let index = {
-            let mut machine = self.machine.lock().await;
-            let (index, effects) = match machine.node.propose_config_change(&change) {
-                Ok(proposed) => proposed,
-                Err(ConfigChangeError::NotLeader) => {
-                    return Err(not_leader(machine.node.leader()));
-                }
-                Err(error) => return Err(config_change_error(&error)),
-            };
-            self.handle_effects(&mut machine, effects).await.map_err(|error| {
-                let error = self.fail(error);
-                runtime_connect_error(&error)
-            })?;
-            index
-        };
-        loop {
-            let notified = self.progress.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let machine = self.machine.lock().await;
-                if machine.node.commit_index() >= index {
-                    return Ok(index);
-                }
-                if !machine.node.is_leader() {
-                    return Err(not_leader(machine.node.leader()));
-                }
-            }
-            wait_for(deadline, notified, "membership change timed out").await?;
-        }
     }
 
     pub(crate) async fn configuration(&self) -> Configuration {
@@ -411,44 +240,6 @@ fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock.
-#[expect(clippy::disallowed_types, reason = "the leader stamps proposals with wall-clock time")]
-fn unix_time_ms() -> Result<u64, ConnectError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ConnectError::internal("system clock is before the Unix epoch"))?;
-    u64::try_from(elapsed.as_millis())
-        .map_err(|_| ConnectError::internal("system clock is past the u64 millisecond range"))
-}
-
-fn remove_pending(
-    waiters: &StdMutex<HashMap<LogIndex, PendingProposal>>,
-    index: LogIndex,
-    id: u64,
-) {
-    let mut waiters = lock_waiters(waiters);
-    if waiters.get(&index).is_some_and(|pending| pending.id == id) {
-        waiters.remove(&index);
-    }
-}
-
-fn lock_waiters(
-    waiters: &StdMutex<HashMap<LogIndex, PendingProposal>>,
-) -> StdMutexGuard<'_, HashMap<LogIndex, PendingProposal>> {
-    match waiters.lock() {
-        Ok(waiters) => waiters,
-        Err(_poisoned) => std::process::abort(),
-    }
-}
-
-fn propose_error(error: &ProposeError) -> ConnectError {
-    match error {
-        ProposeError::NotLeader { leader_hint } => not_leader(*leader_hint),
-        ProposeError::Throttled => ConnectError::resource_exhausted("too many Raft proposals"),
-        ProposeError::TransferInProgress => ConnectError::aborted(error.to_string()),
-    }
-}
-
 fn not_leader(leader_hint: Option<NodeId>) -> ConnectError {
     match leader_hint {
         Some(leader) => {
@@ -456,23 +247,6 @@ fn not_leader(leader_hint: Option<NodeId>) -> ConnectError {
         }
         None => ConnectError::failed_precondition("not leader; leader unknown"),
     }
-}
-
-fn config_change_error(error: &ConfigChangeError) -> ConnectError {
-    match error {
-        ConfigChangeError::ChangeInProgress => ConnectError::aborted(error.to_string()),
-        ConfigChangeError::CurrentTermNotCommitted => ConnectError::unavailable(error.to_string()),
-        _ => ConnectError::failed_precondition(error.to_string()),
-    }
-}
-
-/// Wait for the next step of the runtime, or fail once the deadline passes.
-async fn wait_for(
-    deadline: Instant,
-    notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
-    expired: &'static str,
-) -> Result<(), ConnectError> {
-    timeout_at(deadline, notified).await.map_err(|_| ConnectError::unavailable(expired))
 }
 
 fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
@@ -487,8 +261,11 @@ mod tests {
     use basisdb_core::SharedString;
     use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
     use basisdb_storage::StorageOptions;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
 
     use crate::RaftKey;
+    use crate::command::KvCommand;
 
     use super::*;
 
