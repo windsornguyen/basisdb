@@ -10,6 +10,10 @@ import {
   format,
   github,
   job,
+  matrix,
+  needsOutput,
+  stepOutput,
+  unsafeShell,
   workflow,
   type GitHubWorkflowStep,
   type WorkflowCommand,
@@ -24,6 +28,10 @@ const installActionV2 = 'taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1
 const typosV1 = 'crate-ci/typos@53821664afd79bb88fcdd22fdc2f49d8d3f6cac9';
 const releasePleaseV4 =
   'googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071';
+const uploadArtifactV7 = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9';
+const downloadArtifactV8 = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333';
+// Matches cargo-dist-version in dist-workspace.toml.
+const dist = 'cargo-dist@0.34.0';
 
 function run(file: string, ...args: readonly string[]): WorkflowCommand {
   return command({file, args});
@@ -49,6 +57,86 @@ function aptInstall(name: string): GitHubWorkflowStep {
 
 // basisdb-proto's build script and the console's client generator both run protoc.
 const protoc: readonly GitHubWorkflowStep[] = [aptUpdate, aptInstall('protobuf-compiler')];
+
+const releaseTag = needsOutput<string>('release', 'tag');
+const target = matrix<string>('target');
+const distDir = 'target/distrib';
+
+/** Each target builds natively on its own runner, so no job cross-compiles. */
+const binaryTargets = [
+  {target: 'x86_64-unknown-linux-gnu', runner: ubuntu},
+  {target: 'aarch64-unknown-linux-gnu', runner: 'ubuntu-24.04-arm'},
+  {target: 'aarch64-apple-darwin', runner: 'macos-15'},
+];
+
+/** Builds one archive per target with dist and attaches it to the release. */
+const binaries = job({
+  name: format('Binaries ({0})', target),
+  'runs-on': matrix<string>('runner'),
+  needs: ['release'],
+  if: eq(needsOutput('release', 'created'), 'true'),
+  permissions: {contents: 'write'},
+  strategy: {matrix: {include: binaryTargets}},
+  steps: [
+    checkout(),
+    {uses: installActionV2, with: {tool: `protoc,${dist}`}},
+    {run: run('rustup', 'toolchain', 'install')},
+    {
+      name: 'Archive',
+      env: {TARGET: target, TAG: releaseTag},
+      shell: 'bash',
+      // The global job merges every target's manifest to write the installer and sha256.sum.
+      run: unsafeShell(
+        'dist build --artifacts=local --target="$TARGET" --tag="$TAG" --output-format=json > "$TARGET-dist-manifest.json"',
+      ),
+    },
+    {
+      uses: uploadArtifactV7,
+      with: {name: format('manifest-{0}', target), path: format('{0}-dist-manifest.json', target)},
+    },
+    {
+      name: 'Upload',
+      env: {GH_TOKEN: github.token},
+      run: run(
+        'gh',
+        'release',
+        'upload',
+        releaseTag,
+        format('{0}/basisdb-{1}.tar.xz', distDir, target),
+        format('{0}/basisdb-{1}.tar.xz.sha256', distDir, target),
+      ),
+    },
+  ],
+});
+
+/** Writes the shell installer and sha256.sum from every target's manifest. */
+const installer = job({
+  name: 'Installer',
+  'runs-on': ubuntu,
+  needs: ['release', 'binaries'],
+  permissions: {contents: 'write'},
+  steps: [
+    checkout(),
+    {uses: installActionV2, with: {tool: dist}},
+    {
+      uses: downloadArtifactV8,
+      with: {pattern: 'manifest-*', path: distDir, 'merge-multiple': true},
+    },
+    {name: 'Installer', run: run('dist', 'build', '--artifacts=global', format('--tag={0}', releaseTag))},
+    {
+      name: 'Upload',
+      env: {GH_TOKEN: github.token},
+      run: run(
+        'gh',
+        'release',
+        'upload',
+        releaseTag,
+        `${distDir}/basisdb-installer.sh`,
+        `${distDir}/sha256.sum`,
+      ),
+    },
+  ],
+});
 
 /** Verifies every push, pull request and daily advisory scan, and cuts releases from main. */
 export const release = workflow({
@@ -128,7 +216,13 @@ export const release = workflow({
       needs: ['rust', 'console', 'jepsen'],
       if: and(eq(github.eventName, 'push'), eq(github.ref, 'refs/heads/main')),
       permissions: {contents: 'write', 'pull-requests': 'write'},
-      steps: [{uses: releasePleaseV4}],
+      outputs: {
+        created: stepOutput('release-please', 'release_created'),
+        tag: stepOutput('release-please', 'tag_name'),
+      },
+      steps: [{id: 'release-please', uses: releasePleaseV4}],
     }),
+    binaries,
+    installer,
   },
 });

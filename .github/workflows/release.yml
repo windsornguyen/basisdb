@@ -125,5 +125,86 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      created: ${{ steps.release-please.outputs.release_created }}
+      tag: ${{ steps.release-please.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071
+      - id: release-please
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071
+  binaries:
+    name: ${{ format('Binaries ({0})', matrix.target) }}
+    runs-on: ${{ matrix.runner }}
+    needs:
+      - release
+    if: ${{ needs.release.outputs.created == 'true' }}
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: protoc,cargo-dist@0.34.0
+      - run: rustup toolchain install
+        shell: bash
+      - name: Archive
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.release.outputs.tag }}
+        shell: bash
+        run: dist build --artifacts=local --target="$TARGET" --tag="$TAG" --output-format=json > "$TARGET-dist-manifest.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ format('manifest-{0}', matrix.target) }}
+          path: ${{ format('{0}-dist-manifest.json', matrix.target) }}
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOLLYWOOD_COMMAND_ARG_2: ${{ needs.release.outputs.tag }}
+          HOLLYWOOD_COMMAND_ARG_3: ${{ format('{0}/basisdb-{1}.tar.xz', 'target/distrib', matrix.target) }}
+          HOLLYWOOD_COMMAND_ARG_4: ${{ format('{0}/basisdb-{1}.tar.xz.sha256', 'target/distrib', matrix.target) }}
+        run: gh release upload "$HOLLYWOOD_COMMAND_ARG_2" "$HOLLYWOOD_COMMAND_ARG_3" "$HOLLYWOOD_COMMAND_ARG_4"
+        shell: bash
+  installer:
+    name: Installer
+    runs-on: ubuntu-24.04
+    needs:
+      - release
+      - binaries
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: cargo-dist@0.34.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: manifest-*
+          path: target/distrib
+          merge-multiple: true
+      - name: Installer
+        run: dist build --artifacts=global "$HOLLYWOOD_COMMAND_ARG_2"
+        shell: bash
+        env:
+          HOLLYWOOD_COMMAND_ARG_2: ${{ format('--tag={0}', needs.release.outputs.tag) }}
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOLLYWOOD_COMMAND_ARG_2: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$HOLLYWOOD_COMMAND_ARG_2" target/distrib/basisdb-installer.sh target/distrib/sha256.sum
+        shell: bash
