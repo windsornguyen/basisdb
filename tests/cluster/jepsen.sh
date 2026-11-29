@@ -10,7 +10,8 @@
 # fixed subnet and container names admit only one. Its exit status is
 # Jepsen's verdict.
 #
-#   $1   Seconds of workload, default 60.
+#   $1         Seconds of workload, default 60.
+#   WORKLOAD   register (default) or append, as singleton_driver_jepsen takes.
 set -euo pipefail
 
 # The directory that holds this script, build.sh and the Compose config.
@@ -67,5 +68,6 @@ kill_replicas &
 KILLER=$!
 
 # Run the same command Antithesis runs.
-"${COMPOSE[@]}" exec -T -e JEPSEN_TIME_LIMIT="$SECONDS_OF_WORKLOAD" jepsen \
+"${COMPOSE[@]}" exec -T -e JEPSEN_TIME_LIMIT="$SECONDS_OF_WORKLOAD" \
+  -e WORKLOAD="${WORKLOAD:-register}" jepsen \
   /opt/antithesis/test/v1/jepsen/singleton_driver_jepsen

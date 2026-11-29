@@ -466,14 +466,19 @@
                   (when nemesis-gen
                     (gen/sleep 5)))}))
 
+(def workloads
+  ;; Resolved when chosen: basisdb.append builds on this namespace's client.
+  {"register" kv-workload
+   "append"   #((requiring-resolve 'basisdb.append/workload) %)})
+
 (defn basisdb-test
   [opts]
   (when (and (:existing-cluster opts) (not= "none" (:nemesis-mode opts)))
     (throw+ {:type ::nemesis-needs-db :nemesis-mode (:nemesis-mode opts)}))
   (merge tests/noop-test
          opts
-         (kv-workload opts)
-         {:name            "basisdb"
+         ((workloads (:workload opts)) opts)
+         {:name            (str "basisdb-" (:workload opts))
           :pure-generators true
           :nemesis         (test-nemesis opts)}
          (when-not (:existing-cluster opts)
@@ -493,6 +498,9 @@
    [nil "--stagger SECONDS" "Average seconds between generated operations"
     :default 0.01
     :parse-fn parse-double]
+   [nil "--workload NAME" "Workload: register (Knossos) or append (Elle, strict serializable)"
+    :default "register"
+    :validate [workloads "must be register or append"]]
    [nil "--nemesis-mode NAME" "Nemesis mode: none or kill-leader"
     :default "none"]
    [nil "--nemesis-interval SECONDS" "Average seconds between nemesis operations"

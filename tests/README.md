@@ -23,9 +23,9 @@ and a node that falls behind or joins late installs a snapshot. The driver
 writes immutable keys and checks that acknowledged values remain readable
 through the public KV API, including after a leader change.
 
-`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md),
-either against SSH-managed Linux nodes or, in its own container, against the
-Compose cluster.
+`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md)
+and Elle's list-append checker, either against SSH-managed Linux nodes or, in
+its own container, against the Compose cluster.
 
 ## Local cluster
 
@@ -140,7 +140,9 @@ or another change still in progress. Antithesis injects faults while all of
 this runs. Each timeline runs one of two test templates: `main` starts the
 Hegel driver, and `jepsen` runs one Jepsen history against all four nodes
 with Antithesis injecting the faults, failing when Jepsen finds the history
-invalid.
+invalid. Antithesis picks the register workload or the list-append one for
+each Jepsen timeline. Run the list-append workload locally with
+`WORKLOAD=append tests/cluster/jepsen.sh 120`.
 
 Launch from a machine where snouty is logged in and `DOCKER_HOST` reaches the
 images:
