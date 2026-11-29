@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#===----------------------------------------------------------------------===#
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+#===----------------------------------------------------------------------===#
+
+# Run Elle's list-append workload, so Antithesis picks it or the register
+# workload for each Jepsen timeline.
+set -euo pipefail
+
+WORKLOAD=append exec /opt/antithesis/test/v1/jepsen/singleton_driver_jepsen
