@@ -49,7 +49,7 @@ impl KvApi {
 #[instrument(skip_all)]
 pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone())?);
+    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
     let api = Arc::new(KvApi::new(config.clone(), state, runtime.clone()));
     let client_app = kv_app(api);
     let raft_app = raft_app(runtime.clone());

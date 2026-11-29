@@ -1,5 +1,7 @@
 //! Raft peer HTTP transport.
 
+mod snapshot;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -11,10 +13,10 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use basisdb_raft::NodeId;
-use basisdb_raft::raft::Message;
+use basisdb_raft::raft::{Message, Payload};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 use tracing::warn;
 
@@ -30,6 +32,8 @@ const SIGNATURE_HEADER: &str = "x-basisdb-raft-signature";
 struct Peer {
     addr: SocketAddr,
     permits: Arc<Semaphore>,
+    // One snapshot at a time, so a retransmit never streams beside the first copy.
+    snapshot_permit: Arc<Semaphore>,
 }
 
 pub(crate) struct PeerTransport {
@@ -44,7 +48,11 @@ impl PeerTransport {
 
     /// Route messages for `id` to `addr`, replacing any earlier address.
     pub(crate) fn add(&self, id: NodeId, addr: SocketAddr) {
-        let peer = Peer { addr, permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)) };
+        let peer = Peer {
+            addr,
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_PEER)),
+            snapshot_permit: Arc::new(Semaphore::new(1)),
+        };
         write_peers(&self.peers).insert(id, peer);
     }
 
@@ -54,17 +62,8 @@ impl PeerTransport {
 
     /// Send without waiting; Raft treats a dropped message as loss and retries.
     pub(crate) fn send(&self, message: Message) {
-        let (addr, permit) = {
-            let peers = read_peers(&self.peers);
-            let Some(peer) = peers.get(&message.to) else {
-                warn!(to = message.to.0, "dropping Raft message for a node with no known address");
-                return;
-            };
-            let Ok(permit) = peer.permits.clone().try_acquire_owned() else {
-                warn!(to = message.to.0, "dropping Raft message at peer concurrency limit");
-                return;
-            };
-            (peer.addr, permit)
+        let Some((addr, permit)) = self.reserve(message.to, |peer| &peer.permits) else {
+            return;
         };
         let key = self.key.clone();
         tokio::spawn(async move {
@@ -73,6 +72,24 @@ impl PeerTransport {
                 warn!(%error, to = message.to.0, "failed to send Raft message");
             }
         });
+    }
+
+    /// Take a send slot for `to`, or log why the send is dropped.
+    fn reserve(
+        &self,
+        to: NodeId,
+        slots: impl Fn(&Peer) -> &Arc<Semaphore>,
+    ) -> Option<(SocketAddr, OwnedSemaphorePermit)> {
+        let peers = read_peers(&self.peers);
+        let Some(peer) = peers.get(&to) else {
+            warn!(to = to.0, "dropping Raft message for a node with no known address");
+            return None;
+        };
+        let Ok(permit) = slots(peer).clone().try_acquire_owned() else {
+            warn!(to = to.0, "dropping Raft message at peer concurrency limit");
+            return None;
+        };
+        Some((peer.addr, permit))
     }
 }
 
@@ -95,26 +112,42 @@ fn write_peers(
 }
 
 pub(crate) fn raft_app(runtime: Arc<RaftRuntime>) -> AxumRouter {
+    // The snapshot route sits outside the message size limit and counts its own bytes.
+    let snapshots = AxumRouter::new().route("/raft/snapshot", post(snapshot::receive));
     AxumRouter::new()
         .route("/raft/message", post(receive_raft))
         .layer(DefaultBodyLimit::max(MAX_RAFT_MESSAGE_BYTES))
+        .merge(snapshots)
         .with_state(runtime)
+}
+
+type Rejection = (StatusCode, String);
+
+fn signature_header(headers: &HeaderMap) -> Result<&str, Rejection> {
+    headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or((StatusCode::UNAUTHORIZED, "missing Raft signature".to_owned()))
 }
 
 async fn receive_raft(
     State(runtime): State<Arc<RaftRuntime>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let signature = headers
-        .get(SIGNATURE_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .ok_or((StatusCode::UNAUTHORIZED, "missing Raft signature".to_owned()))?;
+) -> Result<StatusCode, Rejection> {
+    let signature = signature_header(&headers)?;
     if !runtime.verify_signature(&body, signature) {
         return Err((StatusCode::UNAUTHORIZED, "invalid Raft signature".to_owned()));
     }
-    let message = serde_json::from_slice(&body)
+    let message: Message = serde_json::from_slice(&body)
         .map_err(|error| (StatusCode::BAD_REQUEST, format!("invalid Raft message: {error}")))?;
+    // The request is only valid beside the snapshot bytes it describes.
+    if matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "InstallSnapshotRequest is accepted only on /raft/snapshot".to_owned(),
+        ));
+    }
     runtime
         .validate_message(&message)
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
@@ -141,22 +174,31 @@ async fn post_raft_message_inner(addr: SocketAddr, key: &RaftKey, message: &Mess
         anyhow::bail!("encoded Raft message exceeds {MAX_RAFT_MESSAGE_BYTES}-byte limit");
     }
     let signature = key.signature(&body).context("signing Raft message")?;
+    let length = u64::try_from(body.len()).context("Raft message length overflows u64")?;
+    let mut stream = connect(addr, "/raft/message", &signature, length).await?;
+    stream.write_all(&body).await.context("writing Raft message body")?;
+    expect_no_content(stream, addr).await
+}
+
+/// Open a connection to `addr` and write the head of a signed POST to `route`.
+async fn connect(addr: SocketAddr, route: &str, signature: &str, length: u64) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(addr)
         .await
         .with_context(|| format!("connecting to Raft peer {addr}"))?;
     let request = format!(
-        "POST /raft/message HTTP/1.1\r\n\
+        "POST {route} HTTP/1.1\r\n\
          Host: {addr}\r\n\
          Content-Type: application/json\r\n\
          {SIGNATURE_HEADER}: {signature}\r\n\
-         Content-Length: {}\r\n\
+         Content-Length: {length}\r\n\
          Connection: close\r\n\
-         \r\n",
-        body.len()
+         \r\n"
     );
-    stream.write_all(request.as_bytes()).await.context("writing Raft message headers")?;
-    stream.write_all(&body).await.context("writing Raft message body")?;
+    stream.write_all(request.as_bytes()).await.context("writing Raft request headers")?;
+    Ok(stream)
+}
 
+async fn expect_no_content(stream: TcpStream, addr: SocketAddr) -> Result<()> {
     let mut response = Vec::new();
     stream
         .take(MAX_RESPONSE_BYTES)

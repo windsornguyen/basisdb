@@ -2,17 +2,16 @@
 //!
 //! `snapshot/current` holds one JSON line with the Raft position the state
 //! covers, then the JSON `KvState`. A write lands under a temporary name and
-//! is renamed into place, so `current` is always a complete snapshot.
-
-#![expect(dead_code, reason = "no runtime path takes or installs a snapshot yet")]
+//! is renamed into place, so `current` is always a complete snapshot. A
+//! snapshot received from the leader lands in `incoming` in the same format.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use basisdb_raft::{Configuration, LogIndex, Term};
+use basisdb_raft::SnapshotMeta;
 use fs_err::{self as fs, File};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serializer};
 use thiserror::Error;
 
 use crate::command::{KvName, KvRecord, KvState};
@@ -20,14 +19,7 @@ use crate::store::sync_dir;
 
 const CURRENT_FILE: &str = "current";
 const TEMP_FILE: &str = "current.tmp";
-
-/// The Raft position a snapshot covers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SnapshotHeader {
-    pub(crate) index: LogIndex,
-    pub(crate) term: Term,
-    pub(crate) configuration: Configuration,
-}
+const INCOMING_FILE: &str = "incoming";
 
 #[derive(Debug, Error)]
 pub(crate) enum SnapshotError {
@@ -46,20 +38,11 @@ pub(crate) enum SnapshotError {
 }
 
 /// Durably replace `dir/current` with this snapshot.
-pub(crate) fn write(
-    dir: &Path,
-    header: &SnapshotHeader,
-    state: &KvState,
-) -> Result<(), SnapshotError> {
-    let dir = std::path::absolute(dir)?;
-    fs::create_dir_all(&dir)?;
-    // The new directory entry must survive a crash as well as the file in it.
-    if let Some(parent) = dir.parent() {
-        sync_dir(parent)?;
-    }
+pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
+    let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);
     let mut writer = BufWriter::new(File::create(&temp)?);
-    serde_json::to_writer(&mut writer, header).map_err(SnapshotError::Encode)?;
+    serde_json::to_writer(&mut writer, meta).map_err(SnapshotError::Encode)?;
     writer.write_all(b"\n")?;
     serde_json::to_writer(&mut writer, state).map_err(SnapshotError::Encode)?;
     let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
@@ -69,21 +52,51 @@ pub(crate) fn write(
     Ok(())
 }
 
+/// Create the snapshot directory, durably, and return its absolute path.
+pub(crate) fn create_dir(dir: &Path) -> Result<PathBuf, SnapshotError> {
+    let dir = std::path::absolute(dir)?;
+    fs::create_dir_all(&dir)?;
+    // The new directory entry must survive a crash as well as the file in it.
+    if let Some(parent) = dir.parent() {
+        sync_dir(parent)?;
+    }
+    Ok(dir)
+}
+
+pub(crate) fn current_path(dir: &Path) -> PathBuf {
+    dir.join(CURRENT_FILE)
+}
+
+pub(crate) fn incoming_path(dir: &Path) -> PathBuf {
+    dir.join(INCOMING_FILE)
+}
+
 /// Read `dir/current`, or `None` if no snapshot was ever written.
-pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotHeader, KvState)>, SnapshotError> {
-    let path = dir.join(CURRENT_FILE);
+pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, SnapshotError> {
+    let path = current_path(dir);
     if !fs::exists(&path)? {
         return Ok(None);
     }
-    let mut reader = BufReader::new(File::open(&path)?);
+    read_file(&path).map(Some)
+}
+
+/// Make a received snapshot `dir/current`, durably.
+pub(crate) fn install_incoming(dir: &Path) -> Result<(), SnapshotError> {
+    fs::rename(incoming_path(dir), current_path(dir))?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
+pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), SnapshotError> {
+    let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line)?;
     if line.pop() != Some(b'\n') {
-        return Err(SnapshotError::MissingMeta { path });
+        return Err(SnapshotError::MissingMeta { path: path.to_path_buf() });
     }
-    let header = serde_json::from_slice(&line).map_err(decode_error(&path))?;
-    let state = serde_json::from_reader(reader).map_err(decode_error(&path))?;
-    Ok(Some((header, state)))
+    let meta = serde_json::from_slice(&line).map_err(decode_error(path))?;
+    let state = serde_json::from_reader(reader).map_err(decode_error(path))?;
+    Ok((meta, state))
 }
 
 /// JSON map keys must be strings, so `KvState::entries` travels as a list of pairs.

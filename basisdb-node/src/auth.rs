@@ -26,21 +26,43 @@ impl RaftKey {
         decode_hex(value).map(Self).ok_or(InvalidRaftKey)
     }
 
+    /// Start a signature over a body that arrives in pieces.
+    pub(crate) fn signer(&self) -> Option<RaftSigner> {
+        <HmacSha256 as KeyInit>::new_from_slice(&self.0).ok().map(RaftSigner)
+    }
+
     pub(crate) fn signature(&self, body: &[u8]) -> Option<String> {
-        let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&self.0).ok()?;
-        mac.update(body);
-        Some(encode_hex(&mac.finalize().into_bytes()))
+        let mut signer = self.signer()?;
+        signer.update(body);
+        Some(signer.finish())
     }
 
     pub(crate) fn verify(&self, body: &[u8], signature: &str) -> bool {
+        let Some(mut signer) = self.signer() else {
+            return false;
+        };
+        signer.update(body);
+        signer.verify(signature)
+    }
+}
+
+/// An HMAC over a Raft body, fed one piece at a time.
+pub(crate) struct RaftSigner(HmacSha256);
+
+impl RaftSigner {
+    pub(crate) fn update(&mut self, piece: &[u8]) {
+        self.0.update(piece);
+    }
+
+    pub(crate) fn finish(self) -> String {
+        encode_hex(&self.0.finalize().into_bytes())
+    }
+
+    pub(crate) fn verify(self, signature: &str) -> bool {
         let Some(signature) = decode_hex::<SIGNATURE_BYTES>(signature) else {
             return false;
         };
-        let Ok(mut mac) = <HmacSha256 as KeyInit>::new_from_slice(&self.0) else {
-            return false;
-        };
-        mac.update(body);
-        mac.verify_slice(&signature).is_ok()
+        self.0.verify_slice(&signature).is_ok()
     }
 }
 

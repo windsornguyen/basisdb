@@ -58,7 +58,7 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
     let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone())?);
+    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
     let api = Arc::new(KvApi::new(config, state, runtime.clone()));
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
@@ -112,7 +112,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
     let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone())?);
+    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
 
@@ -152,7 +152,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
     drop(state);
 
     let recovered_state = Arc::new(RwLock::new(KvState::new()));
-    let recovered = Arc::new(RaftRuntime::open(config, recovered_state.clone())?);
+    let recovered = Arc::new(RaftRuntime::open(config, recovered_state.clone()).await?);
     let recovered_driver = tokio::spawn(recovered.clone().run());
     wait_for_runtime_leader(&recovered).await?;
     recovered.read_index().await?;
@@ -202,8 +202,9 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             },
             consensus: crate::raft_config(node_id),
             join: false,
+            snapshot_entries: 8192,
         };
-        let runtime = Arc::new(RaftRuntime::open(config, state.clone())?);
+        let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await?);
         servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
         drivers.push(tokio::spawn(runtime.clone().run()));
         states.push(state);
@@ -254,6 +255,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         },
         consensus: crate::raft_config(node_id),
         join: false,
+        snapshot_entries: 8192,
     }
 }
 

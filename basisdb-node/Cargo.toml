@@ -23,6 +23,7 @@ basisdb-proto = { workspace = true }
 connectrpc = { workspace = true, features = ["axum"] }
 fs-err = { workspace = true }
 hmac = { workspace = true }
+http-body-util = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

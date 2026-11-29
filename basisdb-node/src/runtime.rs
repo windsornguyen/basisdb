@@ -5,13 +5,16 @@
 
 mod propose;
 mod read;
+mod snapshot;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use basisdb_raft::raft::{Effects, Message};
-use basisdb_raft::{Command, Configuration, LogIndex, NodeId, RaftNode};
+use basisdb_raft::raft::{Effects, Message, Persistent, SendSnapshot};
+use basisdb_raft::{
+    Command, CompactError, Configuration, LogIndex, NodeId, RaftNode, SnapshotMeta,
+};
 use connectrpc::ConnectError;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -19,6 +22,7 @@ use tokio::time::{Duration, Instant, sleep_until};
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
+use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, StoreError};
 use crate::transport::PeerTransport;
 use propose::{PendingProposal, lock_waiters};
@@ -34,10 +38,16 @@ pub(crate) enum RuntimeError {
     InvalidSelfPeer { node_id: NodeId, raft_addr: std::net::SocketAddr },
     #[error("cluster peers contain duplicate Raft address {address}")]
     DuplicatePeerAddress { address: std::net::SocketAddr },
+    #[error("storage.snapshot_entries must be at least 1")]
+    ZeroSnapshotEntries,
     #[error(transparent)]
     Store(#[from] StoreError),
-    #[error("Raft snapshot transport is not implemented")]
-    SnapshotTransportUnsupported,
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
+    #[error(transparent)]
+    Compact(#[from] CompactError),
+    #[error("snapshot at index {snapshot} is behind the Raft log's snapshot at index {log}")]
+    SnapshotBehindLog { snapshot: LogIndex, log: LogIndex },
     #[error("Raft runtime previously failed")]
     Failed,
 }
@@ -65,13 +75,16 @@ pub(crate) struct RaftRuntime {
     next_proposal_id: AtomicU64,
     transport: PeerTransport,
     failed: AtomicBool,
+    /// Held while a received snapshot streams into `snapshot/incoming`.
+    incoming: Mutex<()>,
     /// Woken after every step, so reads and membership changes waiting on
     /// commit or a read-index round re-check without polling.
     progress: Notify,
 }
 
 impl RaftRuntime {
-    pub(crate) fn open(
+    /// Open the WAL and the snapshot file, and load the snapshot into `state`.
+    pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
     ) -> Result<Self, RuntimeError> {
@@ -80,9 +93,15 @@ impl RaftRuntime {
         let voters = if config.join { Vec::new() } else { config.peers.keys().copied().collect() };
         let initial = RaftNode::new(config.consensus.clone(), &voters);
         let store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
-        let node = RaftNode::restore(config.consensus.clone(), store.persistent().clone());
+        let mut persistent = store.persistent().clone();
+        if let Some((meta, restored)) = crate::snapshot::read(&config.snapshot_dir())? {
+            restore_snapshot(&mut persistent, meta)?;
+            *state.write().await = restored;
+        }
+        let node = RaftNode::restore(config.consensus.clone(), persistent);
         let transport = PeerTransport::new(config.raft_key.clone());
-        for (id, addr) in &config.peers {
+        // Addresses the log replicated override the configured ones.
+        for (id, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*id, *addr);
         }
         Ok(Self {
@@ -93,14 +112,12 @@ impl RaftRuntime {
             next_proposal_id: AtomicU64::new(1),
             transport,
             failed: AtomicBool::new(false),
+            incoming: Mutex::new(()),
             progress: Notify::new(),
         })
     }
 
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
-        for (id, addr) in &self.state.read().await.peers {
-            self.transport.add(*id, *addr);
-        }
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
             sleep_until(next_tick).await;
@@ -173,20 +190,31 @@ impl RaftRuntime {
     async fn handle_effects(
         &self,
         machine: &mut RaftMachine,
-        effects: Effects,
+        mut effects: Effects,
     ) -> Result<(), RuntimeError> {
-        if effects.persist {
-            machine.store.save(machine.node.persistent())?;
+        loop {
+            if effects.persist {
+                machine.store.save(machine.node.persistent())?;
+            }
+            self.send_snapshots(&machine.node, effects.send_snapshots);
+            for message in effects.messages {
+                self.transport.send(message);
+            }
+            self.apply_committed(&mut machine.node).await;
+            let Some(compacted) = self.take_snapshot_if_due(&mut machine.node).await? else {
+                break;
+            };
+            effects = compacted;
         }
-        if !effects.send_snapshots.is_empty() {
-            return Err(RuntimeError::SnapshotTransportUnsupported);
-        }
-        for message in effects.messages {
-            self.transport.send(message);
-        }
-        self.apply_committed(&mut machine.node).await;
         self.progress.notify_waiters();
         Ok(())
+    }
+
+    fn send_snapshots(&self, node: &RaftNode, snapshots: Vec<SendSnapshot>) {
+        let path = crate::snapshot::current_path(&self.config.snapshot_dir());
+        for snapshot in snapshots {
+            self.transport.send_snapshot(snapshot.to, node.id(), node.term(), path.clone());
+        }
     }
 
     async fn apply_committed(&self, node: &mut RaftNode) {
@@ -239,7 +267,22 @@ impl RaftRuntime {
     }
 }
 
+/// Bring the log up to a snapshot file written before a crash kept the WAL from following.
+fn restore_snapshot(persistent: &mut Persistent, meta: SnapshotMeta) -> Result<(), RuntimeError> {
+    let log = persistent.log.snapshot_index();
+    if meta.index < log {
+        return Err(RuntimeError::SnapshotBehindLog { snapshot: meta.index, log });
+    }
+    if meta.index > log {
+        persistent.log.install_snapshot(meta.index, meta.term, meta.configuration);
+    }
+    Ok(())
+}
+
 fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
+    if config.snapshot_entries == 0 {
+        return Err(RuntimeError::ZeroSnapshotEntries);
+    }
     if config.node_id != config.consensus.id {
         return Err(RuntimeError::IdentityMismatch {
             node_id: config.node_id,
@@ -321,7 +364,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path());
         let state = Arc::new(RwLock::new(KvState::new()));
-        let runtime = Arc::new(RaftRuntime::open(config, state.clone()).unwrap());
+        let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await.unwrap());
         let driver = tokio::spawn(runtime.clone().run());
         timeout(Duration::from_secs(1), async {
             while runtime.mode().await != "leader" {
@@ -388,6 +431,7 @@ mod tests {
             },
             consensus: crate::raft_config(node_id),
             join: false,
+            snapshot_entries: 8192,
         }
     }
 }

@@ -220,6 +220,7 @@ dependencies = [
  "connectrpc",
  "fs-err",
  "hmac",
+ "http-body-util",
  "serde",
  "serde_json",
  "sha2",

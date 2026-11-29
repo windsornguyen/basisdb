@@ -119,6 +119,14 @@ struct NodeSection {
 #[derive(Debug, Deserialize)]
 struct StorageSection {
     data_dir: String,
+    #[serde(default = "default_snapshot_entries")]
+    snapshot_entries: u64,
+}
+
+const DEFAULT_SNAPSHOT_ENTRIES: u64 = 8192;
+
+fn default_snapshot_entries() -> u64 {
+    DEFAULT_SNAPSHOT_ENTRIES
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +183,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         },
         consensus: raft_config(node_id),
         join: config.cluster.join,
+        snapshot_entries: config.storage.snapshot_entries,
     })
 }
 

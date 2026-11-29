@@ -28,12 +28,19 @@ pub struct NodeConfig {
     pub consensus: ConsensusConfig,
     /// Start with no voters, to be added to an existing cluster by its leader.
     pub join: bool,
+    /// Applied entries past the last snapshot that trigger the next one.
+    pub snapshot_entries: u64,
 }
 
 impl NodeConfig {
     #[must_use]
     pub(crate) fn raft_dir(&self) -> PathBuf {
         Path::new(self.storage.data_dir.as_str()).join("raft")
+    }
+
+    #[must_use]
+    pub(crate) fn snapshot_dir(&self) -> PathBuf {
+        Path::new(self.storage.data_dir.as_str()).join("snapshot")
     }
 }
 
