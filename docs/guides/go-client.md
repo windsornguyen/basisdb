@@ -56,4 +56,4 @@ with the message `not leader; leader is <id>` when a write reaches a follower.
 Retry such a write against the named leader.
 
 The versioned operations `Range`, `Txn`, `Watch` and `Compact` are generated
-into the same client.
+into the same client. [Build an event log](event-log.md) shows them in use.
