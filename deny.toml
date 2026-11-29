@@ -36,6 +36,8 @@ exceptions = [
     { allow = ["Apache-2.0"], crate = "sync_wrapper" },
     { allow = ["CC0-1.0"], crate = "tiny-keccak" },
     { allow = ["MIT", "Unicode-3.0"], crate = "unicode-ident" },
+    { allow = ["MIT", "Unicode-3.0"], crate = "unicode-normalization" },
+    { allow = ["MIT", "Unicode-3.0"], crate = "unicode-properties" },
     { allow = ["Apache-2.0"], crate = "unicode-linebreak" },
     { allow = ["BSD-3-Clause"], crate = "zstd" },
     { allow = ["BSD-3-Clause"], crate = "zstd-safe" },

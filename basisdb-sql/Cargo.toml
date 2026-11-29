@@ -12,7 +12,17 @@ description = "SQL frontend for BasisDB: parse, bind to a logical IR, lower to c
 [lints]
 workspace = true
 
+[[bin]]
+name = "bdb-sql"
+path = "src/main.rs"
+
 [dependencies]
+async-trait = "0.1"
 basisdb-columnar = { workspace = true }
+clap = { workspace = true }
+futures = "0.3"
+miette = { workspace = true }
+pgwire = { version = "0.42.3", default-features = false, features = ["server-api"] }
 sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
+tokio = { workspace = true }

@@ -5,6 +5,7 @@ mod bind;
 mod error;
 pub mod logical;
 mod lower;
+pub mod serve;
 
 use basisdb_columnar::plan::Plan;
 use sqlparser::ast::Statement;
