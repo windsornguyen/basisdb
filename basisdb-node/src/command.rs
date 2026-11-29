@@ -111,6 +111,9 @@ pub(crate) struct KvState {
     /// What each applied entry wrote, for watchers.
     #[serde(skip)]
     pub(crate) changes: Changes,
+    /// Snapshots this node installed from a leader since it started.
+    #[serde(skip)]
+    pub(crate) snapshots_installed: u64,
 }
 
 impl KvState {

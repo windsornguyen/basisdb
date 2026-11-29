@@ -27,6 +27,7 @@ use connectrpc::{
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
+use tokio::time::Instant;
 use tracing::{info, instrument};
 
 use crate::command::{KvApplyResult, KvCommand, version_error};
@@ -43,12 +44,14 @@ use crate::v1::{
 pub(crate) struct KvApi {
     pub(crate) ranges: Arc<Ranges>,
     pub(crate) ingests: Arc<Semaphore>,
+    /// When this process started serving, which `Status` reports as its uptime.
+    pub(crate) started: Instant,
 }
 
 impl KvApi {
     pub(crate) fn new(ranges: Arc<Ranges>) -> Self {
         let ingests = Arc::new(Semaphore::new(MAX_INGESTS_IN_FLIGHT));
-        Self { ranges, ingests }
+        Self { ranges, ingests, started: Instant::now() }
     }
 
     /// The range serving tables; tables are not split across ranges.
@@ -312,6 +315,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<StatusResponse> {
         let ranges = self.range_statuses().await?;
         let first = &ranges[0];
+        let state = self.ranges.first().state.read().await;
         Response::ok(StatusResponse {
             node_id: self.ranges.first().runtime.member().node().0,
             mode: first.mode.clone(),
@@ -319,6 +323,10 @@ impl KvService for KvApi {
             store_bytes: first.store_bytes,
             limit_bytes: self.ranges.first().runtime.store_config().max_bytes,
             ranges,
+            applied_index: state.applied,
+            compaction_watermark: state.store.watermark(),
+            snapshots_installed: state.snapshots_installed,
+            uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ..Default::default()
         })
     }

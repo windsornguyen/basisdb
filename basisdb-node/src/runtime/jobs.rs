@@ -187,8 +187,10 @@ impl RaftRuntime {
     }
 
     async fn apply_job(&self, applying: Applying) -> Result<(), RuntimeError> {
-        if let Some((_, state)) = applying.install {
-            *self.state.write().await = state;
+        if let Some((_, mut restored)) = applying.install {
+            let mut state = self.state.write().await;
+            restored.snapshots_installed = state.snapshots_installed + 1;
+            *state = restored;
         }
         // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
         for (index, command) in applying.entries {

@@ -144,9 +144,17 @@ message StatusResponse {
   uint64 store_bytes = 4;
   // The node's `[storage] max_store_bytes`. A leader refuses puts past it.
   uint64 limit_bytes = 5;
-  // Every range this node hosts, in key order. The fields above describe
-  // the first.
+  // Every range this node hosts, in key order. The other fields but
+  // uptime_ms describe the first.
   repeated RangeStatus ranges = 6;
+  // The log index of the last entry this node applied.
+  uint64 applied_index = 7;
+  // Reads below this revision are refused as compacted.
+  uint64 compaction_watermark = 8;
+  // Snapshots this node installed from a leader since it started.
+  uint64 snapshots_installed = 9;
+  // Milliseconds since this node process started serving.
+  uint64 uptime_ms = 10;
 }
 
 message RangeStatus {
