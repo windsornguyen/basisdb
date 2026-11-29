@@ -23,12 +23,13 @@ queries against another node. The answers do not change.
 ## ClickHouse speed, no ClickHouse
 
 The JSONBench queries over 10 million Bluesky events, on the same 32 cores as
-ClickHouse. When neither side declares a schema, BasisDB answers Q1 to Q3
-three to five times faster than ClickHouse's JSON table, and Q4 and Q5 18
-times slower. With the DDL JSONBench publishes, which declares field types and
-a sort order, ClickHouse is 10 to 50 times faster than BasisDB on every query.
-The star is done when BasisDB without a schema is within 2x of ClickHouse with
-one.
+ClickHouse. BasisDB is faster than ClickHouse when neither declares a schema
+on three of the five queries: Q1 to Q3 run 8 to 30 times faster than
+ClickHouse's JSON table. Q4 and Q5, which group by a high-cardinality string,
+are still 2.7 and 2.9 times slower. With the DDL JSONBench publishes, which
+declares field types and a sort order, ClickHouse is 2.7 to 9 times faster
+than BasisDB on every query. The star is done when BasisDB without a schema
+is within 2x of ClickHouse with one.
 
 These numbers come from the standalone `bdb-columnar` tool, not the replicated
 database. Load times are not comparable yet: BasisDB loaded the ten files in

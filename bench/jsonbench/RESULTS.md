@@ -13,8 +13,9 @@ typed paths and an `ORDER BY` on them, the ceiling.
   off the defaults. Its default `max_threads` is 64, the host's physical
   cores, so every client call passes `--max_threads 32` to match the pinned
   set. BasisDB's rayon pool sizes itself from the affinity mask, 32 threads.
-- **BasisDB:** release build of the `perf(columnar)` commit that reads only
-  the projected columns of each segment, the child of `f84a374`.
+- **BasisDB:** release builds. The 10M table is the `perf(columnar)` commit
+  that keeps group keys as bytes in one arena, step 3 of the ladder below.
+  The 1M table is step 1, which reads only the projected columns.
 - **Script:** `bench/jsonbench/run.sh`. It fetches JSONBench's DDL and
   queries at commit `e63711f` and checks their sha256.
 
@@ -74,36 +75,39 @@ rounds 1, 2 and 3.
 
 | | BasisDB cold | BasisDB hot | no-hints cold | no-hints hot | hinted cold | hinted hot |
 |---|---|---|---|---|---|---|
-| Q1 | 0.040 | 0.030 | 1.162 | 1.052 | 0.005 | 0.004 |
-| Q2 | 0.192 | 0.171 | 1.132 | 1.046 | 0.040 | 0.031 |
-| Q3 | 0.083 | 0.056 | 0.654 | 0.652 | 0.020 | 0.012 |
-| Q4 | 0.734 | 0.650 | 0.094 | 0.044 | 0.038 | 0.025 |
-| Q5 | 0.811 | 0.725 | 0.079 | 0.048 | 0.037 | 0.029 |
+| Q1 | 0.060 | 0.037 | 1.049 | 1.129 | 0.009 | 0.004 |
+| Q2 | 0.336 | 0.150 | 1.181 | 1.135 | 0.064 | 0.056 |
+| Q3 | 0.111 | 0.068 | 0.743 | 0.713 | 0.023 | 0.015 |
+| Q4 | 0.241 | 0.197 | 0.091 | 0.073 | 0.037 | 0.039 |
+| Q5 | 0.266 | 0.218 | 0.091 | 0.074 | 0.040 | 0.030 |
 | Load (s) | 10.06 | | 38.32 | | 37.06 | |
 | Size (bytes) | 1,155,674,399 | | 1,123,011,231 | | 1,036,345,896 | |
 
-Seconds. Load averages: 12.06 before round 1, 11.90, 13.91 and 15.76 after
-rounds 1, 2 and 3. ClickHouse loads the ten files one after another, as
-JSONBench's `load_data.sh` does. BasisDB loads them in parallel.
+Seconds. Load averages: 31.50 before round 1, 48.04, 55.56 and 58.16 after
+rounds 1, 2 and 3, higher than in earlier runs, so every system is slower
+than in the ladder's earlier rows. ClickHouse loads the ten files one after
+another, as JSONBench's `load_data.sh` does. BasisDB loads them in parallel,
+so the load row is not a like-for-like comparison yet.
 
 ## The 2x bar at 10M
 
 The bar is BasisDB hot within 2x of ClickHouse no-hints hot on every query.
-The first column is the commit before projection pushdown, `f84a374`, run
-the same way.
+The first column is the commit before the ladder, `f84a374`, run the same
+way.
 
 | | Before, BasisDB / no-hints | Now, BasisDB / no-hints | Bar |
 |---|---|---|---|
-| Q1 | 0.198 / 1.051 = 0.19x | 0.030 / 1.052 = 0.03x | met |
-| Q2 | 0.322 / 1.116 = 0.29x | 0.171 / 1.046 = 0.16x | met |
-| Q3 | 0.237 / 0.688 = 0.34x | 0.056 / 0.652 = 0.09x | met |
-| Q4 | 0.794 / 0.043 = 18.5x | 0.650 / 0.044 = 14.8x | missed |
-| Q5 | 0.826 / 0.046 = 18.0x | 0.725 / 0.048 = 15.1x | missed |
+| Q1 | 0.198 / 1.051 = 0.19x | 0.037 / 1.129 = 0.03x | met |
+| Q2 | 0.322 / 1.116 = 0.29x | 0.150 / 1.135 = 0.13x | met |
+| Q3 | 0.237 / 0.688 = 0.34x | 0.068 / 0.713 = 0.10x | met |
+| Q4 | 0.794 / 0.043 = 18.5x | 0.197 / 0.073 = 2.7x | missed |
+| Q5 | 0.826 / 0.046 = 18.0x | 0.218 / 0.074 = 2.9x | missed |
 
-BasisDB is 6 to 35 times faster than the no-hints table on Q1 to Q3, where
-ClickHouse groups by a `Dynamic` key, and 4.7 to 7.5x slower than the
-hinted table. It is 15 times slower than the no-hints table on Q4 and Q5, which
-group 895,614 filtered rows into 327,190 groups by `did`.
+When neither side declares a schema, BasisDB is 8 to 30 times faster than
+ClickHouse on Q1 to Q3, where ClickHouse groups by a `Dynamic` key, and 2.7
+and 2.9 times slower on Q4 and Q5, which group 895,614 filtered rows into
+327,190 groups by `did`. Against JSONBench's typed DDL, ClickHouse is faster
+on every query: 9x on Q1, 2.7x on Q2, 4.5x on Q3, 5.1x on Q4 and 7.3x on Q5.
 
 ## Performance ladder
 
