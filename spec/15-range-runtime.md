@@ -22,11 +22,9 @@ and closes each gap with an idempotent step:
 A wake only says "look again". `Applied(index)` and `Compacted(index)` raise a
 level to the maximum seen, so a lost, repeated or reordered wake changes
 nothing a later turn would not do. The outbox, the log and the levels live in
-the loop's own state, never only in a channel. This is the controller
-pattern of Kubernetes: `client-go`'s work queue collapses repeated adds of one
-key in its `dirty` set (`util/workqueue/queue.go`), and a controller's
-`syncHandler` reads the current state and converges it rather than acting on
-the event that woke it (`sample-controller/controller.go`).
+the loop's own state, never only in a channel. Repeated wakes collapse into
+one turn, and the turn converges the current state instead of acting on the
+event that woke it.
 
 ## Threads and channels
 
@@ -49,9 +47,8 @@ the event that woke it (`sample-controller/controller.go`).
 
 ## One turn
 
-The turn follows etcd's Ready handling (`contrib/raftexample/raft.go`,
-`serveChannels`: save, send, apply, advance) with the leader's early send of
-etcd's server (`server/etcdserver/raft.go`, after Raft thesis §10.2.1).
+A turn persists, sends, applies and advances, in that order, except that the
+leader sends its appends before it persists (Raft thesis §10.2.1).
 
 1. Block on `inputs` until one arrives or the next tick is due.
 2. Drain and step every queued input, then tick as many times as elapsed.

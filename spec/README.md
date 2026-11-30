@@ -109,3 +109,8 @@ workload, hardware, topology, durability mode, and consistency mode.
 - [AWS ClockBound](https://github.com/aws/clock-bound)
 - [Amazon Time Sync on EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html)
 - [Raft](https://raft.github.io/)
+
+## Credits
+
+The range runtime (`15-range-runtime.md`) follows the Ready loop of etcd's raft
+package and the level-triggered reconcile loop of Kubernetes controllers.
