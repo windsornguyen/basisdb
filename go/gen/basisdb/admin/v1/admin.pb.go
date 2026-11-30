@@ -600,6 +600,115 @@ func (x *MembershipResponse) GetJoint() bool {
 	return false
 }
 
+type DigestRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The revision to read at, as for Range; 0 is the latest.
+	Revision uint64 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	// The range to digest, or 0 for the first. Each range numbers its own
+	// revisions.
+	RangeId       uint64 `protobuf:"varint,2,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DigestRequest) Reset() {
+	*x = DigestRequest{}
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DigestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DigestRequest) ProtoMessage() {}
+
+func (x *DigestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DigestRequest.ProtoReflect.Descriptor instead.
+func (*DigestRequest) Descriptor() ([]byte, []int) {
+	return file_basisdb_admin_v1_admin_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *DigestRequest) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *DigestRequest) GetRangeId() uint64 {
+	if x != nil {
+		return x.RangeId
+	}
+	return 0
+}
+
+type DigestResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The hex SHA-256 of every live key's version at the revision, in key order.
+	Digest string `protobuf:"bytes,1,opt,name=digest,proto3" json:"digest,omitempty"`
+	// The log index of the last entry this node applied.
+	Applied       uint64 `protobuf:"varint,2,opt,name=applied,proto3" json:"applied,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DigestResponse) Reset() {
+	*x = DigestResponse{}
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DigestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DigestResponse) ProtoMessage() {}
+
+func (x *DigestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DigestResponse.ProtoReflect.Descriptor instead.
+func (*DigestResponse) Descriptor() ([]byte, []int) {
+	return file_basisdb_admin_v1_admin_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *DigestResponse) GetDigest() string {
+	if x != nil {
+		return x.Digest
+	}
+	return ""
+}
+
+func (x *DigestResponse) GetApplied() uint64 {
+	if x != nil {
+		return x.Applied
+	}
+	return 0
+}
+
 var File_basisdb_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
@@ -637,13 +746,19 @@ const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
 	"\x12MembershipResponse\x12\x16\n" +
 	"\x06voters\x18\x01 \x03(\x04R\x06voters\x12\x1a\n" +
 	"\blearners\x18\x02 \x03(\x04R\blearners\x12\x14\n" +
-	"\x05joint\x18\x03 \x01(\bR\x05joint*\xc3\x01\n" +
+	"\x05joint\x18\x03 \x01(\bR\x05joint\"F\n" +
+	"\rDigestRequest\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\x04R\brevision\x12\x19\n" +
+	"\brange_id\x18\x02 \x01(\x04R\arangeId\"B\n" +
+	"\x0eDigestResponse\x12\x16\n" +
+	"\x06digest\x18\x01 \x01(\tR\x06digest\x12\x18\n" +
+	"\aapplied\x18\x02 \x01(\x04R\aapplied*\xc3\x01\n" +
 	"\x10MembershipChange\x12!\n" +
 	"\x1dMEMBERSHIP_CHANGE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dMEMBERSHIP_CHANGE_ADD_LEARNER\x10\x01\x12\x1f\n" +
 	"\x1bMEMBERSHIP_CHANGE_ADD_VOTER\x10\x02\x12\"\n" +
 	"\x1eMEMBERSHIP_CHANGE_REMOVE_VOTER\x10\x03\x12$\n" +
-	" MEMBERSHIP_CHANGE_REMOVE_LEARNER\x10\x042\xef\x03\n" +
+	" MEMBERSHIP_CHANGE_REMOVE_LEARNER\x10\x042\xbc\x04\n" +
 	"\fAdminService\x12W\n" +
 	"\n" +
 	"Membership\x12#.basisdb.admin.v1.MembershipRequest\x1a$.basisdb.admin.v1.MembershipResponse\x12i\n" +
@@ -651,7 +766,8 @@ const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"SetMembers\x12#.basisdb.admin.v1.SetMembersRequest\x1a*.basisdb.admin.v1.ChangeMembershipResponse\x12o\n" +
 	"\x12TransferLeadership\x12+.basisdb.admin.v1.TransferLeadershipRequest\x1a,.basisdb.admin.v1.TransferLeadershipResponse\x12K\n" +
-	"\x06Rejoin\x12\x1f.basisdb.admin.v1.RejoinRequest\x1a .basisdb.admin.v1.RejoinResponseB\xc5\x01\n" +
+	"\x06Rejoin\x12\x1f.basisdb.admin.v1.RejoinRequest\x1a .basisdb.admin.v1.RejoinResponse\x12K\n" +
+	"\x06Digest\x12\x1f.basisdb.admin.v1.DigestRequest\x1a .basisdb.admin.v1.DigestResponseB\xc5\x01\n" +
 	"\x14com.basisdb.admin.v1B\n" +
 	"AdminProtoP\x01Z?github.com/dedalus-labs/basisdb/go/gen/basisdb/admin/v1;adminv1\xa2\x02\x03BAX\xaa\x02\x10Basisdb.Admin.V1\xca\x02\x10Basisdb\\Admin\\V1\xe2\x02\x1cBasisdb\\Admin\\V1\\GPBMetadata\xea\x02\x12Basisdb::Admin::V1b\x06proto3"
 
@@ -668,7 +784,7 @@ func file_basisdb_admin_v1_admin_proto_rawDescGZIP() []byte {
 }
 
 var file_basisdb_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_basisdb_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_basisdb_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_basisdb_admin_v1_admin_proto_goTypes = []any{
 	(MembershipChange)(0),              // 0: basisdb.admin.v1.MembershipChange
 	(*ChangeMembershipRequest)(nil),    // 1: basisdb.admin.v1.ChangeMembershipRequest
@@ -680,24 +796,28 @@ var file_basisdb_admin_v1_admin_proto_goTypes = []any{
 	(*RejoinResponse)(nil),             // 7: basisdb.admin.v1.RejoinResponse
 	(*MembershipRequest)(nil),          // 8: basisdb.admin.v1.MembershipRequest
 	(*MembershipResponse)(nil),         // 9: basisdb.admin.v1.MembershipResponse
+	(*DigestRequest)(nil),              // 10: basisdb.admin.v1.DigestRequest
+	(*DigestResponse)(nil),             // 11: basisdb.admin.v1.DigestResponse
 }
 var file_basisdb_admin_v1_admin_proto_depIdxs = []int32{
-	0, // 0: basisdb.admin.v1.ChangeMembershipRequest.change:type_name -> basisdb.admin.v1.MembershipChange
-	8, // 1: basisdb.admin.v1.AdminService.Membership:input_type -> basisdb.admin.v1.MembershipRequest
-	1, // 2: basisdb.admin.v1.AdminService.ChangeMembership:input_type -> basisdb.admin.v1.ChangeMembershipRequest
-	3, // 3: basisdb.admin.v1.AdminService.SetMembers:input_type -> basisdb.admin.v1.SetMembersRequest
-	4, // 4: basisdb.admin.v1.AdminService.TransferLeadership:input_type -> basisdb.admin.v1.TransferLeadershipRequest
-	6, // 5: basisdb.admin.v1.AdminService.Rejoin:input_type -> basisdb.admin.v1.RejoinRequest
-	9, // 6: basisdb.admin.v1.AdminService.Membership:output_type -> basisdb.admin.v1.MembershipResponse
-	2, // 7: basisdb.admin.v1.AdminService.ChangeMembership:output_type -> basisdb.admin.v1.ChangeMembershipResponse
-	2, // 8: basisdb.admin.v1.AdminService.SetMembers:output_type -> basisdb.admin.v1.ChangeMembershipResponse
-	5, // 9: basisdb.admin.v1.AdminService.TransferLeadership:output_type -> basisdb.admin.v1.TransferLeadershipResponse
-	7, // 10: basisdb.admin.v1.AdminService.Rejoin:output_type -> basisdb.admin.v1.RejoinResponse
-	6, // [6:11] is the sub-list for method output_type
-	1, // [1:6] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	0,  // 0: basisdb.admin.v1.ChangeMembershipRequest.change:type_name -> basisdb.admin.v1.MembershipChange
+	8,  // 1: basisdb.admin.v1.AdminService.Membership:input_type -> basisdb.admin.v1.MembershipRequest
+	1,  // 2: basisdb.admin.v1.AdminService.ChangeMembership:input_type -> basisdb.admin.v1.ChangeMembershipRequest
+	3,  // 3: basisdb.admin.v1.AdminService.SetMembers:input_type -> basisdb.admin.v1.SetMembersRequest
+	4,  // 4: basisdb.admin.v1.AdminService.TransferLeadership:input_type -> basisdb.admin.v1.TransferLeadershipRequest
+	6,  // 5: basisdb.admin.v1.AdminService.Rejoin:input_type -> basisdb.admin.v1.RejoinRequest
+	10, // 6: basisdb.admin.v1.AdminService.Digest:input_type -> basisdb.admin.v1.DigestRequest
+	9,  // 7: basisdb.admin.v1.AdminService.Membership:output_type -> basisdb.admin.v1.MembershipResponse
+	2,  // 8: basisdb.admin.v1.AdminService.ChangeMembership:output_type -> basisdb.admin.v1.ChangeMembershipResponse
+	2,  // 9: basisdb.admin.v1.AdminService.SetMembers:output_type -> basisdb.admin.v1.ChangeMembershipResponse
+	5,  // 10: basisdb.admin.v1.AdminService.TransferLeadership:output_type -> basisdb.admin.v1.TransferLeadershipResponse
+	7,  // 11: basisdb.admin.v1.AdminService.Rejoin:output_type -> basisdb.admin.v1.RejoinResponse
+	11, // 12: basisdb.admin.v1.AdminService.Digest:output_type -> basisdb.admin.v1.DigestResponse
+	7,  // [7:13] is the sub-list for method output_type
+	1,  // [1:7] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_basisdb_admin_v1_admin_proto_init() }
@@ -711,7 +831,7 @@ func file_basisdb_admin_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_basisdb_admin_v1_admin_proto_rawDesc), len(file_basisdb_admin_v1_admin_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
