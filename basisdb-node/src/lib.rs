@@ -16,6 +16,7 @@ mod command;
 mod config;
 mod incarnation;
 mod ingest;
+mod metrics;
 mod range;
 mod recover;
 mod runtime;

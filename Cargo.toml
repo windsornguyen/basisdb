@@ -44,6 +44,7 @@ todo = "warn"
 unimplemented = "warn"
 
 [workspace.dependencies]
+prometheus-client = "0.26"
 # Internal crates
 basisdb-columnar = { path = "basisdb-columnar" }
 basisdb-core = { path = "basisdb-core" }

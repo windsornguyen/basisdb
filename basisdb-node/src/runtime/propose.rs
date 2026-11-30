@@ -55,10 +55,14 @@ impl Drop for PendingCleanup {
 impl RaftRuntime {
     /// Queue a command for the flusher and wait for its result.
     pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
+        let started = tokio::time::Instant::now();
         let (proposal_id, receiver) = self.enqueue(command)?;
         let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
         match timeout(PROPOSAL_TIMEOUT, receiver).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => {
+                self.proposals.observe(started.elapsed().as_secs_f64());
+                result
+            }
             Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
             Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
         }
