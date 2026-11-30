@@ -53,7 +53,7 @@ curl -s http://localhost:19090/basisdb.kv.v1.KvService/Status \
 ```
 
 ```json
-{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296"}
+{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1"}]}
 ```
 
 The [Go client](go-client.md) reads the same `BASISDB_TOKEN`:
