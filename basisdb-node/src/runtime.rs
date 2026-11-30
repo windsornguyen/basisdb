@@ -28,7 +28,7 @@ use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftN
 use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 use tracing::info;
 
@@ -139,6 +139,8 @@ pub(crate) struct RaftRuntime {
     failed: AtomicBool,
     /// Names each snapshot receive's own file.
     next_rx: AtomicU64,
+    /// Set by shutdown. Each loop stops waiting for work and returns, and none is dropped mid-step.
+    stop: watch::Sender<bool>,
     /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
     snapshot_reports: StdMutex<Option<UnboundedReceiver<SnapshotReport>>>,
     /// Woken after every step, so reads and membership changes waiting on
@@ -225,6 +227,7 @@ impl RaftRuntime {
             proposals,
             failed: AtomicBool::new(false),
             next_rx: AtomicU64::new(0),
+            stop: watch::Sender::new(false),
             snapshot_reports: StdMutex::new(Some(snapshot_reports)),
             progress: Notify::new(),
         })
@@ -240,26 +243,52 @@ impl RaftRuntime {
             Box::pin(self.clone().write_images()),
             self.clone().flush_proposals(),
             self.clone().report_snapshots(),
-            self.rejoin()
+            async {
+                tokio::select! {
+                    rejoined = self.clone().rejoin() => rejoined,
+                    () = self.stopped() => Ok(()),
+                }
+            }
         )?;
         Ok(())
     }
 
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut reports = take_rx(&self.snapshot_reports)?;
-        while let Some((to, outcome)) = reports.recv().await {
+        loop {
+            let report = tokio::select! {
+                report = reports.recv() => report,
+                () = self.stopped() => None,
+            };
+            let Some((to, outcome)) = report else {
+                return Ok(());
+            };
             if self.failed() {
                 return Err(RuntimeError::Failed);
             }
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
-        Ok(())
+    }
+
+    /// Ask every loop of this runtime to return once it holds no work.
+    pub(crate) fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    /// Resolve once shutdown has called `stop`.
+    async fn stopped(&self) {
+        let mut stop = self.stop.subscribe();
+        // The sender lives in `self`, so the wait ends only when the flag is set.
+        let _ = stop.wait_for(|stop| *stop).await;
     }
 
     async fn tick_forever(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            sleep_until(next_tick).await;
+            tokio::select! {
+                () = sleep_until(next_tick) => {}
+                () = self.stopped() => return Ok(()),
+            }
             let now = Instant::now();
             let mut ticks = 0;
             // Count elapsed intervals, because one tick per late wake undercounts a stall.

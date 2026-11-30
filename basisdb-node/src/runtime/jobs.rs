@@ -135,9 +135,12 @@ impl RaftRuntime {
         loop {
             let group: Vec<Job> = lock_std(&self.jobs).drain(..).collect();
             if group.is_empty() {
-                // A job queued since the drain left a permit, so this wait cannot miss it.
-                self.job_wake.notified().await;
-                continue;
+                // A job queued since the drain left a permit, so this wait cannot miss it. A stop
+                // ends only the wait: a drained group is always written, and shutdown writes the rest.
+                tokio::select! {
+                    () = self.job_wake.notified() => continue,
+                    () = self.stopped() => return Ok(()),
+                }
             }
             if self.failed() {
                 return Err(RuntimeError::Failed);
@@ -209,13 +212,19 @@ impl RaftRuntime {
     /// Apply synced entries in log order, until applying fails.
     pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut applies = super::take_rx(&self.pending_applies)?;
-        while let Some(applying) = applies.recv().await {
+        loop {
+            let applying = tokio::select! {
+                applying = applies.recv() => applying,
+                () = self.stopped() => None,
+            };
+            let Some(applying) = applying else {
+                return Ok(());
+            };
             if self.failed() {
                 return Err(RuntimeError::Failed);
             }
             self.apply_job(applying).await.map_err(|error| self.fail(error))?;
         }
-        Ok(())
     }
 
     async fn apply_job(&self, applying: Applying) -> Result<(), RuntimeError> {
@@ -263,14 +272,20 @@ impl RaftRuntime {
     /// first, so on restart it never trails the WAL.
     pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut images = super::take_rx(&self.pending_images)?;
-        while let Some(image) = images.recv().await {
+        loop {
+            let image = tokio::select! {
+                image = images.recv() => image,
+                () = self.stopped() => None,
+            };
+            let Some(image) = image else {
+                return Ok(());
+            };
             if self.failed() {
                 return Err(RuntimeError::Failed);
             }
             self.write_image(image).await.map_err(|error| self.fail(error))?;
             self.imaging.store(false, Ordering::Release);
         }
-        Ok(())
     }
 
     async fn write_image(&self, image: Image) -> Result<(), RuntimeError> {
