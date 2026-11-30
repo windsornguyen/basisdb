@@ -154,10 +154,10 @@ impl Wal {
         Ok(lsn)
     }
 
-    /// Force pending WAL bytes to stable storage.
+    /// Force pending bytes to stable storage; `sync_data` skips only timestamps, never read back.
     pub fn sync(&mut self) -> Result<()> {
         self.ensure_healthy()?;
-        if let Err(source) = self.active.sync_all() {
+        if let Err(source) = self.active.sync_data() {
             self.poisoned = true;
             return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
         }
