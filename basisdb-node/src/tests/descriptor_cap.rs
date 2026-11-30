@@ -24,6 +24,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::listener::{Capped, Connection};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Refusals a fresh client may meet while the server drops the released socket.
+const FRESH_ATTEMPTS: usize = 1_000;
 
 struct Model {
     rt: Runtime,
@@ -273,18 +275,27 @@ fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
         assert!(drained.ends_with("ok"));
         drop(released);
 
-        // Now connect a fresh client and verify the freed slot serves it.
-        let mut fresh = TcpStream::connect(addr).await.expect("connect fresh");
-        fresh
-            .write_all(b"GET / HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
-            .await
-            .expect("write fresh");
+        // The server frees the slot when it drops the socket, just after the client sees EOF, so a
+        // fresh client may be refused once more. Each attempt waits on its own reply, never a timer.
         let mut reply = String::new();
-        tokio::time::timeout(TIMEOUT, fresh.read_to_string(&mut reply))
-            .await
-            .expect("fresh request served")
-            .expect("read fresh");
-        assert!(reply.ends_with("ok"), "freed slot did not serve: {reply:?}");
+        let mut fresh = None;
+        for _ in 0..FRESH_ATTEMPTS {
+            let mut stream = TcpStream::connect(addr).await.expect("connect fresh");
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write fresh");
+            reply.clear();
+            tokio::time::timeout(TIMEOUT, stream.read_to_string(&mut reply))
+                .await
+                .expect("fresh request answered")
+                .expect("read fresh");
+            if reply.ends_with("ok") {
+                fresh = Some(stream);
+                break;
+            }
+        }
+        assert!(fresh.is_some(), "freed slot did not serve: {reply:?}");
 
         for release in releases {
             let _ = release.send(());
