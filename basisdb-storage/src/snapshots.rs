@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::span::Span;
 
 /// Versioned reads and writes at caller-chosen revisions. One applier calls
-/// `apply` and `compact`; reads and pins may come from any task at once.
+/// `apply` and `compact`, and reads and pins may come from any task at once.
 pub trait Snapshots: Send + Sync {
     type Pin<'a>: Snapshot
     where

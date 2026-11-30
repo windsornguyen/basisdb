@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Merging adjacent runs into one (`spec/14-storage.md`, Blind Deltas, Range
-//! Tombstones and Garbage Collection; `spec/01-mvcc.md`, Garbage Collection).
+//! Merging adjacent runs into one, as `spec/14-storage.md` (Blind Deltas,
+//! Range Tombstones, Garbage Collection) and `spec/01-mvcc.md` (Garbage
+//! Collection) describe.
 //!
 //! A compaction merges a window of adjacent runs at watermark `w`. The runs
 //! older than the window decide whether the window holds a key's base:
