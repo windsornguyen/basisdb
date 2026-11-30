@@ -1,0 +1,5 @@
+engine,mode,connections,run,at_ns,took_ns
+turso,concurrent,16,1,998842200,1653733025
+turso,concurrent,16,1,3653665366,4657469857
+turso,concurrent,16,1,9312580829,9712218719
+turso,concurrent,16,1,20025639501,19706504398

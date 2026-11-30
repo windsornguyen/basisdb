@@ -1,0 +1,107 @@
+== date
+2026-11-30T04:00:32Z
+== instance
+i4i.4xlarge in us-east-1, ami-0b9493369813fed42
+== kernel
+Linux 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026 x86_64
+== os
+Ubuntu 24.04.5 LTS
+== lscpu
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           46 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  16
+On-line CPU(s) list:                     0-15
+Vendor ID:                               GenuineIntel
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+CPU family:                              6
+Model:                                   106
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+Socket(s):                               1
+Stepping:                                6
+BogoMIPS:                                5799.83
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves wbnoinvd ida arat avx512vbmi pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg tme avx512_vpopcntdq rdpid md_clear flush_l1d arch_capabilities
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               384 KiB (8 instances)
+L1i cache:                               256 KiB (8 instances)
+L2 cache:                                10 MiB (8 instances)
+L3 cache:                                54 MiB (1 instance)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-15
+Vulnerability Gather data sampling:      Unknown: Dependent on hypervisor status
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Mitigation; Aligned branch/return thunks
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Mitigation; Clear CPU buffers; SMT Host state unknown
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Not affected
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+== memory
+               total        used        free      shared  buff/cache   available
+Mem:             123           1         115           0           7         121
+Swap:              0           0           0
+== disk
+nvme1n1 Amazon EC2 NVMe Instance Storage  3.4T
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/nvme1n1   ext4  3.4T  969M  3.2T   1% /mnt/bench
+== versions
+basisdb bdb 0.1.0-alpha.2 (887acfc53a4f42c1f7b11ed5fca74fdec21008bd)
+turso 8cdb22087ac55d5c66d9e622d53f94f2344733e8
+sqlite 3.50.2, bundled by rusqlite 0.37.0
+postgres postgres (PostgreSQL) 18.7
+etcd etcd Version: 3.6.17
+go go version go1.26.11 linux/amd64
+== fio: 4 KiB sequential writes, each followed by fdatasync, queue depth 1
+fsync: (g=0): rw=write, bs=(R) 4096B-4096B, (W) 4096B-4096B, (T) 4096B-4096B, ioengine=sync, iodepth=1
+fio-3.36
+Starting 1 process
+fsync: Laying out IO file (1 file / 64MiB)
+
+fsync: (groupid=0, jobs=1): err= 0: pid=39095: Mon Nov 30 04:00:42 2026
+  write: IOPS=27.0k, BW=105MiB/s (111MB/s)(1054MiB/10001msec); 0 zone resets
+    clat (nsec): min=1366, max=237262, avg=2023.36, stdev=1684.54
+     lat (nsec): min=1421, max=237329, avg=2080.87, stdev=1687.77
+    clat percentiles (nsec):
+     |  1.00th=[ 1560],  5.00th=[ 1608], 10.00th=[ 1640], 20.00th=[ 1704],
+     | 30.00th=[ 1736], 40.00th=[ 1768], 50.00th=[ 1800], 60.00th=[ 1848],
+     | 70.00th=[ 1928], 80.00th=[ 2064], 90.00th=[ 2288], 95.00th=[ 2672],
+     | 99.00th=[ 7008], 99.50th=[ 8160], 99.90th=[14272], 99.95th=[16064],
+     | 99.99th=[57088]
+   bw (  KiB/s): min=34392, max=133664, per=98.90%, avg=106776.42, stdev=36970.50, samples=19
+   iops        : min= 8598, max=33416, avg=26694.11, stdev=9242.62, samples=19
+  lat (usec)   : 2=75.88%, 4=21.79%, 10=2.06%, 20=0.26%, 50=0.01%
+  lat (usec)   : 100=0.01%, 250=0.01%
+  fsync/fdatasync/sync_file_range:
+    sync (usec): min=22, max=310, avg=34.10, stdev=21.20
+    sync percentiles (usec):
+     |  1.00th=[   25],  5.00th=[   26], 10.00th=[   26], 20.00th=[   27],
+     | 30.00th=[   27], 40.00th=[   28], 50.00th=[   29], 60.00th=[   30],
+     | 70.00th=[   31], 80.00th=[   32], 90.00th=[   35], 95.00th=[  110],
+     | 99.00th=[  118], 99.50th=[  123], 99.90th=[  151], 99.95th=[  165],
+     | 99.99th=[  184]
+  cpu          : usr=3.39%, sys=16.96%, ctx=286341, majf=0, minf=11
+  IO depths    : 1=200.0%, 2=0.0%, 4=0.0%, 8=0.0%, 16=0.0%, 32=0.0%, >=64=0.0%
+     submit    : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     complete  : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     issued rwts: total=0,269948,0,0 short=269948,0,0,0 dropped=0,0,0,0
+     latency   : target=0, window=0, percentile=100.00%, depth=1
+
+Run status group 0 (all jobs):
+  WRITE: bw=105MiB/s (111MB/s), 105MiB/s-105MiB/s (111MB/s-111MB/s), io=1054MiB (1106MB), run=10001-10001msec
+
+Disk stats (read/write):
+  nvme1n1: ios=0/299223, sectors=0/2525264, merge=0/16435, ticks=0/7343, in_queue=7344, util=61.19%
