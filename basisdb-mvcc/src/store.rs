@@ -63,6 +63,14 @@ pub struct Event {
     pub record: Option<Record>,
 }
 
+/// Whether `apply` returns the events it wrote. A caller with no reader for
+/// them skips the copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Events {
+    Collect,
+    Skip,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum VersionError {
     #[error("Version {requested} is compacted. The compaction watermark is {watermark}.")]
@@ -114,7 +122,12 @@ impl Store {
     /// Evaluate the compares against the state at the last applied version,
     /// then run the chosen branch at `version`. Every refusal happens before
     /// the first write, so a refused transaction changes nothing.
-    pub fn apply(&self, version: Version, txn: Txn) -> Result<TxnOutcome, Conflict> {
+    pub fn apply(
+        &self,
+        version: Version,
+        txn: Txn,
+        events: Events,
+    ) -> Result<TxnOutcome, Conflict> {
         #[cfg(debug_assertions)]
         let _applier = Applier::enter(&self.applying);
         let last = self.applied.load(Ordering::Relaxed);
@@ -128,8 +141,12 @@ impl Store {
         self.check_atomic(&ops, last)?;
         // Readers stop at the published version, so writes at `version` stay
         // invisible until the store below publishes it.
-        let mut events = Vec::new();
+        let mut events = match events {
+            Events::Collect => Some(Vec::new()),
+            Events::Skip => None,
+        };
         let responses = ops.into_iter().map(|op| self.execute(op, version, &mut events)).collect();
+        let mut events = events.unwrap_or_default();
         // Stable, so the keys one op writes keep their order.
         events.sort_by(|a, b| a.key.cmp(&b.key));
         self.applied.store(version, Ordering::Release);
@@ -163,7 +180,7 @@ impl Store {
         matched || compare.holds(None)
     }
 
-    fn execute(&self, op: Op, version: Version, events: &mut Vec<Event>) -> Response {
+    fn execute(&self, op: Op, version: Version, events: &mut Option<Vec<Event>>) -> Response {
         match op {
             Op::Put { key, value } => {
                 self.write(key, value, version, events);
@@ -188,7 +205,9 @@ impl Store {
                 for key in &live {
                     self.hold(key, None);
                     self.entries.insert((key.clone(), Reverse(version)), None);
-                    events.push(Event { key: key.clone(), revision: version, record: None });
+                    if let Some(events) = events {
+                        events.push(Event { key: key.clone(), revision: version, record: None });
+                    }
                 }
                 Response::DeleteRange { deleted: live.len() as u64 }
             }
@@ -196,7 +215,7 @@ impl Store {
         }
     }
 
-    fn write(&self, key: Vec<u8>, value: Value, version: Version, events: &mut Vec<Event>) {
+    fn write(&self, key: Vec<u8>, value: Value, version: Version, events: &mut Option<Vec<Event>>) {
         // The write's own entry is the probe: no version of the key sits at `version` yet.
         let probe = (key, Reverse(version));
         let previous = self.find(&probe);
@@ -207,8 +226,10 @@ impl Store {
             None => Record { value, create_revision: version, version: 1 },
         };
         self.hold(&probe.0, Some(&record));
-        let record_copy = Some(record.clone());
-        events.push(Event { key: probe.0.clone(), revision: version, record: record_copy });
+        if let Some(events) = events {
+            let record = Some(record.clone());
+            events.push(Event { key: probe.0.clone(), revision: version, record });
+        }
         self.entries.insert(probe, Some(record));
     }
 

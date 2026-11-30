@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 
-use basisdb_mvcc::{Event, KeyRange, Version};
+use basisdb_mvcc::{Event, Events, KeyRange, Version};
 use basisdb_proto::generated::basisdb::kv::v1::{
     Event as WireEvent, KeyValue as WireKeyValue, WatchRequest, WatchResponse, event::EventType,
 };
@@ -65,6 +65,13 @@ impl Changes {
         }
         // An error only means that no one is watching.
         let _ = self.0.send(Arc::new(events));
+    }
+
+    /// What the applier collects. A watcher subscribes under the state lock
+    /// the applier holds, and one that subscribes later catches up from the
+    /// store, so with no receiver now no one reads this entry's events.
+    pub(crate) fn events(&self) -> Events {
+        if self.0.receiver_count() == 0 { Events::Skip } else { Events::Collect }
     }
 
     fn subscribe(&self) -> Receiver<Changed> {

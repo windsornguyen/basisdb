@@ -162,7 +162,7 @@ fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {
 
 #[cfg(test)]
 mod tests {
-    use basisdb_mvcc::{Op, Txn, Value};
+    use basisdb_mvcc::{Events, Op, Txn, Value};
 
     use super::*;
 
@@ -174,7 +174,10 @@ mod tests {
                 version += 1;
                 let key = KvName::new(namespace, key).unwrap().store_key();
                 let put = Op::Put { key, value: Value::Bytes(vec![42; 4]) };
-                state.store.apply(version, Txn { success: vec![put], ..Txn::default() }).unwrap();
+                state
+                    .store
+                    .apply(version, Txn { success: vec![put], ..Txn::default() }, Events::Skip)
+                    .unwrap();
             }
         }
         state

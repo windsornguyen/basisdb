@@ -22,8 +22,8 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_mvcc::{
-    Compare, CompareResult, Conflict, Event, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation, Op,
-    OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
+    Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation,
+    Op, OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
     VersionError,
 };
 
@@ -393,7 +393,7 @@ impl Model {
 
         let expected = run(&latest, self.last, version, &txn).map(|(_, outcome, _)| outcome);
         let before = self.dump();
-        let result = self.store.apply(version, txn.clone());
+        let result = self.store.apply(version, txn.clone(), Events::Collect);
         assert_eq!(result, expected, "apply at version {version} disagrees with the model");
         if result.is_err() {
             assert_eq!(
