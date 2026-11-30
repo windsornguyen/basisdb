@@ -276,8 +276,26 @@ Versions that no such read can see are removed.
 
 **The anchor rule.** For each key, the newest version at or below `w` is its
 anchor and stays when it is a value. Every older version goes. A tombstone
-anchor goes too, since it reads the same as no version. Removing every version
-below `w` without the anchor would resurrect stale data or lose live data.
+anchor goes too, under tombstone elision below. Removing every version below
+`w` without the anchor would resurrect stale data or lose live data.
+
+**Tombstone elision.** A tombstone exists only to hide older versions of its
+key, so it is written, and kept, only while some older version of the key
+could still be visible to a read. One rule covers every case. A tombstone at
+`t` may be left out, or removed together with every version of its key below
+`t`, when either:
+
+1. the key has no older version anywhere, so the tombstone hides nothing, or
+2. `t` is at or below the watermark, so no permitted read falls between the
+   tombstone and the versions it hides, and the operation removing them holds
+   every version of the key below `t`, so none survives elsewhere to
+   reappear.
+
+A read within the retention needs no pin, so a delete above the watermark
+keeps its tombstone whenever an older version exists, even if no pin covers
+that version. Pinned reads keep the memtable and files they read, so they
+never observe a removal. [14-storage.md](14-storage.md#garbage-collection)
+applies the rule at apply, flush and compaction.
 
 **Advancing.** The leader advances `w` with a log entry, so every replica
 applies the same watermark at the same position. It never advances `w` past
@@ -363,6 +381,7 @@ registrations that remain are in the log.
 | No resurrection | Compaction at random watermarks keeps every read at or above the watermark equal to the model. Mutants that drop the anchor, or keep a tombstone anchor and drop its key's older value, must fail. | Advance the watermark while reads and change streams run. `always("no read at or above w changed")`. | None. |
 | Folding is invisible | A Hegel model draws random sequences of puts, tombstones and deltas of mixed mutations and widths, splits them at random points, folds the pieces in random compaction groupings at random watermarks, and checks every read at or above the watermark, including version counts and create timestamps, against sequential application. A planted mutation that is not associative, such as append-if-fits marked blind, must fail it. | Compact under load while change streams run. `always("a stream's folded value equals a read at its timestamp")`. | Elle list-append with atomic adds finds no lost update. |
 | Range deletes | A Hegel model runs random workloads twice, once with range tombstones and once with a per-key tombstone for every live key in the span, and both give identical reads at every revision, including after garbage collection with pinned reads and after range splits. A mutant that hides versions at or above `t` must fail. | Large deletes run concurrently with writes into the span, watches, compaction and snapshots. `always("no read at s >= t sees a pre-t version of a deleted key")`, `always("reads at s < t see the pre-t versions")`, `always("replica digests match at equal applied index")` and `always("each watch sees the delete event exactly once")`. | Elle list-append with range deletes finds no G1 or G2 anomaly. |
+| Tombstone elision | The Hegel model elides every tombstone the rule allows, at apply, at flush and in compaction, and compares against a model that keeps every tombstone. Reads at every revision at or above the watermark, and every pinned read, are identical. A mutant that drops a key created and deleted in one memtable while the delete is above the watermark must fail a read between the two versions. | Delete keys that were never written, and keys created and deleted between flushes, while reads, pins and compaction run. `always("an elided tombstone changes no read")`. | Elle list-append finds no resurrected value. |
 | Monotonic watermark | A read below the watermark fails with `Compacted` and never returns data. | Restart replicas and change leaders while the watermark advances. `always("watermark never decreases")`. | None. |
 
 ## References

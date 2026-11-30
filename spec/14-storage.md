@@ -36,19 +36,15 @@ targets.
 
 ## The Log Is the Write-Ahead Log
 
-A range commits an entry when a quorum of its replicas has written it to the
-Raft log on local disk and synced it. That is the commit point. Ranges on one
-node may share one physical log file so that one sync covers many ranges. Each
-range's log stays logically separate, with its own indexes and truncation.
+An entry commits when a quorum of replicas has synced it to the Raft log on
+local disk. Ranges on one node may share one physical log file, so one sync
+covers many, while each range's log keeps its own indexes and truncation.
+Applying an entry writes the memtable in RAM and syncs nothing, and a crash
+rebuilds the memtable by replay from the manifest's applied index.
 
-Applying an entry writes the range's memtable in RAM and syncs nothing. A
-crash loses the memtable, and replay from the manifest's applied index
-rebuilds it.
-
-A value larger than the blob threshold never enters the log. The proposer
-uploads it as a content-addressed blob first, and the entry carries a
-pointer: the blob's SHA-256 and its length. The blob threshold is configured
-per cluster, starting at 32 KiB, and benchmarks set the default.
+A value larger than the blob threshold, 32 KiB until benchmarks set it, never
+enters the log. The proposer uploads it as a content-addressed blob first,
+and the entry carries its SHA-256 and length.
 
 ## Engines
 
@@ -158,16 +154,13 @@ repeated.
 ## Blind Deltas
 
 A blind write ([01-mvcc.md](01-mvcc.md#blind-deltas)) inserts a delta, or a
-value with relative metadata, into the memtable at its timestamp. The applier
-performs no point lookup, so a hot counter costs one memtable insert per
-write and never waits on a cold read.
+value with relative metadata, into the memtable with no point lookup, so a
+hot counter costs one insert per write and never waits on a cold read.
 
-**Reads.** A point read at `s` seeks as before. If the first version is a
-delta or carries relative metadata, the read steps to older versions of the
-key until it reaches a value with exact metadata, a tombstone, or the key's
-end, then folds upward in timestamp order. Seeks across levels already visit
-each key's versions newest first, so folding costs the steps through the
-chain and no extra seek.
+**Reads.** When the newest version is a delta or carries relative metadata,
+a point read steps down the key's versions to a value with exact metadata, a
+tombstone, or the key's end, then folds upward. Seeks already visit versions
+newest first, so folding adds steps, not seeks.
 
 **Compaction.** Folding follows the rule in
 [01-mvcc.md](01-mvcc.md#blind-deltas):
@@ -179,10 +172,8 @@ chain and no extra seek.
 - Above the watermark, a delta whose base is in the inputs may become the full
   value it folds to, at the same timestamp. Every timestamp stays.
 
-Flushes never fold, so replicas' level-0 runs stay identical. A delta chain
-above the watermark grows with writes between compactions, so the leader
-counts chain lengths in each output and compacts a key range early when a
-chain passes the configured bound.
+Flushes never fold. The leader compacts a key range early when a delta chain
+above the watermark passes the configured length.
 
 **Indexes.** Secondary and inverted indexes over schemaless documents are
 maintained the same way. A document write emits blind postings: an add for
@@ -234,14 +225,17 @@ so a split cuts range tombstones at the split key with no rewrite.
 Flush boundaries are log entries. The leader proposes a flush entry when its
 memtable passes the size threshold, and a follower under memory pressure asks
 the leader for one. Every replica seals its memtable at that entry, so every
-replica's level-0 runs cover the same log spans and hold the same versions.
+replica's level-0 runs cover the same log spans and hold the same versions,
+apart from tombstones elided because they hide nothing.
 
 A replica writes each sealed memtable as a private level-0 run covering the
 log span `(a, b]`, uploads it under its own path, and swaps its manifest to
 name it with applied index `b`. It may then truncate its log through `b`,
 keeping whatever Raft still needs for lagging peers.
 
-Flushes keep every version. Garbage collection happens in compaction.
+Flushes keep every version, except tombstones the elision rule removes
+([Garbage Collection](#garbage-collection)). Other garbage collection happens
+in compaction.
 
 ## The Manifest
 
@@ -311,8 +305,7 @@ shared objects.
    incarnation naming the same shared objects, and replays the log from
    `i + 1`. No peer streams data to it, and nothing on the serving path pauses.
 
-A snapshot manifest also serves new replicas, replica moves and backups. A
-backup pins its snapshot manifest ([01-mvcc.md](01-mvcc.md#garbage-collection)).
+It also serves new replicas, moves and backups, and a backup pins it.
 
 ## Shared Compaction
 
@@ -329,11 +322,11 @@ Each replica flushes its own level-0 runs. The leader compacts:
    replica that has not yet flushed through `b` applies the swap after it
    does.
 
-Flush boundaries are identical on every replica, so the outputs hold exactly
-the versions each replica's own runs held, minus what the watermark removes.
-Outputs whose entry never commits are unreferenced and swept. A new leader
-drops an unfinished compaction and starts its own. The leader may run
-compaction in a separate worker, because only the entry it proposes matters.
+Flush boundaries are identical on every replica, so the outputs read exactly
+as each replica's own runs did, minus what the watermark removes. Outputs of
+an entry that never commits are swept. A new leader drops an unfinished
+compaction, and compaction may run in a separate worker, since only the entry
+matters.
 
 ## Layout
 
@@ -346,28 +339,44 @@ compaction in a separate worker, because only the entry it proposes matters.
 <root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/runs/<first>-<last>
 ```
 
-Shared objects live once per cluster, so a split, a move or a snapshot shares
-them across ranges. A replica that rejoins under a new incarnation writes a
-new path and never shares private files with the state it retired. A stale
-writer of an old incarnation can write only into a path no live member reads.
-Two writers of one shared object write identical bytes.
+Shared objects live once per cluster, so splits, moves and snapshots share
+them. A replica that rejoins writes a new path, a stale writer of an old
+incarnation writes only where no live member reads, and two writers of one
+shared object write identical bytes.
 
 ## Caches
 
-RAM holds the memtable, decoded blocks and filters. Local disk holds the Raft
-log and cached copies of files. Any cached file may be evicted at any time,
-and a read that misses fetches from object storage. A replica opening a
-range fetches its manifest, index blocks and filters first, so later point
-reads touch at most one data block per level.
-
-Every file read checks its SHA-256 or block checksums. A mismatch is a typed
-corruption error. BasisDB never skips a corrupt file.
+RAM holds the memtable, decoded blocks and filters, and local disk holds the
+Raft log and cached files. Any cached file may be evicted, and a miss fetches
+from object storage. Opening a range fetches its manifest, index blocks and
+filters first, so a point read touches at most one data block per level.
+Every file read checks its checksums, and a mismatch is a typed corruption
+error, never a skipped file.
 
 ## Garbage Collection
 
 **Versions.** Leader compaction applies the anchor rule at the watermark
 recorded in the compaction entry, which never exceeds the range's replicated
 watermark ([01-mvcc.md](01-mvcc.md#garbage-collection)).
+
+**Tombstones.** The elision rule of
+[01-mvcc.md](01-mvcc.md#garbage-collection) applies in three places:
+
+- **Apply.** A delete of a key with no version in the memtable and none in any
+  file writes no tombstone. A filter's definite absence decides it, and a
+  filter's maybe writes the tombstone.
+- **Flush.** A key whose versions all lie in the sealed memtable, none in any
+  file, flushes nothing when its newest version is a tombstone at or below
+  the watermark applied at the flush entry. A key created and deleted in one
+  memtable thus vanishes at flush, but only once the watermark passes the
+  delete. Before that, a read between the two versions still needs both.
+- **Compaction.** A tombstone at or below the watermark goes, with every
+  version beneath it, once the inputs include the oldest files that hold the
+  key.
+
+Each replica answers filters for its own files, so replicas may elide
+different tombstones. An elided tombstone hides nothing, so reads and digests
+agree and only physical runs differ.
 
 **Running reads.** A replica keeps the files a running read uses until the
 read finishes, even after a swap retires them.
@@ -385,11 +394,9 @@ uploads whose entries have not yet committed.
 
 ## Recovery
 
-A replica boots from its `CURRENT` manifest. It loads its transaction state
-and sessions, opens files lazily, and replays committed entries after the
-applied index. A replica whose local state cannot be proven current follows
-the incarnation rules below and installs a snapshot manifest under its new
-identity.
+A replica boots from its `CURRENT` manifest, loads its transaction state and
+sessions, opens files lazily, and replays the log after the applied index. A
+replica that cannot prove its state current rejoins under the rules below.
 
 ## Machines That Roll Back
 
@@ -489,6 +496,7 @@ order. A separate intent keyspace costs a second lookup on every read.
 | Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
 | Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
 | Range tombstones | The range-delete model of 01-mvcc.md runs against the engine across flushes, overlapping deletes, fragmentation, whole-file drops and splits. A mutant that drops a whole file whose maximum timestamp equals the tombstone's must fail. | Delete large spans while writes, watches, compactions and snapshot installs run. `sometimes("a file dropped unread")` and `always("replica digests match at equal applied index")`. | Elle list-append with range deletes finds no anomaly. |
+| Tombstone elision | The elision model of 01-mvcc.md runs against the engine at apply, flush and compaction, with filters forced to answer maybe at random. Reads at every revision and pin match a store that keeps every tombstone. | `always("replica digests match at equal applied index")` while replicas elide different tombstones. | None. |
 | Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 2,047 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
 | Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
