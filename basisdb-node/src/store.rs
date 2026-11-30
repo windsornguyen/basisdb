@@ -160,13 +160,27 @@ impl RaftWal {
         Ok(())
     }
 
-    /// Swap in a WAL holding `current` as one base record; `finish_swap` settles a crash midway.
+    /// Swap in a WAL holding `current` as a base record and then one delta per entry after its
+    /// snapshot, so no record outgrows a segment. `finish_swap` settles a crash midway.
     fn swap_in_base(&mut self, current: &Persistent) -> Result<(), StoreError> {
         let next = self.dir.with_extension(NEXT_EXTENSION);
         let old = self.dir.with_extension(OLD_EXTENSION);
-        let encoded = serde_json::to_vec(current).map_err(StoreError::Encode)?;
+        let snapshot = current.log.snapshot_index();
+        let mut compacted = current.clone();
+        compacted.log.truncate_after(snapshot);
+        let encoded = serde_json::to_vec(&compacted).map_err(StoreError::Encode)?;
         let mut base = Wal::open(&next, WalOptions::default())?;
         base.append(self.base_kind, encoded)?;
+        for entry in current.log.slice(snapshot + 1, current.log.last_index()) {
+            let delta = PersistentDelta {
+                term: current.term,
+                voted_for: current.voted_for,
+                bootstrap_config: current.bootstrap_config.clone(),
+                truncate_after: entry.index - 1,
+                entries: vec![entry.clone()],
+            };
+            base.append(self.delta_kind, serde_json::to_vec(&delta).map_err(StoreError::Encode)?)?;
+        }
         base.sync()?;
         drop(base);
         fs::rename(&self.dir, &old)?;
