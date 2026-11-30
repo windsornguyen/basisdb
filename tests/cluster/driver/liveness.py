@@ -11,15 +11,13 @@ BASISDB_EVENTUALLY=off turns it off, and BASISDB_EVENTUALLY_AFTER=<seconds>
 runs it once that much workload has run, whatever the draw says."""
 
 import os
-import subprocess
-import sys
 import time
 from collections.abc import Callable
 from itertools import count
 from threading import Lock, Thread
 
 import hegel
-from antithesis import assertions
+import properties
 from checks import agree, check_agreement
 from hegel import generators
 from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot
@@ -117,18 +115,15 @@ class LivenessRules:
             return
         self.recover_and_check()
         print("Liveness: ending the timeline", flush=True)
-        sys.stdout.flush()
-        os._exit(0)
+        properties.end_timeline()
 
     def recover_and_check(self) -> None:
-        stop_faults = os.environ.get("ANTITHESIS_STOP_FAULTS")
-        if stop_faults:
-            subprocess.run([stop_faults, str(STOP_FAULTS_SECONDS)], check=True)
+        properties.stop_faults(STOP_FAULTS_SECONDS)
         print("Liveness: waiting for every replica to answer", flush=True)
         recovered = until(RECOVERY_SECONDS, lambda: all(answers(url) for url in replicas()))
         details = {"replicas": {url: described(answers(url)) for url in replicas()}}
-        assertions.always(recovered, "Every replica answers after faults stop", details)
-        assertions.reachable("The liveness check ran", details)
+        properties.always(recovered, "Every replica answers after faults stop", details)
+        properties.reachable("The liveness check ran", details)
         print("Liveness: checking", flush=True)
         key = LIVENESS + str(next(self.writes)).encode()
         deliveries = {node: Delivery(url, key) for node, url in enumerate(replicas(), 1)}
@@ -155,7 +150,7 @@ class LivenessRules:
                 return False
 
         committed = until(BOUND_SECONDS, commit)
-        assertions.always(committed, "A write commits within 10 s of faults stopping", outcome)
+        properties.always(committed, "A write commits within 10 s of faults stopping", outcome)
         return outcome.get("revision") if committed else None
 
     @staticmethod
@@ -197,12 +192,12 @@ class LivenessRules:
             return not state["campaigning"] and not state["behind"]
 
         caught_up = until(BOUND_SECONDS, settled)
-        assertions.always(
+        properties.always(
             not state.get("campaigning", True),
             "No member is stuck campaigning after faults stop",
             state,
         )
-        assertions.always(
+        properties.always(
             caught_up, "Every member applies through the leader's applied index", state
         )
         member_nodes = state.get("voters", []) + state.get("learners", [])
@@ -210,7 +205,7 @@ class LivenessRules:
             delivery.expected = revision
             delivery.thread.join(BOUND_SECONDS)
         missing = [node for node in member_nodes if revision not in deliveries[node].revisions]
-        assertions.always(
+        properties.always(
             not missing,
             "A fresh watch on every member receives a committed write",
             {"revision": revision, "missing": missing},
@@ -236,4 +231,4 @@ class LivenessRules:
         )
         agrees = own == (sorted(state["voters"]), sorted(state["learners"]))
         details = {"own": own, "voters": state["voters"], "learners": state["learners"]}
-        assertions.always(agrees, "Node 4 agrees with the leader on its membership", details)
+        properties.always(agrees, "Node 4 agrees with the leader on its membership", details)

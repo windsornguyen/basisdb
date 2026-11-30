@@ -1,6 +1,7 @@
 name: basisdb-test
 # Set BASISDB_IMAGE_TAG to build and run images that no other tree on a shared
-# host overwrites. Antithesis runs use the default tag.
+# host overwrites. Runs submitted to the fault-injection service use the default
+# tag.
 
 x-node: &node
   image: basisdb-test/node:${BASISDB_IMAGE_TAG:-local}

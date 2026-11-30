@@ -67,7 +67,7 @@ trap cleanup EXIT
 kill_replicas &
 KILLER=$!
 
-# Run the same command Antithesis runs.
+# Run the same command the fault-injection harness runs.
 "${COMPOSE[@]}" exec -T -e JEPSEN_TIME_LIMIT="$SECONDS_OF_WORKLOAD" \
   -e WORKLOAD="${WORKLOAD:-register}" jepsen \
-  /opt/antithesis/test/v1/jepsen/singleton_driver_jepsen
+  /opt/harness/test/v1/jepsen/singleton_driver_jepsen

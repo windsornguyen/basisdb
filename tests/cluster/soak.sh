@@ -231,12 +231,12 @@ stayed_bounded() {
 }
 
 # Build the images, start the cluster and start the workload. The driver
-# waits for the Antithesis start signal, so send it the same command
-# Antithesis would, and then draws the limits the nodes wait for.
+# waits for the harness's start signal, so send it the same command the
+# fault-injection harness would, and then draws the limits the nodes wait for.
 "$HERE/build.sh" </dev/null >&2
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}" </dev/null >&2
 DRIVER=$("${COMPOSE[@]}" run -d --no-deps -T -e BASISDB_EVENTUALLY=off driver </dev/null)
-docker exec "$DRIVER" /opt/antithesis/test/v1/main/first_start_workload </dev/null
+docker exec "$DRIVER" /opt/harness/test/v1/main/first_start_workload </dev/null
 
 # Sample until the deadline. A driver that stops ends the soak, because the
 # numbers after it no longer describe a loaded cluster.

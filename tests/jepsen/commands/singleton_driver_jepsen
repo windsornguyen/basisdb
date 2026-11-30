@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run a Jepsen workload against the Compose cluster. Antithesis runs it once
-# per timeline with faults on, and a non-zero exit is the failure: Jepsen
+# Run a Jepsen workload against the Compose cluster. The fault-injection
+# harness runs it once per timeline with faults on, and a non-zero exit is the failure: Jepsen
 # exits 1 when the history is invalid.
 #
 #   WORKLOAD            register (default), checked linearizable by Knossos,

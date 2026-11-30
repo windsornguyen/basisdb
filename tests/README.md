@@ -3,7 +3,7 @@
 The Raft simulator and property suite live with the library, in
 [dedalus-labs/raft](https://github.com/dedalus-labs/raft).
 
-`cluster/` runs four instrumented `bdb` processes and one Hegel driver.
+`cluster/` runs four `bdb` processes and one Hegel driver.
 Each replica has a stable address and a separate persistent volume. Nodes 1
 to 3 boot as the voters and list only each other in `cluster.peers`. Node 4
 sets `cluster.join = true`, so it boots outside the voter set until a leader
@@ -63,14 +63,27 @@ curl -s -X POST -H 'Content-Type: application/json' \
   http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
 ```
 
-## Antithesis
+## Fault-injection runs
 
-Build the images and validate setup on a Linux x86-64 host:
+The same Compose config runs under a fault-injection service, which injects
+faults into the replicas while the driver and Jepsen run. Its test commands
+live under `/opt/harness/test/v1/` in the driver and Jepsen images: `main`
+starts the Hegel driver, and `jepsen` runs one Jepsen history. Runs are
+submitted from a private overlay kept outside this repository, which adds the
+service's coverage instrumentation to `bdb` and replaces
+`driver/properties.py` with a module that reports to the service.
 
-```sh
-tests/cluster/build.sh
-snouty validate tests/cluster/config --timeout 3m
+`driver/properties.py` is the driver's only interface to the harness. Each
+`always`, `sometimes`, `reachable` and `unreachable` call names a property by
+its message, and locally the module prints one JSON line the first time a
+property holds and the first time it fails:
+
+```json
+{"property": "Acknowledged immutable key returns the written value", "kind": "always", "holds": true, "details": {"key": "smoke", "expected": "NDI=", "actual": "NDI=", "writer": 1, "reader": 2}}
 ```
+
+A failed `always` or a reached `unreachable` makes the driver exit 1 when its
+command ends, so `smoke.sh` fails on it.
 
 The driver reports setup complete at once, because no node serves yet: each
 node's `start-node` waits for its file in the shared `knobs` volume. Once
@@ -85,8 +98,8 @@ with limits at the extremes.
 | `storage.max_store_bytes` | 1 MiB to 64 MiB, a power of two |
 | `testing.watch_buffer` | 4 to 4,096 |
 
-The Jepsen template's `first_draw_knobs` draws them from the Antithesis SDK,
-and the local scripts run `knobs.py` before they start the nodes. The driver
+The Jepsen template's `first_draw_knobs` and the local scripts run `knobs.py`
+before they start the nodes, drawing from the harness's randomness. The driver
 then waits until every replica answers Status and a leader serves a read.
 
 Besides writing and reading keys, it changes the Raft group through
@@ -126,19 +139,9 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up
-or another change still in progress. Antithesis injects faults while all of
-this runs. Each timeline runs one of two test templates: `main` starts the
-Hegel driver, and `jepsen` runs one Jepsen history against all four nodes
-with Antithesis injecting the faults, failing when Jepsen finds the history
-invalid. Antithesis picks the register workload or the list-append one for
-each Jepsen timeline. Run the list-append workload locally with
+or another change still in progress. The harness injects faults while all of
+this runs. Each timeline runs one of the two test templates. The `jepsen`
+template runs one history against all four nodes and fails when Jepsen finds
+it invalid, and the harness picks the register workload or the list-append
+one for each Jepsen timeline. Run the list-append workload locally with
 `WORKLOAD=append tests/cluster/jepsen.sh 120`.
-
-Launch from a machine where snouty is logged in and `DOCKER_HOST` reaches the
-images:
-
-```sh
-tests/cluster/launch.sh 48 bdb-jepsen-v1 'one-line description'
-```
-
-Runs share the `bdb` source, so reports compare their property history.

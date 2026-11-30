@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-# Run Elle's list-append workload, so Antithesis picks it or the register
-# workload for each Jepsen timeline.
+# Run Elle's list-append workload, so the fault-injection harness picks it or
+# the register workload for each Jepsen timeline.
 set -euo pipefail
 
-WORKLOAD=append exec /opt/antithesis/test/v1/jepsen/singleton_driver_jepsen
+WORKLOAD=append exec /opt/harness/test/v1/jepsen/singleton_driver_jepsen

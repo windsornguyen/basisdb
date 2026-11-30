@@ -9,7 +9,7 @@ and a full store happen within minutes.
 
 The nodes wait for these files (start-node.sh), so the driver writes them
 after the timeline branches and each timeline runs its own limits. Run as a
-script, it draws from the Antithesis SDK for the Jepsen template and the
+script, it draws from the harness's randomness for the Jepsen template and the
 local scripts, which have no Hegel test case."""
 
 import os
@@ -17,8 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from antithesis import assertions
-from antithesis.random import get_random
+import properties
 from kv import replicas
 
 KNOBS = Path("/knobs")
@@ -65,12 +64,12 @@ def draw_nodes(integer: Draw) -> None:
         write(node, knobs)
     details = {f"node-{node}": knobs._asdict() for node, knobs in drawn.items()}
     print(f"BUGGIFY knobs: {details}", flush=True)
-    assertions.reachable("BUGGIFY knobs drawn", details)
+    properties.reachable("BUGGIFY knobs drawn", details)
 
 
-def sdk_integer(low: int, high: int) -> int:
-    return low + get_random() % (high - low + 1)
+def harness_integer(low: int, high: int) -> int:
+    return low + properties.get_random() % (high - low + 1)
 
 
 if __name__ == "__main__":
-    draw_nodes(sdk_integer)
+    draw_nodes(harness_integer)

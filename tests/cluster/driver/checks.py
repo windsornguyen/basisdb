@@ -11,7 +11,7 @@ its own history."""
 from threading import Lock
 
 import hegel
-from antithesis import assertions
+import properties
 from hegel import generators
 from kv import Refused, Unavailable, replicas, span, spans
 from versioned import EVERY_KEY, digest, progress, range_at, run, unb64
@@ -20,7 +20,7 @@ from versioned import EVERY_KEY, digest, progress, range_at, run, unb64
 # stream, the v1 keys of the Hegel workload, or the first key of all.
 HISTORY_STARTS = [b"cycle/", b"fill/", b"s/", b"fault-test\0", b"\0"]
 MAX_HISTORY_KEYS = 64
-# Long-horizon goals, so Antithesis keeps branching deep timelines.
+# Long-horizon goals, so the fault-injection harness keeps branching deep timelines.
 DEEP_APPLIED = 5_000
 DEEP_RESTARTS = 3
 
@@ -38,10 +38,10 @@ def agree(revision: int, range_id: int = 1) -> dict[int, str]:
 
 def check_agreement(revision: int, digests: dict[int, str], message: str) -> None:
     details = {"revision": revision, "digests": digests}
-    assertions.always(
+    properties.always(
         len(set(digests.values())) == 1, "Replicas agree on the store at a revision", details
     )
-    assertions.reachable(message, details)
+    properties.reachable(message, details)
 
 
 def ordered(kv: dict[str, str], revision: int) -> bool:
@@ -100,19 +100,19 @@ class CheckRules:
             except Unavailable:
                 continue
             if at.installs and at.mode != "leader":
-                assertions.reachable("A follower installs a snapshot", at._asdict())
+                properties.reachable("A follower installs a snapshot", at._asdict())
             with self.observed_lock:
                 if at.uptime_ms < self.uptimes.get(node, 0):
                     self.restarts[node] = self.restarts.get(node, 0) + 1
                 self.uptimes[node] = at.uptime_ms
                 restarts = dict(self.restarts)
             details = {"node": node, "restarts": restarts, "applied": at.applied}
-            assertions.sometimes(
+            properties.sometimes(
                 restarts.get(node, 0) >= DEEP_RESTARTS,
                 "A node restarts three times in one timeline",
                 details,
             )
-            assertions.sometimes(
+            properties.sometimes(
                 at.applied >= DEEP_APPLIED, "The cluster has applied 5,000 entries", details
             )
 
@@ -135,7 +135,7 @@ class CheckRules:
                 return
             for kv in kvs:
                 details = {"url": url, "revision": revision, "kv": kv}
-                assertions.always(ordered(kv, revision), "A key's revisions are ordered", details)
+                properties.always(ordered(kv, revision), "A key's revisions are ordered", details)
             self.check_past(url, case.draw(generators.sampled_from(kvs)), at.watermark)
         except (Unavailable, Refused):
             return
@@ -152,11 +152,11 @@ class CheckRules:
             details = {"url": url, "kv": kv, "at_create": created}
             new = created is not None and created["modRevision"] == kv["createRevision"]
             new = new and created.get("version") == "1"
-            assertions.always(new, "A key reads as new at its create revision", details)
+            properties.always(new, "A key reads as new at its create revision", details)
         if version > 1 and mod - 1 >= max(create, watermark):
             before = kv_at(url, unb64(kv["key"]), mod - 1)
             details = {"url": url, "kv": kv, "before": before}
             counted = before is not None and before["createRevision"] == kv["createRevision"]
             counted = counted and int(before.get("version", 0)) == version - 1
-            assertions.always(counted, "A key's version counts its writes", details)
-            assertions.reachable("A key is checked against its previous write", details)
+            properties.always(counted, "A key's version counts its writes", details)
+            properties.reachable("A key is checked against its previous write", details)

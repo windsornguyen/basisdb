@@ -8,7 +8,8 @@ workload and checks every history with Knossos. It runs in one of two modes:
   `start-daemon!`.
 - **Existing cluster.** `--existing-cluster --no-ssh` skips OS and DB setup
   and talks to running nodes over HTTP only. The Compose cluster in
-  `tests/cluster` runs it this way, and Antithesis injects the faults.
+  `tests/cluster` runs it this way, and the fault-injection harness injects
+  the faults.
 
 Each node requires the same 256-bit `cluster.raft_key`; peer RPC bodies are
 authenticated with HMAC-SHA256 before deserialization. The checked-in example

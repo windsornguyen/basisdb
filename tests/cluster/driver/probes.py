@@ -12,7 +12,7 @@ from itertools import pairwise
 from threading import Lock, Thread
 
 import hegel
-from antithesis import assertions
+import properties
 from hegel import generators
 from kv import Unavailable, replicas
 from versioned import b64, prefix_end, progress, run, txn, watch
@@ -70,7 +70,7 @@ class ProbeRules:
                 )
             except Unavailable as error:
                 if error.code == "resource_exhausted" and FULL in str(error):
-                    assertions.reachable(
+                    properties.reachable(
                         "A put is refused because the store is full", {"error": str(error)}
                     )
                 break
@@ -138,19 +138,19 @@ class ProbeRules:
             "mode": after.mode,
         }
         ordered = all(earlier < later for earlier, later in pairwise(revisions))
-        assertions.always(ordered, "Watch events arrive in revision order", details)
+        properties.always(ordered, "Watch events arrive in revision order", details)
         if ended is not None:
             expected = ended.get("code") in EXPECTED_ENDS
-            assertions.always(expected, "A watch ends only for expected reasons", details)
+            properties.always(expected, "A watch ends only for expected reasons", details)
             if ended.get("code") == "out_of_range" and revisions:
-                assertions.reachable("A compaction passes a live watch", details)
+                properties.reachable("A compaction passes a live watch", details)
         caught_up = ended is None and bool(revisions) and revisions[-1] > before.applied
-        assertions.sometimes(
+        properties.sometimes(
             caught_up and before.applied - start >= DEEP_LAG,
             "A watcher lags 1,000 revisions and catches up",
             details,
         )
         if after.installs > before.installs and after.mode != "leader":
-            assertions.reachable(
+            properties.reachable(
                 "A follower installs a snapshot while a watch is open on it", details
             )

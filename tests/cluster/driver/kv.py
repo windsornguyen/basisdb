@@ -13,7 +13,7 @@ from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from antithesis import assertions
+import properties
 
 SERVICE = "basisdb.kv.v1.KvService"
 ADMIN = "basisdb.admin.v1.AdminService"
@@ -109,7 +109,7 @@ def call(
             raise Unavailable(str(details), code) from error
         refusal = not_leader(details)
         if code == "failed_precondition" and refusal is not None:
-            assertions.reachable(
+            properties.reachable(
                 "A follower names the leader's client URL",
                 {"slot": refusal.slot, "client_url": refusal.client_url},
             )
@@ -119,7 +119,7 @@ def call(
         message = details.get("message", "")
         if any(text in message for text in refused):
             raise Refused(code, message) from error
-        assertions.unreachable(
+        properties.unreachable(
             "KV API returns only expected error codes",
             {"target": target, "method": method, "details": details},
         )

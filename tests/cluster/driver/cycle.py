@@ -16,7 +16,7 @@ import time
 from functools import partial
 
 import hegel
-from antithesis import assertions
+import properties
 from hegel import generators
 from kv import Refused, Unavailable, leader, replicas
 from versioned import (
@@ -146,15 +146,15 @@ class CycleRules:
                 self.note_lost_outcome(start, error, details)
                 return
             if committed:
-                assertions.sometimes(True, "A cycle swap commits", details)
-                assertions.sometimes(
+                properties.sometimes(True, "A cycle swap commits", details)
+                properties.sometimes(
                     details["losses"] >= DEEP_RETRY,
                     "A cycle swap commits after ten compare losses",
                     details,
                 )
                 return
             details["losses"] += 1
-            assertions.sometimes(True, "A cycle swap loses its compare", details)
+            properties.sometimes(True, "A cycle swap loses its compare", details)
 
     @staticmethod
     def note_lost_outcome(start: int, error: Unavailable, details: dict[str, object]) -> None:
@@ -170,8 +170,8 @@ class CycleRules:
         details |= {"code": error.code, "error": str(error), "sent_to": sent_to, "leader": now.url}
         if now.url == sent_to:
             return
-        assertions.reachable("A leader changes while a Txn is in flight", details)
-        assertions.sometimes(
+        properties.reachable("A leader changes while a Txn is in flight", details)
+        properties.sometimes(
             error.code == "unavailable", "A Txn outcome is unknown after a leader change", details
         )
 
@@ -199,7 +199,7 @@ class CycleRules:
             return
         self.check_ring(ring)
         if at.mode != "leader":
-            assertions.reachable("A cycle check reads a past revision on a follower", ring)
+            properties.reachable("A cycle check reads a past revision on a follower", ring)
 
     @staticmethod
     def read_ring(url: str, revision: int) -> dict[str, object]:
@@ -211,7 +211,7 @@ class CycleRules:
     def check_ring(ring: dict[str, object]) -> None:
         if not ring["links"]:
             return
-        assertions.always(is_ring(ring["links"]), "The cycle is one ring of 32", ring)
+        properties.always(is_ring(ring["links"]), "The cycle is one ring of 32", ring)
 
     @staticmethod
     def check_compacted(url: str, revision: int, at: Progress) -> None:
@@ -222,7 +222,7 @@ class CycleRules:
         except Refused as refusal:
             details["refusal"] = str(refusal)
             refused = refusal.code == "out_of_range"
-            assertions.always(refused, "A read below the compaction watermark is refused", details)
-            assertions.reachable("A cycle check below the compaction watermark is refused", details)
+            properties.always(refused, "A read below the compaction watermark is refused", details)
+            properties.reachable("A cycle check below the compaction watermark is refused", details)
             return
-        assertions.always(False, "A read below the compaction watermark is refused", details)
+        properties.always(False, "A read below the compaction watermark is refused", details)

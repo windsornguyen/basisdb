@@ -19,7 +19,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import hegel
-from antithesis import assertions, lifecycle
+import properties
 from checks import CheckRules
 from cycle import CycleRules
 from hegel import generators
@@ -180,8 +180,8 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
         "writer": acknowledged.writer,
         "reader": replica.node_id,
     }
-    assertions.always(agrees, "Acknowledged immutable key returns the written value", details)
-    assertions.sometimes(
+    properties.always(agrees, "Acknowledged immutable key returns the written value", details)
+    properties.sometimes(
         agrees and replica.node_id != acknowledged.writer,
         "Acknowledged key is read from another leader",
         details,
@@ -222,7 +222,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
             return
         with self.lock:
             self.acknowledged.append(acknowledged)
-        assertions.reachable("A Put is acknowledged")
+        properties.reachable("A Put is acknowledged")
 
     @hegel.rule(weight=2)
     def ingest_documents(self, case: hegel.TestCase) -> None:
@@ -262,7 +262,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
             change_membership(replica, change, node)
         except Unavailable:
             return
-        assertions.reachable(
+        properties.reachable(
             "A membership change commits",
             {"change": change, "node": node, "voters": voters, "learners": learners},
         )
@@ -287,7 +287,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         except Unavailable:
             return
         if change == "MEMBERSHIP_CHANGE_ADD_VOTER":
-            assertions.reachable(
+            properties.reachable(
                 "A node joins at a new address",
                 {"node": JOINING_NODE, "raft_addr": raft_addr(JOINING_NODE), "voters": voters},
             )
@@ -322,7 +322,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         except (Unavailable, Refused):
             return
         if len(set(voters) ^ set(target)) > 1:
-            assertions.reachable(
+            properties.reachable(
                 "A joint membership change commits", {"from": voters, "to": target}
             )
 
@@ -351,7 +351,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         except Unavailable:
             return
         if status["mode"] == "leader":
-            assertions.reachable(
+            properties.reachable(
                 "A leadership transfer completes", {"from": replica.node_id, "to": target}
             )
 
@@ -387,9 +387,9 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
             "refusal": refusal,
         }
         expired = refusal == ("invalid_argument", UNKNOWN_SESSION)
-        assertions.always(expired, "An abandoned session is refused as unknown", details)
+        properties.always(expired, "An abandoned session is refused as unknown", details)
         if expired:
-            assertions.reachable("An abandoned session expires", details)
+            properties.reachable("An abandoned session expires", details)
 
     @staticmethod
     def put_abandoned(replica: Replica, session: AbandonedSession) -> tuple[str, str] | None:
@@ -502,8 +502,8 @@ if __name__ == "__main__":
         smoke(sys.argv[1:])
     else:
         # The nodes wait for the limits exercise draws, so no node serves yet.
-        lifecycle.setup_complete({"replicas": replicas()})
+        properties.setup_complete({"replicas": replicas()})
         while not WORKLOAD_ACTIVE.exists():
             time.sleep(0.1)
-        assertions.reachable("The workload starts")
+        properties.reachable("The workload starts")
         exercise()

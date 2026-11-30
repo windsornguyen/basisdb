@@ -6,9 +6,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-#[cfg(all(target_os = "linux", feature = "antithesis"))]
-use antithesis_instrumentation as _;
-
 mod config;
 
 use std::path::PathBuf;

@@ -24,7 +24,7 @@ from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from antithesis import assertions
+import properties
 from kv import (
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
@@ -197,14 +197,14 @@ class Streams:
         response = rpc(url, "Txn", append_request(seq + 1, head_revision))
         details = {"seq": seq + 1, "head": head_revision, "response": response}
         if response.get("succeeded"):
-            assertions.reachable("A stream append commits", details)
+            properties.reachable("A stream append commits", details)
             return
         moved = response["responses"][0]["responseRange"].get("kvs", [])
         moved_revision = int(moved[0]["modRevision"]) if moved else 0
-        assertions.always(
+        properties.always(
             moved_revision != head_revision, "A refused append found the head moved", details
         )
-        assertions.reachable("An append loses the head to another", details)
+        properties.reachable("An append loses the head to another", details)
 
     def follow(self, replica: Replica) -> None:
         with self.lock:
@@ -218,11 +218,11 @@ class Streams:
         }
         if ended is not None:
             expected = ended.get("code") in EXPECTED_ENDS
-            assertions.always(expected, "A watch ends only for expected reasons", details)
+            properties.always(expected, "A watch ends only for expected reasons", details)
             if "is compacted" in ended.get("message", ""):
                 self.restart_after_compaction(replica)
         ordered = all(earlier < later for earlier, later in pairwise(revisions))
-        assertions.always(ordered, "Watch events arrive in revision order", details)
+        properties.always(ordered, "Watch events arrive in revision order", details)
         if not revisions:
             return
         last = revisions[-1]
@@ -242,11 +242,11 @@ class Streams:
         )
         details["committed"] = committed
         missed = committed != revisions
-        assertions.always(not missed, "A resumed watch misses no committed append", details)
+        properties.always(not missed, "A resumed watch misses no committed append", details)
         with self.lock:
             self.follow_from = max(self.follow_from, last + 1)
         if start > 1:
-            assertions.reachable("A watch resumes from the last revision it received", details)
+            properties.reachable("A watch resumes from the last revision it received", details)
 
     def restart_after_compaction(self, replica: Replica) -> None:
         """History before the watermark is gone, so follow from the present."""
@@ -254,7 +254,7 @@ class Streams:
         revision = int(rpc(replica.url, "Range", present).get("revision", "0"))
         with self.lock:
             self.follow_from = max(self.follow_from, revision + 1)
-        assertions.reachable("A follower restarts after compaction", {"revision": revision})
+        properties.reachable("A follower restarts after compaction", {"revision": revision})
 
     def slow_follow(self, replica: Replica) -> None:
         """Watch a range that only this follower writes, fill it with large
@@ -283,7 +283,7 @@ class Streams:
             "revisions": revisions,
             "ended": ended,
         }
-        assertions.always(
+        properties.always(
             ended is None or ended.get("code") in EXPECTED_ENDS,
             "A watch on a quiet range is never ended by other ranges' writes",
             details,
@@ -291,10 +291,10 @@ class Streams:
         if revisions[-1:] != written[-1:]:
             return
         delivered = revisions == written
-        assertions.always(
+        properties.always(
             delivered, "A slow watch receives every write to its range once, in order", details
         )
         passed = entries_between(writer, stalled, written[-1])
         details["passed"] = passed
         if delivered and passed > CHANGES_BUFFER:
-            assertions.reachable("A watch falls behind and catches up", details)
+            properties.reachable("A watch falls behind and catches up", details)
