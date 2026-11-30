@@ -20,10 +20,8 @@ use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Delta and base records of earlier versions, whose state is JSON.
-const JSON_KINDS: [u16; 2] = [1, 2];
-const RAFT_STATE_KIND: u16 = 3;
-const RAFT_BASE_KIND: u16 = 4;
+const RAFT_STATE_KIND: u16 = 1;
+const RAFT_BASE_KIND: u16 = 2;
 const NEXT_EXTENSION: &str = "next";
 const OLD_EXTENSION: &str = "old";
 
@@ -39,11 +37,6 @@ pub(crate) enum StoreError {
     Encode(#[source] postcard::Error),
     #[error("failed to decode Raft persistent state")]
     Decode(#[source] postcard::Error),
-    #[error(
-        "WAL record kind {found} holds Raft state as JSON, written by an earlier version; \
-         this version reads only the binary format"
-    )]
-    JsonRecord { found: u16 },
     #[error("unexpected WAL record kind {found}")]
     UnexpectedKind { found: u16 },
     #[error("Raft WAL term regressed from {previous} to {next}")]
@@ -208,8 +201,6 @@ impl RaftWal {
             } else if stored.record.kind == self.delta_kind {
                 let delta = postcard::from_bytes(payload).map_err(StoreError::Decode)?;
                 apply_delta(&mut durable, delta)?;
-            } else if JSON_KINDS.contains(&stored.record.kind.get()) {
-                return Err(StoreError::JsonRecord { found: stored.record.kind.get() });
             } else {
                 return Err(StoreError::UnexpectedKind { found: stored.record.kind.get() });
             }

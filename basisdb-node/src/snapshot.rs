@@ -5,12 +5,12 @@
 
 //! State-machine snapshot file.
 //!
-//! `snapshot/state` holds, in postcard, the length of the Raft position the
+//! `snapshot/current` holds, in postcard, the length of the Raft position the
 //! state covers as four little-endian bytes, that position, the store's
 //! watermark and version, the `KvState` without its store, and then every
 //! store version a read at or above the watermark can see, each behind a 1
 //! byte, ending in a 0 byte. Equal histories give equal bytes. A write lands
-//! under a temporary name and is renamed into place, so `state` is always a
+//! under a temporary name and is renamed into place, so `current` is always a
 //! complete snapshot. A snapshot received from the leader lands in `incoming`
 //! in the same format.
 
@@ -27,11 +27,9 @@ use thiserror::Error;
 use crate::command::KvState;
 use crate::store::sync_dir;
 
-const CURRENT_FILE: &str = "state";
-const TEMP_FILE: &str = "state.tmp";
+const CURRENT_FILE: &str = "current";
+const TEMP_FILE: &str = "current.tmp";
 const INCOMING_FILE: &str = "incoming";
-/// Where earlier versions kept a JSON snapshot.
-const JSON_FILE: &str = "current";
 const VERSION_TAG: u8 = 1;
 const END_TAG: u8 = 0;
 const META_LEN_BYTES: usize = 4;
@@ -50,10 +48,6 @@ pub(crate) enum SnapshotError {
     },
     #[error("snapshot {path} ends before its last store version")]
     Truncated { path: PathBuf },
-    #[error(
-        "snapshot {path} is JSON, written by an earlier version; this version reads only the binary format"
-    )]
-    Json { path: PathBuf },
     #[error(transparent)]
     Import(#[from] basisdb_mvcc::ImportError),
     #[error("the store cannot pin its watermark for a snapshot")]
@@ -67,12 +61,12 @@ struct StoreHead {
     applied: Version,
 }
 
-/// Durably replace `dir/state` with `state` at `meta`.
+/// Durably replace `dir/current` with `state` at `meta`.
 pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
     write_image(dir, &Image::new(meta.clone(), state)?)
 }
 
-/// Durably replace `dir/state` with this image (§5.1.3: write a temporary
+/// Durably replace `dir/current` with this image (§5.1.3: write a temporary
 /// file, flush it, then rename it, so no server loads a partial snapshot).
 pub(crate) fn write_image(dir: &Path, image: &Image) -> Result<(), SnapshotError> {
     let dir = create_dir(dir)?;
@@ -134,12 +128,8 @@ pub(crate) fn incoming_path(dir: &Path) -> PathBuf {
     dir.join(INCOMING_FILE)
 }
 
-/// Read `dir/state`, or `None` if no snapshot was ever written.
+/// Read `dir/current`, or `None` if no snapshot was ever written.
 pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, SnapshotError> {
-    let json = dir.join(JSON_FILE);
-    if fs::exists(&json)? {
-        return Err(SnapshotError::Json { path: json });
-    }
     let path = current_path(dir);
     if !fs::exists(&path)? {
         return Ok(None);

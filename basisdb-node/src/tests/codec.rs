@@ -3,20 +3,17 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The binary formats of log entries, WAL records and snapshots.
+//! The binary formats of log entries and snapshots.
 
 use std::ops::Bound;
 
 use anyhow::{Result, bail};
 use basisdb_mvcc::{Compare, CompareResult, Mutation, Op, OrderedF64, Target, Txn, Value};
-use basisdb_wal::{RecordKind, Wal, WalOptions};
 use dedalus_raft::{RaftNode, SnapshotMeta};
 
 use super::{entry, put_command, registered_client};
 use crate::command::{KvCommand, KvEntry, KvState};
 use crate::incarnation::{MemberId, Slot};
-use crate::snapshot::SnapshotError;
-use crate::store::{RaftStore, StoreError};
 use crate::txn::{Report, TxnCommand};
 
 const ENTRIES: u64 = 200;
@@ -64,7 +61,7 @@ fn command(client_id: u64, n: u64) -> KvCommand {
 
 fn snapshot_bytes(dir: &std::path::Path, meta: &SnapshotMeta, state: &KvState) -> Result<Vec<u8>> {
     crate::snapshot::write(dir, meta, state)?;
-    Ok(fs_err::read(dir.join("state"))?)
+    Ok(fs_err::read(dir.join("current"))?)
 }
 
 fn meta() -> SnapshotMeta {
@@ -105,29 +102,5 @@ fn invariant_binary_formats_round_trip_to_identical_replicas() -> Result<()> {
     let rebuilt = snapshot_bytes(&dir.path().join("rebuilt"), &meta(), &restored)?;
     assert!(full.store.bytes() > 0, "the history wrote no key");
     assert_eq!(replayed, rebuilt, "the restored replica diverged");
-    Ok(())
-}
-
-/// The invariant: state written in an earlier version's JSON format is
-/// refused by name, never misread. The witness is a WAL holding a record of
-/// the earlier delta kind and a snapshot directory holding the earlier
-/// `current` file, each refused with the error naming JSON.
-#[test]
-fn invariant_json_state_is_refused() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let wal_dir = dir.path().join("raft");
-    let mut wal = Wal::open(&wal_dir, WalOptions::default())?;
-    wal.append(RecordKind::new(1)?, b"{}")?;
-    wal.sync()?;
-    drop(wal);
-    let initial = RaftNode::new(crate::raft_config(Slot(0)), &[]).persistent().clone();
-    let opened = RaftStore::open(&wal_dir, initial);
-    assert!(matches!(opened, Err(StoreError::JsonRecord { found: 1 })), "the WAL was misread");
-
-    let snapshot_dir = dir.path().join("snapshot");
-    fs_err::create_dir_all(&snapshot_dir)?;
-    fs_err::write(snapshot_dir.join("current"), b"{}\n{}")?;
-    let read = crate::snapshot::read(&snapshot_dir);
-    assert!(matches!(read, Err(SnapshotError::Json { .. })), "the snapshot was misread");
     Ok(())
 }
