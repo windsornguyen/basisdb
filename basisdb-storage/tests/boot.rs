@@ -1,0 +1,235 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+//! Lazy run loading and manifest pruning across commits and crashes.
+//!
+//! Invariant 1: opening an engine reads only its manifest, and each run loads
+//! its footer, filter, index and tombstones on first use and caches them.
+//!
+//! Witness 1: two flushed runs hold disjoint key ranges with one key per data
+//! block, wrapped in a store that counts every `get_opts` call by path. Boot
+//! issues one manifest read and zero run reads. Reading a key in the first
+//! run fetches its footer, metadata and one block while the second run sees
+//! zero reads. Reading the first run's other block issues one block read and
+//! no metadata read.
+//!
+//! Invariant 2: each commit leaves only the newest manifest under `manifests/`,
+//! a crash between commit and prune leaves a store that opens at the new
+//! manifest, and the next commit prunes every older one. Two writers racing on
+//! the same sequence fence the loser.
+//!
+//! Witness 2: clean flushes leave one manifest, a `CrashStore` armed for two
+//! writes fails the prune after creating manifest 3 while leaving 2 and 3 on
+//! disk, reopening recovers manifest 3 and its writes, the next clean flush
+//! prunes both 2 and 3, and a stale engine fails with `Error::Fenced`.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use basisdb_mvcc::{Events, Op, Txn, Value};
+use basisdb_storage::{Engine, EngineOptions, Error};
+use common::crash::CrashStore;
+use futures_util::TryStreamExt;
+use futures_util::stream::BoxStream;
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+};
+
+#[derive(Debug)]
+struct SpyStore {
+    inner: Arc<dyn ObjectStore>,
+    gets: Mutex<HashMap<String, usize>>,
+}
+
+impl SpyStore {
+    fn new(inner: Arc<dyn ObjectStore>) -> SpyStore {
+        SpyStore { inner, gets: Mutex::new(HashMap::new()) }
+    }
+
+    fn count(&self, location: &str) -> usize {
+        *self.gets.lock().unwrap().get(location).unwrap_or(&0)
+    }
+
+    fn count_prefix(&self, prefix: &str) -> usize {
+        self.gets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.starts_with(prefix))
+            .map(|(_, count)| *count)
+            .sum()
+    }
+}
+
+impl fmt::Display for SpyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SpyStore({})", self.inner)
+    }
+}
+
+#[async_trait]
+impl ObjectStore for SpyStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> Result<PutResult> {
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> Result<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
+        *self.gets.lock().unwrap().entry(location.to_string()).or_insert(0) += 1;
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, Result<Path>>,
+    ) -> BoxStream<'static, Result<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+fn put(pairs: &[(&[u8], &[u8])]) -> Txn {
+    let success = pairs
+        .iter()
+        .map(|(k, v)| Op::Put { key: k.to_vec(), value: Value::Bytes(v.to_vec()) })
+        .collect();
+    Txn { success, ..Txn::default() }
+}
+
+async fn list_manifests(store: &dyn ObjectStore, root: &Path) -> Vec<u64> {
+    let prefix = root.clone().join("manifests");
+    let listed: Vec<ObjectMeta> = store.list(Some(&prefix)).try_collect().await.unwrap();
+    let mut sequences: Vec<u64> = listed
+        .into_iter()
+        .filter_map(|meta| meta.location.filename()?.parse::<u64>().ok())
+        .collect();
+    sequences.sort_unstable();
+    sequences
+}
+
+#[tokio::test]
+async fn load_runs_lazily_on_first_read() {
+    let backing = Arc::new(InMemory::new());
+    let root = Path::from("replica");
+    let options = EngineOptions { block_bytes: 30, cache_bytes: 4096 };
+
+    let mut writer = Engine::open(backing.clone(), root.clone(), options.clone()).await.unwrap();
+    writer
+        .apply(1, put(&[(b"a0", b"v0"), (b"a1", b"v1"), (b"a2", b"v2")]), Events::Skip)
+        .await
+        .unwrap();
+    writer.flush(1).await.unwrap();
+    writer
+        .apply(2, put(&[(b"z0", b"v3"), (b"z1", b"v4"), (b"z2", b"v5")]), Events::Skip)
+        .await
+        .unwrap();
+    writer.flush(2).await.unwrap();
+    let run_z = format!("replica/{}", writer.manifest().runs[0].location);
+    let run_a = format!("replica/{}", writer.manifest().runs[1].location);
+    drop(writer);
+
+    let spy = Arc::new(SpyStore::new(backing));
+    let engine = Engine::open(spy.clone(), root, options).await.unwrap();
+    assert_eq!(spy.count_prefix("replica/manifests/"), 1, "boot reads only the manifest");
+    assert_eq!(spy.count_prefix("replica/runs/"), 0, "boot reads no run files");
+
+    let reader = engine.reader();
+    let found = reader.get(b"a0", 2).await.unwrap().expect("a0 exists");
+    assert_eq!(found.record.value, Value::Bytes(b"v0".to_vec()));
+    assert_eq!(spy.count(&run_a), 3, "first read loads footer, metadata and one data block");
+    assert_eq!(spy.count(&run_z), 0, "untouched run stays unloaded");
+
+    let found = reader.get(b"a2", 2).await.unwrap().expect("a2 exists");
+    assert_eq!(found.record.value, Value::Bytes(b"v2".to_vec()));
+    assert_eq!(spy.count(&run_a), 4, "second block read reuses cached metadata");
+    assert_eq!(spy.count(&run_z), 0, "untouched run still stays unloaded");
+
+    let found = reader.get(b"a0", 2).await.unwrap().expect("a0 cached");
+    assert_eq!(found.record.value, Value::Bytes(b"v0".to_vec()));
+    assert_eq!(spy.count(&run_a), 4, "cached block and metadata issue no object reads");
+
+    let found = reader.get(b"z0", 2).await.unwrap().expect("z0 exists");
+    assert_eq!(found.record.value, Value::Bytes(b"v3".to_vec()));
+    assert_eq!(spy.count(&run_z), 3, "second run loads metadata on its first read");
+
+    let found = reader.get(b"z2", 2).await.unwrap().expect("z2 exists");
+    assert_eq!(found.record.value, Value::Bytes(b"v5".to_vec()));
+    assert_eq!(spy.count(&run_z), 4, "second run reuses cached metadata");
+}
+
+#[tokio::test]
+async fn prune_older_manifests_across_crash() {
+    let backing: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let objects = Arc::new(CrashStore::new(backing.clone()));
+    let root = Path::from("replica");
+    let options = EngineOptions { block_bytes: 64, cache_bytes: 4096 };
+
+    let mut engine = Engine::open(objects.clone(), root.clone(), options.clone()).await.unwrap();
+    engine.apply(1, put(&[(b"k1", b"v1")]), Events::Skip).await.unwrap();
+    engine.flush(1).await.unwrap();
+    assert_eq!(list_manifests(&*backing, &root).await, vec![1]);
+
+    engine.apply(2, put(&[(b"k2", b"v2")]), Events::Skip).await.unwrap();
+    engine.flush(2).await.unwrap();
+    assert_eq!(list_manifests(&*backing, &root).await, vec![2]);
+
+    // Write 1 finishes the run upload and write 2 creates manifest 3, so the
+    // prune delete fails as a crash between commit and prune.
+    engine.apply(3, put(&[(b"k3", b"v3")]), Events::Skip).await.unwrap();
+    objects.arm(2);
+    assert!(engine.flush(3).await.is_err(), "crash aborts the prune delete");
+    assert_eq!(list_manifests(&*backing, &root).await, vec![2, 3]);
+
+    objects.disarm();
+    let mut reopened = Engine::open(objects.clone(), root.clone(), options.clone()).await.unwrap();
+    assert_eq!(reopened.manifest().sequence, 3);
+    assert_eq!(reopened.manifest().applied, 3);
+    let found = reopened.reader().get(b"k3", 3).await.unwrap().expect("k3 survives");
+    assert_eq!(found.record.value, Value::Bytes(b"v3".to_vec()));
+
+    // The next commit deletes every older manifest, including the one left behind.
+    reopened.apply(4, put(&[(b"k4", b"v4")]), Events::Skip).await.unwrap();
+    reopened.flush(4).await.unwrap();
+    assert_eq!(list_manifests(&*backing, &root).await, vec![4]);
+
+    // A second writer racing on the same sequence is fenced.
+    let mut stale = Engine::open(objects.clone(), root.clone(), options).await.unwrap();
+    reopened.apply(5, put(&[(b"k5", b"v5")]), Events::Skip).await.unwrap();
+    reopened.flush(5).await.unwrap();
+    stale.apply(5, put(&[(b"k5", b"other")]), Events::Skip).await.unwrap();
+    assert!(matches!(stale.flush(5).await, Err(Error::Fenced { sequence: 5 })));
+}

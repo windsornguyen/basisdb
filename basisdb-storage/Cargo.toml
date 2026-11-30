@@ -14,5 +14,26 @@ workspace = true
 
 [dependencies]
 basisdb-core = { workspace = true }
+basisdb-mvcc = { workspace = true }
+crc32fast = { workspace = true }
+crossbeam-skiplist = { workspace = true }
+fastbloom = { workspace = true }
+futures-util = { workspace = true, features = ["alloc"] }
+object_store = { workspace = true, features = ["fs"] }
+quick_cache = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
+twox-hash = { workspace = true }
+
+[dev-dependencies]
+async-trait = "0.1.89"
+hegeltest = { workspace = true }
+tempfile = { workspace = true }
+
+[[bench]]
+name = "engine"
+harness = false

@@ -133,14 +133,14 @@ above this layer ([07-sql-kv-unification.md](07-sql-kv-unification.md)).
 
 ## Values
 
-A stored value starts with a format byte, then depends on the kind:
+A stored value starts with a reserved zero byte, then depends on the kind:
 
 - A **value** holds a metadata flag, then either exact metadata, the create
   revision (8 bytes, uninverted big-endian) and the version count (unsigned
   LEB128), or nothing for relative metadata. A payload tag and the payload
   follow. The tag selects inline bytes, an encoded document, or a blob pointer
   of a 32-byte SHA-256 and an unsigned LEB128 length.
-- A **tombstone** holds nothing after the format byte.
+- A **tombstone** holds nothing after the reserved byte.
 - A **delta** holds the mutation, the width, the operand, and the number of
   writes it folds, an unsigned LEB128 that is 1 for a single delta.
 - An **intent** is reserved for the intent mode.
@@ -238,7 +238,6 @@ in compaction.
 
 ```rust
 struct Manifest {
-    format: u32,
     range: RangeId,
     generation: Generation,
     span: KeySpan,
@@ -277,13 +276,15 @@ struct FileRef {
 }
 ```
 
-**Swapping.** Manifests are immutable objects at
-`manifests/<sequence>` under the replica's path. A `CURRENT` object names the
-current one. A swap writes the new manifest, then replaces `CURRENT` with a
-conditional write that succeeds only if `CURRENT` still names the previous
-sequence. A crash before the swap leaves the old manifest current and the new
-one unreferenced. A failed conditional write means another writer holds this
-incarnation's path, and the replica stops with a fencing error.
+**Swapping.** Manifests are immutable objects at `manifests/<sequence>` under
+the replica's path, and the greatest sequence is current. A swap writes
+`manifests/<sequence>` at one more than the current sequence with a
+create-if-absent write, then deletes every older manifest so the listing stays
+small. A crash before the create leaves the old manifest current, and a crash
+between the create and the prune leaves the new manifest current and the older
+ones for the next commit to delete. A create that finds the sequence already
+present means another writer holds this incarnation's path, and the replica
+stops with a fencing error.
 
 **Narrow key spans.** A file reference may cover fewer keys than the file
 holds. A split gives each child references to the parent's files with the
@@ -331,7 +332,6 @@ matters.
 <root>/<cluster>/incarnations/<slot>
 <root>/<cluster>/objects/<sha256>
 <root>/<cluster>/ranges/<range>/snapshots/<index>-<term>
-<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/CURRENT
 <root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/manifests/<sequence>
 <root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/runs/<first>-<last>
 ```
@@ -345,10 +345,10 @@ shared object write identical bytes.
 
 RAM holds the memtable, decoded blocks and filters, and local disk holds the
 Raft log and cached files. Any cached file may be evicted, and a miss fetches
-from object storage. Opening a range fetches its manifest, index blocks and
-filters first, so a point read touches at most one data block per level.
-Every file read checks its checksums, and a mismatch is a typed corruption
-error, never a skipped file.
+from object storage. Opening a range fetches only its manifest. Each run loads
+its footer, index, filter and range tombstones on first use and caches them, so
+later point reads touch at most one data block per level. Every file read checks
+its checksums, and a mismatch is a typed corruption error, never a skipped file.
 
 ## Garbage Collection
 
@@ -391,8 +391,8 @@ uploads whose entries have not yet committed.
 
 ## Recovery
 
-A replica boots from its `CURRENT` manifest, loads its transaction state and
-sessions, opens files lazily, and replays the log after the applied index. A
+A replica boots from its greatest-sequence manifest, loads its transaction state
+and sessions, opens files lazily, and replays the log after the applied index. A
 replica that cannot prove its state current rejoins under the rules below.
 
 ## Machines That Roll Back
@@ -475,11 +475,11 @@ order. A separate intent keyspace costs a second lookup on every read.
 |---|---|---|---|
 | One write-ahead log | A Hegel state machine drives writes, flushes, compactions, crashes and reopens against a model of every version. A reopened store equals the model at its manifest's applied index, and replay reaches the committed state. A mutant that acknowledges before the log commits must lose a write. | Kill nodes at every sync and upload boundary. `always("an acknowledged write survives restart")`. | Elle list-append finds no lost write. |
 | Rebuildable state | Metamorphic runs: one operation log under different memtable sizes, run sizes, compaction policies and cache sizes returns identical answers. | `always("replica digests match at equal applied index")`. | None. |
-| Atomic manifest | An object-storage wrapper fails, delays or stops any request. `CURRENT` always names a complete manifest. A mutant that swaps `CURRENT` before uploading its files must fail. | Object storage under faults in its own container. `sometimes("swap lost to a crash")`. | None. |
+| Atomic manifest | An object-storage wrapper fails, delays or stops any request. The greatest-sequence manifest always names a complete set of files. A mutant that writes the manifest before uploading its files, or deletes the current manifest while pruning, must fail. | Object storage under faults in its own container. `sometimes("swap lost to a crash")`. | None. |
 | Manifest before truncation | A mutant that truncates before the manifest is durable must lose entries on reopen. | Crash between truncation and upload. `always("no applied entry is missing after restart")`. | Elle finds no lost write. |
 | Immutable files | Every read verifies SHA-256. A flipped byte fails with a corruption error. | Corrupt a cached file on disk. `always("corruption is reported, never served")`. | None. |
 | Reachable files stay | Sweeps run against compactions, snapshot installs and lagging followers. A mutant that ignores lagging members must delete an object a follower later needs. | `always("no manifest names a missing object")` and `sometimes("a lagging follower adopted a compaction")`. | None. |
-| Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
+| Fencing by path | Two writers of one incarnation race on the next `manifests/<sequence>`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
 | Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
 | Range tombstones | The range-delete model of 01-mvcc.md runs against the engine across flushes, overlapping deletes, fragmentation, whole-file drops and splits. A mutant that drops a whole file whose maximum timestamp equals the tombstone's must fail. | Delete large spans while writes, watches, compactions and snapshot installs run. `sometimes("a file dropped unread")` and `always("replica digests match at equal applied index")`. | Elle list-append with range deletes finds no anomaly. |
 | Tombstone elision | The elision model of 01-mvcc.md runs against the engine at apply, flush and compaction, with filters forced to answer maybe at random. Reads at every revision and pin match a store that keeps every tombstone. | `always("replica digests match at equal applied index")` while replicas elide different tombstones. | None. |
