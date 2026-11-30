@@ -1,191 +1,435 @@
-# Storage, Durability, and Machines That Sleep
+# Storage and Durability
 
-A node's memory is a cache and its local disk is not a durability boundary.
-The replicated log is the database. State is materialized from the log into
-storage that outlives any one machine. This document states that design, the
-problems it removes, and the systems it borrows from.
+The Raft log is the only write-ahead log. Every physical engine materializes a
+prefix of that log into immutable files, and one manifest per range replica
+names the files, the applied index and the range's timestamps. Files live in
+object storage. Apart from the Raft log, local disk and RAM hold only caches.
 
-## The Problem
+Status: implemented are the Raft log in a local segmented write-ahead log, an
+in-memory MVCC store, whole-state snapshot files streamed to lagging peers,
+incarnations for machines that roll back, and forced recovery of a cluster.
+The engines, the manifest, snapshots as manifests and shared compaction are
+targets.
 
-The first implementation keeps every key and value in each replica's memory.
-Its Raft snapshot is the whole state written as one file on the serving node
-and streamed to a lagging peer. Three limits follow:
+## Invariants
 
-- Data size is capped by the smallest replica's memory.
-- Snapshot cost grows with data size and competes with the apply path.
-- Catch-up copies the whole dataset across the network from a peer.
+1. **One write-ahead log.** An entry is durable exactly when the committed
+   Raft log holds it. No engine keeps a log of its own, and no engine write
+   makes durable anything the log does not hold.
+2. **Rebuildable state.** Every file is a deterministic function of a log
+   prefix and the files it replaced. Replaying the log from a manifest's
+   applied index reproduces the replica's state.
+3. **Atomic manifest.** A replica's durable state is exactly one manifest. A
+   swap replaces it whole, and a crash leaves either the old or the new one.
+4. **Manifest before truncation.** A replica truncates its log through index
+   `i` only after a durable manifest has applied `i`.
+5. **Immutable files.** A file never changes once a manifest names it. A
+   shared object's name is the SHA-256 of its content.
+6. **Reachable files stay.** A file or blob is deleted only when no live
+   manifest, snapshot, backup or unapplied log entry can name it.
+7. **Fencing by path.** A replica writes only under a path that names its
+   incarnation.
+8. **Key order.** Stored keys sort by user key ascending, then timestamp
+   descending, then kind.
+9. **Provable currency.** A node never acts on Raft state it cannot prove is
+   current.
 
-Dedalus Machines add a fourth. A Machine restored from its last epoch rolls its
-filesystem back past writes it already made. Raft assumes stable storage: a
-node never forgets its term, its vote, or a log entry it acknowledged. A node
-that forgets can vote twice in one term and elect two leaders.
+## The Log Is the Write-Ahead Log
 
-## Principles
+A range commits an entry when a quorum of its replicas has written it to the
+Raft log on local disk and synced it. That is the commit point. Ranges on one
+node may share one physical log file so that one sync covers many ranges. Each
+range's log stays logically separate, with its own indexes and truncation.
 
-### The log is the database
+Applying an entry writes the range's memtable in RAM and syncs nothing. A
+crash loses the memtable, and replay from the manifest's applied index
+rebuilds it.
 
-Aurora sends only redo log records across the network and materializes pages
-in storage, with no checkpoints on the writer (Verbitski et al., SIGMOD 2017,
-§3.2). DSQL makes a journal write the commit point and states that storage
-nodes do not sync to disk (Brooker et al., arXiv 2607.13276, §5). Neon commits
-when a quorum of safekeepers acknowledges the WAL record and rebuilds any lost
-pageserver from WAL and object storage.
+A value larger than the blob threshold never enters the log. The proposer
+uploads it as a content-addressed blob first, and the entry carries a
+pointer: the blob's SHA-256 and its length. The blob threshold is configured
+per cluster, starting at 32 KiB, and benchmarks set the default.
 
-BasisDB's commit point is the Raft log. Everything else, including in-memory
-state, snapshots and sorted files, is a materialization of a log prefix that
-can be rebuilt.
+## Engines
 
-### Snapshots live in object storage and never stall serving
+Each range materializes the same log through one or more physical engines:
 
-MemoryDB never snapshots on a serving node. An ephemeral process restores the
-last snapshot from S3, replays the log to a recorded tail, writes a new
-snapshot, and uploads it. Serving throughput and latency stay flat
-(Taleb et al., SIGMOD-Companion 2024, §4.2.2 and §6.2.2). Snapshots are
-verified before use by a running checksum of the log prefix they cover and a
-rehearsal restore (§7.2.1).
+- **Sorted runs** hold rows, key-value pairs and documents. A memtable seals
+  into level-0 runs, and compaction merges them into larger levels.
+- **Columnar segments** hold analytical projections. Each row carries its
+  commit timestamp, and deletes are recorded as timestamped delete marks, so a
+  scan at `s` applies the visibility rule of
+  [01-mvcc.md](01-mvcc.md#visibility). A columnar engine may lag the log and
+  declares its applied index.
+- **Blobs** hold large values and object bytes, addressed by content.
 
-BasisDB takes the same shape:
+Each engine owns its file format, its read path and its compaction. The
+manifest alone decides which files exist.
 
-- A snapshot is the state at one log index, read through MVCC at that version.
-  The applier keeps applying while the snapshot is written.
-- Snapshots are written to object storage under the range's prefix and named
-  by index. A snapshot records the checksum of the log prefix it covers.
-- A Raft `InstallSnapshot` carries a reference to a snapshot object, not its
-  bytes. A lagging or new replica restores from object storage and replays the
-  log tail. No peer streams data to it, as in MemoryDB's restore path (§4.2.1)
-  and DynamoDB's log-based recovery (Elhemali et al., USENIX ATC 2022, §5.1).
+## Keys
 
-### Data larger than memory is a log-structured merge tree
+A stored key for the sorted-run engine is:
 
-The in-memory MVCC keyspace orders `(key, version)` with the newest version
-first. That is the memtable of a log-structured merge tree. Sealed memtables
-flush to immutable sorted files with the same ordering, as CockroachDB and
-TiKV store MVCC versions in Pebble and RocksDB. Sorted files live on object
-storage. A snapshot then becomes a manifest, the list of files plus a log
-index. SlateDB implements this design in Rust on object storage, with
-metadata-only checkpoints that pin one manifest. It is the first candidate to
-adopt before writing our own.
+```text
+stored_key = escape(user_key) || 0x00 0x00
+          || be64(u64::MAX - physical_ns)
+          || be32(u32::MAX - logical)
+          || kind
+```
 
-### Fence with epochs, not leases
+- `escape` replaces every `0x00` byte of the user key with `0x00 0xFF` and
+  copies every other byte.
+- `0x00 0x00` terminates the escaped key.
+- `be64` and `be32` are fixed-width big-endian encodings.
+- `kind` is one byte: `0x01` intent, `0x02` value, `0x03` tombstone. Other
+  values are reserved and fail decoding with a corruption error.
 
-Aurora fences an old writer by changing the volume epoch in a write quorum
-rather than waiting for a lease to expire (Verbitski et al., SIGMOD 2018,
-§2.4). SlateDB fences an old writer by raising `writer_epoch` with a
-conditional write to object storage. MemoryDB lets only a replica that has seen
-the latest log entry append the next leadership entry, so stale replicas are
-fenced by construction (§4.1.2).
+The suffix after the terminator is always 13 bytes. The user-key prefix of a
+stored key is everything except its last 13 bytes, and filters index that
+prefix.
 
-BasisDB applies this to Machines that roll back. Each node takes an
-incarnation number from a counter in object storage, updated only with
-conditional writes. Object storage does not roll back when the Machine does.
-A node that cannot prove its local state is current rejoins the cluster as a
-new member with a higher incarnation, and Raft's membership change retires the
-old identity. The rule follows the recovery problem posed by Michael, Ports
-et al., "Recovering Shared Objects Without Stable Storage" (DISC 2017): a
-recovering replica must not act on state it cannot prove is current.
+**Point read at `s`.** Seek to the first stored key at or after
+`escape(k) || 0x00 0x00 || inverted(s) || 0x00`. If that key starts with
+`escape(k) || 0x00 0x00`, it is the newest version of `k` at or below `s`.
+Otherwise `k` has no version at or below `s`.
 
-A node whose counter object does not exist has never voted, because object
-storage does not roll back. It creates the object at incarnation 1 and boots
-normally, so a fresh cluster forms without any rejoin.
+**Scan of `[a, b)` at `s`.** Iterate stored keys in
+`[escape(a) || 0x00 0x00, escape(b) || 0x00 0x00)`, keeping the first version
+at or below `s` of each user key.
 
-A graceful sleep records a digest of the node's Raft state in the counter
-object. The next boot consumes that proof with one conditional write and
-resumes as the same member. A second boot from the same epoch finds the proof
-consumed and rejoins as a new member.
+### Why the encoding is sufficient
 
-A rejoining node never opens its old state as Raft state, and never deletes
-it at boot. It moves the old state aside as `stale-<incarnation>` and removes
-it only after its new identity becomes a voter. If a majority of members
-restart without proof, the cluster stays down rather than elect two leaders,
-and every node keeps its stale state for operator recovery with
-`bdb recover --force-new-cluster`.
+1. **The escaped key is prefix-free.** Inside an escaped key every `0x00` is
+   followed by `0xFF`, so `0x00 0x00` occurs only as the terminator. No
+   escaped key is a proper prefix of another.
+2. **Byte order equals user-key order.** Compare the escaped forms of two keys
+   at their first differing user-key byte. Two non-zero bytes compare as
+   themselves. `0x00` against a non-zero byte `b` compares `0x00 0xFF` against
+   `b`, and `0x00 < b`. When one key ends first, its terminator `0x00 0x00`
+   meets either a non-zero byte, which is larger, or an escaped zero `0x00
+   0xFF`, which is larger at its second byte. Every case agrees with byte
+   order on the user keys, with the shorter key first.
+3. **The suffix never decides between two keys.** By 1 and 2, two different
+   user keys differ inside their escaped forms or terminators, before any
+   suffix byte.
+4. **Newest first.** Fixed-width big-endian unsigned integers compare as
+   numbers, and subtracting from the maximum inverts their order, so a key's
+   versions sort from the newest timestamp to the oldest.
+5. **Kind never reorders versions.** Within a range a key has at most one
+   version per timestamp, except an intent and its resolved version in intent
+   mode, where the intent sorts first so readers find it.
+6. **Scans are contiguous.** Every stored key of a user key in `[a, b)` sorts
+   at or after `escape(a) || 0x00 0x00` and before `escape(b) || 0x00 0x00`, by
+   1 through 3.
 
-### Compute sleeps, the log stays small and awake
+Without escaping, the suffix breaks order. The key `a` with any timestamp
+encodes as `0x61 0xFF ...`, which sorts after the key `a\0` at `0x61 0x00
+...`, although `a` precedes `a\0`.
 
-DSQL query processors hold no durable state. They are restored from a
-memory snapshot taken once after boot, and a failure aborts only the
-in-flight transaction (§3). Neon suspends idle compute and resumes in a few
-hundred milliseconds, with cold buffers. Aurora Serverless v2 declined to
-scale to zero because a cold buffer pool hurts the returning customer
-(Barnhart et al., PVLDB 17(12) 2024, §2.2).
+User keys are at most 1,280 bytes, the longest namespaced key the API admits,
+so a stored key is at most 2,575 bytes. Dialects and tables order their keys
+above this layer ([07-sql-kv-unification.md](07-sql-kv-unification.md)).
 
-BasisDB separates the two tiers. Query execution, including SQL and columnar
-scans, is stateless and may sleep. The replicated log and its storage are
-small and stay resident. A whole cluster may still sleep gracefully, since
-each node resumes through the epoch proof above.
+## Values
 
-## Reads
+A stored value starts with a format byte, then depends on the kind:
 
-DSQL storage blocks a read until it has applied up to the read timestamp, and
-read-only transactions never abort (§4). BasisDB reads the same way. A read at
-revision `r` waits until the replica has applied `r`. The default revision is
-the read index, which makes the read linearizable. Reads below the
-garbage-collection watermark fail with a typed error rather than return an
-older value.
+- A **value** holds the create timestamp (12 bytes, uninverted big-endian), the
+  version count (unsigned LEB128), a payload tag, and the payload. The tag
+  selects inline bytes, an encoded document, or a blob pointer of a 32-byte
+  SHA-256 and an unsigned LEB128 length.
+- A **tombstone** holds nothing after the format byte.
+- An **intent** is reserved for the intent mode.
+
+The mod timestamp is the version's own timestamp in the key, so it is not
+repeated.
+
+## Flushes
+
+Flush boundaries are log entries. The leader proposes a flush entry when its
+memtable passes the size threshold, and a follower under memory pressure asks
+the leader for one. Every replica seals its memtable at that entry, so every
+replica's level-0 runs cover the same log spans and hold the same versions.
+
+A replica writes each sealed memtable as a private level-0 run covering the
+log span `(a, b]`, uploads it under its own path, and swaps its manifest to
+name it with applied index `b`. It may then truncate its log through `b`,
+keeping whatever Raft still needs for lagging peers.
+
+Flushes keep every version. Garbage collection happens in compaction.
+
+## The Manifest
+
+```rust
+struct Manifest {
+    format: u32,
+    range: RangeId,
+    generation: Generation,
+    span: KeySpan,
+    slot: Slot,
+    incarnation: Incarnation,
+    /// One more than the manifest it replaced.
+    sequence: u64,
+    applied_index: LogIndex,
+    applied_term: Term,
+    /// A running checksum of every applied entry.
+    log_checksum: [u8; 32],
+    membership: Configuration,
+    /// The timestamp of the last applied entry.
+    closed: CommitTimestamp,
+    watermark: CommitTimestamp,
+    protected: Vec<Protection>,
+    /// Pending, deferred and decided transactions (08-transactions.md).
+    transactions: FileRef,
+    sessions: FileRef,
+    sorted_runs: Vec<FileRef>,
+    columnar: Vec<FileRef>,
+}
+
+struct FileRef {
+    /// A path under this replica, or a shared object's SHA-256.
+    location: Location,
+    bytes: u64,
+    sha256: [u8; 32],
+    level: u8,
+    /// The keys the range reads from it, which may be narrower than its content.
+    keys: KeySpan,
+    timestamps: (CommitTimestamp, CommitTimestamp),
+    log_span: (LogIndex, LogIndex),
+    /// Blobs its versions point to.
+    blobs: Option<FileRef>,
+}
+```
+
+**Swapping.** Manifests are immutable objects at
+`manifests/<sequence>` under the replica's path. A `CURRENT` object names the
+current one. A swap writes the new manifest, then replaces `CURRENT` with a
+conditional write that succeeds only if `CURRENT` still names the previous
+sequence. A crash before the swap leaves the old manifest current and the new
+one unreferenced. A failed conditional write means another writer holds this
+incarnation's path, and the replica stops with a fencing error.
+
+**Narrow key spans.** A file reference may cover fewer keys than the file
+holds. A split gives each child references to the parent's files with the
+child's span, so a split copies no data.
+
+## Snapshots Are Manifests
+
+A snapshot at index `i` is a manifest at applied index `i` whose files are all
+shared objects.
+
+1. The leader publishes its private runs as shared objects by content and
+   writes a snapshot manifest under the range's `snapshots/` path.
+2. `InstallSnapshot` carries the snapshot manifest's location and SHA-256,
+   never file bytes.
+3. The receiver checks the checksum, writes a manifest for its own slot and
+   incarnation naming the same shared objects, and replays the log from
+   `i + 1`. No peer streams data to it, and nothing on the serving path pauses.
+
+A snapshot manifest also serves new replicas, replica moves and backups. A
+backup pins its snapshot manifest ([01-mvcc.md](01-mvcc.md#garbage-collection)).
+
+## Shared Compaction
+
+Each replica flushes its own level-0 runs. The leader compacts:
+
+1. It merges level-0 runs over a log span `(a, b]` and any higher-level files
+   they overlap, applies the anchor rule at the range's current watermark,
+   and uploads the outputs as shared objects.
+2. It proposes a compaction entry naming the replaced log span, the replaced
+   shared files, the outputs with their metadata, and the watermark used.
+3. Every replica applying the entry swaps its manifest: it drops its own runs
+   inside `(a, b]` and the replaced shared files, and names the outputs. A
+   replica that has not yet flushed through `b` applies the swap after it
+   does.
+
+Flush boundaries are identical on every replica, so the outputs hold exactly
+the versions each replica's own runs held, minus what the watermark removes.
+Outputs whose entry never commits are unreferenced and swept. A new leader
+drops an unfinished compaction and starts its own. The leader may run
+compaction in a separate worker, because only the entry it proposes matters.
+
+## Layout
+
+```text
+<root>/<cluster>/incarnations/<slot>
+<root>/<cluster>/objects/<sha256>
+<root>/<cluster>/ranges/<range>/snapshots/<index>-<term>
+<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/CURRENT
+<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/manifests/<sequence>
+<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/runs/<first>-<last>
+```
+
+Shared objects live once per cluster, so a split, a move or a snapshot shares
+them across ranges. A replica that rejoins under a new incarnation writes a
+new path and never shares private files with the state it retired. A stale
+writer of an old incarnation can write only into a path no live member reads.
+Two writers of one shared object write identical bytes.
+
+## Caches
+
+RAM holds the memtable, decoded blocks and filters. Local disk holds the Raft
+log and cached copies of files. Any cached file may be evicted at any time,
+and a read that misses fetches from object storage. A replica opening a
+range fetches its manifest, index blocks and filters first, so later point
+reads touch at most one data block per level.
+
+Every file read checks its SHA-256 or block checksums. A mismatch is a typed
+corruption error. BasisDB never skips a corrupt file.
+
+## Garbage Collection
+
+**Versions.** Leader compaction applies the anchor rule at the watermark
+recorded in the compaction entry, which never exceeds the range's replicated
+watermark ([01-mvcc.md](01-mvcc.md#garbage-collection)).
+
+**Running reads.** A replica keeps the files a running read uses until the
+read finishes, even after a swap retires them.
+
+**Private files.** A replica deletes its own files once its current manifest
+no longer names them and no running read holds them.
+
+**Shared objects.** A cluster sweeper marks every object named by the
+current manifest of every member, by every snapshot and backup manifest, and
+by every file's blob list. It deletes an unmarked object only when it is older
+than the grace period and every member's durable manifest has applied the
+entry that retired it. A lagging member therefore never loses an object its
+next entry adopts. Removed members do not count. The grace period covers
+uploads whose entries have not yet committed.
+
+## Recovery
+
+A replica boots from its `CURRENT` manifest. It loads its transaction state
+and sessions, opens files lazily, and replays committed entries after the
+applied index. A replica whose local state cannot be proven current follows
+the incarnation rules below and installs a snapshot manifest under its new
+identity.
+
+## Machines That Roll Back
+
+Machines restored from an older disk image forget writes they already made.
+Raft assumes stable storage: a node never forgets its term, its vote, or an
+entry it acknowledged. A node that forgets can vote twice in one term and help
+elect two leaders.
+
+Status: implemented.
+
+- Each node takes an incarnation from a counter object in object storage,
+  changed only by conditional writes. Object storage does not roll back with
+  the machine.
+- A node whose counter object does not exist has never voted. It creates the
+  object at incarnation 1 and boots normally, so a new cluster forms without
+  a rejoin.
+- A graceful shutdown records a digest of the node's Raft state in the counter
+  object. The next boot consumes that proof with one conditional write and
+  resumes as the same member. A second boot from the same image finds the
+  proof consumed.
+- A node that cannot prove its state current rejoins as a new member with a
+  higher incarnation, and a membership change retires the old identity. It
+  moves its old state aside as `stale-<incarnation>` and deletes it only after
+  its new identity becomes a voter.
+- If a majority of members restart without proof, the range refuses writes
+  rather than risk two leaders. `bdb recover --force-new-cluster`, run on one
+  stopped node, keeps the most advanced of its live and stale states by last
+  log term and index, appends a configuration naming only that node at a new
+  incarnation, and warns that writes acknowledged after that state's last
+  entry may be lost. The other nodes then rejoin as new incarnations.
+
+Manifests in object storage shrink that loss: a member that restarts without
+proof still finds its last flushed state intact.
 
 ## Limits
 
-DSQL bounds a transaction to 3,000 rows and 10 MiB and rejects reads older
-than five minutes (§8.1 and §5.3). BasisDB states its limits as numbers and
-refuses requests past them with typed errors. The leader checks each limit at
-admission, before a request enters the log. Applied entries always apply, so
-replicas whose configuration differs never diverge.
+BasisDB states its limits as numbers and refuses requests past them with
+typed errors. The leader checks each limit before a request enters the log.
+Applied entries always apply, so replicas whose configuration differs never
+diverge.
 
 - A transaction carries at most 1,024 operations and 256 KiB of keys and
-  values. The encoded entry then fits one 2 MiB Raft message.
-- `[storage] max_store_bytes` caps the key and value bytes of every version
-  the store holds, including retained history and deleted data, until sorted
-  files land. Deletes and compaction are always admitted, so a full store can
-  recover. Nodes in one cluster share one limit.
-- A read or watch below the retained history fails with `Compacted`.
-
-## Testing
-
-DSQL checks its protocols in TLA+ and P, runs deterministic simulation with
-turmoil, injects faults in production, and differentially tests SQL against
-Aurora PostgreSQL (§6). MemoryDB checks linearizability with Porcupine
-(§7.2.2.2). BasisDB keeps its Raft simulator and Antithesis runs, and adds:
-
-- An epoch-rollback rule in the simulator, with a mutation that disables the
-  incarnation check and must produce two leaders in one term.
-- An Antithesis fault that restores a node's data directory from an older copy.
-- Snapshot verification by log-prefix checksum and rehearsal restore.
-- Differential SQL tests against PostgreSQL for the SQL dialect.
+  inline values. Blob pointers count by their size, not their blob's.
+- `[storage] max_store_bytes` caps the bytes of every version the in-memory
+  store holds. Once sorted runs land it caps the memtable instead. Deletes,
+  compaction and flushes are always admitted, so a full store can recover.
+- A read or change stream below the watermark fails with `Compacted`.
 
 ## Order of Work
 
-1. Incarnations and member replacement, so Machines that roll back are safe.
-2. Recovery after a majority of members restart without stable state. No
-   quorum of current members remains, so the cluster refuses writes, and each
-   such node keeps the state it could not prove current in
-   `stale-<incarnation>` under its data directory. `bdb recover
-   --force-new-cluster`, run on one stopped node, keeps the most advanced of
-   its live and stale states by last log term and index, as etcd's
-   `--force-new-cluster` does. It appends a configuration naming only that
-   node at a new incarnation, which the counter object vouches for, and warns
-   that writes acknowledged after that state's last entry may be lost. The
-   other nodes then rejoin as new incarnations.
-3. Snapshots at a version, written in the background with no apply pause.
-4. Snapshots in object storage, with `InstallSnapshot` carrying a reference.
-5. Sorted files on object storage behind the MVCC keyspace, evaluating SlateDB
-   first.
-6. A journal interface behind the Raft log, so a conditional-append log in
-   object storage can replace replicated local disks where that is cheaper.
+1. Versions become timestamps, with `closed` and the transaction state in the
+   log, and entries in a binary encoding, before any file format exists.
+2. The manifest, with snapshots written in the background at an applied index.
+3. Sorted runs in object storage, flushed per replica at flush entries.
+4. Shared compaction and snapshots as manifests, with `InstallSnapshot`
+   carrying a reference.
+5. Blobs for large values.
+6. Columnar segments under the manifest.
+7. A journal interface behind the Raft log, so a conditional-append log in
+   object storage can replace replicated local disks for ranges that sleep or
+   write rarely.
+
+## Rationale and Rejected Alternatives
+
+**An engine with its own write-ahead log.** Two logs mean two durability
+points, two recovery procedures and every write synced twice. The Raft log
+already orders and persists every entry.
+
+**A general-purpose storage library with its own manifest and fencing.** It
+would bring a second authority for which files exist, a second writer fence
+and its own garbage collection, each of which must agree with Raft and MVCC.
+BasisDB may reuse such a library's file format and block cache, never its
+manifest.
+
+**Whole-state snapshots streamed between peers.** Implemented today. Cost
+grows with the data, the snapshot competes with the apply path, and a lagging
+peer copies everything across the network. A manifest of shared objects costs
+one small object.
+
+**Every replica compacting every level.** Triples compaction CPU and object
+writes, and replicas' files differ physically, so nothing can be shared or
+handed to a new replica.
+
+**The leader writing every file, flushes included.** Followers would download
+data they already hold in memory, and the leader would carry every range's
+write bandwidth. Private flushes cost nothing to share, and only the large,
+long-lived levels are worth sharing.
+
+**Flushing at any index, tagging each version with its log index.** Lets a
+replica flush whenever it likes and split runs at any index, at 8 bytes per
+version. Flush entries cost one tiny entry per flush and keep runs aligned.
+
+**The log itself in object storage.** A conditional append to object storage
+takes tens of milliseconds per commit, and the fast tiers live in one zone. It
+fits ranges that sleep or write rarely, so it stays a later journal behind the
+log interface.
+
+**Other key layouts.** Length-prefixed keys break order across keys of
+different lengths. A timestamp before the key breaks key-ordered scans.
+Uninverted timestamps make a point read seek past every newer version.
+Variable-width timestamps break byte order. A separate keyspace for intents
+costs a second lookup on every read.
+
+## Tests
+
+| Invariant | Model test | Fault injection | History check |
+|---|---|---|---|
+| One write-ahead log | A Hegel state machine drives writes, flushes, compactions, crashes and reopens against a model of every version. A reopened store equals the model at its manifest's applied index, and replay reaches the committed state. A mutant that acknowledges before the log commits must lose a write. | Kill nodes at every sync and upload boundary. `always("an acknowledged write survives restart")`. | Elle list-append finds no lost write. |
+| Rebuildable state | Metamorphic runs: one operation log under different memtable sizes, run sizes, compaction policies and cache sizes returns identical answers. | `always("replica digests match at equal applied index")`. | None. |
+| Atomic manifest | An object-storage wrapper fails, delays or stops any request. `CURRENT` always names a complete manifest. A mutant that swaps `CURRENT` before uploading its files must fail. | Object storage under faults in its own container. `sometimes("swap lost to a crash")`. | None. |
+| Manifest before truncation | A mutant that truncates before the manifest is durable must lose entries on reopen. | Crash between truncation and upload. `always("no applied entry is missing after restart")`. | Elle finds no lost write. |
+| Immutable files | Every read verifies SHA-256. A flipped byte fails with a corruption error. | Corrupt a cached file on disk. `always("corruption is reported, never served")`. | None. |
+| Reachable files stay | Sweeps run against compactions, snapshot installs and lagging followers. A mutant that ignores lagging members must delete an object a follower later needs. | `always("no manifest names a missing object")` and `sometimes("a lagging follower adopted a compaction")`. | None. |
+| Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
+| Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary timestamps sort as `(key, timestamp descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
+| Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
 ## References
 
-- Brooker et al., "Aurora DSQL: Scalable, Multi-Region OLTP", arXiv 2607.13276.
-- Taleb et al., "Amazon MemoryDB: A Fast and Durable Memory-First Cloud
+- P. O'Neil, E. Cheng, D. Gawlick and E. O'Neil, "The Log-Structured
+  Merge-Tree (LSM-Tree)", Acta Informatica 33(4), 1996.
+- L. Lu, T. S. Pillai, A. C. Arpaci-Dusseau and R. H. Arpaci-Dusseau,
+  "WiscKey: Separating Keys from Values in SSD-Conscious Storage", FAST 2016.
+- A. Verbitski et al., "Amazon Aurora: Design Considerations for High
+  Throughput Cloud-Native Relational Databases", SIGMOD 2017.
+- S. Taleb et al., "Amazon MemoryDB: A Fast and Durable Memory-First Cloud
   Database", SIGMOD-Companion 2024.
-- Verbitski et al., "Amazon Aurora: Design Considerations for High Throughput
-  Cloud-Native Relational Databases", SIGMOD 2017.
-- Verbitski et al., "Amazon Aurora: On Avoiding Distributed Consensus for
-  I/Os, Commits, and Membership Changes", SIGMOD 2018.
-- Elhemali et al., "Amazon DynamoDB: A Scalable, Predictably Performant, and
-  Fully Managed NoSQL Database Service", USENIX ATC 2022.
-- Barnhart et al., "Resource Management in Aurora Serverless", PVLDB 17(12),
-  2024.
-- Michael, Ports et al., "Recovering Shared Objects Without Stable Storage",
-  DISC 2017.
-- Neon architecture documentation, neon.tech.
-- SlateDB design documentation, slatedb.io.
+- E. Michael, D. R. K. Ports et al., "Recovering Shared Objects Without Stable
+  Storage", DISC 2017.
