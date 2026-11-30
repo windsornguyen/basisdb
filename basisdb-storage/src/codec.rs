@@ -12,7 +12,8 @@ use crate::document;
 use crate::error::Corruption;
 use crate::key::Kind;
 
-const FORMAT: u8 = 0x01;
+/// Reserved zero byte at the start of every stored value.
+const RESERVED: u8 = 0x00;
 const RELATIVE: u8 = 0x00;
 const EXACT: u8 = 0x01;
 const INLINE: u8 = 0x00;
@@ -42,7 +43,7 @@ impl Stored {
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = vec![FORMAT];
+        let mut out = vec![RESERVED];
         match self {
             Stored::Value { exact, value } => {
                 match exact {
@@ -77,10 +78,7 @@ impl Stored {
 
     pub(crate) fn decode(kind: Kind, bytes: &[u8]) -> Result<Stored, Corruption> {
         let mut reader = Reader::new(bytes);
-        let format = reader.byte("value format")?;
-        if format != FORMAT {
-            return Err(Corruption::Format { what: "stored value", found: format });
-        }
+        reader.byte("reserved byte")?;
         match kind {
             Kind::Value => decode_value(&mut reader),
             Kind::Tombstone => Ok(Stored::Tombstone),

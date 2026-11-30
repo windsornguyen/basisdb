@@ -21,7 +21,7 @@ struct ByWeight;
 
 impl Weighter<BlockId, Arc<Block>> for ByWeight {
     fn weight(&self, _: &BlockId, block: &Arc<Block>) -> u64 {
-        block.weight()
+        block.measure()
     }
 }
 

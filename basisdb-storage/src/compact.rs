@@ -20,7 +20,7 @@ use crate::Revision;
 use crate::codec::Stored;
 use crate::error::{Corruption, Error};
 use crate::fold::{Version, combine, step};
-use crate::fragments::{Fragments, newest_at};
+use crate::fragments::{Fragments, find_newest};
 use crate::key;
 use crate::read::Merged;
 use crate::run::Run;
@@ -36,7 +36,7 @@ const SIZE_RATIO: u64 = 2;
 /// The window a size-tiered policy merges next, from the runs' sizes newest
 /// first: the newest runs while each is at most `SIZE_RATIO` times their
 /// sum so far, so every byte is rewritten a logarithmic number of times.
-pub(crate) fn tiered(sizes: &[u64]) -> Option<std::ops::Range<usize>> {
+pub(crate) fn pick_tiered(sizes: &[u64]) -> Option<std::ops::Range<usize>> {
     let mut total = *sizes.first()?;
     let mut end = 1;
     while end < sizes.len() && sizes[end] <= total.saturating_mul(SIZE_RATIO) {
@@ -49,6 +49,16 @@ pub(crate) fn tiered(sizes: &[u64]) -> Option<std::ops::Range<usize>> {
     (sizes.len() > MAX_RUNS).then_some(0..end.max(2))
 }
 
+/// True when some run in `runs` may hold a version of `user_key`.
+pub(crate) async fn probe(runs: &[Arc<Run>], user_key: &[u8]) -> Result<bool, Error> {
+    for run in runs {
+        if run.may_hold(user_key).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What the window's runs say about one key.
 struct KeyContext<'a> {
     /// Revisions of the window's range tombstones covering the key, newest first.
@@ -59,14 +69,18 @@ struct KeyContext<'a> {
 }
 
 /// The window's range tombstones, cut into fragments.
-pub(crate) fn window_fragments(window: &[Arc<Run>]) -> Fragments {
-    Fragments::build(window.iter().flat_map(|run| run.fragments.tombstones().collect::<Vec<_>>()))
+pub(crate) async fn fragment_window(window: &[Arc<Run>]) -> Result<Fragments, Error> {
+    let mut tombstones = Vec::new();
+    for run in window {
+        tombstones.extend(run.fragments().await?.list());
+    }
+    Ok(Fragments::build(tombstones))
 }
 
 /// The runs of the window a compaction must read: a run goes whole, unread,
 /// when range tombstones at or below the watermark and newer than all of it
 /// cover its key bounds.
-pub(crate) fn readable(
+pub(crate) fn select_unhidden(
     window: &[Arc<Run>],
     fragments: &Fragments,
     watermark: Revision,
@@ -77,7 +91,7 @@ pub(crate) fn readable(
 
 /// The tombstones the output keeps: every one above the watermark, and the
 /// newest at or below it while an older run overlaps its span.
-pub(crate) fn kept_fragments(
+pub(crate) fn trim_fragments(
     fragments: &Fragments,
     older: &[Arc<Run>],
     watermark: Revision,
@@ -85,7 +99,7 @@ pub(crate) fn kept_fragments(
     fragments.retain(|fragment| {
         let mut stack: Vec<Revision> =
             fragment.stack.iter().copied().filter(|revision| *revision > watermark).collect();
-        let anchor = newest_at(&fragment.stack, watermark);
+        let anchor = find_newest(&fragment.stack, watermark);
         if anchor > 0 && older.iter().any(|run| run.file.keys.overlaps(&fragment.span)) {
             stack.push(anchor);
         }
@@ -104,7 +118,7 @@ pub(crate) async fn merge(
     let mut merged = Merged::sequential(inputs);
     while let Some((user_key, versions)) = merged.next_key().await? {
         let stack = fragments.find(&user_key).map_or(&[][..], |fragment| &fragment.stack[..]);
-        let complete = !older.iter().any(|run| run.may_hold(&user_key));
+        let complete = !probe(older, &user_key).await?;
         let context = KeyContext { stack, watermark, complete };
         let output = resolve(versions, &context).map_err(|reason| {
             Error::corrupt(inputs.first().map_or("", |run| run.file.location.as_str()), reason)
@@ -124,16 +138,16 @@ type Below = Option<Option<Record>>;
 /// One key's output versions, newest first, from its versions in the
 /// window, newest first.
 fn resolve(versions: Vec<Version>, context: &KeyContext<'_>) -> Result<Vec<Version>, Corruption> {
-    let hidden = newest_at(context.stack, context.watermark);
+    let hidden = find_newest(context.stack, context.watermark);
     let versions: Vec<Version> = versions.into_iter().filter(|v| v.revision >= hidden).collect();
-    let known = known_records(&versions, context, hidden)?;
+    let known = fold_known(&versions, context, hidden)?;
     let anchor = versions.iter().position(|v| v.revision <= context.watermark);
     let above = anchor.unwrap_or(versions.len());
     let mut output: Vec<Version> =
-        versions[..above].iter().zip(&known[..above]).map(|(v, k)| exact(v, k)).collect();
+        versions[..above].iter().zip(&known[..above]).map(|(v, k)| make_exact(v, k)).collect();
     if let Some(anchor) = anchor {
         match &known[anchor] {
-            Some(Some(_)) => output.push(exact(&versions[anchor], &known[anchor])),
+            Some(Some(_)) => output.push(make_exact(&versions[anchor], &known[anchor])),
             // Elision: a tombstone at or below the watermark goes with every
             // version beneath it once the window holds all of them.
             Some(None) if context.complete => {}
@@ -149,7 +163,7 @@ fn resolve(versions: Vec<Version>, context: &KeyContext<'_>) -> Result<Vec<Versi
 }
 
 /// The record each version leaves, where the window determines it.
-fn known_records(
+fn fold_known(
     versions: &[Version],
     context: &KeyContext<'_>,
     hidden: Revision,
@@ -175,7 +189,7 @@ fn known_records(
 }
 
 /// The version with exact metadata when its record is known.
-fn exact(version: &Version, known: &Below) -> Version {
+fn make_exact(version: &Version, known: &Below) -> Version {
     match known {
         Some(Some(record)) => Version {
             revision: version.revision,

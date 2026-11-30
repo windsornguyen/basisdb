@@ -19,7 +19,7 @@ mod common;
 
 use std::sync::Arc;
 
-use basisdb_mvcc::{Mutation, Op, Store, Txn, Value};
+use basisdb_mvcc::{Events, Mutation, Op, Store, Txn, Value};
 use basisdb_storage::{Engine, EngineOptions, Error};
 use futures_util::TryStreamExt;
 use hegel::TestCase;
@@ -61,14 +61,14 @@ fn a_flipped_byte_is_reported_never_served(tc: TestCase) {
     runtime.block_on(async {
         let objects = Arc::new(InMemory::new());
         let root = Path::from("replica");
-        let engine = Engine::open(objects.clone(), root.clone(), options()).await.unwrap();
+        let mut engine = Engine::open(objects.clone(), root.clone(), options()).await.unwrap();
         let reference = Store::new();
         let writes = 1 + common::draw::index(&tc, 30);
         for version in 1..=writes as u64 {
             let txn = Txn { success: vec![op(&tc)], ..Txn::default() };
             assert_eq!(
-                engine.apply(version, txn.clone()).await.ok(),
-                reference.apply(version, txn).ok()
+                engine.apply(version, txn.clone(), Events::Collect).await.ok(),
+                reference.apply(version, txn, Events::Collect).ok()
             );
             if common::draw::index(&tc, 4) == 0 {
                 engine.flush(version).await.unwrap();
@@ -77,14 +77,14 @@ fn a_flipped_byte_is_reported_never_served(tc: TestCase) {
         engine.flush(writes as u64).await.unwrap();
         drop(engine);
         let victim = flip(&objects, &tc).await;
-        let engine = match Engine::open(objects.clone(), root, options()).await {
+        let mut engine = match Engine::open(objects.clone(), root, options()).await {
             Ok(engine) => engine,
             Err(error) => {
                 return assert!(corrupt(&error), "reopening after flipping {victim}: {error}");
             }
         };
         for key in common::draw::KEYS {
-            match engine.get(key, writes as u64).await {
+            match engine.reader().get(key, writes as u64).await {
                 Ok(found) => {
                     assert_eq!(found, reference.get(key, writes as u64).unwrap(), "{key:?}");
                 }
@@ -93,7 +93,7 @@ fn a_flipped_byte_is_reported_never_served(tc: TestCase) {
                 }
             }
         }
-        let runs = engine.manifest().await.runs.len();
+        let runs = engine.manifest().runs.len();
         let compacted = engine.compact_runs(0..runs).await;
         assert!(
             compacted.as_ref().is_err_and(corrupt),

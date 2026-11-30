@@ -28,8 +28,8 @@ pub enum Corruption {
     Terminator,
     #[error("The escaped key holds a 0x00 byte that is not followed by 0xFF.")]
     Escape,
-    #[error("The format byte {found:#04x} of the {what} is unknown.")]
-    Format { what: &'static str, found: u8 },
+    #[error("The run footer does not begin with the BASISRUN magic.")]
+    Magic,
     #[error("The {what} tag {found:#04x} is unknown.")]
     Tag { what: &'static str, found: u8 },
     #[error("A document string is not valid UTF-8.")]
@@ -42,8 +42,6 @@ pub enum Corruption {
     FoldedDeltaWithoutBase { folds: u64 },
     #[error("The manifest named {name} holds sequence {found}.")]
     ManifestName { name: String, found: u64 },
-    #[error("The manifest does not parse: {0}.")]
-    Manifest(String),
 }
 
 #[derive(Debug, Error)]
@@ -69,6 +67,8 @@ pub enum Error {
     FlushOutOfRange { through: Revision, flushed: Revision, applied: Revision },
     #[error("The compaction window {start}..{end} is not a nonempty range of the {runs} runs.")]
     Window { start: usize, end: usize, runs: usize },
+    #[error("The compaction's inputs are no longer adjacent runs of the current view.")]
+    Superseded,
 }
 
 impl Error {

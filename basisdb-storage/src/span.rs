@@ -8,12 +8,11 @@
 use std::ops::Bound;
 
 use basisdb_mvcc::KeyRange;
-use serde::{Deserialize, Serialize};
 
 use crate::key;
 
 /// The user keys `[start, end)`. No `end` means every key from `start` on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: Vec<u8>,
     pub end: Option<Vec<u8>>,
@@ -91,7 +90,7 @@ impl Span {
     }
 
     /// The stored keys of every version of every key in the span.
-    pub fn stored(&self) -> (Vec<u8>, Option<Vec<u8>>) {
-        (key::prefix(&self.start), self.end.as_deref().map(key::prefix))
+    pub fn to_stored(&self) -> (Vec<u8>, Option<Vec<u8>>) {
+        (key::escape(&self.start), self.end.as_deref().map(key::escape))
     }
 }

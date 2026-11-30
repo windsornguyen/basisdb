@@ -104,7 +104,7 @@ impl Block {
     }
 
     /// Bytes the decoded block occupies, which the cache budgets.
-    pub(crate) fn weight(&self) -> u64 {
+    pub(crate) fn measure(&self) -> u64 {
         let bytes: usize =
             self.entries.iter().map(|(key, value)| key.len() + value.len() + ENTRY_OVERHEAD).sum();
         bytes as u64

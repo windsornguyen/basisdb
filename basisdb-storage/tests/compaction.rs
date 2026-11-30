@@ -25,7 +25,7 @@ mod common;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use basisdb_mvcc::{KeyRange, MAX_VALUE_BYTES, Mutation, Op, Store, Txn, Value, Version};
+use basisdb_mvcc::{Events, KeyRange, MAX_VALUE_BYTES, Mutation, Op, Store, Txn, Value, Version};
 use basisdb_storage::{Engine, EngineOptions, Snapshots, Span};
 use common::draw::index;
 use hegel::TestCase;
@@ -80,24 +80,25 @@ fn range_delete(tc: &TestCase) -> Op {
 }
 
 async fn check(engine: &Engine, reference: &Store, watermark: Version, writes: Version) {
+    let reader = engine.reader();
     for at in watermark..=writes {
         for key in KEYS {
             assert_eq!(
-                engine.get(key, at).await.unwrap(),
+                reader.get(key, at).await.unwrap(),
                 reference.get(key, at).unwrap(),
                 "get {key:?} at {at}"
             );
         }
         let expected = reference.scan(&all(), at, usize::MAX).unwrap();
         assert_eq!(
-            engine.scan(&Span::all(), at, usize::MAX).await.unwrap(),
+            reader.scan(&Span::all(), at, usize::MAX).await.unwrap(),
             expected,
             "scan at {at}"
         );
     }
     let expected = Snapshots::events(reference, &all(), watermark + 1..=writes).await.unwrap();
     assert_eq!(
-        engine.events(&Span::all(), watermark + 1..=writes).await.unwrap(),
+        reader.events(&Span::all(), watermark + 1..=writes).await.unwrap(),
         expected,
         "events"
     );
@@ -110,15 +111,19 @@ fn engine_options() -> EngineOptions {
 /// Apply `op`'s writes at `versions` to both, flushing at random points.
 async fn apply(
     tc: &TestCase,
-    engine: &Engine,
+    engine: &mut Engine,
     reference: &Store,
     versions: std::ops::RangeInclusive<Version>,
     op: impl Fn(&TestCase) -> Op,
 ) {
     for version in versions {
         let txn = Txn { success: vec![op(tc)], ..Txn::default() };
-        let expected = reference.apply(version, txn.clone()).unwrap();
-        assert_eq!(engine.apply(version, txn).await.unwrap(), expected, "apply at {version}");
+        let expected = reference.apply(version, txn.clone(), Events::Collect).unwrap();
+        assert_eq!(
+            engine.apply(version, txn, Events::Collect).await.unwrap(),
+            expected,
+            "apply at {version}"
+        );
         if index(tc, 1) == 0 {
             engine.flush(version).await.unwrap();
         }
@@ -130,7 +135,7 @@ async fn apply(
 /// window lacks the base the oldest run holds.
 async fn compact(
     tc: &TestCase,
-    engine: &Engine,
+    engine: &mut Engine,
     reference: &Store,
     writes: Version,
     spare_oldest: bool,
@@ -139,8 +144,8 @@ async fn compact(
     for _ in 0..=index(tc, 3) {
         watermark = common::draw::version(tc, watermark, writes);
         reference.compact(watermark).unwrap();
-        engine.compact(watermark).await.unwrap();
-        let runs = engine.manifest().await.runs.len();
+        engine.compact(watermark).unwrap();
+        let runs = engine.manifest().runs.len();
         let eligible = if spare_oldest && runs > 1 { runs - 1 } else { runs };
         // A compaction can leave no run when every version it held is gone.
         if eligible > 0 {
@@ -164,28 +169,28 @@ fn runtime() -> tokio::runtime::Runtime {
 #[hegel::test]
 fn folding_deltas_changes_no_read(tc: TestCase) {
     runtime().block_on(async {
-        let (engine, reference) = (open().await, Store::new());
+        let (mut engine, reference) = (open().await, Store::new());
         let width = 1 + index(&tc, 1);
         let base = |tc: &TestCase| Op::Put {
             key: KEYS[0].to_vec(),
             value: Value::Bytes(vec![7; MAX_VALUE_BYTES - index(tc, 2 * width)]),
         };
-        apply(&tc, &engine, &reference, 1..=1, base).await;
+        apply(&tc, &mut engine, &reference, 1..=1, base).await;
         engine.flush(1).await.unwrap();
         let writes = 4 + index(&tc, 16) as Version;
-        apply(&tc, &engine, &reference, 2..=writes, |tc| delta(tc, width)).await;
+        apply(&tc, &mut engine, &reference, 2..=writes, |tc| delta(tc, width)).await;
         engine.flush(writes).await.unwrap();
-        compact(&tc, &engine, &reference, writes, tc.draw(gs::booleans())).await;
+        compact(&tc, &mut engine, &reference, writes, tc.draw(gs::booleans())).await;
     });
 }
 
 #[hegel::test]
 fn range_deletes_hide_the_same_versions_in_every_grouping(tc: TestCase) {
     runtime().block_on(async {
-        let (engine, reference) = (open().await, Store::new());
+        let (mut engine, reference) = (open().await, Store::new());
         let writes = 2 + index(&tc, 18) as Version;
-        apply(&tc, &engine, &reference, 1..=writes, range_delete).await;
+        apply(&tc, &mut engine, &reference, 1..=writes, range_delete).await;
         engine.flush(writes).await.unwrap();
-        compact(&tc, &engine, &reference, writes, false).await;
+        compact(&tc, &mut engine, &reference, writes, false).await;
     });
 }

@@ -17,6 +17,7 @@ use basisdb_mvcc::Event;
 use crate::Revision;
 use crate::codec::Stored;
 use crate::error::Error;
+use crate::fragments::Fragments;
 use crate::read::{Merged, View};
 use crate::span::Span;
 
@@ -39,7 +40,7 @@ pub(crate) async fn collect(
             events.push(Event { key: user_key.clone(), revision: found.revision, record });
         }
     }
-    for (revision, spans) in range_deletes(view, span, start, through) {
+    for (revision, spans) in collect_range_deletes(view, span, start, through).await? {
         let mut deleted = std::collections::BTreeSet::new();
         for deleted_span in spans {
             let page = view.scan(&deleted_span, revision - 1, usize::MAX).await?;
@@ -54,22 +55,28 @@ pub(crate) async fn collect(
 }
 
 /// The spans each range tombstone in the window deleted, clipped to `span`.
-fn range_deletes(
+async fn collect_range_deletes(
     view: &View,
     span: &Span,
     start: Revision,
     through: Revision,
-) -> BTreeMap<Revision, Vec<Span>> {
+) -> Result<BTreeMap<Revision, Vec<Span>>, Error> {
+    let mut sources: Vec<Fragments> =
+        view.memtables.iter().map(|memtable| memtable.copy_tombstones()).collect();
+    for run in &view.runs {
+        let (oldest, newest) = run.file.timestamps;
+        if run.file.keys.overlaps(span) && oldest <= through && newest >= start {
+            sources.push(run.fragments().await?.clone());
+        }
+    }
     let mut deletes: BTreeMap<Revision, Vec<Span>> = BTreeMap::new();
-    let sources = std::iter::once(view.memtable.tombstones())
-        .chain(view.runs.iter().map(|run| run.fragments.clone()));
-    for fragments in sources {
-        for (deleted, revision) in fragments.tombstones() {
+    for fragments in &sources {
+        for (deleted, revision) in fragments.list() {
             let clipped = deleted.intersect(span);
             if (start..=through).contains(&revision) && !clipped.is_empty() {
                 deletes.entry(revision).or_default().push(clipped);
             }
         }
     }
-    deletes
+    Ok(deletes)
 }

@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use basisdb_mvcc::{Op, Store, Txn, Value};
+use basisdb_mvcc::{Events, Op, Store, Txn, Value};
 use basisdb_storage::{Engine, EngineOptions, Snapshots};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
@@ -68,10 +68,10 @@ fn args() -> Args {
 async fn load_engine(args: &Args) -> Engine {
     let local = LocalFileSystem::new_with_prefix(&args.dir).expect("the directory exists");
     let options = EngineOptions { cache_bytes: args.cache_bytes, ..EngineOptions::default() };
-    let engine = Engine::open(Arc::new(local), Path::from("bench"), options).await.unwrap();
+    let mut engine = Engine::open(Arc::new(local), Path::from("bench"), options).await.unwrap();
     let started = Instant::now();
     for index in 0..args.keys {
-        engine.apply(index + 1, put(index)).await.unwrap();
+        engine.apply(index + 1, put(index), Events::Skip).await.unwrap();
         if engine.memtable_bytes() > args.memtable_bytes {
             engine.flush(index + 1).await.unwrap();
             while engine.compact_tiered().await.unwrap() {}
@@ -80,7 +80,7 @@ async fn load_engine(args: &Args) -> Engine {
     engine.flush(args.keys).await.unwrap();
     while engine.compact_tiered().await.unwrap() {}
     report_apply(args, started);
-    let manifest = engine.manifest().await;
+    let manifest = engine.manifest();
     let bytes: u64 = manifest.runs.iter().map(|run| run.bytes).sum();
     println!("runs {} file_bytes {bytes}", manifest.runs.len());
     engine
@@ -90,7 +90,7 @@ fn load_store(args: &Args) -> Store {
     let store = Store::new();
     let started = Instant::now();
     for index in 0..args.keys {
-        store.apply(index + 1, put(index)).unwrap();
+        store.apply(index + 1, put(index), Events::Skip).unwrap();
     }
     report_apply(args, started);
     println!("store_bytes {}", store.bytes());

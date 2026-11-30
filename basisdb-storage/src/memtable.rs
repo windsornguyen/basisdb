@@ -55,7 +55,7 @@ impl Memtable {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn tombstones(&self) -> Fragments {
+    pub(crate) fn copy_tombstones(&self) -> Fragments {
         self.read_tombstones().clone()
     }
 
@@ -64,8 +64,8 @@ impl Memtable {
     }
 
     /// The stored versions of `user_key` at or below `at`, newest first.
-    pub(crate) fn versions(&self, user_key: &[u8], at: Revision) -> Vec<Entry> {
-        let prefix = key::prefix(user_key);
+    pub(crate) fn read_versions(&self, user_key: &[u8], at: Revision) -> Vec<Entry> {
+        let prefix = key::escape(user_key);
         let seek = key::seek(user_key, at);
         let mut out = Vec::new();
         let mut entry = self.entries.lower_bound(Bound::Included(&seek));
@@ -89,6 +89,16 @@ impl Memtable {
         Some((entry.key().clone(), entry.value().clone()))
     }
 
+    /// Insert every entry and range tombstone of this memtable into `target`.
+    pub(crate) fn copy_into(&self, target: &Memtable) {
+        for entry in &self.entries {
+            target.insert(entry.key().clone(), entry.value().clone());
+        }
+        for (span, revision) in self.read_tombstones().list() {
+            target.insert_range(span, revision);
+        }
+    }
+
     /// A memtable holding the versions and tombstones above `through`.
     pub(crate) fn split_above(&self, through: Revision) -> Result<Memtable, Corruption> {
         let rest = Memtable::default();
@@ -97,7 +107,7 @@ impl Memtable {
                 rest.insert(entry.key().clone(), entry.value().clone());
             }
         }
-        for (span, revision) in self.read_tombstones().tombstones() {
+        for (span, revision) in self.read_tombstones().list() {
             if revision > through {
                 rest.insert_range(span, revision);
             }

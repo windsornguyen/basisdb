@@ -6,14 +6,16 @@
 //! Applying a transaction: the contract of `basisdb_mvcc::Store::apply`.
 //!
 //! Puts store relative metadata and the associative mutations store
-//! deltas, so the stored versions never depend on a read. Each written
-//! key is still read once, because the outcome's events carry the record
-//! each write leaves.
+//! deltas, so the stored versions never depend on a read. A written key is
+//! read on apply only when the caller asks for events.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use basisdb_mvcc::txn::check_writes;
-use basisdb_mvcc::{Compare, Conflict, Event, Mutation, Op, Response, Txn, TxnOutcome, Value};
+use basisdb_mvcc::{
+    Compare, Conflict, Event, Events, Mutation, Op, Response, Txn, TxnOutcome, Value,
+};
 
 use crate::Revision;
 use crate::codec::Stored;
@@ -21,6 +23,7 @@ use crate::engine::Engine;
 use crate::error::Error;
 use crate::fold::{Version, step};
 use crate::key;
+use crate::memtable::Memtable;
 use crate::read::{MEMTABLE, View};
 use crate::span::Span;
 
@@ -28,29 +31,44 @@ impl Engine {
     /// Evaluate the compares at the last applied revision, then run the
     /// chosen branch at `version`. Every refusal happens before the first
     /// write, so a refused transaction changes nothing.
-    pub async fn apply(&self, version: Revision, txn: Txn) -> Result<TxnOutcome, Error> {
-        let _writer = self.inner.writer.lock().await;
-        let last = self.applied();
+    pub async fn apply(
+        &mut self,
+        version: Revision,
+        txn: Txn,
+        events: Events,
+    ) -> Result<TxnOutcome, Error> {
+        let last = self.reader().applied();
         if version <= last {
             return Err(Conflict::VersionNotIncreasing { version, last }.into());
         }
         check_writes(&txn.success)?;
         check_writes(&txn.failure)?;
-        let view = self.inner.view();
+        let view = self.shared.view();
         let mut succeeded = true;
         for compare in &txn.compares {
             succeeded &= holds(&view, compare, last).await?;
         }
         let ops = if succeeded { txn.success } else { txn.failure };
         check_atomic(&view, &ops, last).await?;
-        let mut events = Vec::new();
+        // The branch writes a staging memtable that its own reads see, so a
+        // cancelled apply leaves the shared memtable untouched.
+        let staging = Arc::new(Memtable::default());
+        let mut memtables = vec![staging.clone()];
+        memtables.extend(view.memtables.iter().cloned());
+        let staged = View { memtables, runs: view.runs.clone() };
+        let mut written = match events {
+            Events::Collect => Some(Vec::new()),
+            Events::Skip => None,
+        };
         let mut responses = Vec::with_capacity(ops.len());
         for op in ops {
-            responses.push(execute(&view, op, version, &mut events).await?);
+            responses.push(execute(&staged, op, version, &mut written).await?);
         }
+        staging.copy_into(view.active());
+        self.shared.applied.store(version, Ordering::Release);
+        let mut events = written.unwrap_or_default();
         // Stable, so the keys one op writes keep their order.
         events.sort_by(|a, b| a.key.cmp(&b.key));
-        self.inner.applied.store(version, Ordering::Release);
         Ok(TxnOutcome { succeeded, responses, events })
     }
 }
@@ -80,7 +98,7 @@ async fn execute(
     view: &View,
     op: Op,
     version: Revision,
-    events: &mut Vec<Event>,
+    events: &mut Option<Vec<Event>>,
 ) -> Result<Response, Error> {
     match op {
         Op::Put { key, value } => {
@@ -110,20 +128,23 @@ async fn execute(
     }
 }
 
-/// Insert one version and record its event.
+/// Insert one version and record its event when asked.
 async fn write(
     view: &View,
     user_key: Vec<u8>,
     stored: Stored,
     version: Revision,
-    events: &mut Vec<Event>,
+    events: &mut Option<Vec<Event>>,
 ) -> Result<(), Error> {
-    let previous = view.get(&user_key, version).await?.map(|kv| kv.record);
-    let written = Version { revision: version, stored };
-    let record = step(previous, &written).map_err(|reason| Error::corrupt(MEMTABLE, reason))?;
-    let stored_key = key::encode(&user_key, version, written.stored.kind());
-    view.memtable.insert(stored_key, written.stored.encode());
-    events.push(Event { key: user_key, revision: version, record });
+    let encoded_key = key::encode(&user_key, version, stored.kind());
+    let encoded_value = stored.encode();
+    if let Some(events) = events {
+        let previous = view.get(&user_key, version).await?.map(|kv| kv.record);
+        let written = Version { revision: version, stored };
+        let record = step(previous, &written).map_err(|reason| Error::corrupt(MEMTABLE, reason))?;
+        events.push(Event { key: user_key, revision: version, record });
+    }
+    view.active().insert(encoded_key, encoded_value);
     Ok(())
 }
 
@@ -133,7 +154,7 @@ async fn delete(
     view: &View,
     span: &Span,
     version: Revision,
-    events: &mut Vec<Event>,
+    events: &mut Option<Vec<Event>>,
 ) -> Result<Response, Error> {
     if span.is_empty() {
         return Ok(Response::DeleteRange { deleted: 0 });
@@ -144,15 +165,17 @@ async fn delete(
     }
     if span.is_point() {
         let stored_key = key::encode(&span.start, version, key::Kind::Tombstone);
-        view.memtable.insert(stored_key, Stored::Tombstone.encode());
+        view.active().insert(stored_key, Stored::Tombstone.encode());
     } else {
-        view.memtable.insert_range(span.clone(), version);
+        view.active().insert_range(span.clone(), version);
     }
     let deleted = live.len() as u64;
-    events.extend(live.into_iter().map(|kv| Event {
-        key: kv.key,
-        revision: version,
-        record: None,
-    }));
+    if let Some(events) = events {
+        events.extend(live.into_iter().map(|kv| Event {
+            key: kv.key,
+            revision: version,
+            record: None,
+        }));
+    }
     Ok(Response::DeleteRange { deleted })
 }

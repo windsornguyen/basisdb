@@ -34,8 +34,7 @@ use crate::manifest::FileRef;
 use crate::span::Span;
 
 pub(crate) const MAGIC: &[u8; 8] = b"BASISRUN";
-pub(crate) const FORMAT: u32 = 1;
-/// magic, format, metadata offset, three section lengths, hash count, CRC.
+/// magic, reserved, metadata offset, three section lengths, hash count, CRC.
 pub(crate) const FOOTER: usize = 8 + 4 + 8 + 8 + 8 + 8 + 4 + 4;
 /// About a 1% false-positive rate with seven hashes.
 const FILTER_BITS_PER_KEY: u64 = 10;
@@ -60,7 +59,7 @@ pub(crate) struct Parts {
 }
 
 /// A stable hash of a user-key prefix, the filter's input.
-pub(crate) fn filter_hash(prefix: &[u8]) -> u64 {
+pub(crate) fn hash_prefix(prefix: &[u8]) -> u64 {
     twox_hash::XxHash3_64::oneshot(prefix)
 }
 
@@ -112,9 +111,9 @@ impl RunWriter {
         let decoded =
             key::decode(stored).map_err(|reason| Error::corrupt(&self.location, reason))?;
         if decoded.prefix != self.last_prefix.as_slice() {
-            self.filter.insert_hash(filter_hash(decoded.prefix));
+            self.filter.insert_hash(hash_prefix(decoded.prefix));
             self.last_prefix = decoded.prefix.to_vec();
-            self.last_key = key::user_key(decoded.prefix)
+            self.last_key = key::unescape(decoded.prefix)
                 .map_err(|reason| Error::corrupt(&self.location, reason))?;
             self.first_key.get_or_insert_with(|| self.last_key.clone());
         }
@@ -162,11 +161,12 @@ impl RunWriter {
         if !self.block.is_empty() {
             self.flush_block().await?;
         }
-        fragments.revisions().for_each(|revision| self.widen(revision));
+        fragments.list_revisions().for_each(|revision| self.widen(revision));
         let meta_offset = self.offset;
         let lengths = self.write_sections(&fragments);
         let mut footer = MAGIC.to_vec();
-        footer.extend_from_slice(&FORMAT.to_be_bytes());
+        // Reserved zero bytes.
+        footer.extend_from_slice(&[0; 4]);
         footer.extend_from_slice(&meta_offset.to_be_bytes());
         for len in lengths {
             footer.extend_from_slice(&len.to_be_bytes());
@@ -174,7 +174,7 @@ impl RunWriter {
         footer.extend_from_slice(&FILTER_HASHES.to_be_bytes());
         seal(&mut footer, 0);
         self.write(&footer);
-        let keys = self.keys(&fragments);
+        let keys = self.measure_keys(&fragments);
         let timestamps = self.revisions.unwrap_or((0, 0));
         let (bytes, entries) = (self.offset, self.entries);
         let sha256: [u8; 32] = self.digest.finalize().into();
@@ -218,12 +218,12 @@ impl RunWriter {
         lengths
     }
 
-    fn keys(&self, fragments: &Fragments) -> Span {
+    fn measure_keys(&self, fragments: &Fragments) -> Span {
         let points = self
             .first_key
             .as_ref()
             .map(|first| Span { start: first.clone(), end: Span::point(&self.last_key).end });
-        match (points, fragments.bounds()) {
+        match (points, fragments.measure()) {
             (Some(points), Some(ranges)) => points.union(&ranges),
             (Some(span), None) | (None, Some(span)) => span,
             (None, None) => Span { start: Vec::new(), end: Some(Vec::new()) },

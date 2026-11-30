@@ -9,7 +9,7 @@
 use std::future::ready;
 use std::ops::RangeInclusive;
 
-use basisdb_mvcc::{Event, KeyRange, KeyValue, Page, Pin, Store, Txn, TxnOutcome, Version};
+use basisdb_mvcc::{Event, Events, KeyRange, KeyValue, Page, Pin, Store, Txn, TxnOutcome, Version};
 
 use crate::engine::{Engine, EnginePin};
 use crate::error::Error;
@@ -27,13 +27,14 @@ pub trait Snapshots: Send + Sync {
     fn watermark(&self) -> Version;
 
     fn apply(
-        &self,
+        &mut self,
         version: Version,
         txn: Txn,
+        events: Events,
     ) -> impl Future<Output = Result<TxnOutcome, Error>> + Send;
 
     /// Raise the watermark to `below`.
-    fn compact(&self, below: Version) -> impl Future<Output = Result<(), Error>> + Send;
+    fn compact(&mut self, below: Version) -> Result<(), Error>;
 
     fn get(
         &self,
@@ -84,15 +85,16 @@ impl Snapshots for Store {
     }
 
     fn apply(
-        &self,
+        &mut self,
         version: Version,
         txn: Txn,
+        events: Events,
     ) -> impl Future<Output = Result<TxnOutcome, Error>> + Send {
-        ready(Store::apply(self, version, txn).map_err(Error::from))
+        ready(Store::apply(self, version, txn, events).map_err(Error::from))
     }
 
-    fn compact(&self, below: Version) -> impl Future<Output = Result<(), Error>> + Send {
-        ready(Store::compact(self, below).map_err(Error::from))
+    fn compact(&mut self, below: Version) -> Result<(), Error> {
+        Ok(Store::compact(self, below)?)
     }
 
     fn get(
@@ -151,27 +153,32 @@ impl Snapshots for Engine {
     type Pin<'a> = EnginePin;
 
     fn applied(&self) -> Version {
-        Engine::applied(self)
+        self.reader().applied()
     }
 
     fn watermark(&self) -> Version {
-        Engine::watermark(self)
+        self.reader().watermark()
     }
 
-    async fn apply(&self, version: Version, txn: Txn) -> Result<TxnOutcome, Error> {
-        Engine::apply(self, version, txn).await
+    async fn apply(
+        &mut self,
+        version: Version,
+        txn: Txn,
+        events: Events,
+    ) -> Result<TxnOutcome, Error> {
+        Engine::apply(self, version, txn, events).await
     }
 
-    async fn compact(&self, below: Version) -> Result<(), Error> {
-        Engine::compact(self, below).await
+    fn compact(&mut self, below: Version) -> Result<(), Error> {
+        Engine::compact(self, below)
     }
 
     async fn get(&self, key: &[u8], at: Version) -> Result<Option<KeyValue>, Error> {
-        Engine::get(self, key, at).await
+        self.reader().get(key, at).await
     }
 
     async fn scan(&self, keys: &KeyRange, at: Version, limit: usize) -> Result<Page, Error> {
-        Engine::scan(self, &Span::of(keys), at, limit).await
+        self.reader().scan(&Span::of(keys), at, limit).await
     }
 
     async fn events(
@@ -179,11 +186,11 @@ impl Snapshots for Engine {
         keys: &KeyRange,
         versions: RangeInclusive<Version>,
     ) -> Result<Vec<Event>, Error> {
-        Engine::events(self, &Span::of(keys), versions).await
+        self.reader().events(&Span::of(keys), versions).await
     }
 
     fn pin(&self, at: Version) -> Result<EnginePin, Error> {
-        Engine::pin(self, at)
+        self.reader().pin(at)
     }
 }
 

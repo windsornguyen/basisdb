@@ -22,13 +22,15 @@
 
 mod common;
 
+use std::fmt::Display;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use basisdb_mvcc::{KeyRange, Pin, Store, Txn, TxnOutcome, Version};
+use basisdb_mvcc::{Events, KeyRange, Pin, Store, Txn, TxnOutcome, Version};
 use basisdb_storage::{Engine, EngineOptions, EnginePin, Error, Snapshot, Snapshots};
 use common::crash::CrashStore;
 use common::draw;
+use futures_util::TryStreamExt;
 use hegel::TestCase;
 use hegel::generators as gs;
 use object_store::ObjectStore;
@@ -44,7 +46,7 @@ enum Entry {
 
 /// Errors compare by their sentence: refusals are deterministic, and an
 /// engine-only failure differs from every store answer.
-fn plain<T>(result: Result<T, Error>) -> Result<T, String> {
+fn plain<T, E: Display>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|error| error.to_string())
 }
 
@@ -101,7 +103,7 @@ impl Model {
     fn check_keys(&self, at: Version, context: &str) {
         for key in draw::KEYS {
             let expected = plain(self.block_on(Snapshots::get(self.store, key, at)));
-            let actual = plain(self.block_on(self.engine.get(key, at)));
+            let actual = plain(self.block_on(self.engine.reader().get(key, at)));
             assert_eq!(actual, expected, "{context}: get {key:?} at {at}");
         }
     }
@@ -131,20 +133,41 @@ impl Model {
         self.check_pins(context);
     }
 
+    /// After a clean commit, only the current manifest stays in `manifests/`.
+    fn check_manifests(&self, context: &str) {
+        let prefix = Path::from("replica/manifests");
+        let listed: Vec<_> =
+            self.block_on(self.objects.list(Some(&prefix)).try_collect()).expect("manifests list");
+        let sequence = self.engine.manifest().sequence;
+        let expected = usize::from(sequence != 0);
+        assert_eq!(listed.len(), expected, "{context}: manifests kept");
+        if let Some(meta) = listed.first() {
+            assert_eq!(
+                meta.location.filename().and_then(|name| name.parse::<u64>().ok()),
+                Some(sequence),
+                "{context}: manifest sequence"
+            );
+        }
+    }
+
     /// Drop the engine and its pins, reopen from the manifest, then replay
     /// the log entries the manifest does not hold.
-    fn restart(&mut self, context: &str) {
+    fn restart(&mut self, context: &str, expect_exact: bool) {
+        let before = self.engine.manifest().clone();
         self.pins.clear();
         self.objects.disarm();
-        let engine =
+        let mut engine =
             self.block_on(open(&self.objects)).expect("a replica reopens from its manifest");
-        let applied = engine.applied();
+        if expect_exact {
+            assert_eq!(engine.manifest(), &before, "{context}: manifest after clean restart");
+        }
+        let applied = engine.reader().applied();
         assert!(applied <= self.last, "{context}: reopened past the log at {applied}");
         if self.watermark <= applied {
             for at in [self.watermark, applied] {
                 for key in draw::KEYS {
                     let expected = plain(self.block_on(Snapshots::get(self.store, key, at)));
-                    let actual = plain(self.block_on(engine.get(key, at)));
+                    let actual = plain(self.block_on(engine.reader().get(key, at)));
                     assert_eq!(actual, expected, "{context}: reopened get {key:?} at {at}");
                 }
             }
@@ -152,24 +175,29 @@ impl Model {
         for entry in self.log.clone() {
             match entry {
                 Entry::Apply { version, txn, outcome } if version > applied => {
-                    let replayed =
-                        self.block_on(engine.apply(version, txn)).expect("a logged entry replays");
+                    let replayed = self
+                        .block_on(engine.apply(version, txn, Events::Collect))
+                        .expect("a logged entry replays");
                     assert_eq!(replayed, outcome, "{context}: replay at {version}");
                 }
-                Entry::Watermark(below) if below > engine.watermark() => {
-                    self.block_on(engine.compact(below)).expect("a logged watermark replays");
+                Entry::Watermark(below) if below > engine.reader().watermark() => {
+                    engine.compact(below).expect("a logged watermark replays");
                 }
                 _ => {}
             }
         }
-        assert_eq!(engine.applied(), self.last, "{context}: applied after replay");
-        assert_eq!(engine.watermark(), self.watermark, "{context}: watermark after replay");
+        assert_eq!(engine.reader().applied(), self.last, "{context}: applied after replay");
+        assert_eq!(
+            engine.reader().watermark(),
+            self.watermark,
+            "{context}: watermark after replay"
+        );
         self.engine = engine;
         self.check_all(context);
     }
 
     fn run_count(&self) -> usize {
-        self.block_on(self.engine.manifest()).runs.len()
+        self.engine.manifest().runs.len()
     }
 
     fn window(&self, tc: &TestCase) -> std::ops::Range<usize> {
@@ -197,8 +225,9 @@ impl Model {
             self.last + draw::version(&tc, 1, 3)
         };
         let txn = draw::txn(&tc, self.last);
-        let expected = self.block_on(Snapshots::apply(self.store, version, txn.clone()));
-        let actual = self.block_on(self.engine.apply(version, txn.clone()));
+        let expected = self.store.apply(version, txn.clone(), Events::Collect);
+        let actual =
+            self.runtime.block_on(self.engine.apply(version, txn.clone(), Events::Collect));
         let (actual, expected) = (plain(actual), plain(expected));
         assert_eq!(actual, expected, "apply at {version}");
         if let Ok(outcome) = expected {
@@ -215,8 +244,9 @@ impl Model {
         for _ in 0..2 + draw::index(&tc, 3) {
             let version = self.last + 1;
             let txn = Txn { success: vec![op.clone()], ..Txn::default() };
-            let expected = self.block_on(Snapshots::apply(self.store, version, txn.clone()));
-            let actual = self.block_on(self.engine.apply(version, txn.clone()));
+            let expected = self.store.apply(version, txn.clone(), Events::Collect);
+            let actual =
+                self.runtime.block_on(self.engine.apply(version, txn.clone(), Events::Collect));
             let (actual, expected) = (plain(actual), plain(expected));
             assert_eq!(actual, expected, "burst apply at {version}");
             // A mutation of a key holding a document is refused, which ends the burst.
@@ -232,7 +262,7 @@ impl Model {
         let key = draw::key(&tc);
         let expected = plain(self.block_on(Snapshots::get(self.store, &key, at)));
         assert_eq!(
-            plain(self.block_on(self.engine.get(&key, at))),
+            plain(self.block_on(self.engine.reader().get(&key, at))),
             expected,
             "get {key:?} at {at}"
         );
@@ -260,7 +290,7 @@ impl Model {
     fn pin(&mut self, tc: TestCase) {
         let at = self.read_version(&tc);
         let expected = Snapshots::pin(self.store, at);
-        let actual = self.engine.pin(at);
+        let actual = self.engine.reader().pin(at);
         assert_eq!(
             actual.as_ref().err().map(ToString::to_string),
             expected.as_ref().err().map(ToString::to_string),
@@ -301,8 +331,8 @@ impl Model {
             0 => draw::version(&tc, 0, self.last + 1),
             _ => draw::version(&tc, self.watermark, self.last),
         };
-        let expected = plain(self.block_on(Snapshots::compact(self.store, below)));
-        assert_eq!(plain(self.block_on(self.engine.compact(below))), expected, "watermark {below}");
+        let expected = plain(self.store.compact(below));
+        assert_eq!(plain(self.engine.compact(below)), expected, "watermark {below}");
         if expected.is_ok() {
             self.watermark = below;
             self.log.push(Entry::Watermark(below));
@@ -312,34 +342,38 @@ impl Model {
     /// Flush through a revision between the last flush and the last apply.
     #[rule(weight = 2.0)]
     fn flush(&mut self, tc: TestCase) {
-        let flushed = self.block_on(self.engine.manifest()).applied;
+        let flushed = self.engine.manifest().applied;
         let through = draw::version(&tc, flushed, self.last);
-        self.block_on(self.engine.flush(through)).expect("a flush in range succeeds");
+        self.runtime.block_on(self.engine.flush(through)).expect("a flush in range succeeds");
+        self.check_manifests("after flush");
         self.check_all("after flush");
     }
 
     #[rule(weight = 2.0)]
     fn compact_runs(&mut self, tc: TestCase) {
         let window = self.window(&tc);
-        self.block_on(self.engine.compact_runs(window.clone())).expect("a compaction succeeds");
+        self.runtime
+            .block_on(self.engine.compact_runs(window.clone()))
+            .expect("a compaction succeeds");
+        self.check_manifests("after compact_runs");
         self.check_all(&format!("after compacting {window:?}"));
     }
 
     #[rule(weight = 1.0)]
     fn compact_tiered(&mut self, _tc: TestCase) {
-        self.block_on(self.engine.compact_tiered()).expect("the tiered policy succeeds");
+        self.runtime.block_on(self.engine.compact_tiered()).expect("the tiered policy succeeds");
         self.check_all("after the tiered policy");
     }
 
     #[rule(weight = 1.0)]
     fn sweep(&mut self, _tc: TestCase) {
-        self.block_on(self.engine.sweep()).expect("a sweep succeeds");
+        self.runtime.block_on(self.engine.sweep()).expect("a sweep succeeds");
         self.check_pins("after sweep");
     }
 
     #[rule(weight = 1.0)]
     fn restart_rule(&mut self, _tc: TestCase) {
-        self.restart("after restart");
+        self.restart("after restart", true);
     }
 
     /// Crash at a random write of a flush or a compaction, then restart.
@@ -348,14 +382,14 @@ impl Model {
         let writes = draw::version(&tc, 0, 4);
         let compacting = self.run_count() > 0 && tc.draw(gs::booleans());
         let window = if compacting { Some(self.window(&tc)) } else { None };
-        let flushed = self.block_on(self.engine.manifest()).applied;
+        let flushed = self.engine.manifest().applied;
         let through = draw::version(&tc, flushed, self.last);
         self.objects.arm(writes);
         let _ = match window {
-            Some(window) => self.block_on(self.engine.compact_runs(window)),
-            None => self.block_on(self.engine.flush(through)),
+            Some(window) => self.runtime.block_on(self.engine.compact_runs(window)),
+            None => self.runtime.block_on(self.engine.flush(through)),
         };
-        self.restart(&format!("after a crash at write {writes}"));
+        self.restart(&format!("after a crash at write {writes}"), false);
     }
 }
 

@@ -30,12 +30,17 @@ pub(crate) const MEMTABLE: &str = "memtable";
 /// view keeps its files readable after a swap retires them.
 #[derive(Debug, Clone)]
 pub(crate) struct View {
-    pub(crate) memtable: Arc<Memtable>,
+    /// Newest first. The first is the one applies write.
+    pub(crate) memtables: Vec<Arc<Memtable>>,
     /// Newest first.
     pub(crate) runs: Vec<Arc<Run>>,
 }
 
-pub(crate) fn version(location: &str, stored: &[u8], value: &[u8]) -> Result<Version, Error> {
+pub(crate) fn decode_version(
+    location: &str,
+    stored: &[u8],
+    value: &[u8],
+) -> Result<Version, Error> {
     let decode = || -> Result<Version, Corruption> {
         let decoded = key::decode(stored)?;
         Ok(Version { revision: decoded.revision, stored: Stored::decode(decoded.kind, value)? })
@@ -44,10 +49,22 @@ pub(crate) fn version(location: &str, stored: &[u8], value: &[u8]) -> Result<Ver
 }
 
 impl View {
+    /// The memtable applies write.
+    pub(crate) fn active(&self) -> &Arc<Memtable> {
+        &self.memtables[0]
+    }
+
     /// The newest range tombstone at or below `at` covering `key`, 0 for none.
-    pub(crate) fn cover(&self, user_key: &[u8], at: Revision) -> Revision {
-        let runs = self.runs.iter().map(|run| run.fragments.cover(user_key, at));
-        runs.fold(self.memtable.cover(user_key, at), Revision::max)
+    pub(crate) async fn cover(&self, user_key: &[u8], at: Revision) -> Result<Revision, Error> {
+        let mut hidden = self.cover_memtables(user_key, at);
+        for run in &self.runs {
+            hidden = hidden.max(run.cover(user_key, at).await?);
+        }
+        Ok(hidden)
+    }
+
+    fn cover_memtables(&self, user_key: &[u8], at: Revision) -> Revision {
+        self.memtables.iter().map(|memtable| memtable.cover(user_key, at)).max().unwrap_or(0)
     }
 
     pub(crate) async fn get(
@@ -55,17 +72,19 @@ impl View {
         user_key: &[u8],
         at: Revision,
     ) -> Result<Option<KeyValue>, Error> {
-        let chain = self.chain(user_key, at).await?;
+        let chain = self.collect_chain(user_key, at).await?;
         fold(user_key, &chain).map_err(|reason| Error::corrupt(MEMTABLE, reason))
     }
 
     /// The key's visible versions at or below `at`, newest first, down to a base.
-    async fn chain(&self, user_key: &[u8], at: Revision) -> Result<Vec<Version>, Error> {
+    async fn collect_chain(&self, user_key: &[u8], at: Revision) -> Result<Vec<Version>, Error> {
         let mut chain = Vec::new();
-        let mut hidden = self.memtable.cover(user_key, at);
-        for (stored, value) in self.memtable.versions(user_key, at) {
-            if take(&mut chain, version(MEMTABLE, &stored, &value)?, hidden) {
-                return Ok(chain);
+        let mut hidden = self.cover_memtables(user_key, at);
+        for memtable in &self.memtables {
+            for (stored, value) in memtable.read_versions(user_key, at) {
+                if take(&mut chain, decode_version(MEMTABLE, &stored, &value)?, hidden) {
+                    return Ok(chain);
+                }
             }
         }
         for run in &self.runs {
@@ -73,12 +92,13 @@ impl View {
             if oldest > at {
                 continue;
             }
-            hidden = hidden.max(run.fragments.cover(user_key, at));
+            hidden = hidden.max(run.cover(user_key, at).await?);
             if hidden > newest {
                 break;
             }
-            for (stored, value) in run.versions(user_key, at).await? {
-                if take(&mut chain, version(run.file.location.as_str(), &stored, &value)?, hidden) {
+            let location = run.file.location.as_str();
+            for (stored, value) in run.read_versions(user_key, at).await? {
+                if take(&mut chain, decode_version(location, &stored, &value)?, hidden) {
                     return Ok(chain);
                 }
             }
@@ -96,7 +116,7 @@ impl View {
         let mut merged = Merged::new(self, span, at);
         let mut kvs = Vec::new();
         while let Some((user_key, versions)) = merged.next_key().await? {
-            let hidden = self.cover(&user_key, at);
+            let hidden = self.cover(&user_key, at).await?;
             let mut chain = Vec::new();
             for found in versions {
                 if take(&mut chain, found, hidden) {
@@ -176,7 +196,7 @@ impl Cursor {
             }
             Cursor::Run { run, block, entry, head } => {
                 *entry += 1;
-                *head = next_in_run(run, block, entry, end).await?;
+                *head = step_run(run, block, entry, end).await?;
             }
             Cursor::Sequential { scan, block, entry, .. } => {
                 *entry += 1;
@@ -190,14 +210,14 @@ impl Cursor {
     }
 }
 
-async fn next_in_run(
+async fn step_run(
     run: &Run,
     block: &mut usize,
     entry: &mut usize,
     end: Option<&Vec<u8>>,
 ) -> Result<Option<(Vec<u8>, Vec<u8>)>, Error> {
-    while *block < run.blocks() {
-        let decoded = run.block(*block).await?;
+    while *block < run.count_blocks().await? {
+        let decoded = run.read_block(*block).await?;
         if let Some(found) = decoded.entries.get(*entry) {
             if end.is_some_and(|end| found.0 >= *end) {
                 return Ok(None);
@@ -221,8 +241,12 @@ pub(crate) struct Merged {
 
 impl Merged {
     pub(crate) fn new(view: &View, span: &Span, at: Revision) -> Merged {
-        let (start, end) = span.stored();
-        let mut cursors = vec![Cursor::Memtable { memtable: view.memtable.clone(), head: None }];
+        let (start, end) = span.to_stored();
+        let mut cursors: Vec<Cursor> = view
+            .memtables
+            .iter()
+            .map(|memtable| Cursor::Memtable { memtable: memtable.clone(), head: None })
+            .collect();
         for run in &view.runs {
             if run.file.timestamps.0 <= at && run.file.keys.overlaps(span) {
                 cursors.push(Cursor::Run { run: run.clone(), block: 0, entry: 0, head: None });
@@ -252,11 +276,11 @@ impl Merged {
                     *head = memtable.next(Bound::Included(&self.start), self.end.as_ref());
                 }
                 Cursor::Run { run, block, entry, head } => {
-                    *block = run.block_at(&self.start);
-                    if *block < run.blocks() {
-                        *entry = run.block(*block).await?.seek(&self.start);
+                    *block = run.find_block(&self.start).await?;
+                    if *block < run.count_blocks().await? {
+                        *entry = run.read_block(*block).await?.seek(&self.start);
                     }
-                    *head = next_in_run(run, block, entry, self.end.as_ref()).await?;
+                    *head = step_run(run, block, entry, self.end.as_ref()).await?;
                 }
                 Cursor::Sequential { scan, block, entry, .. } => {
                     *block = scan.next().await?;
@@ -303,7 +327,7 @@ impl Merged {
                 _ => {}
             }
             let Some((stored, value, location)) = self.next().await? else { break };
-            let found = version(&location, &stored, &value)?;
+            let found = decode_version(&location, &stored, &value)?;
             prefix.get_or_insert(
                 key::decode(&stored).map_err(|r| Error::corrupt(&location, r))?.prefix.to_vec(),
             );
@@ -312,7 +336,7 @@ impl Merged {
             }
         }
         let Some(prefix) = prefix else { return Ok(None) };
-        let user_key = key::user_key(&prefix).map_err(|reason| Error::corrupt(MEMTABLE, reason))?;
+        let user_key = key::unescape(&prefix).map_err(|reason| Error::corrupt(MEMTABLE, reason))?;
         Ok(Some((user_key, versions)))
     }
 

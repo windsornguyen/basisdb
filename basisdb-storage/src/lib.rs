@@ -37,8 +37,9 @@ mod writer;
 use basisdb_core::SharedString;
 use serde::{Deserialize, Serialize};
 
-pub use engine::{Engine, EngineOptions, EnginePin};
+pub use engine::{Engine, EngineOptions, EnginePin, Reader};
 pub use error::{Corruption, Error};
+pub use flush::{Compacted, Compaction};
 pub use manifest::{FileRef, Manifest};
 pub use snapshots::{Snapshot, Snapshots};
 pub use span::Span;

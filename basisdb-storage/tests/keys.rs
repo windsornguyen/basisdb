@@ -53,10 +53,10 @@ fn stored_keys_sort_and_round_trip(tc: TestCase) {
     let expected = (&a.0, Reverse(a.1), a.2 as u8).cmp(&(&b.0, Reverse(b.1), b.2 as u8));
     assert_eq!(stored_a.cmp(&stored_b), expected, "order of {a:?} and {b:?}");
     let decoded = key::decode(&stored_a).expect("an encoded key decodes");
-    assert_eq!(key::user_key(decoded.prefix).as_ref(), Ok(&a.0), "user key of {a:?}");
+    assert_eq!(key::unescape(decoded.prefix).as_ref(), Ok(&a.0), "user key of {a:?}");
     assert_eq!((decoded.revision, decoded.kind), (a.1, a.2), "suffix of {a:?}");
     let at = revision(&tc);
     let seek = key::seek(&a.0, at);
     assert_eq!(seek <= stored_a, a.1 <= at, "seek for {:?} at {at} against {a:?}", a.0);
-    assert!(seek.starts_with(&key::prefix(&a.0)), "a seek stays within its key");
+    assert!(seek.starts_with(&key::escape(&a.0)), "a seek stays within its key");
 }

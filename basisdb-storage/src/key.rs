@@ -38,7 +38,7 @@ impl Kind {
 }
 
 /// The escaped user key and its terminator: the part filters index.
-pub fn prefix(user_key: &[u8]) -> Vec<u8> {
+pub fn escape(user_key: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(user_key.len() + 2 + SUFFIX);
     for byte in user_key {
         out.push(*byte);
@@ -51,7 +51,7 @@ pub fn prefix(user_key: &[u8]) -> Vec<u8> {
 }
 
 pub fn encode(user_key: &[u8], revision: Revision, kind: Kind) -> Vec<u8> {
-    let mut out = prefix(user_key);
+    let mut out = escape(user_key);
     out.extend_from_slice(&(u64::MAX - revision).to_be_bytes());
     out.push(kind as u8);
     out
@@ -60,7 +60,7 @@ pub fn encode(user_key: &[u8], revision: Revision, kind: Kind) -> Vec<u8> {
 /// The first stored key at or after which `user_key`'s newest version at
 /// or below `at` sits.
 pub fn seek(user_key: &[u8], at: Revision) -> Vec<u8> {
-    let mut out = prefix(user_key);
+    let mut out = escape(user_key);
     out.extend_from_slice(&(u64::MAX - at).to_be_bytes());
     out.push(0);
     out
@@ -90,7 +90,7 @@ pub fn decode(stored: &[u8]) -> Result<Decoded<'_>, Corruption> {
 }
 
 /// The user key an escaped prefix names.
-pub fn user_key(prefix: &[u8]) -> Result<Vec<u8>, Corruption> {
+pub fn unescape(prefix: &[u8]) -> Result<Vec<u8>, Corruption> {
     let Some(escaped) = prefix.strip_suffix(&[0, 0]) else {
         return Err(Corruption::Terminator);
     };

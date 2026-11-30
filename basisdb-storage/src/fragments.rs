@@ -68,12 +68,12 @@ impl Fragments {
     }
 
     /// Every tombstone, one per fragment and revision.
-    pub(crate) fn tombstones(&self) -> impl Iterator<Item = (Span, Revision)> + '_ {
+    pub(crate) fn list(&self) -> impl Iterator<Item = (Span, Revision)> + '_ {
         self.0.iter().flat_map(|f| f.stack.iter().map(|revision| (f.span.clone(), *revision)))
     }
 
     pub(crate) fn insert(&mut self, span: Span, revision: Revision) {
-        let tombstones = self.tombstones().chain([(span, revision)]).collect::<Vec<_>>();
+        let tombstones = self.list().chain([(span, revision)]).collect::<Vec<_>>();
         *self = Fragments::build(tombstones);
     }
 
@@ -86,17 +86,17 @@ impl Fragments {
 
     /// The newest tombstone at or below `at` covering `key`, 0 for none.
     pub(crate) fn cover(&self, key: &[u8], at: Revision) -> Revision {
-        self.find(key).map_or(0, |f| newest_at(&f.stack, at))
+        self.find(key).map_or(0, |f| find_newest(&f.stack, at))
     }
 
     /// The smallest span holding every fragment.
-    pub(crate) fn bounds(&self) -> Option<Span> {
+    pub(crate) fn measure(&self) -> Option<Span> {
         let first = self.0.first()?;
         let last = self.0.last()?;
         Some(Span { start: first.span.start.clone(), end: last.span.end.clone() })
     }
 
-    pub(crate) fn revisions(&self) -> impl Iterator<Item = Revision> + '_ {
+    pub(crate) fn list_revisions(&self) -> impl Iterator<Item = Revision> + '_ {
         self.0.iter().flat_map(|f| f.stack.iter().copied())
     }
 
@@ -107,7 +107,7 @@ impl Fragments {
         let mut next = span.start.clone();
         let start = self.0.partition_point(|f| f.span.end.as_ref().is_some_and(|e| *e <= next));
         for fragment in &self.0[start..] {
-            if fragment.span.start > next || newest_at(&fragment.stack, at) <= above {
+            if fragment.span.start > next || find_newest(&fragment.stack, at) <= above {
                 return false;
             }
             match &fragment.span.end {
@@ -168,7 +168,7 @@ impl Fragments {
 }
 
 /// The newest revision at or below `at` in a newest-first stack, 0 for none.
-pub(crate) fn newest_at(stack: &[Revision], at: Revision) -> Revision {
+pub(crate) fn find_newest(stack: &[Revision], at: Revision) -> Revision {
     stack.iter().copied().find(|revision| *revision <= at).unwrap_or(0)
 }
 
