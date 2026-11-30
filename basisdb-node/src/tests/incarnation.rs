@@ -18,8 +18,8 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
 use super::{
-    put_command, registered_session, test_config, wait_for_cluster_leader, wait_for_replicated_key,
-    wait_for_runtime_leader,
+    outcome_unknown, put_command, registered_session, test_config, wait_for_cluster_leader,
+    wait_for_replicated_key, wait_for_runtime_leader,
 };
 use crate::command::{KvCommand, KvState};
 use crate::config::NodeConfig;
@@ -126,7 +126,8 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     if let KvCommand::Put { body, .. } = &mut replace {
         *body = b"after the epoch".to_vec();
     }
-    runtimes[leader].propose(replace).await?;
+    let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
+    propose_on_leader(&runtimes, &survivors, replace).await?;
     fs::remove_dir_all(data_dir(&configs[victim]))?;
     copy_dir(&epoch, &data_dir(&configs[victim]))?;
 
@@ -143,6 +144,30 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         drop(node.stop().await?);
     }
     Ok(())
+}
+
+/// Propose `command` on whichever of `nodes` leads, again after leadership
+/// moves. The command carries a session, so one that committed before the
+/// move applies once.
+async fn propose_on_leader(
+    runtimes: &[Arc<RaftRuntime>],
+    nodes: &[usize],
+    command: KvCommand,
+) -> Result<()> {
+    for _ in 0..20 {
+        let leader = wait_for_cluster_leader(runtimes, nodes).await?;
+        match runtimes[leader].propose(command.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if outcome_unknown(&error)
+                    || error
+                        .message
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("not leader")) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("the leader kept moving")
 }
 
 /// One node's driver and servers, aborted together to simulate a crash.

@@ -17,7 +17,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{CrossRange, RangeResponse, TxnRe
 use connectrpc::{ConnectError, ErrorCode};
 
 use super::cluster::Cluster;
-use super::versioned::{put, range};
+use super::versioned::{put, range, wait_until};
 use super::wait_for_cluster_leader;
 use crate::range::RangeId;
 use crate::runtime::RaftRuntime;
@@ -93,12 +93,22 @@ async fn invariant_each_range_serves_its_own_keys() -> Result<()> {
         let found = read(&cluster, &all, index as u64 + 1, key).await?;
         assert_eq!(vec![(key.to_vec(), b"ripe".to_vec())], pairs(&found));
     }
+    // Status reads each range's local state, so a range this node follows
+    // counts its key once the node has applied the write.
     let leader = leader_of(&cluster, &all, 1).await?;
-    let status = cluster.apis[leader].range_statuses().await?;
+    let api = cluster.apis[leader].clone();
+    wait_until(|| {
+        let api = api.clone();
+        async move {
+            let status = api.range_statuses().await?;
+            Ok(status.len() == 4 && status.iter().all(|range| range.key_count == 1))
+        }
+    })
+    .await?;
+    let status = api.range_statuses().await?;
     let spans: Vec<(&[u8], &[u8])> =
         status.iter().map(|range| (&range.start_key[..], &range.end_key[..])).collect();
     assert_eq!(vec![(&b""[..], &b"b"[..]), (b"b", b"c"), (b"c", b"d"), (b"d", b"")], spans);
-    assert!(status.iter().all(|range| range.key_count == 1), "{status:?}");
     Ok(())
 }
 
