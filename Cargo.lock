@@ -960,8 +960,9 @@ dependencies = [
 
 [[package]]
 name = "dedalus-raft"
-version = "0.0.1"
-source = "git+https://github.com/dedalus-labs/raft?rev=8423e0d2222b1753618222bb1a6c278b29a985ba#8423e0d2222b1753618222bb1a6c278b29a985ba"
+version = "0.1.0-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "855065d9882850f51f60d54171b55124ec39f11150cab54f05bba061a581fbe6"
 dependencies = [
  "base64 0.22.1",
  "serde",

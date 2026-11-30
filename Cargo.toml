@@ -55,9 +55,9 @@ basisdb-node = { path = "basisdb-node" }
 basisdb-sql = { path = "basisdb-sql" }
 
 # External dependencies
-# The Raft library lives at github.com/dedalus-labs/raft. To work on both,
-# add a [patch."https://github.com/dedalus-labs/raft"] entry pointing at a local checkout.
-dedalus-raft = { git = "https://github.com/dedalus-labs/raft", rev = "8423e0d2222b1753618222bb1a6c278b29a985ba" }
+# The Raft library is github.com/dedalus-labs/raft. To work on both, add
+# [patch.crates-io] dedalus-raft = { path = "../raft" } locally.
+dedalus-raft = "=0.1.0-alpha.1"
 anyhow = "1"
 base64 = "0.22"
 thiserror = "2.0.17"
