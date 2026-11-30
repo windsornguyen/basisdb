@@ -49,9 +49,9 @@ cargo doc --workspace --no-deps --locked
 ```
 
 Raft changes go to [dedalus-labs/raft](https://github.com/dedalus-labs/raft),
-whose simulator and property suite check them, then BasisDB pins the new
-revision. To work on both, add a `[patch."https://github.com/dedalus-labs/raft"]`
-entry pointing at a local checkout. Cross-reference Raft changes with the
+whose simulator and property suite check them. Each raft release opens a pull
+request here that pins it. To work on both, add
+`[patch.crates-io] dedalus-raft = { path = "../raft" }` locally. Cross-reference Raft changes with the
 [dissertation checklist](https://github.com/dedalus-labs/raft/blob/main/DISSERTATION_CHECKLIST.md).
 Keep source citations and focused tests current when changing consensus code.
 
