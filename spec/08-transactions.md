@@ -117,11 +117,11 @@ Each range's replicated state holds, beside its data:
 ```rust
 struct TransactionState {
     /// Every write at or below it is in the committed log.
-    closed: CommitTimestamp,
+    closed: Revision,
     /// Admitted transactions without an applied outcome, by timestamp.
-    pending: BTreeMap<CommitTimestamp, Admitted>,
+    pending: BTreeMap<Revision, Admitted>,
     /// Entries waiting for a pending transaction at a lower timestamp.
-    deferred: BTreeMap<CommitTimestamp, Entry>,
+    deferred: BTreeMap<Revision, Entry>,
     /// Outcomes kept until every participant has applied theirs.
     decided: BTreeMap<TransactionId, Outcome>,
 }
@@ -130,7 +130,7 @@ struct Admitted {
     id: TransactionId,
     participants: Vec<(RangeId, Generation)>,
     /// The interactive snapshot, if any. It bounds garbage collection.
-    snapshot: Option<CommitTimestamp>,
+    snapshot: Option<Revision>,
     compares: Vec<Compare>,
     success: Vec<Op>,
     failure: Vec<Op>,

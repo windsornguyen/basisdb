@@ -72,24 +72,25 @@ A stored key for the sorted-run engine is:
 
 ```text
 stored_key = escape(user_key) || 0x00 0x00
-          || be64(u64::MAX - physical_ns)
-          || be32(u32::MAX - logical)
+          || be64(u64::MAX - revision)
           || kind
 ```
 
 - `escape` replaces every `0x00` byte of the user key with `0x00 0xFF` and
   copies every other byte.
 - `0x00 0x00` terminates the escaped key.
-- `be64` and `be32` are fixed-width big-endian encodings.
+- `revision` is the commit timestamp as one integer
+  ([02-timestamps.md](02-timestamps.md#the-revision)), and `be64` is its
+  fixed-width big-endian encoding.
 - `kind` is one byte: `0x01` intent, `0x02` value, `0x03` tombstone, `0x04`
   delta. Other values are reserved and fail decoding with a corruption error.
 
-The suffix after the terminator is always 13 bytes. The user-key prefix of a
-stored key is everything except its last 13 bytes, and filters index that
+The suffix after the terminator is always 9 bytes. The user-key prefix of a
+stored key is everything except its last 9 bytes, and filters index that
 prefix.
 
 **Point read at `s`.** Seek to the first stored key at or after
-`escape(k) || 0x00 0x00 || inverted(s) || 0x00`. If that key starts with
+`escape(k) || 0x00 0x00 || be64(u64::MAX - s) || 0x00`. If that key starts with
 `escape(k) || 0x00 0x00`, it is the newest version of `k` at or below `s`.
 Otherwise `k` has no version at or below `s`.
 
@@ -112,9 +113,13 @@ at or below `s` of each user key.
 3. **The suffix never decides between two keys.** By 1 and 2, two different
    user keys differ inside their escaped forms or terminators, before any
    suffix byte.
-4. **Newest first.** Fixed-width big-endian unsigned integers compare as
-   numbers, and subtracting from the maximum inverts their order, so a key's
-   versions sort from the newest timestamp to the oldest.
+4. **Newest first.** A fixed-width big-endian unsigned integer compares
+   bytewise as a number, and subtracting from the maximum inverts its order.
+   Plain integer order of revisions is timestamp order, so a key's versions
+   sort from the newest timestamp to the oldest. The logical counter is the
+   low bits of the same integer, so ties within a microsecond, and the carry
+   into the next microsecond at logical 4,095, need no separate field or
+   case.
 5. **Kind never reorders versions.** Within a range a key has at most one
    version per timestamp, except an intent and its resolved version in intent
    mode, where the intent sorts first so readers find it.
@@ -122,12 +127,13 @@ at or below `s` of each user key.
    at or after `escape(a) || 0x00 0x00` and before `escape(b) || 0x00 0x00`, by
    1 through 3.
 
-Without escaping, the suffix breaks order. The key `a` with any timestamp
-encodes as `0x61 0xFF ...`, which sorts after the key `a\0` at `0x61 0x00
-...`, although `a` precedes `a\0`.
+Without escaping, the suffix breaks order. The inverted revision of any
+assignable timestamp starts with a byte above `0x00`, today `0x99`. The key
+`a` then encodes as `0x61 0x99 ...`, which sorts after the key `a\0` at `0x61
+0x00 ...`, although `a` precedes `a\0`.
 
 User keys are at most 1,280 bytes, the longest namespaced key the API admits,
-so a stored key is at most 2,575 bytes. Dialects and tables order their keys
+so a stored key is at most 2,571 bytes. Dialects and tables order their keys
 above this layer ([07-sql-kv-unification.md](07-sql-kv-unification.md)).
 
 ## Values
@@ -135,7 +141,7 @@ above this layer ([07-sql-kv-unification.md](07-sql-kv-unification.md)).
 A stored value starts with a format byte, then depends on the kind:
 
 - A **value** holds a metadata flag, then either exact metadata, the create
-  timestamp (12 bytes, uninverted big-endian) and the version count (unsigned
+  revision (8 bytes, uninverted big-endian) and the version count (unsigned
   LEB128), or nothing for relative metadata. A payload tag and the payload
   follow. The tag selects inline bytes, an encoded document, or a blob pointer
   of a 32-byte SHA-256 and an unsigned LEB128 length.
@@ -219,8 +225,8 @@ struct Manifest {
     log_checksum: [u8; 32],
     membership: Configuration,
     /// The timestamp of the last applied entry.
-    closed: CommitTimestamp,
-    watermark: CommitTimestamp,
+    closed: Revision,
+    watermark: Revision,
     protected: Vec<Protection>,
     /// Pending, deferred and decided transactions (08-transactions.md).
     transactions: FileRef,
@@ -237,7 +243,7 @@ struct FileRef {
     level: u8,
     /// The keys the range reads from it, which may be narrower than its content.
     keys: KeySpan,
-    timestamps: (CommitTimestamp, CommitTimestamp),
+    timestamps: (Revision, Revision),
     log_span: (LogIndex, LogIndex),
     /// Blobs its versions point to.
     blobs: Option<FileRef>,
@@ -464,7 +470,7 @@ costs a second lookup on every read.
 | Reachable files stay | Sweeps run against compactions, snapshot installs and lagging followers. A mutant that ignores lagging members must delete an object a follower later needs. | `always("no manifest names a missing object")` and `sometimes("a lagging follower adopted a compaction")`. | None. |
 | Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
 | Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
-| Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary timestamps sort as `(key, timestamp descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
+| Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 4,095 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
 | Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
 ## References
