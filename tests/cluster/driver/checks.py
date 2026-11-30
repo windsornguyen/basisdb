@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""Checks on any replica at any revision it serves, after SQLite's
-integrity_check and FoundationDB's ConsistencyCheck: every replica holds the
+"""Checks on any replica at any revision it serves: every replica holds the
 same keys at one revision, and each key's revisions and version agree with
 its own history."""
 

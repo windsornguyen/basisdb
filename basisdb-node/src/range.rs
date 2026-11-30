@@ -21,10 +21,12 @@ use connectrpc::{ConnectError, ErrorDetail};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
+use tracing::info;
 
 use crate::command::KvState;
 use crate::config::{NodeConfig, RAFT_DIR, RANGES_DIR};
-use crate::incarnation::Durability;
+use crate::incarnation::digest;
+use crate::metrics::Metrics;
 use crate::runtime::{RaftRuntime, RuntimeError};
 use crate::tables::SegmentCache;
 use crate::transport::PeerTransport;
@@ -71,8 +73,6 @@ impl Span {
 pub(crate) enum RangeError {
     #[error("cluster.split_keys must be non-empty and strictly increasing; {key:?} is not")]
     UnorderedSplit { key: String },
-    #[error("durability \"rollback\" serves one range, and cluster.split_keys asks for {ranges}")]
-    RollbackRanges { ranges: usize },
     #[error(
         "{} holds Raft state from before ranges; move raft/, snapshot/ and tables/ into {}",
         data_dir.display(),
@@ -94,33 +94,68 @@ pub(crate) struct Range {
 
 /// Every range this node hosts, in key order, covering the whole keyspace.
 pub(crate) struct Ranges {
-    ranges: Vec<Range>,
+    /// In key order, the first starting at the empty key.
+    hosted: Vec<Range>,
     transport: Arc<PeerTransport>,
+    metrics: Arc<Metrics>,
 }
 
 impl Ranges {
-    /// Open one runtime per span of `config.split_keys`. Nothing votes or acks before this returns.
+    /// Open one runtime per span of `config.split_keys`, every one as the
+    /// member that one boot decision names from all their stored states.
+    /// Nothing votes or acks before this returns.
     pub(crate) async fn open(config: &NodeConfig) -> Result<Self, RangeError> {
         let spans = spans(&config.split_keys)?;
-        if spans.len() > 1 && matches!(config.durability, Durability::Rollback(_)) {
-            return Err(RangeError::RollbackRanges { ranges: spans.len() });
-        }
         let data_dir = Path::new(config.storage.data_dir.as_str());
         if data_dir.join(RAFT_DIR).exists() {
             return Err(RangeError::LegacyLayout { data_dir: data_dir.to_path_buf() });
         }
-        let transport =
-            Arc::new(PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay));
+        let transport = Arc::new(PeerTransport::new(
+            config.raft_key.clone(),
+            config.raft_addr,
+            config.snapshot_chunk_delay,
+        ));
+        let metrics = Arc::new(Metrics::new());
+        let states = spans
+            .iter()
+            .map(|(id, _)| RaftRuntime::stored_state(&config.for_range(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let boot =
+            config.durability.boot(config.slot, &states).await.map_err(RuntimeError::from)?;
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
             let range_config = config.for_range(id);
             let state = Arc::new(RwLock::new(KvState::with_feed(config.store.watch_buffer)));
-            let runtime =
-                RaftRuntime::open(range_config, state.clone(), id, transport.clone()).await?;
+            let runtime = RaftRuntime::open(
+                range_config,
+                state.clone(),
+                id,
+                transport.clone(),
+                metrics.proposals(id),
+                boot,
+            )
+            .await?;
             let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
             ranges.push(Range { id, span, runtime: Arc::new(runtime), state, tables });
         }
-        Ok(Self { ranges, transport })
+        Ok(Self { hosted: ranges, transport, metrics })
+    }
+
+    /// Persist every range's Raft state and vouch for all of it at once in the
+    /// incarnation counter, so the next boot resumes every range or none.
+    pub(crate) async fn shutdown(&self, config: &NodeConfig) -> Result<(), RuntimeError> {
+        let mut states = Vec::with_capacity(self.hosted.len());
+        for range in &self.hosted {
+            states.push(range.runtime.flush().await?);
+        }
+        let member = self.first().runtime.member();
+        config.durability.release(member, &digest(&states)?).await?;
+        info!(%member, ranges = states.len(), "recorded a clean shutdown");
+        Ok(())
+    }
+
+    pub(crate) fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     pub(crate) fn transport(&self) -> &PeerTransport {
@@ -128,16 +163,16 @@ impl Ranges {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Range> {
-        self.ranges.iter()
+        self.hosted.iter()
     }
 
     /// The range holding the empty key, which serves calls that name no key.
     pub(crate) fn first(&self) -> &Range {
-        &self.ranges[0]
+        &self.hosted[0]
     }
 
     pub(crate) fn get(&self, id: RangeId) -> Option<&Range> {
-        self.ranges.iter().find(|range| range.id == id)
+        self.hosted.iter().find(|range| range.id == id)
     }
 
     /// The range a call names by id, where 0, protobuf's default, is the first.
@@ -150,9 +185,9 @@ impl Ranges {
     }
 
     pub(crate) fn for_key(&self, key: &[u8]) -> &Range {
-        let holder = self.ranges.iter().rposition(|range| range.span.start.as_slice() <= key);
+        let holder = self.hosted.iter().rposition(|range| range.span.start.as_slice() <= key);
         // The first range starts at the empty key, which every key follows.
-        &self.ranges[holder.unwrap_or(0)]
+        &self.hosted[holder.unwrap_or(0)]
     }
 
     /// The one range holding every key of `range`, or a typed refusal naming the ranges it spans.
@@ -165,7 +200,7 @@ impl Ranges {
         if holder.span.covers(range) {
             return Ok(holder);
         }
-        let spanned = self.ranges.iter().filter(|candidate| overlaps(&candidate.span, range));
+        let spanned = self.hosted.iter().filter(|candidate| overlaps(&candidate.span, range));
         Err(cross_range(spanned.map(|candidate| candidate.id)))
     }
 

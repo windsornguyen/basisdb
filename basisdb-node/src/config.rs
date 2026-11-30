@@ -6,7 +6,7 @@
 //! Node runtime configuration.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,6 +29,9 @@ const MAX_APPEND_COMMAND_BYTES: u64 = 128 * 1024;
 pub struct NodeConfig {
     /// The configured `[node] id`; the Raft member id adds the incarnation.
     pub slot: Slot,
+    /// The address every listener binds, such as `0.0.0.0`, which may differ
+    /// from the advertised `client_addr` and `raft_addr`.
+    pub listen: IpAddr,
     /// Address for the public database API.
     pub client_addr: SocketAddr,
     /// Address for authenticated Raft peer traffic.
@@ -82,6 +85,12 @@ impl Default for StoreConfig {
 }
 
 impl NodeConfig {
+    /// Where a listener serving on the port of the advertised `addr` binds.
+    #[must_use]
+    pub(crate) fn bind(&self, addr: SocketAddr) -> SocketAddr {
+        SocketAddr::new(self.listen, addr.port())
+    }
+
     /// This configuration with its data directory narrowed to one range's.
     #[must_use]
     pub(crate) fn for_range(&self, range: RangeId) -> Self {

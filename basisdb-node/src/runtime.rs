@@ -22,8 +22,10 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
 use connectrpc::{ConnectError, ErrorDetail};
+use dedalus_raft::raft::Persistent;
 use dedalus_raft::raft::{Effects, Message};
 use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
+use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -33,6 +35,7 @@ use tracing::info;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
+use crate::metrics::Progress;
 use crate::range::RangeId;
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
@@ -82,8 +85,6 @@ pub(crate) enum RuntimeError {
 pub(crate) enum MessageError {
     #[error("Raft message addressed to {actual}, expected {expected}")]
     WrongRecipient { expected: NodeId, actual: NodeId },
-    #[error("Raft message sender {sender} is not in the cluster")]
-    UnknownSender { sender: NodeId },
     #[error("Raft message claims this node's slot as its sender")]
     SelfMessage,
 }
@@ -122,6 +123,8 @@ pub(crate) struct RaftRuntime {
     next_proposal_id: AtomicU64,
     /// Shared by every range on this node.
     transport: Arc<PeerTransport>,
+    /// How long each proposal takes to return its result.
+    proposals: Histogram,
     failed: AtomicBool,
     /// Held while a received snapshot streams into `snapshot/incoming`.
     incoming: Mutex<()>,
@@ -135,24 +138,24 @@ pub(crate) struct RaftRuntime {
 impl RaftRuntime {
     /// Decide which member this boot is, open the WAL and the snapshot file,
     /// and load the snapshot into `state`. Nothing votes or acks before this returns.
+    /// The Raft state stored for this range, which the node reads from every
+    /// range to decide one boot for all of them.
+    pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
+        validate_config(config)?;
+        Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
+    }
+
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
         range: RangeId,
         transport: Arc<PeerTransport>,
+        proposals: Histogram,
+        boot: Boot,
     ) -> Result<Self, RuntimeError> {
-        validate_config(&config)?;
-        // A joining node starts with no voters and learns its configuration from the leader's log.
-        let voters = if config.join {
-            Vec::new()
-        } else {
-            config.peers.keys().map(|slot| MemberId::first(*slot).node()).collect()
-        };
-        let initial = RaftNode::new(config.consensus.clone(), &voters);
-        let mut store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
-        let boot = config.durability.boot(config.slot, store.persistent()).await?;
+        let mut store = RaftStore::open(&config.raft_dir(), initial_state(&config))?;
         let member = boot.member();
-        info!(%member, ?boot, "decided Raft member");
+        info!(%member, %range, ?boot, "decided Raft member");
         let mut consensus = config.consensus.clone();
         consensus.id = member.node();
         let stale = match boot {
@@ -203,6 +206,7 @@ impl RaftRuntime {
             flush: Notify::new(),
             next_proposal_id: AtomicU64::new(1),
             transport,
+            proposals,
             failed: AtomicBool::new(false),
             incoming: Mutex::new(()),
             snapshot_reports: Mutex::new(snapshot_reports),
@@ -256,7 +260,12 @@ impl RaftRuntime {
         self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 
-    pub(crate) fn validate_message(&self, message: &Message) -> Result<(), MessageError> {
+    /// Check a signed message from the peer at `sender`, its advertised Raft address.
+    pub(crate) fn validate_message(
+        &self,
+        message: &Message,
+        sender: SocketAddr,
+    ) -> Result<(), MessageError> {
         if message.to != self.member.node() {
             return Err(MessageError::WrongRecipient {
                 expected: self.member.node(),
@@ -266,14 +275,27 @@ impl RaftRuntime {
         if MemberId::from(message.from).slot() == self.config.slot {
             return Err(MessageError::SelfMessage);
         }
-        if !self.transport.contains(message.from) {
-            return Err(MessageError::UnknownSender { sender: message.from });
-        }
+        // A sender the log has not routed yet, such as a leader that joined
+        // while this node was down, is answered where it says it listens.
+        // Raft, not the transport, decides whether to heed it.
+        self.transport.route_reply(MemberId::from(message.from).slot(), sender);
         Ok(())
     }
 
     pub(crate) async fn configuration(&self) -> Configuration {
         self.machine.lock().await.node.configuration()
+    }
+
+    /// This range's leader, commit and applied indexes, read together.
+    pub(crate) async fn progress(&self) -> Progress {
+        let machine = self.machine.lock().await;
+        let leader = machine.node.leader();
+        Progress {
+            leader_slot: leader.map(|leader| u64::from(MemberId::from(leader).slot().0)),
+            is_leader: machine.node.is_leader(),
+            commit: machine.node.commit_index(),
+            applied: machine.node.last_applied(),
+        }
     }
 
     /// The configured node id of this range's leader, or 0 when none is known.
@@ -417,6 +439,17 @@ fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Appli
     };
     let result = state.apply(index, entry);
     Applied { before, after: state.store.applied(), route, result }
+}
+
+/// A range's Raft state before its first write. A joining node starts with
+/// no voters and learns its configuration from the leader's log.
+fn initial_state(config: &NodeConfig) -> Persistent {
+    let voters = if config.join {
+        Vec::new()
+    } else {
+        config.peers.keys().map(|slot| MemberId::first(*slot).node()).collect()
+    };
+    RaftNode::new(config.consensus.clone(), &voters).persistent().clone()
 }
 
 fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {

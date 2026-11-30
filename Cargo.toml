@@ -3,7 +3,7 @@ members = ["basisdb", "basisdb-columnar", "basisdb-core", "basisdb-mvcc", "basis
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -44,6 +44,7 @@ todo = "warn"
 unimplemented = "warn"
 
 [workspace.dependencies]
+prometheus-client = "0.26"
 # Internal crates
 basisdb-columnar = { path = "basisdb-columnar" }
 basisdb-core = { path = "basisdb-core" }
@@ -67,6 +68,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 axum = "0.8.6"
+rustix = { version = "1.1", features = ["process"] }
 clap = { version = "4.5", features = ["derive", "env", "string", "wrap_help"] }
 clap_complete = "4.6"
 clap_mangen = "0.2"

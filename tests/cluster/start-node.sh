@@ -6,8 +6,7 @@
 
 # Start node $BASISDB_NODE once the driver has written its storage limits to
 # the shared knobs volume. The driver draws them after the timeline branches,
-# so each timeline runs other limits, as FoundationDB's BUGGIFY varies knobs
-# per seed. A restart reads the same file again.
+# so each timeline runs other limits. A restart reads the same file again.
 set -eu
 
 readonly KNOBS=/knobs/node-$BASISDB_NODE.toml

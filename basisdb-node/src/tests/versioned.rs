@@ -62,37 +62,12 @@ pub(super) fn append(seq: u64, head: u64) -> TxnRequest {
     }
 }
 
-/// Run `call` on the leader among `nodes`, again while the leader moves,
-/// and return the call's own result.
-pub(super) async fn on_leader<T, F, Fut>(
-    cluster: &Cluster,
-    nodes: &[usize],
-    call: F,
-) -> Result<Result<T, ConnectError>>
-where
-    F: Fn(usize) -> Fut,
-    Fut: Future<Output = Result<T, ConnectError>>,
-{
-    for _ in 0..20 {
-        let leader = wait_for_cluster_leader(&cluster.runtimes, nodes).await?;
-        match call(leader).await {
-            Err(error) if error.message.as_deref().is_some_and(leader_moved) => {}
-            result => return Ok(result),
-        }
-    }
-    bail!("the leader kept moving")
-}
-
-fn leader_moved(message: &str) -> bool {
-    message.starts_with("not leader") || message == "leadership changed; retry"
-}
-
 pub(super) async fn txn(
     cluster: &Cluster,
     nodes: &[usize],
     request: TxnRequest,
 ) -> Result<TxnResponse> {
-    Ok(on_leader(cluster, nodes, |node| cluster.apis[node].txn_apply(request.clone())).await??)
+    Ok(cluster.group(nodes).call(|node| cluster.apis[node].txn_apply(request.clone())).await??)
 }
 
 /// Append records `seqs` in order and return the revision of each.
@@ -227,16 +202,18 @@ async fn invariant_append_commits_on_the_head_it_read() -> Result<()> {
     let at_follower = cluster.apis[follower].range_at(range(b"s/", b"s0", revisions[0])).await?;
     assert_eq!(values(&past), values(&at_follower), "a follower serves a past revision");
 
-    let compacted = on_leader(&cluster, &ALL, |node| {
-        cluster.apis[node]
-            .compact_below(CompactRequest { revision: revisions[1], ..Default::default() })
-    })
-    .await??;
+    let compacted = cluster
+        .group(&ALL)
+        .call(|node| {
+            cluster.apis[node]
+                .compact_below(CompactRequest { revision: revisions[1], ..Default::default() })
+        })
+        .await??;
     assert_eq!(revisions[1], compacted.revision);
-    let below = on_leader(&cluster, &ALL, |node| {
-        cluster.apis[node].range_at(range(b"s/", b"s0", revisions[0]))
-    })
-    .await?;
+    let below = cluster
+        .group(&ALL)
+        .call(|node| cluster.apis[node].range_at(range(b"s/", b"s0", revisions[0])))
+        .await?;
     assert_refused(below, ErrorCode::OutOfRange, &format!("watermark is {}", revisions[1]));
     let at_watermark = api.range_at(range(b"s/", b"s0", revisions[1])).await?;
     assert_eq!(
@@ -256,8 +233,7 @@ async fn invariant_retried_txn_applies_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 8192).await?;
     let register = |node: usize| cluster.runtimes[node].propose(KvCommand::RegisterSession);
-    let KvApplyResult::RegisterSession(session) = on_leader(&cluster, &ALL, register).await??
-    else {
+    let KvApplyResult::RegisterSession(session) = cluster.group(&ALL).call(register).await?? else {
         bail!("session proposal returned the wrong result");
     };
     let client_id = session.client_id;
@@ -266,14 +242,17 @@ async fn invariant_retried_txn_applies_once() -> Result<()> {
     let retried = txn(&cluster, &ALL, first).await?;
     assert!(applied.succeeded);
     assert_eq!(applied, retried);
-    let records = on_leader(&cluster, &ALL, |node| {
-        cluster.apis[node].range_at(RangeRequest { count_only: true, ..range(b"s/r/", b"s/r0", 0) })
-    })
-    .await??;
+    let records = cluster
+        .group(&ALL)
+        .call(|node| {
+            cluster.apis[node]
+                .range_at(RangeRequest { count_only: true, ..range(b"s/r/", b"s/r0", 0) })
+        })
+        .await??;
     assert_eq!(1, records.count);
     let reused = TxnRequest { client_id, sequence: 1, ..append(2, applied.revision) };
     let result =
-        on_leader(&cluster, &ALL, |node| cluster.apis[node].txn_apply(reused.clone())).await?;
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(reused.clone())).await?;
     assert_refused(result, ErrorCode::Aborted, "sequence reused for different request");
     let next = TxnRequest { client_id, sequence: 2, ..append(2, applied.revision) };
     assert!(txn(&cluster, &ALL, next).await?.succeeded);
@@ -315,7 +294,7 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
     let over =
         TxnRequest { success: ops, failure: vec![put(b"ops/x", b"x")], ..Default::default() };
     let result =
-        on_leader(&cluster, &ALL, |node| cluster.apis[node].txn_apply(over.clone())).await?;
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(over.clone())).await?;
     assert_refused(result, ErrorCode::InvalidArgument, "1025 ops; the limit is 1024");
 
     let keys = ["big/0", "big/1", "big/2", "big/3", "big/4"];
@@ -333,7 +312,7 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
     past[0] = put(b"big/0", &[values[0].clone(), vec![0]].concat());
     let past = TxnRequest { success: past, ..Default::default() };
     let result =
-        on_leader(&cluster, &ALL, |node| cluster.apis[node].txn_apply(past.clone())).await?;
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(past.clone())).await?;
     assert_refused(
         result,
         ErrorCode::InvalidArgument,
@@ -346,7 +325,7 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
         .collect();
     let wide = TxnRequest { compare: wide, ..Default::default() };
     let result =
-        on_leader(&cluster, &ALL, |node| cluster.apis[node].txn_apply(wide.clone())).await?;
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(wide.clone())).await?;
     assert_refused(result, ErrorCode::InvalidArgument, "log entry, over the limit");
 
     for node in ALL {
@@ -378,7 +357,7 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
     txn(&cluster, &ALL, filler).await?;
     let more = TxnRequest { success: vec![put(b"full/b", &[2; 4000])], ..Default::default() };
     let refused =
-        on_leader(&cluster, &ALL, |node| cluster.apis[node].txn_apply(more.clone())).await?;
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(more.clone())).await?;
     assert_refused(refused, ErrorCode::ResourceExhausted, "database is full: 6006 of 8192 bytes");
     let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
     let client_id = super::registered_session(&cluster.runtimes[leader]).await?;
@@ -405,11 +384,13 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
         ..Default::default()
     };
     let deleted = txn(&cluster, &ALL, delete).await?;
-    let compacted = on_leader(&cluster, &ALL, |node| {
-        cluster.apis[node]
-            .compact_below(CompactRequest { revision: deleted.revision, ..Default::default() })
-    })
-    .await??;
+    let compacted = cluster
+        .group(&ALL)
+        .call(|node| {
+            cluster.apis[node]
+                .compact_below(CompactRequest { revision: deleted.revision, ..Default::default() })
+        })
+        .await??;
     assert_eq!(deleted.revision, compacted.revision);
     for node in ALL {
         let bytes = || async { Ok(cluster.states[node].read().await.store.bytes() == 0) };

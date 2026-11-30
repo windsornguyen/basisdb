@@ -10,7 +10,7 @@ detects the platform, checks the archive's SHA-256, and puts `bdb` in `~/.cargo/
 
 <!-- x-release-please-start-version -->
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.1/basisdb-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.2/basisdb-installer.sh | sh
 ```
 <!-- x-release-please-end -->
 
@@ -23,7 +23,7 @@ To install by hand, download the archive for the platform, check it, and unpack 
 <!-- x-release-please-start-version -->
 ```sh
 target=x86_64-unknown-linux-gnu  # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
-base=https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.1
+base=https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.2
 curl -LO "$base/basisdb-$target.tar.xz" -LO "$base/basisdb-$target.tar.xz.sha256"
 sha256sum -c "basisdb-$target.tar.xz.sha256"  # shasum -a 256 -c on macOS
 tar -xJf "basisdb-$target.tar.xz" && cd "basisdb-$target"
@@ -37,13 +37,13 @@ The archive holds `bdb`, its man pages in `man/`, and completion scripts for bas
 <!-- x-release-please-start-version -->
 ```console
 $ bdb --version
-bdb 0.1.0-alpha.1
+bdb 0.1.0-alpha.2
 ```
 <!-- x-release-please-end -->
 
 ## Run one node
 
-A node reads a TOML file. [`examples/single-node.toml`](../examples/single-node.toml) runs one voter
+A node reads a TOML file. [`examples/single-node.toml`](https://github.com/dedalus-labs/basisdb/blob/main/examples/single-node.toml) runs one voter
 that elects itself:
 
 ```toml
@@ -73,7 +73,9 @@ admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3a
 
 Nodes sign Raft messages with `raft_key`. Replace the example key with a fresh one from
 `openssl rand -hex 32` for anything but a local trial. `client_port` serves the API and
-`raft_port` serves other nodes.
+`raft_port` serves other nodes. `host` is the address other nodes and clients reach this node
+at. The node binds it too, unless `listen` names another address to bind, such as `0.0.0.0` on a
+machine that serves every interface but is reached at one.
 
 Callers send a bearer token. The client token grants the KV, table and SQL calls, and the admin
 token grants `AdminService`. The node stores only their SHA-256 digests. The example digests
@@ -93,7 +95,7 @@ sha256: 12f73c732fc1005034b58737baf0a416ecba76644876ddecd55b70874a566c85
 ```
 
 `mode = "none"` trusts every caller, and a node accepts it only when its addresses are loopback,
-as in [`basisdb.example.toml`](../basisdb.example.toml). Check the file, then start the node:
+as in [`basisdb.example.toml`](https://github.com/dedalus-labs/basisdb/blob/main/basisdb.example.toml). Check the file, then start the node:
 
 ```console
 $ bdb check-config --config examples/single-node.toml
@@ -125,7 +127,7 @@ Delete `data_dir` to start over.
 
 ## Run three nodes
 
-[`examples/three-node`](../examples/three-node) holds one file per node. All three list the same
+[`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node) holds one file per node. All three list the same
 peers with their client and Raft ports, the same `raft_key` and the same token digests, and each has
 its own ports and `data_dir`. A `nodeId` in the API is a member id, `(id << 32) | incarnation`.
 Start each node in its own terminal:
@@ -143,9 +145,9 @@ $ for port in 19090 19092 19094; do
     curl -sS http://127.0.0.1:$port/basisdb.kv.v1.KvService/Status \
       -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'; echo
   done
-{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296"}
-{"nodeId":"8589934593","mode":"follower","limitBytes":"4294967296"}
-{"nodeId":"12884901889","mode":"follower","limitBytes":"4294967296"}
+{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1"}]}
+{"nodeId":"8589934593","mode":"follower","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"follower","leaderSlot":"1"}]}
+{"nodeId":"12884901889","mode":"follower","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"follower","leaderSlot":"1"}]}
 ```
 
 Send KV calls to the leader. A follower refuses them and names the leader's client API, in the
@@ -154,7 +156,7 @@ message and in a `NotLeader` error detail that clients follow:
 ```console
 $ curl -sS http://127.0.0.1:19094/basisdb.kv.v1.KvService/RegisterSession \
     -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'
-{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
+{"code":"failed_precondition","message":"not leader of range 1; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTAYAQ","debug":{"clientUrl":"http://127.0.0.1:19090","rangeId":"1","slot":"1"}}]}
 $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{}'
 {"voters":["4294967297","8589934593","12884901889"]}
@@ -162,6 +164,30 @@ $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
 
 A write commits once two of the three nodes have it, so the cluster keeps serving with one node
 down. Stop the leader and the other two elect a new one within a few seconds.
+
+### Configs for a new cluster
+
+`bdb init` writes a config for each node of a new cluster, with a fresh Raft key and fresh client
+and admin tokens. Name each node's address with `--host`, once per node:
+
+```sh
+bdb init --cluster logs --host 10.0.0.1 --host 10.0.0.2 --host 10.0.0.3 --out ./logs
+```
+
+```text
+./logs/node-1.toml
+./logs/node-2.toml
+./logs/node-3.toml
+./logs/tokens.toml
+```
+
+Copy `node-<id>.toml` to the machine at that node's address and start it there. `tokens.toml`
+holds the client and admin tokens, and the configs keep only their digests. The directory is
+readable by its owner alone, and `bdb init` refuses a directory that already exists, so it never
+overwrites a cluster's tokens. One `--host` makes a single-node cluster. `--listen 0.0.0.0` binds
+every node on all its addresses while peers reach it at its `--host`, and
+`--incarnation-store s3://<bucket>/<prefix>` sets up nodes whose disks may roll back, such as
+Dedalus Machines.
 
 ## JSON in, SQL out
 
@@ -192,16 +218,25 @@ backslashes or tabs up to twofold, so such a body fails and must be split
 smaller. A table name matches
 `^[a-z][a-z0-9_]{0,62}$`.
 
-```bash
-curl -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}' \
-  http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession
-# {"clientId":"1"}
-curl -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson \
-  'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1'
-# {"index":42,"rows":1830}
-curl -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
-# {"rows":1830}
-PGPASSWORD=$CLIENT_TOKEN psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
+```console
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}' \
+    http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession
+{"clientId":"1"}
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson \
+    'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1'
+{"index":42,"rows":1830}
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
+{"rows":1830}
+```
+
+`psql` logs in with the client token as its password, which it reads from `PGPASSWORD`:
+
+```sh
+export PGPASSWORD=$CLIENT_TOKEN
+```
+
+```sh
+psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
 ```
 
 Each table has one column, `data`, the document. Read fields with the Postgres

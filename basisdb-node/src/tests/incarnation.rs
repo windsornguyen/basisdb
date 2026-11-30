@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -17,11 +18,12 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
+use super::group::Group;
 use super::{
-    outcome_unknown, put_command, registered_session, test_config, wait_for_cluster_leader,
-    wait_for_replicated_key, wait_for_runtime_leader,
+    put_command, registered_session, test_config, wait_for_cluster_leader, wait_for_replicated_key,
+    wait_for_runtime_leader,
 };
-use crate::command::{KvCommand, KvState};
+use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
 use crate::range::{RangeId, Ranges};
@@ -41,9 +43,7 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     wait_for_runtime_leader(&node.runtime).await?;
     let client_id = registered_session(&node.runtime).await?;
     node.runtime.propose(put_command(client_id, 1, false)).await?;
-    let runtime = node.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    node.shutdown().await?;
     let epoch = dir.path().join("epoch");
     copy_dir(&data_dir(&config), &epoch)?;
 
@@ -78,9 +78,7 @@ async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result
     wait_for_runtime_leader(&node.runtime).await?;
     let client_id = registered_session(&node.runtime).await?;
     node.runtime.propose(put_command(client_id, 1, false)).await?;
-    let runtime = node.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    node.shutdown().await?;
     let epoch = dir.path().join("epoch");
     copy_dir(&data_dir(&config), &epoch)?;
 
@@ -88,9 +86,7 @@ async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result
     assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
     wait_for_runtime_leader(&resumed.runtime).await?;
     resumed.runtime.propose(put_command(client_id, 2, false)).await?;
-    let runtime = resumed.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    resumed.shutdown().await?;
 
     fs::remove_dir_all(data_dir(&config))?;
     copy_dir(&epoch, &data_dir(&config))?;
@@ -111,9 +107,8 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let client_id = write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
-    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
 
@@ -127,7 +122,7 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         *body = b"after the epoch".to_vec();
     }
     let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
-    propose_on_leader(&runtimes, &survivors, replace).await?;
+    Group::new(&runtimes, &survivors).propose(replace).await?;
     fs::remove_dir_all(data_dir(&configs[victim]))?;
     copy_dir(&epoch, &data_dir(&configs[victim]))?;
 
@@ -146,34 +141,113 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     Ok(())
 }
 
-/// Propose `command` on whichever of `nodes` leads, again after leadership
-/// moves. The command carries a session, so one that committed before the
-/// move applies once.
-async fn propose_on_leader(
-    runtimes: &[Arc<RaftRuntime>],
-    nodes: &[usize],
-    command: KvCommand,
-) -> Result<()> {
-    for _ in 0..20 {
-        let leader = wait_for_cluster_leader(runtimes, nodes).await?;
-        match runtimes[leader].propose(command.clone()).await {
-            Ok(_) => return Ok(()),
-            Err(error)
-                if outcome_unknown(&error)
-                    || error
-                        .message
-                        .as_deref()
-                        .is_some_and(|text| text.starts_with("not leader")) => {}
-            Err(error) => return Err(error.into()),
-        }
+/// A member whose machine is recreated with an empty disk, as when a node is
+/// replaced, finds its slot's counter without a proof, rejoins as incarnation
+/// 2, and is swapped in for its old identity, then holds what it never saw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
+    let mut nodes = Vec::new();
+    for (config, sockets) in configs.iter().zip(&sockets) {
+        nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
-    anyhow::bail!("the leader kept moving")
+    let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
+    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
+    wait_for_replicated_key(&states).await?;
+
+    let victim = (leader + 1) % 3;
+    let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
+    drop(stopped.stop().await?);
+    fs::remove_dir_all(PathBuf::from(configs[victim].storage.data_dir.as_str()))?;
+
+    let rejoined = Running::boot(configs[victim].clone(), &sockets[victim]).await?;
+    let slot = Slot(u32::try_from(victim)?);
+    assert_eq!(MemberId::new(slot, 2), rejoined.runtime.member());
+    let mut expected = (0..3u32).map(|slot| MemberId::first(Slot(slot)).node()).collect::<Vec<_>>();
+    expected[victim] = MemberId::new(slot, 2).node();
+    let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
+    let leader = wait_for_cluster_leader(&runtimes, &survivors).await?;
+    wait_for_voters(&runtimes[leader], &expected).await?;
+    wait_for_body(&rejoined.state, b"value").await?;
+    drop(rejoined.stop().await?);
+    for node in nodes.into_iter().flatten() {
+        drop(node.stop().await?);
+    }
+    Ok(())
+}
+
+/// Every member shutting down cleanly at once, as a cell drain stops them
+/// all, leaves each a proof, so every member resumes as itself and the
+/// cluster elects again with everything it committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
+    let mut nodes = Vec::new();
+    for (config, sockets) in configs.iter().zip(&sockets) {
+        nodes.push(Running::boot(config.clone(), sockets).await?);
+    }
+    let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
+    let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
+    wait_for_replicated_key(&states).await?;
+    drop((runtimes, states));
+
+    // Each machine comes back with the disk it shut down with. Copies stand in
+    // for those disks, since a stopped node's peer connections outlive it in
+    // one process and keep its files open, where a real exit closes them.
+    let mut rebooted = Vec::new();
+    for (node, config) in nodes.into_iter().zip(&configs) {
+        node.shutdown().await?;
+        let disk = PathBuf::from(format!("{}-rebooted", config.storage.data_dir.as_str()));
+        copy_dir(&PathBuf::from(config.storage.data_dir.as_str()), &disk)?;
+        let mut config = config.clone();
+        config.storage.data_dir = disk.to_string_lossy().into_owned().into();
+        rebooted.push(config);
+    }
+
+    let mut resumed = Vec::new();
+    for (slot, (config, sockets)) in rebooted.iter().zip(&sockets).enumerate() {
+        let node = Running::boot(config.clone(), sockets).await?;
+        assert_eq!(MemberId::first(Slot(u32::try_from(slot)?)), node.runtime.member());
+        resumed.push(node);
+    }
+    let runtimes = resumed.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    // Leadership may move right after the reboot, so the read follows it.
+    let group = Group::new(&runtimes, &[0, 1, 2]);
+    let read = |node: usize| {
+        let runtime = runtimes[node].clone();
+        async move { runtime.read_index().await.map(|()| node) }
+    };
+    let leader = group.call(read).await??;
+    let state = resumed[leader].state.read().await;
+    assert!(state.record(&KvName::new("test", "key")?)?.is_some());
+    drop(state);
+    for node in resumed {
+        drop(node.stop().await?);
+    }
+    Ok(())
+}
+
+/// Register a session in `group` and write the test key with it.
+async fn write_key(group: &Group) -> Result<u64> {
+    let KvApplyResult::RegisterSession(session) = group.propose(KvCommand::RegisterSession).await?
+    else {
+        anyhow::bail!("session proposal returned the wrong result");
+    };
+    group.propose(put_command(session.client_id, 1, false)).await?;
+    Ok(session.client_id)
 }
 
 /// One node's driver and servers, aborted together to simulate a crash.
 pub(super) struct Running {
     pub(super) runtime: Arc<RaftRuntime>,
     pub(super) state: Arc<RwLock<KvState>>,
+    pub(super) ranges: Arc<Ranges>,
+    config: NodeConfig,
     tasks: Vec<JoinHandle<()>>,
     sockets: Arc<Sockets>,
 }
@@ -184,17 +258,27 @@ impl Running {
         let (ranges, runtime, state) = Ranges::open_first(&config).await?;
         let api = Arc::new(KvApi::new(ranges.clone()));
         let raft_app = raft_app(ranges.clone());
-        let driver = runtime.clone();
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
             tokio::spawn(async move { drop(axum::serve(client, kv_app(api)).await) }),
-            tokio::spawn(async move { drop(driver.run().await) }),
         ];
-        Ok(Self { runtime, state, tasks, sockets: sockets.clone() })
+        for range in ranges.iter() {
+            let driver = range.runtime.clone();
+            tasks.push(tokio::spawn(async move { drop(driver.run().await) }));
+        }
+        Ok(Self { runtime, state, ranges, config, tasks, sockets: sockets.clone() })
     }
 
     /// Abort every task, refuse connections until the next boot, and return
     /// the runtime, which no task holds any more.
+    /// Stop the node and record its clean shutdown, as SIGTERM does.
+    pub(super) async fn shutdown(self) -> Result<()> {
+        let (ranges, config) = (self.ranges.clone(), self.config.clone());
+        drop(self.stop().await?);
+        ranges.shutdown(&config).await?;
+        Ok(())
+    }
+
     pub(super) async fn stop(self) -> Result<Arc<RaftRuntime>> {
         for task in &self.tasks {
             task.abort();
@@ -219,7 +303,7 @@ pub(super) struct Sockets {
 }
 
 impl Sockets {
-    fn bind() -> Result<Arc<Self>> {
+    pub(super) fn bind() -> Result<Arc<Self>> {
         let raft = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let client = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         raft.set_nonblocking(true)?;
@@ -227,7 +311,7 @@ impl Sockets {
         Ok(Arc::new(Self { raft, client, refusers: StdMutex::new(Vec::new()) }))
     }
 
-    fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
+    pub(super) fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
         Ok((self.raft.local_addr()?, self.client.local_addr()?))
     }
 
@@ -304,7 +388,7 @@ pub(super) fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
     std::path::PathBuf::from(config.for_range(RangeId(1)).storage.data_dir.as_str())
 }
 
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;

@@ -5,8 +5,12 @@
 
 //! The node's TOML configuration file.
 
+mod init;
+
+pub(crate) use init::{NewCluster, write_cluster};
+
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
@@ -18,9 +22,9 @@ use basisdb_node::{
 use basisdb_storage::StorageOptions;
 use dedalus_raft::ReadOnly;
 use miette::{Context, IntoDiagnostic, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ConfigFile {
     node: NodeSection,
     storage: StorageSection,
@@ -31,18 +35,24 @@ struct ConfigFile {
     durability: DurabilitySection,
     // Optional only so a missing section can name both modes; there is no default.
     auth: Option<AuthSection>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "TestingSection::is_default")]
     testing: TestingSection,
 }
 
 /// Limits that only a test moves from their defaults, to their extremes, so
-/// rare paths run often on the one code path, after `FoundationDB` `BUGGIFY`.
-#[derive(Debug, Deserialize)]
+/// rare paths run often on the one code path.
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TestingSection {
     /// Applied entries the watch feed holds before a lagging watcher reads the store.
     #[serde(default = "default_watch_buffer")]
     watch_buffer: usize,
+}
+
+impl TestingSection {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for TestingSection {
@@ -56,7 +66,7 @@ fn default_watch_buffer() -> usize {
 }
 
 /// Who may call the client API and the SQL listener.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 enum AuthSection {
     /// Bearer tokens, kept as SHA-256 digests.
@@ -71,7 +81,7 @@ enum AuthSection {
     Open {},
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct DurabilitySection {
     // Optional only so a missing key can name both choices; there is no default.
     disk: Option<Disk>,
@@ -79,7 +89,7 @@ struct DurabilitySection {
 }
 
 /// Whether the node's disk keeps every write it acknowledged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Disk {
     /// Acknowledged writes survive every restart.
@@ -88,14 +98,14 @@ enum Disk {
     Rollback,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct ConsensusSection {
     #[serde(default)]
     read: ReadMode,
 }
 
 /// How a leader confirms it still leads before serving a read.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ReadMode {
     /// A quorum confirms each read (§6.4).
@@ -114,17 +124,20 @@ impl From<ReadMode> for ReadOnly {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct NodeSection {
     id: u64,
+    /// The address peers and clients reach this node at.
     host: String,
+    /// The address the listeners bind, such as 0.0.0.0; `host` when absent.
+    listen: Option<IpAddr>,
     client_port: u16,
     raft_port: u16,
     /// Serve SQL over the Postgres wire protocol on this port.
     sql_port: Option<u16>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct StorageSection {
     data_dir: String,
     #[serde(default = "default_snapshot_entries")]
@@ -151,7 +164,7 @@ fn default_snapshot_entries() -> u64 {
     DEFAULT_SNAPSHOT_ENTRIES
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ClusterSection {
     /// Names the cluster's incarnation counters; required in rollback mode.
     name: Option<String>,
@@ -164,7 +177,7 @@ struct ClusterSection {
     split_keys: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct PeerSection {
     id: u64,
     host: String,
@@ -208,12 +221,15 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         ));
     }
     let rollback = matches!(config.durability.disk, Some(Disk::Rollback));
-    let binds = [Some(client_addr), sql_addr];
+    let listen = config.node.listen.unwrap_or(client_addr.ip());
+    let bound = |addr: SocketAddr| SocketAddr::new(listen, addr.port());
+    let binds = [Some(bound(client_addr)), sql_addr.map(bound)];
     let (auth, admin_token) = auth(config.auth.as_ref(), binds.iter().flatten(), rollback)?;
     let durability = durability(&config, admin_token)?;
 
     Ok(NodeConfig {
         slot,
+        listen,
         client_addr,
         raft_addr,
         peers,

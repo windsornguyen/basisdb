@@ -183,7 +183,7 @@ impl GroupTable {
 
     /// The group id of `key`, and whether this call created it. Growing the
     /// table rehashes only existing groups, whose hashes are in `keys`.
-    pub(crate) fn find_or_insert(&mut self, key: &[u8], hash: u64) -> (usize, bool) {
+    pub(crate) fn entry(&mut self, key: &[u8], hash: u64) -> (usize, bool) {
         let (arena, keys) = (&self.arena, &self.keys);
         if let Some(&group) = self.groups.find(hash, |&group| keys[group].bytes(arena) == key) {
             return (group, false);

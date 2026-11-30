@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file basisdb/kv/v1/kv.proto.
  */
 export const file_basisdb_kv_v1_kv: GenFile = /*@__PURE__*/
-  fileDesc("ChZiYXNpc2RiL2t2L3YxL2t2LnByb3RvEg1iYXNpc2RiLmt2LnYxIiUKFlJlZ2lzdGVyU2Vzc2lvblJlcXVlc3QSCwoDa2V5GAEgASgMIiwKF1JlZ2lzdGVyU2Vzc2lvblJlc3BvbnNlEhEKCWNsaWVudF9pZBgBIAEoBCItCgtIZWFkUmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJIl4KDEhlYWRSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIMCgRzaXplGAUgASgEIiwKCkdldFJlcXVlc3QSEQoJbmFtZXNwYWNlGAEgASgJEgsKA2tleRgCIAEoCSJrCgtHZXRSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIMCgRzaXplGAUgASgEEgwKBGJvZHkYBiABKAwiiAEKClB1dFJlcXVlc3QSEQoJY2xpZW50X2lkGAEgASgEEhAKCHNlcXVlbmNlGAIgASgEEhEKCW5hbWVzcGFjZRgDIAEoCRILCgNrZXkYBCABKAkSDAoEYm9keRgFIAEoDBIQCghpZl9tYXRjaBgGIAEoCRIVCg1pZl9ub25lX21hdGNoGAcgASgIIl0KC1B1dFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQiZgoNRGVsZXRlUmVxdWVzdBIRCgljbGllbnRfaWQYASABKAQSEAoIc2VxdWVuY2UYAiABKAQSEQoJbmFtZXNwYWNlGAMgASgJEgsKA2tleRgEIAEoCRIQCghpZl9tYXRjaBgFIAEoCSJjCg5EZWxldGVSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIPCgdkZWxldGVkGAUgASgIIg8KDVN0YXR1c1JlcXVlc3QimAEKDlN0YXR1c1Jlc3BvbnNlEg8KB25vZGVfaWQYASABKAQSDAoEbW9kZRgCIAEoCRIRCglrZXlfY291bnQYAyABKAQSEwoLc3RvcmVfYnl0ZXMYBCABKAQSEwoLbGltaXRfYnl0ZXMYBSABKAQSKgoGcmFuZ2VzGAYgAygLMhouYmFzaXNkYi5rdi52MS5SYW5nZVN0YXR1cyKOAQoLUmFuZ2VTdGF0dXMSEAoIcmFuZ2VfaWQYASABKAQSEQoJc3RhcnRfa2V5GAIgASgMEg8KB2VuZF9rZXkYAyABKAwSDAoEbW9kZRgEIAEoCRITCgtsZWFkZXJfc2xvdBgFIAEoBBIRCglrZXlfY291bnQYBiABKAQSEwoLc3RvcmVfYnl0ZXMYByABKAQiOwoVTGlzdE5hbWVzcGFjZXNSZXF1ZXN0EhMKC3N0YXJ0X2FmdGVyGAEgASgJEg0KBWxpbWl0GAIgASgNIiwKCU5hbWVzcGFjZRIMCgRuYW1lGAEgASgJEhEKCWtleV9jb3VudBgCIAEoBCJgChZMaXN0TmFtZXNwYWNlc1Jlc3BvbnNlEiwKCm5hbWVzcGFjZXMYASADKAsyGC5iYXNpc2RiLmt2LnYxLk5hbWVzcGFjZRIYChBuZXh0X3N0YXJ0X2FmdGVyGAIgASgJIlQKC0xpc3RSZXF1ZXN0EhEKCW5hbWVzcGFjZRgBIAEoCRIOCgZwcmVmaXgYAiABKAkSEwoLc3RhcnRfYWZ0ZXIYAyABKAkSDQoFbGltaXQYBCABKA0iVgoMTGlzdFJlc3BvbnNlEiwKB2VudHJpZXMYASADKAsyGy5iYXNpc2RiLmt2LnYxLkhlYWRSZXNwb25zZRIYChBuZXh0X3N0YXJ0X2FmdGVyGAIgASgJImYKCEtleVZhbHVlEgsKA2tleRgBIAEoDBINCgV2YWx1ZRgCIAEoDBIXCg9jcmVhdGVfcmV2aXNpb24YAyABKAQSFAoMbW9kX3JldmlzaW9uGAQgASgEEg8KB3ZlcnNpb24YBSABKAQidgoMUmFuZ2VSZXF1ZXN0EgsKA2tleRgBIAEoDBIRCglyYW5nZV9lbmQYAiABKAwSDQoFbGltaXQYAyABKAQSEAoIcmV2aXNpb24YBCABKAQSEQoJa2V5c19vbmx5GAUgASgIEhIKCmNvdW50X29ubHkYBiABKAgiZAoNUmFuZ2VSZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIkCgNrdnMYAiADKAsyFy5iYXNpc2RiLmt2LnYxLktleVZhbHVlEgwKBG1vcmUYAyABKAgSDQoFY291bnQYBCABKAQiNAoFUHV0T3ASCwoDa2V5GAEgASgMEg0KBXZhbHVlGAIgASgMEg8KB3ByZXZfa3YYAyABKAgiNwoLUHV0T3BSZXN1bHQSKAoHcHJldl9rdhgBIAEoCzIXLmJhc2lzZGIua3YudjEuS2V5VmFsdWUiQAoNRGVsZXRlUmFuZ2VPcBILCgNrZXkYASABKAwSEQoJcmFuZ2VfZW5kGAIgASgMEg8KB3ByZXZfa3YYAyABKAgiUQoTRGVsZXRlUmFuZ2VPcFJlc3VsdBIPCgdkZWxldGVkGAEgASgEEikKCHByZXZfa3ZzGAIgAygLMhcuYmFzaXNkYi5rdi52MS5LZXlWYWx1ZSKYAwoHQ29tcGFyZRItCgZyZXN1bHQYASABKA4yHS5iYXNpc2RiLmt2LnYxLkNvbXBhcmUuUmVzdWx0Ei0KBnRhcmdldBgCIAEoDjIdLmJhc2lzZGIua3YudjEuQ29tcGFyZS5UYXJnZXQSCwoDa2V5GAMgASgMEhEKB3ZlcnNpb24YBCABKARIABIZCg9jcmVhdGVfcmV2aXNpb24YBSABKARIABIWCgxtb2RfcmV2aXNpb24YBiABKARIABIPCgV2YWx1ZRgHIAEoDEgAEhEKCXJhbmdlX2VuZBgIIAEoDCJVCgZSZXN1bHQSEAoMUkVTVUxUX0VRVUFMEAASEgoOUkVTVUxUX0dSRUFURVIQARIPCgtSRVNVTFRfTEVTUxACEhQKEFJFU1VMVF9OT1RfRVFVQUwQAyJRCgZUYXJnZXQSEgoOVEFSR0VUX1ZFUlNJT04QABIRCg1UQVJHRVRfQ1JFQVRFEAESDgoKVEFSR0VUX01PRBACEhAKDFRBUkdFVF9WQUxVRRADQg4KDHRhcmdldF91bmlvbiKwAQoCT3ASNAoNcmVxdWVzdF9yYW5nZRgBIAEoCzIbLmJhc2lzZGIua3YudjEuUmFuZ2VSZXF1ZXN0SAASKwoLcmVxdWVzdF9wdXQYAiABKAsyFC5iYXNpc2RiLmt2LnYxLlB1dE9wSAASPAoUcmVxdWVzdF9kZWxldGVfcmFuZ2UYAyABKAsyHC5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJhbmdlT3BIAEIJCgdyZXF1ZXN0IscBCghPcFJlc3VsdBI2Cg5yZXNwb25zZV9yYW5nZRgBIAEoCzIcLmJhc2lzZGIua3YudjEuUmFuZ2VSZXNwb25zZUgAEjIKDHJlc3BvbnNlX3B1dBgCIAEoCzIaLmJhc2lzZGIua3YudjEuUHV0T3BSZXN1bHRIABJDChVyZXNwb25zZV9kZWxldGVfcmFuZ2UYAyABKAsyIi5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJhbmdlT3BSZXN1bHRIAEIKCghyZXNwb25zZSKiAQoKVHhuUmVxdWVzdBInCgdjb21wYXJlGAEgAygLMhYuYmFzaXNkYi5rdi52MS5Db21wYXJlEiIKB3N1Y2Nlc3MYAiADKAsyES5iYXNpc2RiLmt2LnYxLk9wEiIKB2ZhaWx1cmUYAyADKAsyES5iYXNpc2RiLmt2LnYxLk9wEhEKCWNsaWVudF9pZBgEIAEoBBIQCghzZXF1ZW5jZRgFIAEoBCJeCgtUeG5SZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIRCglzdWNjZWVkZWQYAiABKAgSKgoJcmVzcG9uc2VzGAMgAygLMhcuYmFzaXNkYi5rdi52MS5PcFJlc3VsdCJGCgxXYXRjaFJlcXVlc3QSCwoDa2V5GAEgASgMEhEKCXJhbmdlX2VuZBgCIAEoDBIWCg5zdGFydF9yZXZpc2lvbhgDIAEoBCKSAQoFRXZlbnQSLAoEdHlwZRgBIAEoDjIeLmJhc2lzZGIua3YudjEuRXZlbnQuRXZlbnRUeXBlEiMKAmt2GAIgASgLMhcuYmFzaXNkYi5rdi52MS5LZXlWYWx1ZSI2CglFdmVudFR5cGUSEgoORVZFTlRfVFlQRV9QVVQQABIVChFFVkVOVF9UWVBFX0RFTEVURRABIkcKDVdhdGNoUmVzcG9uc2USEAoIcmV2aXNpb24YASABKAQSJAoGZXZlbnRzGAIgAygLMhQuYmFzaXNkYi5rdi52MS5FdmVudCI0Cg5Db21wYWN0UmVxdWVzdBIQCghyZXZpc2lvbhgBIAEoBBIQCghyYW5nZV9pZBgCIAEoBCIjCg9Db21wYWN0UmVzcG9uc2USEAoIcmV2aXNpb24YASABKAQiPwoJTm90TGVhZGVyEgwKBHNsb3QYASABKAQSEgoKY2xpZW50X3VybBgCIAEoCRIQCghyYW5nZV9pZBgDIAEoBCIfCgpDcm9zc1JhbmdlEhEKCXJhbmdlX2lkcxgBIAMoBDLqBgoJS3ZTZXJ2aWNlEmAKD1JlZ2lzdGVyU2Vzc2lvbhIlLmJhc2lzZGIua3YudjEuUmVnaXN0ZXJTZXNzaW9uUmVxdWVzdBomLmJhc2lzZGIua3YudjEuUmVnaXN0ZXJTZXNzaW9uUmVzcG9uc2USPwoESGVhZBIaLmJhc2lzZGIua3YudjEuSGVhZFJlcXVlc3QaGy5iYXNpc2RiLmt2LnYxLkhlYWRSZXNwb25zZRI8CgNHZXQSGS5iYXNpc2RiLmt2LnYxLkdldFJlcXVlc3QaGi5iYXNpc2RiLmt2LnYxLkdldFJlc3BvbnNlEjwKA1B1dBIZLmJhc2lzZGIua3YudjEuUHV0UmVxdWVzdBoaLmJhc2lzZGIua3YudjEuUHV0UmVzcG9uc2USRQoGRGVsZXRlEhwuYmFzaXNkYi5rdi52MS5EZWxldGVSZXF1ZXN0Gh0uYmFzaXNkYi5rdi52MS5EZWxldGVSZXNwb25zZRJFCgZTdGF0dXMSHC5iYXNpc2RiLmt2LnYxLlN0YXR1c1JlcXVlc3QaHS5iYXNpc2RiLmt2LnYxLlN0YXR1c1Jlc3BvbnNlEl0KDkxpc3ROYW1lc3BhY2VzEiQuYmFzaXNkYi5rdi52MS5MaXN0TmFtZXNwYWNlc1JlcXVlc3QaJS5iYXNpc2RiLmt2LnYxLkxpc3ROYW1lc3BhY2VzUmVzcG9uc2USPwoETGlzdBIaLmJhc2lzZGIua3YudjEuTGlzdFJlcXVlc3QaGy5iYXNpc2RiLmt2LnYxLkxpc3RSZXNwb25zZRJCCgVSYW5nZRIbLmJhc2lzZGIua3YudjEuUmFuZ2VSZXF1ZXN0GhwuYmFzaXNkYi5rdi52MS5SYW5nZVJlc3BvbnNlEjwKA1R4bhIZLmJhc2lzZGIua3YudjEuVHhuUmVxdWVzdBoaLmJhc2lzZGIua3YudjEuVHhuUmVzcG9uc2USRAoFV2F0Y2gSGy5iYXNpc2RiLmt2LnYxLldhdGNoUmVxdWVzdBocLmJhc2lzZGIua3YudjEuV2F0Y2hSZXNwb25zZTABEkgKB0NvbXBhY3QSHS5iYXNpc2RiLmt2LnYxLkNvbXBhY3RSZXF1ZXN0Gh4uYmFzaXNkYi5rdi52MS5Db21wYWN0UmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChZiYXNpc2RiL2t2L3YxL2t2LnByb3RvEg1iYXNpc2RiLmt2LnYxIiUKFlJlZ2lzdGVyU2Vzc2lvblJlcXVlc3QSCwoDa2V5GAEgASgMIiwKF1JlZ2lzdGVyU2Vzc2lvblJlc3BvbnNlEhEKCWNsaWVudF9pZBgBIAEoBCItCgtIZWFkUmVxdWVzdBIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJIl4KDEhlYWRSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIMCgRzaXplGAUgASgEIiwKCkdldFJlcXVlc3QSEQoJbmFtZXNwYWNlGAEgASgJEgsKA2tleRgCIAEoCSJrCgtHZXRSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIMCgRzaXplGAUgASgEEgwKBGJvZHkYBiABKAwiiAEKClB1dFJlcXVlc3QSEQoJY2xpZW50X2lkGAEgASgEEhAKCHNlcXVlbmNlGAIgASgEEhEKCW5hbWVzcGFjZRgDIAEoCRILCgNrZXkYBCABKAkSDAoEYm9keRgFIAEoDBIQCghpZl9tYXRjaBgGIAEoCRIVCg1pZl9ub25lX21hdGNoGAcgASgIIl0KC1B1dFJlc3BvbnNlEhEKCW5hbWVzcGFjZRgBIAEoCRILCgNrZXkYAiABKAkSDAoEZXRhZxgDIAEoCRISCgpnZW5lcmF0aW9uGAQgASgEEgwKBHNpemUYBSABKAQiZgoNRGVsZXRlUmVxdWVzdBIRCgljbGllbnRfaWQYASABKAQSEAoIc2VxdWVuY2UYAiABKAQSEQoJbmFtZXNwYWNlGAMgASgJEgsKA2tleRgEIAEoCRIQCghpZl9tYXRjaBgFIAEoCSJjCg5EZWxldGVSZXNwb25zZRIRCgluYW1lc3BhY2UYASABKAkSCwoDa2V5GAIgASgJEgwKBGV0YWcYAyABKAkSEgoKZ2VuZXJhdGlvbhgEIAEoBBIPCgdkZWxldGVkGAUgASgIIg8KDVN0YXR1c1JlcXVlc3QimAEKDlN0YXR1c1Jlc3BvbnNlEg8KB25vZGVfaWQYASABKAQSDAoEbW9kZRgCIAEoCRIRCglrZXlfY291bnQYAyABKAQSEwoLc3RvcmVfYnl0ZXMYBCABKAQSEwoLbGltaXRfYnl0ZXMYBSABKAQSKgoGcmFuZ2VzGAYgAygLMhouYmFzaXNkYi5rdi52MS5SYW5nZVN0YXR1cyKOAQoLUmFuZ2VTdGF0dXMSEAoIcmFuZ2VfaWQYASABKAQSEQoJc3RhcnRfa2V5GAIgASgMEg8KB2VuZF9rZXkYAyABKAwSDAoEbW9kZRgEIAEoCRITCgtsZWFkZXJfc2xvdBgFIAEoBBIRCglrZXlfY291bnQYBiABKAQSEwoLc3RvcmVfYnl0ZXMYByABKAQiOwoVTGlzdE5hbWVzcGFjZXNSZXF1ZXN0EhMKC3N0YXJ0X2FmdGVyGAEgASgJEg0KBWxpbWl0GAIgASgNIiwKCU5hbWVzcGFjZRIMCgRuYW1lGAEgASgJEhEKCWtleV9jb3VudBgCIAEoBCJgChZMaXN0TmFtZXNwYWNlc1Jlc3BvbnNlEiwKCm5hbWVzcGFjZXMYASADKAsyGC5iYXNpc2RiLmt2LnYxLk5hbWVzcGFjZRIYChBuZXh0X3N0YXJ0X2FmdGVyGAIgASgJIlQKC0xpc3RSZXF1ZXN0EhEKCW5hbWVzcGFjZRgBIAEoCRIOCgZwcmVmaXgYAiABKAkSEwoLc3RhcnRfYWZ0ZXIYAyABKAkSDQoFbGltaXQYBCABKA0iVgoMTGlzdFJlc3BvbnNlEiwKB2VudHJpZXMYASADKAsyGy5iYXNpc2RiLmt2LnYxLkhlYWRSZXNwb25zZRIYChBuZXh0X3N0YXJ0X2FmdGVyGAIgASgJImYKCEtleVZhbHVlEgsKA2tleRgBIAEoDBINCgV2YWx1ZRgCIAEoDBIXCg9jcmVhdGVfcmV2aXNpb24YAyABKAQSFAoMbW9kX3JldmlzaW9uGAQgASgEEg8KB3ZlcnNpb24YBSABKAQidgoMUmFuZ2VSZXF1ZXN0EgsKA2tleRgBIAEoDBIRCglyYW5nZV9lbmQYAiABKAwSDQoFbGltaXQYAyABKAQSEAoIcmV2aXNpb24YBCABKAQSEQoJa2V5c19vbmx5GAUgASgIEhIKCmNvdW50X29ubHkYBiABKAgiZAoNUmFuZ2VSZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIkCgNrdnMYAiADKAsyFy5iYXNpc2RiLmt2LnYxLktleVZhbHVlEgwKBG1vcmUYAyABKAgSDQoFY291bnQYBCABKAQiNAoFUHV0T3ASCwoDa2V5GAEgASgMEg0KBXZhbHVlGAIgASgMEg8KB3ByZXZfa3YYAyABKAgiNwoLUHV0T3BSZXN1bHQSKAoHcHJldl9rdhgBIAEoCzIXLmJhc2lzZGIua3YudjEuS2V5VmFsdWUiQAoNRGVsZXRlUmFuZ2VPcBILCgNrZXkYASABKAwSEQoJcmFuZ2VfZW5kGAIgASgMEg8KB3ByZXZfa3YYAyABKAgiUQoTRGVsZXRlUmFuZ2VPcFJlc3VsdBIPCgdkZWxldGVkGAEgASgEEikKCHByZXZfa3ZzGAIgAygLMhcuYmFzaXNkYi5rdi52MS5LZXlWYWx1ZSLTAQoIQXRvbWljT3ASCwoDa2V5GAEgASgMEjIKCG11dGF0aW9uGAIgASgOMiAuYmFzaXNkYi5rdi52MS5BdG9taWNPcC5NdXRhdGlvbhINCgVwYXJhbRgDIAEoDCJ3CghNdXRhdGlvbhIYChRNVVRBVElPTl9VTlNQRUNJRklFRBAAEhAKDE1VVEFUSU9OX0FERBABEhAKDE1VVEFUSU9OX01BWBACEhAKDE1VVEFUSU9OX01JThADEhsKF01VVEFUSU9OX0FQUEVORF9JRl9GSVRTEAQiEAoOQXRvbWljT3BSZXN1bHQimAMKB0NvbXBhcmUSLQoGcmVzdWx0GAEgASgOMh0uYmFzaXNkYi5rdi52MS5Db21wYXJlLlJlc3VsdBItCgZ0YXJnZXQYAiABKA4yHS5iYXNpc2RiLmt2LnYxLkNvbXBhcmUuVGFyZ2V0EgsKA2tleRgDIAEoDBIRCgd2ZXJzaW9uGAQgASgESAASGQoPY3JlYXRlX3JldmlzaW9uGAUgASgESAASFgoMbW9kX3JldmlzaW9uGAYgASgESAASDwoFdmFsdWUYByABKAxIABIRCglyYW5nZV9lbmQYCCABKAwiVQoGUmVzdWx0EhAKDFJFU1VMVF9FUVVBTBAAEhIKDlJFU1VMVF9HUkVBVEVSEAESDwoLUkVTVUxUX0xFU1MQAhIUChBSRVNVTFRfTk9UX0VRVUFMEAMiUQoGVGFyZ2V0EhIKDlRBUkdFVF9WRVJTSU9OEAASEQoNVEFSR0VUX0NSRUFURRABEg4KClRBUkdFVF9NT0QQAhIQCgxUQVJHRVRfVkFMVUUQA0IOCgx0YXJnZXRfdW5pb24i4wEKAk9wEjQKDXJlcXVlc3RfcmFuZ2UYASABKAsyGy5iYXNpc2RiLmt2LnYxLlJhbmdlUmVxdWVzdEgAEisKC3JlcXVlc3RfcHV0GAIgASgLMhQuYmFzaXNkYi5rdi52MS5QdXRPcEgAEjwKFHJlcXVlc3RfZGVsZXRlX3JhbmdlGAMgASgLMhwuYmFzaXNkYi5rdi52MS5EZWxldGVSYW5nZU9wSAASMQoOcmVxdWVzdF9hdG9taWMYBCABKAsyFy5iYXNpc2RiLmt2LnYxLkF0b21pY09wSABCCQoHcmVxdWVzdCKBAgoIT3BSZXN1bHQSNgoOcmVzcG9uc2VfcmFuZ2UYASABKAsyHC5iYXNpc2RiLmt2LnYxLlJhbmdlUmVzcG9uc2VIABIyCgxyZXNwb25zZV9wdXQYAiABKAsyGi5iYXNpc2RiLmt2LnYxLlB1dE9wUmVzdWx0SAASQwoVcmVzcG9uc2VfZGVsZXRlX3JhbmdlGAMgASgLMiIuYmFzaXNkYi5rdi52MS5EZWxldGVSYW5nZU9wUmVzdWx0SAASOAoPcmVzcG9uc2VfYXRvbWljGAQgASgLMh0uYmFzaXNkYi5rdi52MS5BdG9taWNPcFJlc3VsdEgAQgoKCHJlc3BvbnNlIqIBCgpUeG5SZXF1ZXN0EicKB2NvbXBhcmUYASADKAsyFi5iYXNpc2RiLmt2LnYxLkNvbXBhcmUSIgoHc3VjY2VzcxgCIAMoCzIRLmJhc2lzZGIua3YudjEuT3ASIgoHZmFpbHVyZRgDIAMoCzIRLmJhc2lzZGIua3YudjEuT3ASEQoJY2xpZW50X2lkGAQgASgEEhAKCHNlcXVlbmNlGAUgASgEIl4KC1R4blJlc3BvbnNlEhAKCHJldmlzaW9uGAEgASgEEhEKCXN1Y2NlZWRlZBgCIAEoCBIqCglyZXNwb25zZXMYAyADKAsyFy5iYXNpc2RiLmt2LnYxLk9wUmVzdWx0IkYKDFdhdGNoUmVxdWVzdBILCgNrZXkYASABKAwSEQoJcmFuZ2VfZW5kGAIgASgMEhYKDnN0YXJ0X3JldmlzaW9uGAMgASgEIpIBCgVFdmVudBIsCgR0eXBlGAEgASgOMh4uYmFzaXNkYi5rdi52MS5FdmVudC5FdmVudFR5cGUSIwoCa3YYAiABKAsyFy5iYXNpc2RiLmt2LnYxLktleVZhbHVlIjYKCUV2ZW50VHlwZRISCg5FVkVOVF9UWVBFX1BVVBAAEhUKEUVWRU5UX1RZUEVfREVMRVRFEAEiRwoNV2F0Y2hSZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBBIkCgZldmVudHMYAiADKAsyFC5iYXNpc2RiLmt2LnYxLkV2ZW50IjQKDkNvbXBhY3RSZXF1ZXN0EhAKCHJldmlzaW9uGAEgASgEEhAKCHJhbmdlX2lkGAIgASgEIiMKD0NvbXBhY3RSZXNwb25zZRIQCghyZXZpc2lvbhgBIAEoBCI/CglOb3RMZWFkZXISDAoEc2xvdBgBIAEoBBISCgpjbGllbnRfdXJsGAIgASgJEhAKCHJhbmdlX2lkGAMgASgEIh8KCkNyb3NzUmFuZ2USEQoJcmFuZ2VfaWRzGAEgAygEMuoGCglLdlNlcnZpY2USYAoPUmVnaXN0ZXJTZXNzaW9uEiUuYmFzaXNkYi5rdi52MS5SZWdpc3RlclNlc3Npb25SZXF1ZXN0GiYuYmFzaXNkYi5rdi52MS5SZWdpc3RlclNlc3Npb25SZXNwb25zZRI/CgRIZWFkEhouYmFzaXNkYi5rdi52MS5IZWFkUmVxdWVzdBobLmJhc2lzZGIua3YudjEuSGVhZFJlc3BvbnNlEjwKA0dldBIZLmJhc2lzZGIua3YudjEuR2V0UmVxdWVzdBoaLmJhc2lzZGIua3YudjEuR2V0UmVzcG9uc2USPAoDUHV0EhkuYmFzaXNkYi5rdi52MS5QdXRSZXF1ZXN0GhouYmFzaXNkYi5rdi52MS5QdXRSZXNwb25zZRJFCgZEZWxldGUSHC5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJlcXVlc3QaHS5iYXNpc2RiLmt2LnYxLkRlbGV0ZVJlc3BvbnNlEkUKBlN0YXR1cxIcLmJhc2lzZGIua3YudjEuU3RhdHVzUmVxdWVzdBodLmJhc2lzZGIua3YudjEuU3RhdHVzUmVzcG9uc2USXQoOTGlzdE5hbWVzcGFjZXMSJC5iYXNpc2RiLmt2LnYxLkxpc3ROYW1lc3BhY2VzUmVxdWVzdBolLmJhc2lzZGIua3YudjEuTGlzdE5hbWVzcGFjZXNSZXNwb25zZRI/CgRMaXN0EhouYmFzaXNkYi5rdi52MS5MaXN0UmVxdWVzdBobLmJhc2lzZGIua3YudjEuTGlzdFJlc3BvbnNlEkIKBVJhbmdlEhsuYmFzaXNkYi5rdi52MS5SYW5nZVJlcXVlc3QaHC5iYXNpc2RiLmt2LnYxLlJhbmdlUmVzcG9uc2USPAoDVHhuEhkuYmFzaXNkYi5rdi52MS5UeG5SZXF1ZXN0GhouYmFzaXNkYi5rdi52MS5UeG5SZXNwb25zZRJECgVXYXRjaBIbLmJhc2lzZGIua3YudjEuV2F0Y2hSZXF1ZXN0GhwuYmFzaXNkYi5rdi52MS5XYXRjaFJlc3BvbnNlMAESSAoHQ29tcGFjdBIdLmJhc2lzZGIua3YudjEuQ29tcGFjdFJlcXVlc3QaHi5iYXNpc2RiLmt2LnYxLkNvbXBhY3RSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message basisdb.kv.v1.RegisterSessionRequest
@@ -803,6 +803,96 @@ export const DeleteRangeOpResultSchema: GenMessage<DeleteRangeOpResult> = /*@__P
   messageDesc(file_basisdb_kv_v1_kv, 24);
 
 /**
+ * Atomic mutations. Each combines the key's value with param
+ * when the transaction's entry applies, so writers of one key never lose a
+ * compare and never retry. The integer mutations read the value and param as
+ * little-endian unsigned integers as long as param, padding or truncating the
+ * value to that length.
+ *
+ * @generated from message basisdb.kv.v1.AtomicOp
+ */
+export type AtomicOp = Message<"basisdb.kv.v1.AtomicOp"> & {
+  /**
+   * @generated from field: bytes key = 1;
+   */
+  key: Uint8Array;
+
+  /**
+   * @generated from field: basisdb.kv.v1.AtomicOp.Mutation mutation = 2;
+   */
+  mutation: AtomicOp_Mutation;
+
+  /**
+   * @generated from field: bytes param = 3;
+   */
+  param: Uint8Array;
+};
+
+/**
+ * Describes the message basisdb.kv.v1.AtomicOp.
+ * Use `create(AtomicOpSchema)` to create a new message.
+ */
+export const AtomicOpSchema: GenMessage<AtomicOp> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 25);
+
+/**
+ * @generated from enum basisdb.kv.v1.AtomicOp.Mutation
+ */
+export enum AtomicOp_Mutation {
+  /**
+   * @generated from enum value: MUTATION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The sum, wrapping at param's width.
+   *
+   * @generated from enum value: MUTATION_ADD = 1;
+   */
+  ADD = 1,
+
+  /**
+   * The larger, or param when the key is absent.
+   *
+   * @generated from enum value: MUTATION_MAX = 2;
+   */
+  MAX = 2,
+
+  /**
+   * The smaller, or param when the key is absent.
+   *
+   * @generated from enum value: MUTATION_MIN = 3;
+   */
+  MIN = 3,
+
+  /**
+   * The value followed by param, unless that passes the value limit.
+   *
+   * @generated from enum value: MUTATION_APPEND_IF_FITS = 4;
+   */
+  APPEND_IF_FITS = 4,
+}
+
+/**
+ * Describes the enum basisdb.kv.v1.AtomicOp.Mutation.
+ */
+export const AtomicOp_MutationSchema: GenEnum<AtomicOp_Mutation> = /*@__PURE__*/
+  enumDesc(file_basisdb_kv_v1_kv, 25, 0);
+
+/**
+ * @generated from message basisdb.kv.v1.AtomicOpResult
+ */
+export type AtomicOpResult = Message<"basisdb.kv.v1.AtomicOpResult"> & {
+};
+
+/**
+ * Describes the message basisdb.kv.v1.AtomicOpResult.
+ * Use `create(AtomicOpResultSchema)` to create a new message.
+ */
+export const AtomicOpResultSchema: GenMessage<AtomicOpResult> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_kv, 26);
+
+/**
  * @generated from message basisdb.kv.v1.Compare
  */
 export type Compare = Message<"basisdb.kv.v1.Compare"> & {
@@ -863,7 +953,7 @@ export type Compare = Message<"basisdb.kv.v1.Compare"> & {
  * Use `create(CompareSchema)` to create a new message.
  */
 export const CompareSchema: GenMessage<Compare> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 25);
+  messageDesc(file_basisdb_kv_v1_kv, 27);
 
 /**
  * @generated from enum basisdb.kv.v1.Compare.Result
@@ -894,7 +984,7 @@ export enum Compare_Result {
  * Describes the enum basisdb.kv.v1.Compare.Result.
  */
 export const Compare_ResultSchema: GenEnum<Compare_Result> = /*@__PURE__*/
-  enumDesc(file_basisdb_kv_v1_kv, 25, 0);
+  enumDesc(file_basisdb_kv_v1_kv, 27, 0);
 
 /**
  * @generated from enum basisdb.kv.v1.Compare.Target
@@ -925,7 +1015,7 @@ export enum Compare_Target {
  * Describes the enum basisdb.kv.v1.Compare.Target.
  */
 export const Compare_TargetSchema: GenEnum<Compare_Target> = /*@__PURE__*/
-  enumDesc(file_basisdb_kv_v1_kv, 25, 1);
+  enumDesc(file_basisdb_kv_v1_kv, 27, 1);
 
 /**
  * @generated from message basisdb.kv.v1.Op
@@ -952,6 +1042,12 @@ export type Op = Message<"basisdb.kv.v1.Op"> & {
      */
     value: DeleteRangeOp;
     case: "requestDeleteRange";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.AtomicOp request_atomic = 4;
+     */
+    value: AtomicOp;
+    case: "requestAtomic";
   } | { case: undefined; value?: undefined };
 };
 
@@ -960,7 +1056,7 @@ export type Op = Message<"basisdb.kv.v1.Op"> & {
  * Use `create(OpSchema)` to create a new message.
  */
 export const OpSchema: GenMessage<Op> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 26);
+  messageDesc(file_basisdb_kv_v1_kv, 28);
 
 /**
  * @generated from message basisdb.kv.v1.OpResult
@@ -987,6 +1083,12 @@ export type OpResult = Message<"basisdb.kv.v1.OpResult"> & {
      */
     value: DeleteRangeOpResult;
     case: "responseDeleteRange";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.AtomicOpResult response_atomic = 4;
+     */
+    value: AtomicOpResult;
+    case: "responseAtomic";
   } | { case: undefined; value?: undefined };
 };
 
@@ -995,7 +1097,7 @@ export type OpResult = Message<"basisdb.kv.v1.OpResult"> & {
  * Use `create(OpResultSchema)` to create a new message.
  */
 export const OpResultSchema: GenMessage<OpResult> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 27);
+  messageDesc(file_basisdb_kv_v1_kv, 29);
 
 /**
  * @generated from message basisdb.kv.v1.TxnRequest
@@ -1035,7 +1137,7 @@ export type TxnRequest = Message<"basisdb.kv.v1.TxnRequest"> & {
  * Use `create(TxnRequestSchema)` to create a new message.
  */
 export const TxnRequestSchema: GenMessage<TxnRequest> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 28);
+  messageDesc(file_basisdb_kv_v1_kv, 30);
 
 /**
  * @generated from message basisdb.kv.v1.TxnResponse
@@ -1066,7 +1168,7 @@ export type TxnResponse = Message<"basisdb.kv.v1.TxnResponse"> & {
  * Use `create(TxnResponseSchema)` to create a new message.
  */
 export const TxnResponseSchema: GenMessage<TxnResponse> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 29);
+  messageDesc(file_basisdb_kv_v1_kv, 31);
 
 /**
  * @generated from message basisdb.kv.v1.WatchRequest
@@ -1096,7 +1198,7 @@ export type WatchRequest = Message<"basisdb.kv.v1.WatchRequest"> & {
  * Use `create(WatchRequestSchema)` to create a new message.
  */
 export const WatchRequestSchema: GenMessage<WatchRequest> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 30);
+  messageDesc(file_basisdb_kv_v1_kv, 32);
 
 /**
  * @generated from message basisdb.kv.v1.Event
@@ -1120,7 +1222,7 @@ export type Event = Message<"basisdb.kv.v1.Event"> & {
  * Use `create(EventSchema)` to create a new message.
  */
 export const EventSchema: GenMessage<Event> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 31);
+  messageDesc(file_basisdb_kv_v1_kv, 33);
 
 /**
  * @generated from enum basisdb.kv.v1.Event.EventType
@@ -1141,7 +1243,7 @@ export enum Event_EventType {
  * Describes the enum basisdb.kv.v1.Event.EventType.
  */
 export const Event_EventTypeSchema: GenEnum<Event_EventType> = /*@__PURE__*/
-  enumDesc(file_basisdb_kv_v1_kv, 31, 0);
+  enumDesc(file_basisdb_kv_v1_kv, 33, 0);
 
 /**
  * @generated from message basisdb.kv.v1.WatchResponse
@@ -1165,7 +1267,7 @@ export type WatchResponse = Message<"basisdb.kv.v1.WatchResponse"> & {
  * Use `create(WatchResponseSchema)` to create a new message.
  */
 export const WatchResponseSchema: GenMessage<WatchResponse> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 32);
+  messageDesc(file_basisdb_kv_v1_kv, 34);
 
 /**
  * @generated from message basisdb.kv.v1.CompactRequest
@@ -1190,7 +1292,7 @@ export type CompactRequest = Message<"basisdb.kv.v1.CompactRequest"> & {
  * Use `create(CompactRequestSchema)` to create a new message.
  */
 export const CompactRequestSchema: GenMessage<CompactRequest> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 33);
+  messageDesc(file_basisdb_kv_v1_kv, 35);
 
 /**
  * @generated from message basisdb.kv.v1.CompactResponse
@@ -1209,7 +1311,7 @@ export type CompactResponse = Message<"basisdb.kv.v1.CompactResponse"> & {
  * Use `create(CompactResponseSchema)` to create a new message.
  */
 export const CompactResponseSchema: GenMessage<CompactResponse> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 34);
+  messageDesc(file_basisdb_kv_v1_kv, 36);
 
 /**
  * The error detail of every refusal from a node that is not the leader, so a
@@ -1246,7 +1348,7 @@ export type NotLeader = Message<"basisdb.kv.v1.NotLeader"> & {
  * Use `create(NotLeaderSchema)` to create a new message.
  */
 export const NotLeaderSchema: GenMessage<NotLeader> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 35);
+  messageDesc(file_basisdb_kv_v1_kv, 37);
 
 /**
  * The error detail of a refusal whose keys lie in more than one range.
@@ -1265,7 +1367,7 @@ export type CrossRange = Message<"basisdb.kv.v1.CrossRange"> & {
  * Use `create(CrossRangeSchema)` to create a new message.
  */
 export const CrossRangeSchema: GenMessage<CrossRange> = /*@__PURE__*/
-  messageDesc(file_basisdb_kv_v1_kv, 36);
+  messageDesc(file_basisdb_kv_v1_kv, 38);
 
 /**
  * KvService is BasisDB's first implemented source dialect. The target

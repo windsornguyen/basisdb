@@ -2,8 +2,8 @@
 
 A node serves two Connect services on its `client_port`: `basisdb.kv.v1.KvService` for keys and
 `basisdb.admin.v1.AdminService` for the Raft group. The schemas are in
-[`basisdb-proto/proto`](../basisdb-proto/proto). Every example below ran against
-[`examples/single-node.toml`](../examples/single-node.toml), and each response is the node's real
+[`basisdb-proto/proto`](https://github.com/dedalus-labs/basisdb/blob/main/basisdb-proto/proto). Every example below ran against
+[`examples/single-node.toml`](https://github.com/dedalus-labs/basisdb/blob/main/examples/single-node.toml), and each response is the node's real
 output except where a section names another configuration.
 
 ## Conventions
@@ -60,8 +60,7 @@ export ADMIN_TOKEN=ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221
 
 A call without a bearer token fails with `unauthenticated`, and a call with any other token fails
 with `permission_denied`. The table routes answer the same cases with a plain 401 or 403. SQL
-clients log in with the client token as a cleartext password under any user name, such as
-`PGPASSWORD=$CLIENT_TOKEN psql`, and a wrong password fails with SQLSTATE `28P01`.
+clients log in with the client token as a cleartext password under any user name, which `psql` reads from `PGPASSWORD`, and a wrong password fails with SQLSTATE `28P01`.
 `GET /healthz` needs no token. Raft traffic on `raft_port` is signed with `raft_key` instead.
 
 `mode = "none"` trusts every caller. A node accepts it only when `[node] host` is a loopback
@@ -85,7 +84,7 @@ Send the request again to `client_url`. The detail's `value` is the message in p
 Connect client decodes it, and `debug` is its JSON form for tools such as `jq`. The text in
 `message` is for people. Each node learns every other node's client address from its
 `[cluster] peers` entries, whose `client_port` is required, and from `ChangeMembership`. On the
-cluster in [`examples/three-node`](../examples/three-node), with node 1 leading:
+cluster in [`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node), with node 1 leading:
 
 ```console
 $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Get \
@@ -130,6 +129,28 @@ Choose split keys that keep together the keys one call touches, such as everythi
 every `AdminService` call except `Rejoin`. Tables live in range 1. `Status` lists every range with
 its span, leader and size.
 
+#### Choosing ranges
+
+Split keys are fixed for the life of a cluster: a cluster cannot change them once it holds data.
+Choose them so that no key ever needs to move.
+
+- **Keep each call in one range.** A `Txn`, a `Range` and a `Watch` each stay inside one range.
+  Put the keys one call touches under one prefix, keep an index under a prefix of its own, and
+  watch one prefix rather than a parent that spans ranges.
+- **Keep revisions in their range.** A revision is a position in one range's log. Compare and
+  pass it only between calls on the same range.
+- **Spread time-ordered keys.** Keys that grow with time, such as UUIDv7 or timestamp IDs, all land
+  in the last range. Put a hash bucket before the ID, as in `o/<org>/s/<2-hex-digit hash>/<id>/`,
+  and split at bucket boundaries so writes spread across every range.
+- **Register sessions in the range you write.** A session belongs to one range. Pass
+  `RegisterSession` a `key` in that range. A session from another range is refused as unknown.
+- **Size by range count.** Each range has its own WAL and fsync stream, its own applier and its
+  own tick. About 16 ranges per 3-node group is comfortable, and 64 is the most to plan for.
+
+One range on one node, with local NVMe and 100-row inserts per transaction, commits about 1,200
+transactions per second from 16 clients and about 2,200 from 64. A 3-node range adds one network
+round trip to each commit. Throughput grows with the number of ranges.
+
 ### Sessions and retries
 
 `Put`, `Delete` and [table ingests](#ingest) carry a `clientId` from `RegisterSession` and a
@@ -146,6 +167,32 @@ returns `aborted`, and so does the latest `sequence` with a different request.
 $ curl -sS http://127.0.0.1:19090/healthz
 ok
 ```
+
+`GET /readyz` returns `ready` once every range knows its leader and this node has applied every
+entry it knows committed. Otherwise it returns 503 and names each range that is not ready, so a
+supervisor can hold traffic until the node catches up. Neither probe needs a token.
+
+```console
+$ curl -sS http://127.0.0.1:19090/readyz
+ready
+```
+
+On a node of a three-node cluster whose peers are not up yet:
+
+```text
+range 1: no leader is known
+```
+
+`GET /metrics` reports each range's progress in Prometheus text format, and needs the client
+token. Every series carries a `range` label:
+
+| Metric | Meaning |
+|---|---|
+| `basisdb_range_applied_index` | The last log index this node applied. |
+| `basisdb_range_commit_index` | The last log index this node knows committed. |
+| `basisdb_range_leader_slot` | The leader's node id, or 0 when none is known. |
+| `basisdb_range_is_leader` | 1 while this node leads the range. |
+| `basisdb_range_proposal_duration_seconds` | A histogram of the time from proposing a write to its result. |
 
 ## KvService
 
@@ -459,6 +506,11 @@ with `durability.disk = "rollback"` calls it on its peers when it boots without 
 is current. The leader adds the new member as a learner, waits until it catches up, then swaps it in
 for the slot's old member. `memberId` is `(slot << 32) | incarnation`.
 
+A node decides one incarnation for every range it hosts. A clean shutdown vouches for all of
+them at once, so a node resumes every range as itself or rejoins every range as a new member. A
+rejoining node calls `Rejoin` once per range, naming it in `rangeId` (0 is range 1), and each
+range's leader swaps it in.
+
 The caller presents the admin token, so a rollback-mode node whose peers require tokens needs the
 plaintext token in its own config. Only rollback-mode nodes take this key, and its digest must equal
 `admin_token_sha256`:
@@ -515,7 +567,7 @@ Keys and values are bytes, so they travel as base64. A range is etcd's: with `ra
 the key alone, with `rangeEnd` `AA==` (one NUL byte) it is every key from `key` on, and otherwise it
 is `[key, rangeEnd)`. A key is 1 to 1,280 bytes and a value at most 65,536 bytes.
 
-The examples below ran on [`examples/three-node`](../examples/three-node), with node 1 leading on
+The examples below ran on [`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node), with node 1 leading on
 port 19090 and node 2 following on 19092. They append to a stream the way Flume does: the head key
 `s/head` (`cy9oZWFk`) names the newest record, and each record is `s/r/<sequence>`. `s/`
 (`cy8=`) to `s0` (`czA=`) is the whole stream, and `s/r/` (`cy9yLw==`) to `s/r0` (`cy9yMA==`) its
@@ -528,8 +580,8 @@ the `failure` ops otherwise, in one Raft entry. A compare names a `target` (`TAR
 `TARGET_CREATE`, `TARGET_MOD` or `TARGET_VALUE`), a `result` (`RESULT_EQUAL` by default,
 `RESULT_NOT_EQUAL`, `RESULT_GREATER` or `RESULT_LESS`) and the value to compare in `version`,
 `createRevision`, `modRevision` or `value`. A key that does not exist compares as version, create
-and mod revision 0, and fails every value compare. An op is a `requestPut`, a `requestDeleteRange` or
-a `requestRange`, and a branch writes each key at most once. Failed compares are not an error: the
+and mod revision 0, and fails every value compare. An op is a `requestPut`, a `requestDeleteRange`, a
+`requestAtomic` or a `requestRange`, and a branch writes each key at most once. Failed compares are not an error: the
 response has no `succeeded` and carries the failure ops' results.
 
 An append compares the head's `modRevision` with the one the writer last read, which is 0 for a
@@ -561,6 +613,40 @@ at the transaction's revision, so its `revision` must be 0, and its `count` is t
 returned. With a `clientId` from `RegisterSession` and a `sequence`, a retried transaction returns
 its first result instead of applying twice, as `Put` does.
 
+#### Atomic mutations
+
+A `requestAtomic` combines a key's value with `param` when the transaction's entry applies, so
+writers of one key never lose a compare and never retry. A counter that many clients raise at once
+costs one entry per add.
+
+| `mutation` | Value afterwards |
+|---|---|
+| `MUTATION_ADD` | The sum, wrapping at `param`'s width. An absent key counts as 0. |
+| `MUTATION_MAX` | The larger, or `param` when the key is absent. |
+| `MUTATION_MIN` | The smaller, or `param` when the key is absent. |
+| `MUTATION_APPEND_IF_FITS` | The value followed by `param`, unless that passes 65,536 bytes, which leaves the value as it was. |
+
+The integer mutations read the value and `param` as little-endian unsigned integers as long as
+`param`, padding the value with zero bytes or truncating it to that length. Adding 1 as eight bytes,
+then reading the counter in the same entry:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"success":[{"requestAtomic":{"key":"Yy9ob3Q=","mutation":"MUTATION_ADD","param":"AQAAAAAAAAA="}},{"requestRange":{"key":"Yy9ob3Q="}}]}'
+{"revision":"2","succeeded":true,"responses":[{"responseAtomic":{}},{"responseRange":{"revision":"2","kvs":[{"key":"Yy9ob3Q=","value":"AQAAAAAAAAA=","createRevision":"2","modRevision":"2","version":"1"}],"count":"1"}}]}
+```
+
+An atomic mutation is not idempotent. A resent add whose first copy committed adds twice, where a
+resent compare-and-put finds its compare failing and changes nothing. Send atomic mutations with a
+`clientId` and `sequence` whenever the client may resend one whose outcome is unknown, so the node
+applies it once.
+
+A mutation on a key holding a document is refused with `failed_precondition`, before anything is
+written.
+
+#### Limits and errors
+
 The leader checks a transaction before it proposes it: at most 1,024 ops across both branches, at
 most 1,024 compares, and at most 262,144 bytes of keys, range ends and values across the compares
 and both branches. A transaction that fits those limits but whose log entry would not fit one Raft
@@ -568,8 +654,8 @@ message, such as a thousand compares on long single keys, is refused too.
 
 | Code | When |
 |---|---|
-| `invalid_argument` | A key is empty or too long, a compare or op is malformed, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
-| `failed_precondition` | The node is not the leader. |
+| `invalid_argument` | A key is empty or too long, a compare or op is malformed, an atomic op names no mutation, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
+| `failed_precondition` | The node is not the leader, or an atomic op's key holds a document. |
 | `aborted` | `sequence` is stale or reused for a different request. |
 | `resource_exhausted` | A value is larger than 65,536 bytes, or its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
 | `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |

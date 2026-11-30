@@ -19,13 +19,26 @@ pub(crate) struct Group {
     pub(crate) aggs: Vec<Scalar>,
 }
 
-/// Evaluates `plan.output` for each group, then sorts and limits the rows.
+/// Evaluates `plan.output` for each group and keeps the rows that can reach
+/// the result: with a limit, only the first `plan.limit` in plan order, so a
+/// caller holding part of the groups returns no more rows than the result has.
 /// The plan must have passed `Plan::validate`.
-pub(crate) fn finish(plan: &Plan, groups: Vec<Group>) -> Table {
-    let rows: Vec<Vec<Scalar>> = groups
-        .into_par_iter()
-        .map(|group| plan.output.iter().map(|(_, out)| evaluate(out, &group)).collect())
+pub(crate) fn candidates(plan: &Plan, groups: &[Group]) -> Vec<Vec<Scalar>> {
+    let mut rows: Vec<Vec<Scalar>> = groups
+        .iter()
+        .map(|group| plan.output.iter().map(|(_, out)| evaluate(out, group)).collect())
         .collect();
+    if let Some(limit) = plan.limit
+        && limit < rows.len()
+    {
+        rows.select_nth_unstable_by(limit, |a, b| compare_rows(plan, a, b));
+        rows.truncate(limit);
+    }
+    rows
+}
+
+/// Sorts and limits candidate rows into the result.
+pub(crate) fn finish(plan: &Plan, rows: Vec<Vec<Scalar>>) -> Table {
     sort(plan, rows)
 }
 

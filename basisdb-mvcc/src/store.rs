@@ -126,6 +126,7 @@ impl Store {
         txn::check_writes(&txn.failure)?;
         let succeeded = txn.compares.iter().all(|compare| self.holds(compare, last));
         let ops = if succeeded { txn.success } else { txn.failure };
+        self.check_atomic(&ops, last)?;
         // Readers stop at the published version, so writes at `version` stay
         // invisible until the store below publishes it.
         let mut events = Vec::new();
@@ -135,6 +136,20 @@ impl Store {
         self.applied.store(version, Ordering::Release);
         self.reclaim();
         Ok(TxnOutcome { succeeded, responses, events })
+    }
+
+    /// An atomic mutation reads bytes. A branch writes each key once, so the
+    /// state at `at` is the value every mutation in the branch will read.
+    fn check_atomic(&self, ops: &[Op], at: Version) -> Result<(), Conflict> {
+        for op in ops {
+            let Op::Atomic { key, .. } = op else { continue };
+            let current = self.find(&(key.clone(), Reverse(at)));
+            let record = current.as_ref().and_then(|entry| entry.value().as_ref());
+            if record.is_some_and(|record| !matches!(record.value, Value::Bytes(_))) {
+                return Err(Conflict::NotBytes { key: key.clone() });
+            }
+        }
+        Ok(())
     }
 
     fn holds(&self, compare: &Compare, at: Version) -> bool {
@@ -152,23 +167,18 @@ impl Store {
     fn execute(&self, op: Op, version: Version, events: &mut Vec<Event>) -> Response {
         match op {
             Op::Put { key, value } => {
-                // The put's own entry is the probe: no version of the key
-                // sits at `version` yet.
-                let probe = (key, Reverse(version));
-                let previous = self.find(&probe);
-                let record = match previous.as_ref().and_then(|entry| entry.value().as_ref()) {
-                    Some(old) => Record {
-                        value,
-                        create_revision: old.create_revision,
-                        version: old.version + 1,
-                    },
-                    None => Record { value, create_revision: version, version: 1 },
-                };
-                self.hold(&probe.0, Some(&record));
-                let record_copy = Some(record.clone());
-                events.push(Event { key: probe.0.clone(), revision: version, record: record_copy });
-                self.entries.insert(probe, Some(record));
+                self.write(key, value, version, events);
                 Response::Put
+            }
+            Op::Atomic { key, mutation, param } => {
+                let previous = self.find(&(key.clone(), Reverse(version)));
+                let current = match previous.as_ref().and_then(|entry| entry.value().as_ref()) {
+                    Some(Record { value: Value::Bytes(bytes), .. }) => Some(bytes.as_slice()),
+                    _ => None,
+                };
+                let value = Value::Bytes(mutation.apply(current, &param));
+                self.write(key, value, version, events);
+                Response::Atomic
             }
             Op::DeleteRange { keys } => {
                 let live: Vec<Vec<u8>> = self
@@ -185,6 +195,22 @@ impl Store {
             }
             Op::Range { keys, limit } => Response::Range(self.scan_at(&keys, version, limit)),
         }
+    }
+
+    fn write(&self, key: Vec<u8>, value: Value, version: Version, events: &mut Vec<Event>) {
+        // The write's own entry is the probe: no version of the key sits at `version` yet.
+        let probe = (key, Reverse(version));
+        let previous = self.find(&probe);
+        let record = match previous.as_ref().and_then(|entry| entry.value().as_ref()) {
+            Some(old) => {
+                Record { value, create_revision: old.create_revision, version: old.version + 1 }
+            }
+            None => Record { value, create_revision: version, version: 1 },
+        };
+        self.hold(&probe.0, Some(&record));
+        let record_copy = Some(record.clone());
+        events.push(Event { key: probe.0.clone(), revision: version, record: record_copy });
+        self.entries.insert(probe, Some(record));
     }
 
     fn hold(&self, key: &[u8], record: Option<&Record>) {

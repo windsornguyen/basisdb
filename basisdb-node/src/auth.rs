@@ -35,20 +35,6 @@ impl RaftKey {
     pub(crate) fn signer(&self) -> Option<RaftSigner> {
         <HmacSha256 as KeyInit>::new_from_slice(&self.0).ok().map(RaftSigner)
     }
-
-    pub(crate) fn signature(&self, body: &[u8]) -> Option<String> {
-        let mut signer = self.signer()?;
-        signer.update(body);
-        Some(signer.finish())
-    }
-
-    pub(crate) fn verify(&self, body: &[u8], signature: &str) -> bool {
-        let Some(mut signer) = self.signer() else {
-            return false;
-        };
-        signer.update(body);
-        signer.verify(signature)
-    }
 }
 
 /// An HMAC over a Raft body, fed one piece at a time.
@@ -115,11 +101,13 @@ mod tests {
     fn invariant_signature_binds_key_and_body() {
         let key = RaftKey::from_hex(&"01".repeat(KEY_BYTES)).unwrap();
         let other_key = RaftKey::from_hex(&"02".repeat(KEY_BYTES)).unwrap();
-        let signature = key.signature(b"message").unwrap();
+        let mut signer = key.signer().unwrap();
+        signer.update(b"message");
+        let signature = signer.finish();
 
-        assert!(key.verify(b"message", &signature));
-        assert!(!key.verify(b"tampered", &signature));
-        assert!(!other_key.verify(b"message", &signature));
+        assert!(verifies(&key, b"message", &signature));
+        assert!(!verifies(&key, b"tampered", &signature));
+        assert!(!verifies(&other_key, b"message", &signature));
     }
 
     #[test]
@@ -127,6 +115,12 @@ mod tests {
         assert!(RaftKey::from_hex("short").is_err());
         assert!(RaftKey::from_hex(&"zz".repeat(KEY_BYTES)).is_err());
         let key = RaftKey::from_hex(&"01".repeat(KEY_BYTES)).unwrap();
-        assert!(!key.verify(b"message", "invalid"));
+        assert!(!verifies(&key, b"message", "invalid"));
+    }
+
+    fn verifies(key: &RaftKey, body: &[u8], signature: &str) -> bool {
+        let mut signer = key.signer().unwrap();
+        signer.update(body);
+        signer.verify(signature)
     }
 }

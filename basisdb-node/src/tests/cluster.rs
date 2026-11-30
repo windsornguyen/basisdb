@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
 
+use super::group::Group;
 use crate::RaftKey;
 use crate::command::KvState;
 use crate::config::{NodeConfig, StoreConfig};
@@ -94,6 +95,7 @@ impl Cluster {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
                 slot,
+                listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,
                 raft_addr: raft.local_addr()?,
                 peers: peers.clone(),
@@ -141,6 +143,11 @@ impl Cluster {
         );
         self.tasks[node] = tasks;
         Ok(())
+    }
+
+    /// `nodes` as one Raft group, reached through whichever of them leads.
+    pub(super) fn group(&self, nodes: &[usize]) -> Group {
+        Group::new(&self.runtimes, nodes)
     }
 
     pub(super) fn kill(&self, node: usize) {

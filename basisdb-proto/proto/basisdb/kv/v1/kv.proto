@@ -260,6 +260,30 @@ message DeleteRangeOpResult {
   repeated KeyValue prev_kvs = 2;
 }
 
+// Atomic mutations. Each combines the key's value with param
+// when the transaction's entry applies, so writers of one key never lose a
+// compare and never retry. The integer mutations read the value and param as
+// little-endian unsigned integers as long as param, padding or truncating the
+// value to that length.
+message AtomicOp {
+  enum Mutation {
+    MUTATION_UNSPECIFIED = 0;
+    // The sum, wrapping at param's width.
+    MUTATION_ADD = 1;
+    // The larger, or param when the key is absent.
+    MUTATION_MAX = 2;
+    // The smaller, or param when the key is absent.
+    MUTATION_MIN = 3;
+    // The value followed by param, unless that passes the value limit.
+    MUTATION_APPEND_IF_FITS = 4;
+  }
+  bytes key = 1;
+  Mutation mutation = 2;
+  bytes param = 3;
+}
+
+message AtomicOpResult {}
+
 message Compare {
   enum Result {
     RESULT_EQUAL = 0;
@@ -291,6 +315,7 @@ message Op {
     RangeRequest request_range = 1;
     PutOp request_put = 2;
     DeleteRangeOp request_delete_range = 3;
+    AtomicOp request_atomic = 4;
   }
 }
 
@@ -299,6 +324,7 @@ message OpResult {
     RangeResponse response_range = 1;
     PutOpResult response_put = 2;
     DeleteRangeOpResult response_delete_range = 3;
+    AtomicOpResult response_atomic = 4;
   }
 }
 

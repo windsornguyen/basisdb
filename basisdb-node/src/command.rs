@@ -241,6 +241,7 @@ pub(crate) fn version_error(error: VersionError) -> ConnectError {
 pub(crate) fn conflict_error(conflict: &Conflict) -> ConnectError {
     match conflict {
         Conflict::DuplicateKey { .. } => ConnectError::invalid_argument(conflict.to_string()),
+        Conflict::NotBytes { .. } => ConnectError::failed_precondition(conflict.to_string()),
         Conflict::VersionNotIncreasing { .. } => ConnectError::internal(conflict.to_string()),
     }
 }

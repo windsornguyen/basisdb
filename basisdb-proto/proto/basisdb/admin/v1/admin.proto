@@ -92,6 +92,9 @@ message RejoinRequest {
   string raft_addr = 3;
   // Client API address of the node, as an IP address and port.
   string client_addr = 4;
+  // The range to rejoin, or 0 for the first. A rejoining node rejoins every
+  // range it hosts, each through that range's leader.
+  uint64 range_id = 5;
 }
 
 message RejoinResponse {

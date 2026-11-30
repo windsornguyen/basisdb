@@ -17,6 +17,7 @@ use axum::http::header::AUTHORIZATION;
 use basisdb_proto::generated::basisdb::admin::v1::{AdminServiceClient, RejoinRequest};
 use connectrpc::ConnectError;
 use connectrpc::client::{ClientConfig, HttpClient};
+use dedalus_raft::raft::Persistent;
 use dedalus_raft::{ConfigChange, LogIndex, NodeId};
 use fs_err as fs;
 use thiserror::Error;
@@ -27,7 +28,7 @@ use super::read::wait_for;
 use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, STALE_PREFIX};
-use crate::incarnation::{Durability, MemberId, Rollback, Slot, digest};
+use crate::incarnation::{Durability, MemberId, Rollback, Slot};
 use crate::store::sync_dir;
 use crate::token::AdminToken;
 
@@ -58,16 +59,14 @@ impl fmt::Display for Slots {
 }
 
 impl RaftRuntime {
-    /// Persist the Raft state and vouch for it in the incarnation counter.
-    /// The caller has stopped every RPC and the driver, so nothing steps after the save.
-    pub(crate) async fn shutdown(&self) -> Result<(), RuntimeError> {
+    /// Persist the Raft state and return it, for the node to vouch for with
+    /// every other range's. The caller has stopped every RPC and the driver,
+    /// so nothing steps after the save.
+    pub(crate) async fn flush(&self) -> Result<Persistent, RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
         self.write_queued(&mut machine).await?;
-        let digest = digest(machine.staged.persistent())?;
-        self.config.durability.release(self.member, &digest).await?;
-        info!(member = %self.member, "recorded a clean shutdown");
-        Ok(())
+        Ok(machine.staged.persistent().clone())
     }
 
     pub(crate) fn member(&self) -> MemberId {
@@ -101,6 +100,7 @@ impl RaftRuntime {
             member_id: self.member.node().0,
             raft_addr: self.config.raft_addr.to_string(),
             client_addr: self.config.client_addr.to_string(),
+            range_id: self.range.0,
             ..Default::default()
         };
         let mut refused = Vec::new();

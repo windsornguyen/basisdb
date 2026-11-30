@@ -33,6 +33,7 @@ use tracing::{info, instrument};
 use crate::command::{KvApplyResult, KvCommand, version_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
+use crate::listener::{Capped, client_connections};
 use crate::range::{Range, Ranges};
 use crate::transport::raft_app;
 use crate::v1::{
@@ -66,15 +67,16 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let api = Arc::new(KvApi::new(ranges.clone()));
     let client_app = kv_app(api.clone());
     let raft_app = raft_app(ranges.clone());
-    let client_listener = TcpListener::bind(config.client_addr)
+    let client_connections = client_connections()?;
+    let client_listener = TcpListener::bind(config.bind(config.client_addr))
         .await
         .with_context(|| format!("binding BasisDB KV API to {}", config.client_addr))?;
-    let raft_listener = TcpListener::bind(config.raft_addr)
+    let raft_listener = TcpListener::bind(config.bind(config.raft_addr))
         .await
         .with_context(|| format!("binding BasisDB Raft API to {}", config.raft_addr))?;
     let sql_listener = match config.sql_addr {
         Some(addr) => Some(
-            TcpListener::bind(addr)
+            TcpListener::bind(config.bind(addr))
                 .await
                 .with_context(|| format!("binding BasisDB SQL to {addr}"))?,
         ),
@@ -85,6 +87,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         member = %ranges.first().runtime.member(),
         ranges = ranges.iter().count(),
         client_addr = %config.client_addr,
+        client_connections,
         raft_addr = %config.raft_addr,
         sql_addr = ?config.sql_addr,
         peer_count = config.peers.len(),
@@ -99,7 +102,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let serving = async {
         tokio::try_join!(
             async {
-                axum::serve(client_listener, client_app)
+                axum::serve(Capped::new(client_listener, client_connections), client_app)
                     .with_graceful_shutdown(drained(stopping.clone()))
                     .await
                     .context("serving KV API")
@@ -144,9 +147,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         driven = &mut driving => drop(driven?),
     }
     drop(driving);
-    for range in ranges.iter() {
-        range.runtime.shutdown().await.context("recording a clean shutdown")?;
-    }
+    ranges.shutdown(&config).await.context("recording a clean shutdown")?;
     Ok(())
 }
 
@@ -163,14 +164,16 @@ pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
     let auth = Arc::new(api.ranges.first().runtime.client_auth().clone());
-    // Routes added after the layer, only the health probe, need no token.
+    // Routes added after the layer, the health and readiness probes, need no token.
     AxumRouter::new()
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
         .route("/v1/tables/{name}/count", get(crate::ingest::count))
-        .with_state(api)
+        .route("/metrics", get(crate::metrics::metrics))
         .fallback_service(connect.into_axum_service())
         .layer(from_fn_with_state(auth, crate::token::require_token))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(crate::metrics::readyz))
+        .with_state(api)
 }
 
 #[allow(refining_impl_trait)]

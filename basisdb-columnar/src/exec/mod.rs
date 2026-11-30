@@ -19,18 +19,21 @@ mod bind;
 mod group;
 mod project;
 mod table;
+mod topk;
 
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::path::Path as FsPath;
 
 use ahash::RandomState;
 use arrow_array::{Array, StringArray};
 use arrow_schema::ArrowError;
 use rayon::prelude::*;
 
-use crate::output::{Group, finish};
-use crate::plan::{Agg, Plan, PlanError, Table};
+use crate::output::{Group, candidates, finish};
+use crate::plan::{Agg, Plan, PlanError, Scalar, Table};
 use crate::segment::{ScalarType, Segment};
+use crate::store::{self, StoreError};
 use bind::{Bound, Want, bind, boolean, int, string_dictionary};
 use group::{Acc, Input, Reader, fixed_hasher};
 pub use project::MAX_ROWS;
@@ -52,6 +55,8 @@ pub enum ExecError {
     TooManyRows { rows: usize },
     #[error("A segment's array column holds text that is not JSON.")]
     Corrupt(#[from] serde_json::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// Partitions of the final merge: enough to spread the merge over every
@@ -78,25 +83,50 @@ pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
     let hasher = fixed_hasher();
     let bound: Vec<SegmentPlan<'_>> =
         segments.iter().map(|segment| SegmentPlan::bind(plan, segment)).collect();
-    let morsels = morsels(&bound, |segment| segment.rows);
-    let partitioned: Vec<Partitioned> = morsels
+    let partitioned: Vec<Partitioned> = morsels(&bound, |segment| segment.rows)
         .into_par_iter()
-        .map(|(segment, rows)| {
-            segment.run(&rows, &hasher).map(|(table, states)| segment.partition(&table, states))
-        })
+        .map(|(segment, rows)| segment.aggregate(&rows, &hasher))
         .collect::<Result<_, _>>()?;
-    let aggs = plan.aggs.len();
-    let mut groups: Vec<Group> = (0..PARTITIONS)
-        .into_par_iter()
-        .flat_map_iter(|partition| merge_partition(&partitioned, partition, aggs))
-        .collect();
-    if plan.group_by.is_empty() && groups.is_empty() {
-        groups.push(Group {
-            keys: Vec::new(),
-            aggs: new_states(plan).iter().map(Acc::finish).collect(),
-        });
+    Ok(merge(plan, &partitioned))
+}
+
+/// Runs `plan` over the table in `dir`, reading only the paths it reads. An
+/// aggregation decodes each record batch on the thread that aggregates it.
+pub fn execute_table(plan: &Plan, dir: &FsPath) -> Result<Table, ExecError> {
+    plan.validate()?;
+    let paths = plan.paths();
+    if plan.is_projection() {
+        return project::execute(plan, &store::read_table(dir, paths.as_deref())?);
     }
-    Ok(finish(plan, groups))
+    let hasher = fixed_hasher();
+    if let Some(bound) = topk::Bound::of(plan)
+        && let Some(partitioned) = topk::aggregate(plan, dir, &bound, &hasher)?
+    {
+        return Ok(merge(plan, &partitioned));
+    }
+    let partitioned: Vec<Vec<Partitioned>> = store::scan_table(dir, paths.as_deref(), |segment| {
+        let bound = SegmentPlan::bind(plan, &segment);
+        morsels(std::slice::from_ref(&bound), |segment| segment.rows)
+            .into_iter()
+            .map(|(segment, rows)| segment.aggregate(&rows, &hasher))
+            .collect::<Result<Vec<_>, ExecError>>()
+    })?;
+    Ok(merge(plan, &partitioned.into_iter().flatten().collect::<Vec<_>>()))
+}
+
+/// Merges every morsel's groups into the result.
+fn merge(plan: &Plan, partitioned: &[Partitioned]) -> Table {
+    let aggs = plan.aggs.len();
+    let mut rows: Vec<Vec<Scalar>> = (0..PARTITIONS)
+        .into_par_iter()
+        .flat_map_iter(|partition| candidates(plan, &merge_partition(partitioned, partition, aggs)))
+        .collect();
+    if plan.group_by.is_empty() && rows.is_empty() {
+        let empty =
+            Group { keys: Vec::new(), aggs: new_states(plan).iter().map(Acc::finish).collect() };
+        rows = candidates(plan, &[empty]);
+    }
+    finish(plan, rows)
 }
 
 /// Each item's rows cut into morsels, in item then row order.
@@ -143,7 +173,7 @@ fn merge_partition(morsels: &[Partitioned], partition: usize, aggs: usize) -> Ve
         for index in morsel.bounds[partition]..morsel.bounds[partition + 1] {
             let key = morsel.keys[index];
             let incoming = &morsel.states[index * aggs..(index + 1) * aggs];
-            let (group, created) = table.find_or_insert(key.bytes(&morsel.arena), key.hash);
+            let (group, created) = table.entry(key.bytes(&morsel.arena), key.hash);
             if created {
                 states.extend_from_slice(incoming);
             } else {
@@ -236,16 +266,24 @@ impl<'a> SegmentPlan<'a> {
             next[partition] += 1;
         }
         let keys = order.iter().map(|&group| placed[group].1).collect();
-        let states = order
-            .iter()
-            .flat_map(|&group| {
-                states[group * aggs..(group + 1) * aggs]
-                    .iter_mut()
-                    .map(|state| std::mem::replace(state, Acc::Count(0)))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        Partitioned { arena, keys, states, bounds }
+        let mut sorted = Vec::with_capacity(states.len());
+        for &group in &order {
+            let group_states = &mut states[group * aggs..(group + 1) * aggs];
+            sorted.extend(
+                group_states.iter_mut().map(|state| std::mem::replace(state, Acc::Count(0))),
+            );
+        }
+        Partitioned { arena, keys, states: sorted, bounds }
+    }
+
+    /// Groups a morsel's selected rows and partitions the groups.
+    fn aggregate(
+        &self,
+        rows: &Range<usize>,
+        hasher: &RandomState,
+    ) -> Result<Partitioned, ExecError> {
+        let (table, states) = self.run(rows, hasher)?;
+        Ok(self.partition(&table, states))
     }
 
     fn run(
@@ -269,7 +307,7 @@ impl<'a> SegmentPlan<'a> {
             for reader in &keys {
                 encode(reader.part(row), &mut key);
             }
-            let (group, created) = table.find_or_insert(&key, key_hasher.hash_one(key.as_slice()));
+            let (group, created) = table.entry(&key, key_hasher.hash_one(key.as_slice()));
             if created {
                 states.extend_from_slice(&empty);
             }

@@ -4,7 +4,8 @@
 //===----------------------------------------------------------------------===//
 
 //! Snapshot transfer (dissertation chapter 5). The first chunk's header is
-//! one JSON line naming the range, the sender and its term; the chunks' data are the
+//! one JSON line naming the range, the sender, its advertised Raft address and
+//! its term; the chunks' data are the
 //! bytes of the leader's `snapshot/current`, so the receiver installs exactly
 //! the file that was sent; the last chunk carries the signature over both.
 
@@ -47,6 +48,8 @@ type InboundChunk = connectrpc::StreamMessage<SnapshotChunk>;
 struct Envelope {
     range: RangeId,
     from: NodeId,
+    /// Where the receiver replies while it has no route to the sender's slot.
+    raft_addr: SocketAddr,
     term: Term,
 }
 
@@ -62,7 +65,7 @@ enum IncomingError {
     EnvelopeTooLarge,
     #[error("snapshot stream does not open with a header line")]
     MissingEnvelope,
-    #[error("snapshot header line is not a range, sender and term")]
+    #[error("snapshot header line is not a range, sender, Raft address and term")]
     InvalidEnvelope(#[source] serde_json::Error),
     #[error("snapshot is for range {range}, which this node does not host")]
     UnknownRange { range: RangeId },
@@ -109,7 +112,7 @@ impl PeerTransport {
         let transport = self.clone();
         tokio::spawn(async move {
             let (key, delay) = (&transport.key, transport.snapshot_chunk_delay);
-            let envelope = Envelope { range, from, term };
+            let envelope = Envelope { range, from, raft_addr: transport.raft_addr, term };
             let outcome = match post_snapshot(addr, key, &envelope, &path, delay).await {
                 Ok(()) => {
                     info!(to = to.0, "sent Raft snapshot");
@@ -198,7 +201,7 @@ pub(super) async fn receive(
         payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest { meta }),
     };
     runtime
-        .validate_message(&message)
+        .validate_message(&message, envelope.raft_addr)
         .map_err(|error| ConnectError::invalid_argument(error.to_string()))?;
     runtime.install_snapshot(message).await.map_err(internal)
 }

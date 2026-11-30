@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""Draw each node's storage limits at their extremes, after FoundationDB's
-BUGGIFY: the node runs its one code path, configured so snapshots, compaction
-and a full store happen within minutes.
+"""Draw each node's storage limits at their extremes: the node runs its one
+code path, configured so snapshots, compaction and a full store happen within
+minutes.
 
 The nodes wait for these files (start-node.sh), so the driver writes them
 after the timeline branches and each timeline runs its own limits. Run as a
@@ -63,8 +63,8 @@ def draw_nodes(integer: Draw) -> None:
     for node, knobs in drawn.items():
         write(node, knobs)
     details = {f"node-{node}": knobs._asdict() for node, knobs in drawn.items()}
-    print(f"BUGGIFY knobs: {details}", flush=True)
-    properties.reachable("BUGGIFY knobs drawn", details)
+    print(f"Storage knobs: {details}", flush=True)
+    properties.reachable("Storage knobs drawn", details)
 
 
 def harness_integer(low: int, high: int) -> int:

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""FoundationDB's Cycle workload over Txn.
+"""The cycle workload over Txn.
 
 Thirty-two keys cycle/<i> each hold the index of the next, forming one ring.
 A swap reads three consecutive links a->b->c->d, then in one Txn, compared
@@ -132,7 +132,7 @@ class CycleRules:
     def cycle_swap(self, case: hegel.TestCase) -> None:
         start = case.draw(generators.integers(0, len(replicas()) - 1))
         attempts = case.draw(generators.integers(1, MAX_ATTEMPTS))
-        # Swaps that start among a few nodes contend, as FoundationDB's hot keys do.
+        # Swaps that start among a few nodes contend on the same keys.
         hot = case.draw(generators.sampled_from(HOT_NODES))
         details: dict[str, object] = {"losses": 0, "hot": hot}
         for _ in range(attempts):
