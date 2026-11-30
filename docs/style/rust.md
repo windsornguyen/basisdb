@@ -107,6 +107,24 @@ if group.is_empty() {
 To wait for a condition under a lock, arm the `Notify` before reading the
 state, then check, then await.
 
+## Hold a lock only to swap a pointer
+
+A lock guards a pointer swap or a counter bump, never I/O, an await or a loop
+over data. Work happens on state one thread owns, and other threads see it
+through a published reference.
+
+```rust
+// Bad: every write waits while the run file is written.
+let mut writer = self.writer.lock().await;
+let run = write_run(&writer.memtable).await?;
+writer.manifest = install(run);
+
+// Good: freeze under a brief borrow, write with no lock, install under a brief borrow.
+let frozen = self.freeze();
+let run = write_run(&frozen).await?;
+self.install(run);
+```
+
 ## Keep polling what a select started
 
 A `select!` over `&mut future` must keep polling that future until it
