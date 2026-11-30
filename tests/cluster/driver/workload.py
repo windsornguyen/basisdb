@@ -42,6 +42,10 @@ from streams import Streams
 from tables import Tables
 
 NAMESPACE = "fault-test"
+# The store keys of the register workload, which one range holds.
+REGISTERS = NAMESPACE.encode() + b"\0"
+# The first key of the stream workload's range.
+STREAM_KEYS = b"s/"
 WORKLOAD_ACTIVE = Path("/workload-active")
 # A membership change can be refused for reasons the cluster expects: the
 # learner has not caught up, or another change has not committed yet.
@@ -210,7 +214,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
             key = f"generated/{next(self.keys)}"
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            acknowledged = write(leader(first_replica), key, value)
+            acknowledged = write(leader(first_replica, REGISTERS), key, value)
         except Unavailable:
             # An ambiguous write may land. The key is never reused.
             return
@@ -411,7 +415,8 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
     def txn_append(self, case: hegel.TestCase) -> None:
         """Append to the stream with a Txn on the head's revision."""
         try:
-            self.streams.append(leader(case.draw(generators.integers(0, len(replicas()) - 1))))
+            start = case.draw(generators.integers(0, len(replicas()) - 1))
+            self.streams.append(leader(start, STREAM_KEYS))
         except Unavailable:
             return
 
@@ -442,7 +447,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         acknowledged = case.draw(generators.sampled_from(writes))
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            matches(leader(first_replica), acknowledged)
+            matches(leader(first_replica, REGISTERS), acknowledged)
         except Unavailable:
             return
 
@@ -461,7 +466,7 @@ def wait_for_cluster() -> None:
         try:
             for url in replicas():
                 rpc(url, "Status", {})
-            read(leader(), "readiness-check")
+            read(leader(key=REGISTERS), "readiness-check")
             return
         except Unavailable:
             time.sleep(0.1)
@@ -471,7 +476,7 @@ def smoke(arguments: list[str]) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            replica = leader()
+            replica = leader(key=REGISTERS)
             if arguments == ["write"]:
                 print(json.dumps(write(replica, "smoke", 42)._asdict()), flush=True)
                 return

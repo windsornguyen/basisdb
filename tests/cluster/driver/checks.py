@@ -13,7 +13,7 @@ from threading import Lock
 import hegel
 from antithesis import assertions
 from hegel import generators
-from kv import Refused, Unavailable, replicas
+from kv import Refused, Unavailable, replicas, span, spans
 from versioned import EVERY_KEY, digest, on_leader, progress, range_at, unb64
 
 # Where a history check starts reading: the cycle, the fill keys, the
@@ -25,12 +25,12 @@ DEEP_APPLIED = 5_000
 DEEP_RESTARTS = 3
 
 
-def agree(revision: int) -> dict[int, str]:
-    """The digest of every replica that serves revision, by node."""
+def agree(revision: int, range_id: int = 1) -> dict[int, str]:
+    """The digest of range `range_id` on every replica that serves revision, by node."""
     digests = {}
     for node, url in enumerate(replicas(), 1):
         try:
-            digests[node] = digest(url, revision)
+            digests[node] = digest(url, revision, range_id)
         except (Unavailable, Refused):
             continue
     return digests
@@ -73,7 +73,12 @@ class CheckRules:
         """Digest every replica at the leader's applied index or a drawn
         revision it still serves; replicas that have not applied it sit out."""
         try:
-            at = on_leader(0, progress)
+            hosted = spans(replicas()[0])
+        except Unavailable:
+            return
+        range_id, key, _ = case.draw(generators.sampled_from(hosted))
+        try:
+            at = on_leader(0, lambda url: progress(url, key), key)
         except Unavailable:
             return
         if at.applied == 0:
@@ -81,7 +86,7 @@ class CheckRules:
         revision = at.applied
         if case.draw(generators.weighted_booleans(0.5)):
             revision = case.draw(generators.integers(max(at.watermark, 1), at.applied))
-        digests = agree(revision)
+        digests = agree(revision, range_id)
         if len(digests) > 1:
             check_agreement(revision, digests, "Replicas are compared at a revision")
         self.observe_nodes()
@@ -119,11 +124,13 @@ class CheckRules:
         start = case.draw(generators.sampled_from(HISTORY_STARTS))
         limit = case.draw(generators.integers(1, MAX_HISTORY_KEYS))
         try:
-            at = progress(url)
+            at = progress(url, start)
             if at.applied == 0:
                 return
             revision = case.draw(generators.integers(max(at.watermark, 1), at.applied))
-            kvs = range_at(url, start, EVERY_KEY, revision, limit).get("kvs", [])
+            # Each range numbers its own revisions, so the read stays in start's range.
+            _, end = span(url, start)
+            kvs = range_at(url, start, end or EVERY_KEY, revision, limit).get("kvs", [])
             if not kvs:
                 return
             for kv in kvs:

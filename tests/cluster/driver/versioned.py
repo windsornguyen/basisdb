@@ -23,6 +23,7 @@ from kv import (
     NotLeader,
     Unavailable,
     leader,
+    range_status,
     rpc,
     slot,
 )
@@ -63,14 +64,17 @@ def prefix_end(prefix: bytes) -> bytes:
     return prefix[:-1] + bytes([prefix[-1] + 1])
 
 
-def progress(url: str) -> Progress:
+def progress(url: str, key: bytes = b"") -> Progress:
+    """What the node at url says about the range holding key. Each range
+    numbers its own revisions, so its applied index and watermark are its own."""
     status = rpc(url, "Status", {})
+    entry = range_status(status, key)
     return Progress(
         node=slot(status["nodeId"]),
-        mode=status["mode"],
-        applied=int(status.get("appliedIndex", 0)),
-        watermark=int(status.get("compactionWatermark", 0)),
-        installs=int(status.get("snapshotsInstalled", 0)),
+        mode=entry.get("mode", ""),
+        applied=int(entry.get("appliedIndex", 0)),
+        watermark=int(entry.get("compactionWatermark", 0)),
+        installs=int(entry.get("snapshotsInstalled", 0)),
         uptime_ms=int(status.get("uptimeMs", 0)),
     )
 
@@ -86,11 +90,11 @@ def range_at(
     return rpc(url, "Range", request, refused=REVISION_REFUSALS)
 
 
-def on_leader(start: int, operation: Callable[[str], Result]) -> Result:
-    """Run operation on the replica that reports leadership, or once more on
-    the leader a follower's refusal names."""
+def on_leader(start: int, operation: Callable[[str], Result], key: bytes = b"") -> Result:
+    """Run operation on the replica that leads the range holding key, or once
+    more on the leader a follower's refusal names."""
     try:
-        return operation(leader(start).url)
+        return operation(leader(start, key).url)
     except NotLeader as refusal:
         if not refusal.client_url:
             raise
@@ -101,10 +105,9 @@ def txn(url: str, request: dict[str, object]) -> dict[str, object]:
     return rpc(url, "Txn", request)
 
 
-def digest(url: str, revision: int) -> str:
-    response = rpc(
-        url, "Digest", {"revision": str(revision)}, service=ADMIN, refused=REVISION_REFUSALS
-    )
+def digest(url: str, revision: int, range_id: int = 1) -> str:
+    request = {"revision": str(revision), "rangeId": str(range_id)}
+    response = rpc(url, "Digest", request, service=ADMIN, refused=REVISION_REFUSALS)
     return response["digest"]
 
 

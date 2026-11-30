@@ -168,6 +168,12 @@ message RangeStatus {
   uint64 leader_slot = 5;
   uint64 key_count = 6;
   uint64 store_bytes = 7;
+  // The log index of the last entry this node applied in the range.
+  uint64 applied_index = 8;
+  // Reads below this revision of the range are refused as compacted.
+  uint64 compaction_watermark = 9;
+  // Snapshots of the range this node installed from a leader since it started.
+  uint64 snapshots_installed = 10;
 }
 
 message ListNamespacesRequest {

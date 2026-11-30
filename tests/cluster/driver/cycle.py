@@ -141,7 +141,7 @@ class CycleRules:
             try:
                 details.pop("txn_url", None)
                 swap = partial(self.swap, first=first, stall_ms=stall_ms, details=details)
-                committed = on_leader(start, swap)
+                committed = on_leader(start, swap, PREFIX)
             except Unavailable as error:
                 self.note_lost_outcome(start, error, details)
                 return
@@ -164,7 +164,7 @@ class CycleRules:
         if sent_to is None or error.code not in ("unavailable", "aborted"):
             return
         try:
-            now = leader(start)
+            now = leader(start, PREFIX)
         except Unavailable:
             return
         details |= {"code": error.code, "error": str(error), "sent_to": sent_to, "leader": now.url}
@@ -183,9 +183,11 @@ class CycleRules:
         url = replicas()[node]
         try:
             if case.draw(generators.weighted_booleans(0.25)):
-                self.check_ring(on_leader(node, lambda leader_url: self.read_ring(leader_url, 0)))
+                self.check_ring(
+                    on_leader(node, lambda leader_url: self.read_ring(leader_url, 0), PREFIX)
+                )
                 return
-            at = progress(url)
+            at = progress(url, PREFIX)
             if at.applied == 0:
                 return
             if at.watermark > 1 and case.draw(generators.weighted_booleans(0.2)):

@@ -15,7 +15,7 @@ import hegel
 from antithesis import assertions
 from hegel import generators
 from kv import Unavailable, replicas
-from versioned import EVERY_KEY, b64, on_leader, prefix_end, progress, txn, watch
+from versioned import b64, on_leader, prefix_end, progress, txn, watch
 
 FILL = b"fill/"
 FILL_SLOTS = 32
@@ -24,7 +24,7 @@ MAX_FILL_PUTS = 8
 MAX_VALUE_BYTES = 65_536
 FULL = "database is full"
 # What a slow watch follows: the cycle, the fill keys, the stream, or every key.
-WATCH_PREFIXES = [b"cycle/", FILL, b"s/", b""]
+WATCH_PREFIXES = [b"cycle/", FILL, b"s/"]
 MAX_WATCHERS = 2
 MAX_WATCH_BEHIND = 2_000
 MAX_WATCH_SECONDS = 10
@@ -64,7 +64,9 @@ class ProbeRules:
             size = case.draw(generators.integers(1, MAX_VALUE_BYTES))
             try:
                 on_leader(
-                    start, lambda url, slot=slot, size=size: txn(url, fill_request(slot, size))
+                    start,
+                    lambda url, slot=slot, size=size: txn(url, fill_request(slot, size)),
+                    FILL,
                 )
             except Unavailable as error:
                 if error.code == "resource_exhausted" and FULL in str(error):
@@ -109,13 +111,12 @@ class ProbeRules:
 
     @staticmethod
     def read_slowly(url: str, prefix: bytes, behind: int, pause_ms: int, seconds: int) -> None:
-        before = progress(url)
+        before = progress(url, prefix)
         start = max(before.applied - behind, 1)
-        start_key = prefix or EVERY_KEY
         revisions: list[int] = []
         ended = None
         deadline = time.monotonic() + seconds
-        for message in watch(url, start_key, prefix_end(prefix), start):
+        for message in watch(url, prefix, prefix_end(prefix), start):
             if "error" in message:
                 ended = message["error"]
                 break
@@ -123,7 +124,7 @@ class ProbeRules:
             if time.monotonic() > deadline:
                 break
             time.sleep(pause_ms / 1000)
-        after = progress(url)
+        after = progress(url, prefix)
         details = {
             "url": url,
             "prefix": prefix.decode(),

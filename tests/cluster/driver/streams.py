@@ -35,6 +35,7 @@ from kv import (
     Unavailable,
     leader,
     rpc,
+    span,
 )
 
 HEAD = base64.b64encode(b"s/head").decode()
@@ -47,7 +48,6 @@ END_STREAM = 0x02
 EXPECTED_ENDS = {"out_of_range"}
 REVISION_REFUSALS = ("is compacted", "is ahead of applied")
 # Every key: a range_end of "\0" reads every key at or above the key.
-ALL_KEYS = base64.b64encode(b"\0").decode()
 SLOW = base64.b64encode(b"slow/").decode()
 SLOW_END = base64.b64encode(b"slow0").decode()
 # Large values, so the events a stalled reader leaves unread fill the socket
@@ -154,10 +154,11 @@ def put_slow(replica: Replica, key: str, value: str) -> int:
 
 
 def burst(replica: Replica, n: int) -> None:
-    """One small write to another range. A write of unknown outcome is
+    """One small write beside the watched keys, in the same Raft range, so
+    it moves the feed the slow watch reads. A write of unknown outcome is
     left alone: `entries_between` counts what committed."""
     try:
-        put_slow(replica, f"burst/{n % BURST_KEYS:02}", b64(str(n)))
+        put_slow(replica, f"slow-burst/{n % BURST_KEYS:02}", b64(str(n)))
     except Unavailable:
         pass
 
@@ -165,7 +166,10 @@ def burst(replica: Replica, n: int) -> None:
 def entries_between(replica: Replica, after: int, before: int) -> int:
     """How many applied entries wrote a key after revision `after` and
     before `before`: each sent the node's feed one entry."""
-    with open_watch(replica.url, ALL_KEYS, ALL_KEYS, after + 1) as response:
+    start, end = span(replica.url, b"slow/")
+    keys = base64.b64encode(start).decode()
+    range_end = base64.b64encode(end or b"\0").decode()
+    with open_watch(replica.url, keys, range_end, after + 1) as response:
         revisions, _ = read_events(response, SLOW_READ_SECONDS, through=before)
     return len({revision for revision in revisions if revision < before})
 
@@ -261,7 +265,7 @@ class Streams:
         if not self.slow.acquire(blocking=False):
             return
         try:
-            self.stall_and_read(replica, leader())
+            self.stall_and_read(replica, leader(key=b"slow/"))
         finally:
             self.slow.release()
 

@@ -394,6 +394,9 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
         leader_slot,
         key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
         store_bytes: state.store.bytes(),
+        applied_index: state.applied,
+        compaction_watermark: state.store.watermark(),
+        snapshots_installed: state.snapshots_installed,
         ..Default::default()
     })
 }
