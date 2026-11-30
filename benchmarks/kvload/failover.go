@@ -25,6 +25,11 @@ const failoverPause = time.Millisecond
 // keysPage is how many keys one read-back request returns.
 const keysPage = 50000
 
+// readBackFor bounds how long the read-back retries reads that fail while
+// the survivors settle after the kill, such as a read index that is not
+// confirmed in time.
+const readBackFor = time.Minute
+
 type failover struct {
 	store store
 	pids  map[uint64]int
@@ -116,8 +121,13 @@ func (f *failover) report(ctx context.Context, c *common, all insertResult, clie
 func presentIDs(ctx context.Context, s store, next uint64) []bool {
 	present := make([]bool, next)
 	start := insertKey(0)
+	deadline := time.Now().Add(readBackFor)
 	for {
 		keys, more, err := s.keys(ctx, start, insertEnd, keysPage)
+		if err != nil && !s.refused(err) && time.Now().Before(deadline) {
+			time.Sleep(failoverPause)
+			continue
+		}
 		if err != nil {
 			fatalf("read back the rows: %v", err)
 		}
