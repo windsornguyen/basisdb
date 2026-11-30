@@ -56,7 +56,7 @@ class Tables:
         self.expired = False
         self.acknowledged = 0
 
-    def ingest_and_count(self, writer: int, reader: int, documents: list[dict[str, object]]) -> None:
+    def check_rows(self, writer: int, reader: int, documents: list[dict[str, object]]) -> None:
         """Resend the pending ingest, else send `documents`, then count the
         table. Each finds the leader from the replica index it is given."""
         with self.lock:

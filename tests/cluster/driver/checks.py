@@ -14,7 +14,7 @@ import hegel
 from antithesis import assertions
 from hegel import generators
 from kv import Refused, Unavailable, replicas, span, spans
-from versioned import EVERY_KEY, digest, on_leader, progress, range_at, unb64
+from versioned import EVERY_KEY, digest, progress, range_at, run, unb64
 
 # Where a history check starts reading: the cycle, the fill keys, the
 # stream, the v1 keys of the Hegel workload, or the first key of all.
@@ -78,7 +78,7 @@ class CheckRules:
             return
         range_id, key, _ = case.draw(generators.sampled_from(hosted))
         try:
-            at = on_leader(0, lambda url: progress(url, key), key)
+            at = run(0, lambda url: progress(url, key), key)
         except Unavailable:
             return
         if at.applied == 0:

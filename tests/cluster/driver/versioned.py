@@ -90,7 +90,7 @@ def range_at(
     return rpc(url, "Range", request, refused=REVISION_REFUSALS)
 
 
-def on_leader(start: int, operation: Callable[[str], Result], key: bytes = b"") -> Result:
+def run(start: int, operation: Callable[[str], Result], key: bytes = b"") -> Result:
     """Run operation on the replica that leads the range holding key, or once
     more on the leader a follower's refusal names."""
     try:

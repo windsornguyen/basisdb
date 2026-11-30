@@ -265,11 +265,11 @@ class Streams:
         if not self.slow.acquire(blocking=False):
             return
         try:
-            self.stall_and_read(replica, leader(key=b"slow/"))
+            self.stall_watch(replica, leader(key=b"slow/"))
         finally:
             self.slow.release()
 
-    def stall_and_read(self, replica: Replica, writer: Replica) -> None:
+    def stall_watch(self, replica: Replica, writer: Replica) -> None:
         with open_watch(replica.url, SLOW, SLOW_END, present(writer) + 1) as response:
             written = [put_slow(writer, f"slow/{n:03}", SLOW_VALUE) for n in range(SLOW_WRITES)]
             stalled = written[-1]

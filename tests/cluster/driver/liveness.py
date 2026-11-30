@@ -24,7 +24,7 @@ from checks import agree, check_agreement
 from hegel import generators
 from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot
 from probes import FULL, empty_request
-from versioned import Progress, b64, on_leader, progress, txn, watch
+from versioned import Progress, b64, progress, run, txn, watch
 
 EVENTUALLY_PROBABILITY = 0.001
 # Far longer than the rest of any timeline.
@@ -61,7 +61,7 @@ def described(at: Progress | None) -> dict[str, object] | None:
 
 def members() -> tuple[list[int], list[int]]:
     """The voters and learners the leader follows."""
-    response = on_leader(0, lambda url: rpc(url, "Membership", {}, service=ADMIN))
+    response = run(0, lambda url: rpc(url, "Membership", {}, service=ADMIN))
     return [slot(node) for node in response.get("voters", [])], [
         slot(node) for node in response.get("learners", [])
     ]
@@ -145,7 +145,7 @@ class LivenessRules:
             outcome["attempts"] += 1
             try:
                 request = {"success": [{"requestPut": {"key": b64(key), "value": b64(b"live")}}]}
-                outcome["revision"] = int(on_leader(0, lambda url: txn(url, request))["revision"])
+                outcome["revision"] = int(run(0, lambda url: txn(url, request))["revision"])
                 return True
             except Unavailable as error:
                 outcome["error"] = str(error)
@@ -160,9 +160,9 @@ class LivenessRules:
     @staticmethod
     def free_space() -> None:
         try:
-            on_leader(0, lambda url: txn(url, empty_request()))
-            applied = on_leader(0, progress).applied
-            on_leader(
+            run(0, lambda url: txn(url, empty_request()))
+            applied = run(0, progress).applied
+            run(
                 0,
                 lambda url: rpc(
                     url, "Compact", {"revision": str(applied)}, refused=("is compacted",)
@@ -178,7 +178,7 @@ class LivenessRules:
         def settled() -> bool:
             try:
                 voters, learners = members()
-                leader_at = on_leader(0, progress)
+                leader_at = run(0, progress)
             except Unavailable:
                 return False
             nodes = {node: answers(url) for node, url in enumerate(replicas(), 1)}

@@ -46,6 +46,8 @@ NAMESPACE = "fault-test"
 REGISTERS = NAMESPACE.encode() + b"\0"
 # The first key of the stream workload's range.
 STREAM_KEYS = b"s/"
+# Sessions serve one range, so the register workload registers in its own.
+SESSION_RANGE = {"key": base64.b64encode(REGISTERS).decode()}
 WORKLOAD_ACTIVE = Path("/workload-active")
 # A membership change can be refused for reasons the cluster expects: the
 # learner has not caught up, or another change has not committed yet.
@@ -95,7 +97,7 @@ def client_addr(node: int) -> str:
 
 
 def write(replica: Replica, key: str, value: int) -> AcknowledgedWrite:
-    client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
+    client_id = rpc(replica.url, "RegisterSession", SESSION_RANGE)["clientId"]
     body = base64.b64encode(str(value).encode()).decode()
     rpc(
         replica.url,
@@ -230,7 +232,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         writer = case.draw(generators.integers(0, len(replicas()) - 1))
         reader = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            self.tables.ingest_and_count(writer, reader, documents)
+            self.tables.check_rows(writer, reader, documents)
         except Unavailable:
             return
 
@@ -371,11 +373,11 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
         try:
             replica = leader(first_replica)
             if session is None:
-                client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
+                client_id = rpc(replica.url, "RegisterSession", SESSION_RANGE)["clientId"]
                 with self.lock:
                     self.abandoned.append(AbandonedSession(client_id, time.monotonic()))
                 return
-            refusal = self.put_on_abandoned(replica, session)
+            refusal = self.put_abandoned(replica, session)
         except Unavailable:
             return
         details = {
@@ -390,7 +392,7 @@ class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMac
             assertions.reachable("An abandoned session expires", details)
 
     @staticmethod
-    def put_on_abandoned(replica: Replica, session: AbandonedSession) -> tuple[str, str] | None:
+    def put_abandoned(replica: Replica, session: AbandonedSession) -> tuple[str, str] | None:
         """The code and message a Put on the session is refused with, or None
         if the Put is acknowledged."""
         try:

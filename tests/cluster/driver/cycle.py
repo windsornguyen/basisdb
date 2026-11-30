@@ -22,10 +22,10 @@ from kv import Refused, Unavailable, leader, replicas
 from versioned import (
     Progress,
     b64,
-    on_leader,
     prefix_end,
     progress,
     range_at,
+    run,
     txn,
     unb64,
 )
@@ -141,7 +141,7 @@ class CycleRules:
             try:
                 details.pop("txn_url", None)
                 swap = partial(self.swap, first=first, stall_ms=stall_ms, details=details)
-                committed = on_leader(start, swap, PREFIX)
+                committed = run(start, swap, PREFIX)
             except Unavailable as error:
                 self.note_lost_outcome(start, error, details)
                 return
@@ -184,7 +184,7 @@ class CycleRules:
         try:
             if case.draw(generators.weighted_booleans(0.25)):
                 self.check_ring(
-                    on_leader(node, lambda leader_url: self.read_ring(leader_url, 0), PREFIX)
+                    run(node, lambda leader_url: self.read_ring(leader_url, 0), PREFIX)
                 )
                 return
             at = progress(url, PREFIX)

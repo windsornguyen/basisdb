@@ -15,7 +15,7 @@ import hegel
 from antithesis import assertions
 from hegel import generators
 from kv import Unavailable, replicas
-from versioned import b64, on_leader, prefix_end, progress, txn, watch
+from versioned import b64, prefix_end, progress, run, txn, watch
 
 FILL = b"fill/"
 FILL_SLOTS = 32
@@ -63,7 +63,7 @@ class ProbeRules:
             slot = case.draw(generators.integers(0, FILL_SLOTS - 1))
             size = case.draw(generators.integers(1, MAX_VALUE_BYTES))
             try:
-                on_leader(
+                run(
                     start,
                     lambda url, slot=slot, size=size: txn(url, fill_request(slot, size)),
                     FILL,
@@ -76,7 +76,7 @@ class ProbeRules:
                 break
         if case.draw(generators.weighted_booleans(0.25)):
             try:
-                on_leader(start, lambda url: txn(url, empty_request()))
+                run(start, lambda url: txn(url, empty_request()))
             except Unavailable:
                 return
 
