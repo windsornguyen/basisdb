@@ -149,7 +149,8 @@ fn report_reads(latencies: &[u64]) {
 
 fn main() {
     let args = args();
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
     runtime.block_on(async {
         let latencies = match args.target.as_str() {
             "store" => read_latencies(&load_store(&args), args.keys).await,

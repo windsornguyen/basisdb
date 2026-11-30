@@ -25,7 +25,7 @@ use crate::manifest::FileRef;
 use crate::writer::{FOOTER, FORMAT, IndexEntry, MAGIC, Parts, filter_hash};
 
 /// Bytes one sequential read fetches at once, which a compaction uses.
-const SCAN_CHUNK: u64 = 8 * 1024 * 1024;
+const SCAN_CHUNK: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct Run {

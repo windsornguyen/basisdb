@@ -6,7 +6,7 @@
 //! Flushes and compactions: each writes its file whole, then swaps the
 //! manifest to name it, then swaps the view readers load.
 
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::sync::Arc;
 
 use object_store::path::Path;
@@ -18,13 +18,9 @@ use crate::error::Error;
 use crate::fragments::Fragments;
 use crate::key;
 use crate::manifest::{self, FileRef, Manifest};
-use crate::memtable::Entry;
 use crate::read::View;
 use crate::run::Run;
 use crate::writer::{Parts, RunWriter};
-
-/// A stored key and value borrowed from the memtable.
-type Borrowed<'a> = (&'a [u8], &'a [u8]);
 
 /// A run file being written, created on its first entry.
 struct Output {
@@ -97,14 +93,12 @@ impl Engine {
         let view = self.inner.view();
         let watermark = self.watermark().min(through);
         let sequence = writer.manifest.sequence + 1;
-        let sealed = view.memtable.sealed(through).map_err(|r| Error::corrupt("memtable", r))?;
         let tombstones = Fragments::build(
             view.memtable.tombstones().tombstones().filter(|(_, revision)| *revision <= through),
         );
-        let mut output = Output::new(self, (flushed, through), sequence, sealed.len() as u64);
-        for (stored, value) in elide(&sealed, &view, watermark)? {
-            output.add(self, stored, value).await?;
-        }
+        let expected = view.memtable.len() as u64;
+        let mut output = Output::new(self, (flushed, through), sequence, expected);
+        self.write_sealed(&view, through, watermark, &mut output).await?;
         let built = output.finish(self, tombstones, 0, (flushed, through)).await?;
         let rest = view.memtable.split_above(through).map_err(|r| Error::corrupt("memtable", r))?;
         let mut next = Manifest { sequence, applied: through, ..writer.manifest.clone() };
@@ -117,6 +111,39 @@ impl Engine {
         manifest::swap(&*self.inner.store, &self.inner.root, &next).await?;
         writer.manifest = next;
         self.inner.set_view(View { memtable: Arc::new(rest), runs });
+        Ok(())
+    }
+
+    /// Stream the memtable's versions at or below `through` into the run.
+    /// A key whose versions all lie in the memtable, none in any run,
+    /// flushes nothing when its newest sealed version is a tombstone at or
+    /// below the watermark.
+    async fn write_sealed(
+        &self,
+        view: &View,
+        through: Revision,
+        watermark: Revision,
+        output: &mut Output,
+    ) -> Result<(), Error> {
+        let memtable = &view.memtable;
+        let mut current: Option<Vec<u8>> = None;
+        let mut skip = false;
+        let mut cursor = memtable.next(Bound::Unbounded, None);
+        while let Some((stored, value)) = cursor {
+            let decoded = key::decode(&stored).map_err(|r| Error::corrupt("memtable", r))?;
+            if decoded.revision <= through {
+                if current.as_deref() != Some(decoded.prefix) {
+                    current = Some(decoded.prefix.to_vec());
+                    skip = decoded.kind == key::Kind::Tombstone
+                        && decoded.revision <= watermark
+                        && !held_by_runs(view, decoded.prefix)?;
+                }
+                if !skip {
+                    output.add(self, &stored, &value).await?;
+                }
+            }
+            cursor = memtable.next(Bound::Excluded(&stored), None);
+        }
         Ok(())
     }
 
@@ -142,6 +169,8 @@ impl Engine {
         let (inputs, older) = (&view.runs[window.clone()], &view.runs[window.end..]);
         let built = self.merge_window(inputs, older, watermark, sequence).await?;
         self.swap_window(inputs, built, watermark).await?;
+        // The view holds the inputs, and a sweep deletes only runs nothing holds.
+        drop(view);
         self.sweep().await
     }
 
@@ -207,32 +236,6 @@ impl Engine {
         self.inner.set_view(View { memtable: view.memtable.clone(), runs });
         Ok(())
     }
-}
-
-/// The sealed entries a flush writes. A key whose versions all lie in the
-/// memtable, none in any run, flushes nothing when its newest version is a
-/// tombstone at or below the watermark.
-fn elide<'a>(
-    sealed: &'a [Entry],
-    view: &View,
-    watermark: Revision,
-) -> Result<Vec<Borrowed<'a>>, Error> {
-    let mut kept = Vec::with_capacity(sealed.len());
-    let mut current: Option<&[u8]> = None;
-    let mut skip = false;
-    for (stored, value) in sealed {
-        let decoded = key::decode(stored).map_err(|reason| Error::corrupt("memtable", reason))?;
-        if current != Some(decoded.prefix) {
-            current = Some(decoded.prefix);
-            skip = decoded.kind == key::Kind::Tombstone
-                && decoded.revision <= watermark
-                && !held_by_runs(view, decoded.prefix)?;
-        }
-        if !skip {
-            kept.push((stored.as_slice(), value.as_slice()));
-        }
-    }
-    Ok(kept)
 }
 
 fn held_by_runs(view: &View, prefix: &[u8]) -> Result<bool, Error> {

@@ -20,6 +20,9 @@ use crate::span::Span;
 /// A stored key and its encoded value.
 pub(crate) type Entry = (Vec<u8>, Vec<u8>);
 
+/// Two vector headers and a skiplist node with its tower, per entry.
+const ENTRY_OVERHEAD: usize = 2 * size_of::<Vec<u8>>() + 48;
+
 /// One applier inserts while any number of readers read. A reader at `s`
 /// ignores every version above `s`, so it never sees a partial transaction
 /// below the published revision.
@@ -32,7 +35,8 @@ pub(crate) struct Memtable {
 
 impl Memtable {
     pub(crate) fn insert(&self, stored: Vec<u8>, value: Vec<u8>) {
-        self.bytes.fetch_add((stored.len() + value.len()) as u64, Ordering::Relaxed);
+        let bytes = stored.len() + value.len() + ENTRY_OVERHEAD;
+        self.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
         self.entries.insert(stored, value);
     }
 
@@ -42,7 +46,11 @@ impl Memtable {
         self.write_tombstones().insert(span, revision);
     }
 
-    /// Key and value bytes held, range tombstones included.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Bytes held, entry overhead and range tombstones included.
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
@@ -95,17 +103,6 @@ impl Memtable {
             }
         }
         Ok(rest)
-    }
-
-    /// Every entry at or below `through`, in stored-key order.
-    pub(crate) fn sealed(&self, through: Revision) -> Result<Vec<Entry>, Corruption> {
-        let mut out = Vec::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            if key::decode(entry.key())?.revision <= through {
-                out.push((entry.key().clone(), entry.value().clone()));
-            }
-        }
-        Ok(out)
     }
 
     fn read_tombstones(&self) -> std::sync::RwLockReadGuard<'_, Fragments> {

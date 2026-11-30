@@ -112,7 +112,8 @@ impl Engine {
         self.inner.watermark.load(Ordering::Acquire)
     }
 
-    /// The memtable's bytes, which tell the caller when to flush.
+    /// The memtable's bytes, entry overhead included, which tell the caller
+    /// when to flush.
     pub fn memtable_bytes(&self) -> u64 {
         self.inner.view().memtable.bytes()
     }
