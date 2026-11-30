@@ -97,6 +97,8 @@ pub struct Store {
     pub(crate) bytes: AtomicU64,
     /// Pinned versions and how many pins hold each.
     pub(crate) pins: Mutex<BTreeMap<Version, usize>>,
+    /// Where an unfinished sweep resumes. Only the applier touches it.
+    pub(crate) sweep: Mutex<Option<crate::sweep::Sweep>>,
     #[cfg(debug_assertions)]
     applying: std::sync::atomic::AtomicBool,
 }
@@ -238,8 +240,8 @@ impl Store {
     }
 
     /// Raise the watermark to `below`. Versions no read at or above it can
-    /// see are reclaimed now, or by a later `apply` or `compact` once the
-    /// pins below it are dropped.
+    /// see are reclaimed a bounded batch at a time by this and later `apply`
+    /// and `compact` calls, once the pins below it are dropped.
     pub fn compact(&self, below: Version) -> Result<(), VersionError> {
         #[cfg(debug_assertions)]
         let _applier = Applier::enter(&self.applying);
@@ -254,46 +256,6 @@ impl Store {
         self.watermark.store(below, Ordering::Release);
         self.reclaim();
         Ok(())
-    }
-
-    fn reclaim(&self) {
-        let watermark = self.watermark.load(Ordering::Relaxed);
-        let reclaimed = self.reclaimed.load(Ordering::Relaxed);
-        if reclaimed == watermark {
-            return;
-        }
-        let target = self.lowest_pin().map_or(watermark, |pin| pin.min(watermark));
-        if target > reclaimed {
-            self.sweep(target);
-            self.reclaimed.store(target, Ordering::Relaxed);
-        }
-    }
-
-    /// Remove every version no read at or above `below` can see. Each key
-    /// keeps its newest version at or below `below`, its anchor, when that
-    /// version is live. A tombstone anchor reads the same as no entry, so it
-    /// goes too.
-    fn sweep(&self, below: Version) {
-        // Pairs with the fence in `recheck`: a reader that observes any
-        // removal below also observes the watermark that allowed it.
-        fence(Ordering::Release);
-        let mut anchored: Option<Entry<'_>> = None;
-        let mut doomed: Vec<Entry<'_>> = Vec::new();
-        for entry in &self.entries {
-            let (key, Reverse(version)) = entry.key();
-            if *version > below {
-                continue;
-            }
-            if anchored.as_ref().is_none_or(|anchor| anchor.key().0 != *key) {
-                remove_oldest_first(&self.bytes, &mut doomed);
-                anchored = Some(entry.clone());
-                if entry.value().is_some() {
-                    continue;
-                }
-            }
-            doomed.push(entry);
-        }
-        remove_oldest_first(&self.bytes, &mut doomed);
     }
 
     /// The newest value of `key` at or before version `at`.
@@ -366,7 +328,7 @@ impl Store {
         check_watermark(at, self.watermark.load(Ordering::Relaxed))
     }
 
-    fn lowest_pin(&self) -> Option<Version> {
+    pub(crate) fn lowest_pin(&self) -> Option<Version> {
         self.lock_pins().keys().next().copied()
     }
 
@@ -454,15 +416,6 @@ fn key_value(entry: &Entry<'_>) -> Option<KeyValue> {
 pub(crate) fn entry_bytes(key: &[u8], record: Option<&Record>) -> u64 {
     let value = record.map_or(0, |record| record.value.payload_bytes());
     (key.len() + value) as u64
-}
-
-/// Older versions go first, so a concurrent reader of the key never finds
-/// an older version where its anchor was.
-fn remove_oldest_first(bytes: &AtomicU64, doomed: &mut Vec<Entry<'_>>) {
-    while let Some(entry) = doomed.pop() {
-        bytes.fetch_sub(entry_bytes(&entry.key().0, entry.value().as_ref()), Ordering::Relaxed);
-        entry.remove();
-    }
 }
 
 /// A key's versions sort newest first: its first entry has version MAX and
