@@ -137,8 +137,8 @@ pub(crate) struct RaftRuntime {
     /// How long each proposal takes to return its result.
     proposals: Histogram,
     failed: AtomicBool,
-    /// Set while a snapshot streams into `snapshot/incoming`.
-    rx_busy: AtomicBool,
+    /// Names each snapshot receive's own file.
+    next_rx: AtomicU64,
     /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
     snapshot_reports: StdMutex<Option<UnboundedReceiver<SnapshotReport>>>,
     /// Woken after every step, so reads and membership changes waiting on
@@ -180,6 +180,7 @@ impl RaftRuntime {
             }
         };
         let mut persistent = store.persistent().clone();
+        crate::snapshot::remove_incoming(&config.snapshot_dir())?;
         if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
             restored.changes = Changes::new(config.store.watch_buffer);
             restore_snapshot(&mut persistent, meta)?;
@@ -223,7 +224,7 @@ impl RaftRuntime {
             transport,
             proposals,
             failed: AtomicBool::new(false),
-            rx_busy: AtomicBool::new(false),
+            next_rx: AtomicU64::new(0),
             snapshot_reports: StdMutex::new(Some(snapshot_reports)),
             progress: Notify::new(),
         })
@@ -247,7 +248,9 @@ impl RaftRuntime {
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut reports = take_rx(&self.snapshot_reports)?;
         while let Some((to, outcome)) = reports.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
         Ok(())
@@ -269,7 +272,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
@@ -338,7 +343,9 @@ impl RaftRuntime {
     }
 
     async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = Effects::none();
@@ -416,8 +423,9 @@ impl RaftRuntime {
         self.transport.contains(id)
     }
 
-    fn ensure_healthy(&self) -> Result<(), RuntimeError> {
-        if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
+    /// Whether an earlier error stopped this runtime.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.

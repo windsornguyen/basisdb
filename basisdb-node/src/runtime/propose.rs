@@ -79,7 +79,9 @@ impl RaftRuntime {
 
     /// Queue a command for the flusher without waiting for it.
     pub(super) fn enqueue(&self, command: KvCommand) -> Result<(u64, Proposed), ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        if self.failed() {
+            return Err(runtime_connect_error(&RuntimeError::Failed));
+        }
         let proposal_id = self
             .next_proposal_id
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -142,7 +144,9 @@ impl RaftRuntime {
         machine: &mut RaftMachine,
         batch: Vec<PendingProposal>,
     ) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let commands = batch.iter().map(|pending| Command(pending.command.clone())).collect();
         let was_leader = machine.node.is_leader();
         let (first, effects) = match machine.node.propose_batch(commands) {

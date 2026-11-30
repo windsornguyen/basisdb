@@ -69,8 +69,6 @@ enum IncomingError {
     InvalidEnvelope(#[source] serde_json::Error),
     #[error("snapshot is for range {range}, which this node does not host")]
     UnknownRange { range: RangeId },
-    #[error("range {range} is already receiving a snapshot")]
-    Busy { range: RangeId },
     #[error("snapshot stream carries a chunk after its signature or a second header")]
     Misordered,
     #[error("invalid Raft signature")]
@@ -91,7 +89,6 @@ impl From<IncomingError> for ConnectError {
             | IncomingError::InvalidEnvelope(_)
             | IncomingError::Misordered => ErrorCode::InvalidArgument,
             IncomingError::UnknownRange { .. } => ErrorCode::NotFound,
-            IncomingError::Busy { .. } => ErrorCode::Unavailable,
         };
         Self::new(code, format!("{:#}", anyhow::Error::new(error)))
     }
@@ -188,13 +185,12 @@ pub(super) async fn receive(
     let first = first.map_err(IncomingError::Stream)?;
     let range = parse_envelope(first.view().header)?.range;
     let runtime = &ranges.get(range).ok_or(IncomingError::UnknownRange { range })?.runtime;
-    let _rx = runtime.claim_rx().ok_or(IncomingError::Busy { range })?;
     let dir = snapshot::create_dir(&runtime.snapshot_dir()).map_err(internal)?;
-    let path = snapshot::incoming_path(&dir);
+    let incoming = runtime.incoming(&dir);
     let signer = runtime.signer().ok_or(IncomingError::Signer)?;
     let chunks = futures_util::stream::iter([Ok(first)]).chain(chunks);
-    let envelope = stream_incoming(signer, chunks, &path).await?;
-    let meta = snapshot::read_meta(&path).map_err(|error| {
+    let envelope = stream_incoming(signer, chunks, incoming.path()).await?;
+    let meta = snapshot::read_meta(incoming.path()).map_err(|error| {
         ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error)))
     })?;
     let message = Message {
@@ -206,7 +202,7 @@ pub(super) async fn receive(
     runtime
         .validate_message(&message, envelope.raft_addr)
         .map_err(|error| ConnectError::invalid_argument(error.to_string()))?;
-    runtime.install_snapshot(message).await.map_err(internal)
+    runtime.install_snapshot(message, incoming).await.map_err(internal)
 }
 
 /// Write the chunks' data to `path`, verifying the signature over every header and data.

@@ -139,7 +139,9 @@ impl RaftRuntime {
                 self.job_wake.notified().await;
                 continue;
             }
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.write_group(group).await.map_err(|error| self.fail(error))?;
         }
     }
@@ -208,7 +210,9 @@ impl RaftRuntime {
     pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut applies = super::take_rx(&self.pending_applies)?;
         while let Some(applying) = applies.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.apply_job(applying).await.map_err(|error| self.fail(error))?;
         }
         Ok(())
@@ -260,7 +264,9 @@ impl RaftRuntime {
     pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut images = super::take_rx(&self.pending_images)?;
         while let Some(image) = images.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.write_image(image).await.map_err(|error| self.fail(error))?;
             self.imaging.store(false, Ordering::Release);
         }
