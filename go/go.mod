@@ -1,4 +1,4 @@
-module github.com/dedalus-labs/basisdb/examples/go-client
+module github.com/dedalus-labs/basisdb/go
 
 go 1.26.0
 

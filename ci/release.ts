@@ -23,6 +23,7 @@ import {
 const ubuntu = 'ubuntu-24.04';
 const checkoutV7 = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 const setupNodeV6 = 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38';
+const setupGoV7 = 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5';
 const setupJavaV5 = 'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961';
 const rustCacheV2 = 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0';
 const installActionV2 = 'taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83';
@@ -193,6 +194,29 @@ export const release = workflow({
         {name: 'License headers', run: run('ci/check-headers.sh')},
         {uses: setupUvV10},
         {name: 'Driver lint', run: run('uvx', 'ruff@0.16.8', 'check', 'tests/cluster/driver')},
+      ],
+    }),
+    // The Go client's tests run against real nodes, so they build bdb first.
+    go: job({
+      name: 'Go',
+      'runs-on': ubuntu,
+      steps: [
+        checkout(),
+        ...protoc,
+        {run: run('rustup', 'toolchain', 'install')},
+        {uses: rustCacheV2},
+        {uses: setupGoV7, with: {'go-version-file': 'go/go.mod', 'cache-dependency-path': 'go/go.sum'}},
+        {name: 'Generate client', run: run('go/generate.sh')},
+        {run: run('git', 'add', '--intent-to-add', 'go/gen')},
+        {name: 'Generated client', run: run('git', 'diff', '--exit-code', '--', 'go/gen')},
+        {name: 'Vet', run: run('go', 'vet', './...'), 'working-directory': 'go'},
+        {name: 'Build bdb', run: cargo('build', '--locked', '--bin', 'bdb')},
+        {
+          name: 'Test',
+          run: run('go', 'test', '-count=1', './...'),
+          'working-directory': 'go',
+          env: {BASISDB_BIN: '../target/debug/bdb'},
+        },
       ],
     }),
     console: job({
