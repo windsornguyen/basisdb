@@ -128,35 +128,57 @@ impl RaftRuntime {
     }
 
     /// Sync queued records in step order and release what waited for each, until a write fails.
+    /// Every job queued behind the first shares its sync, so concurrent proposals cost one fsync.
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut jobs = self.pending_jobs.lock().await;
-        while let Some(job) = jobs.recv().await {
+        while let Some(first) = jobs.recv().await {
             self.ensure_healthy()?;
-            self.write_job(job).await.map_err(|error| self.fail(error))?;
+            let mut group = vec![first];
+            while let Ok(job) = jobs.try_recv() {
+                group.push(job);
+            }
+            self.write_group(group).await.map_err(|error| self.fail(error))?;
         }
         Ok(())
     }
 
-    async fn write_job(&self, job: Job) -> Result<(), RuntimeError> {
-        // Figure 5.3 step 5: the snapshot file lands before the WAL record that discards the log.
-        let mut applying = job.applying;
-        if let Some(install) = applying.install.take() {
-            let _file = self.snapshot_file.lock().await;
-            let dir = self.config.snapshot_dir();
-            let (written, install) = tokio::task::spawn_blocking(move || {
-                (crate::snapshot::write(&dir, &install.0, &install.1), install)
-            })
-            .await
-            .map_err(|_| RuntimeError::WorkerPanicked)?;
-            written?;
-            applying.install = Some(install);
+    async fn write_group(&self, mut group: Vec<Job>) -> Result<(), RuntimeError> {
+        for job in &mut group {
+            self.land_snapshot(&mut job.applying).await?;
         }
-        if let Some(record) = job.record {
+        let records: Vec<Record> = group.iter_mut().filter_map(|job| job.record.take()).collect();
+        if !records.is_empty() {
             let wal = self.wal.clone();
-            tokio::task::spawn_blocking(move || lock_std(&wal).write(&record))
+            tokio::task::spawn_blocking(move || lock_std(&wal).write_all(&records))
                 .await
                 .map_err(|_| RuntimeError::WorkerPanicked)??;
         }
+        for job in group {
+            self.release(job).await?;
+        }
+        Ok(())
+    }
+
+    /// Figure 5.3 step 5: the snapshot file lands before the WAL record that discards the log.
+    async fn land_snapshot(&self, applying: &mut Applying) -> Result<(), RuntimeError> {
+        let Some(install) = applying.install.take() else {
+            return Ok(());
+        };
+        let _file = self.snapshot_file.lock().await;
+        let dir = self.config.snapshot_dir();
+        let (written, install) = tokio::task::spawn_blocking(move || {
+            (crate::snapshot::write(&dir, &install.0, &install.1), install)
+        })
+        .await
+        .map_err(|_| RuntimeError::WorkerPanicked)?;
+        written?;
+        applying.install = Some(install);
+        Ok(())
+    }
+
+    /// Send what waited for the job's sync, then queue its entries to apply.
+    async fn release(&self, job: Job) -> Result<(), RuntimeError> {
+        let applying = job.applying;
         for to in job.snapshots {
             self.send_snapshot(to, job.term);
         }

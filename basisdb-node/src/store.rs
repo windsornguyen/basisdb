@@ -134,15 +134,30 @@ impl Staged {
 impl RaftWal {
     /// §3.8: the record's term, vote and entries are on stable storage before this returns.
     pub(crate) fn write(&mut self, record: &Record) -> Result<(), StoreError> {
-        match record {
-            Record::Delta(delta) => {
-                let encoded = serde_json::to_vec(delta).map_err(StoreError::Encode)?;
-                self.wal.append(self.delta_kind, encoded)?;
-                self.wal.sync()?;
-                Ok(())
+        self.write_all(std::slice::from_ref(record))
+    }
+
+    /// Write records in staged order with one sync for every delta: group commit (§10.2.1).
+    pub(crate) fn write_all(&mut self, records: &[Record]) -> Result<(), StoreError> {
+        let mut unsynced = false;
+        for record in records {
+            match record {
+                Record::Delta(delta) => {
+                    let encoded = serde_json::to_vec(delta).map_err(StoreError::Encode)?;
+                    self.wal.append(self.delta_kind, encoded)?;
+                    unsynced = true;
+                }
+                // A base holds every delta staged before it, so those need no sync of their own.
+                Record::Base(base) => {
+                    self.swap_in_base(base)?;
+                    unsynced = false;
+                }
             }
-            Record::Base(base) => self.swap_in_base(base),
         }
+        if unsynced {
+            self.wal.sync()?;
+        }
+        Ok(())
     }
 
     /// Swap in a WAL holding `current` as one base record; `finish_swap` settles a crash midway.
