@@ -19,7 +19,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use basisdb_mvcc::{Op, Store, Txn, Value, Version};
+use basisdb_mvcc::{Events, Op, Store, Txn, Value, Version};
 
 const KEYS: u64 = 1_000_000;
 const VALUE_BYTES: usize = 100;
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     for index in 0..KEYS {
         let put = Op::Put { key: key(index).to_vec(), value: value.clone() };
-        store.apply(index + 1, Txn { success: vec![put], ..Txn::default() })?;
+        store.apply(index + 1, Txn { success: vec![put], ..Txn::default() }, Events::Skip)?;
     }
     report("apply", KEYS, start);
 

@@ -249,7 +249,10 @@ impl KvState {
         let before = self.store.applied();
         let previous =
             [previous_keys(&txn.success, &success), previous_keys(&txn.failure, &failure)];
-        let outcome = self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?;
+        let outcome = self
+            .store
+            .apply(index, txn, self.changes.events())
+            .map_err(|conflict| conflict_error(&conflict))?;
         let (reports, previous) =
             if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
         let mut responses = Vec::with_capacity(reports.len());

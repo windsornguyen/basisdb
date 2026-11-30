@@ -30,7 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use basisdb_mvcc::{
-    Compare, CompareResult, KeyRange, Op, Page, Store, Target, Txn, Value, Version, VersionError,
+    Compare, CompareResult, Events, KeyRange, Op, Page, Store, Target, Txn, Value, Version,
+    VersionError,
 };
 
 const ACCOUNTS: u64 = 10_000;
@@ -126,7 +127,7 @@ fn transfer(store: &Store, version: Version, rng: &mut Rng) -> bool {
         failure: Vec::new(),
     };
     let covered = balance(&source.record.value) >= amount;
-    let outcome = store.apply(version, txn).expect("versions increase");
+    let outcome = store.apply(version, txn, Events::Skip).expect("versions increase");
     assert_eq!(outcome.succeeded, covered, "transfer at version {version}");
     outcome.succeeded
 }
@@ -210,7 +211,9 @@ fn bank_balances_sum_at_every_version() {
     let opening = (0..ACCOUNTS)
         .map(|index| Op::Put { key: account(index), value: Value::Int(OPENING_BALANCE) })
         .collect();
-    store.apply(1, Txn { success: opening, ..Txn::default() }).expect("the first version applies");
+    store
+        .apply(1, Txn { success: opening, ..Txn::default() }, Events::Skip)
+        .expect("the first version applies");
 
     let transfers = transfers();
     let done = AtomicBool::new(false);

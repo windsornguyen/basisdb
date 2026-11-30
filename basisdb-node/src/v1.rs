@@ -216,7 +216,10 @@ impl KvState {
     /// Apply a v1 write to the store and publish what it wrote. True if
     /// its preconditions held.
     fn write(&mut self, index: LogIndex, txn: Txn) -> Result<bool, ConnectError> {
-        let outcome = self.store.apply(index, txn).map_err(|conflict| conflict_error(&conflict))?;
+        let outcome = self
+            .store
+            .apply(index, txn, self.changes.events())
+            .map_err(|conflict| conflict_error(&conflict))?;
         self.changes.publish(outcome.events);
         Ok(outcome.succeeded)
     }
