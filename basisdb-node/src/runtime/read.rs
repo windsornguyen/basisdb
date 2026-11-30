@@ -9,9 +9,9 @@ use connectrpc::ConnectError;
 use dedalus_raft::{ConfigChange, LogIndex, Members, NodeId};
 use tokio::sync::oneshot;
 
-use super::{PROPOSAL_TIMEOUT, RaftRuntime};
 use super::inputs::Input;
 use super::propose::config_change_error;
+use super::{PROPOSAL_TIMEOUT, RaftRuntime};
 
 impl RaftRuntime {
     /// Wait until a read on this leader is linearizable (§6.4): a quorum has

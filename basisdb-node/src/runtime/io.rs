@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use dedalus_raft::raft::{Message, Persistent};
 use dedalus_raft::{LogIndex, NodeId, SnapshotMeta, Term};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 use super::apply::{Applier, write_images};
 use super::identity::lock_std;
@@ -44,7 +44,7 @@ impl Io for Disk {
         self.shared.transport.send_snapshot(self.shared.range, to, from, term, path);
     }
 
-    fn write(&mut self, record: &Record) -> Result<(), RuntimeError> {
+    fn write(&mut self, record: &Record, _durable: &Persistent) -> Result<(), RuntimeError> {
         Ok(self.wal.write(record)?)
     }
 
@@ -71,24 +71,17 @@ impl Io for Disk {
 
 /// The running threads' results.
 pub(super) struct Threads {
-    ready: oneshot::Receiver<Result<Option<Persistent>, RuntimeError>>,
+    ready: oneshot::Receiver<Result<(), RuntimeError>>,
     apply: oneshot::Receiver<Result<(), RuntimeError>>,
     image: oneshot::Receiver<Result<(), RuntimeError>>,
-    ended: watch::Receiver<bool>,
 }
 
 impl Threads {
-    /// Resolve once the Ready loop has ended.
-    pub(super) fn ended(&self) -> watch::Receiver<bool> {
-        self.ended.clone()
-    }
-
-    /// Wait for every thread. The durable Raft state comes back when the loop stopped cleanly.
-    pub(super) async fn join(self) -> Result<Option<Persistent>, RuntimeError> {
-        let ready = self.ready.await.map_err(|_| RuntimeError::WorkerPanicked)?;
+    /// Wait for every thread.
+    pub(super) async fn join(self) -> Result<(), RuntimeError> {
+        self.ready.await.map_err(|_| RuntimeError::WorkerPanicked)??;
         self.apply.await.map_err(|_| RuntimeError::WorkerPanicked)??;
-        self.image.await.map_err(|_| RuntimeError::WorkerPanicked)??;
-        ready
+        self.image.await.map_err(|_| RuntimeError::WorkerPanicked)?
     }
 }
 
@@ -119,19 +112,21 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         applies,
     };
     let range = shared.range;
-    let (ended_tx, ended) = watch::channel(false);
     let ready = spawn(format!("raft-{range}"), move || {
         let mut ready = Ready::new(node, staged, disk);
         let ended = ready.run(&inputs, &|| shared.failed.load(Ordering::Acquire));
         let result = match ended {
-            Ok(Ended::Stopped) => Ok(Some(ready.staged.persistent().clone())),
-            Ok(Ended::Crashed) => Ok(None),
+            Ok(Ended::Stopped) => {
+                *lock_std(&shared.stopped) = Some(ready.staged.persistent().clone());
+                Ok(())
+            }
+            Ok(Ended::Crashed) => Ok(()),
             Err(error) => {
                 shared.failed.store(true, Ordering::Release);
                 Err(error)
             }
         };
-        ended_tx.send_replace(true);
+        shared.ended.send_replace(true);
         result
     })?;
     let failed = runtime.shared.clone();
@@ -143,7 +138,7 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
     let image = spawn(format!("image-{range}"), move || {
         write_images(&imaged, &on_disk, &config, &imaging, &inputs)
     })?;
-    Ok(Threads { ready, apply, image, ended })
+    Ok(Threads { ready, apply, image })
 }
 
 /// Run `work` on a named thread with the async runtime entered, and return its result later.

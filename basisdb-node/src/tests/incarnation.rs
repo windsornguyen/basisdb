@@ -110,7 +110,7 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     let client_id = write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
 
     let victim = (leader + 1) % 3;
     let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
@@ -156,7 +156,7 @@ async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
     write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
 
     let victim = (leader + 1) % 3;
     let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
@@ -193,7 +193,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
     write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
     drop((runtimes, states));
 
     // Each machine comes back with the disk it shut down with. Copies stand in

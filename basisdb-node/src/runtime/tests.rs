@@ -91,8 +91,8 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     let mut status = runtime.status();
 
     let term = status.wait_for(|status| status.role == "precandidate").await.unwrap().term;
-    let granted = Payload::PreVoteResponse(PreVoteResponse { term: term + 1, granted: true });
-    runtime.step(from_peer(term + 1, granted)).unwrap();
+    let granted = Payload::PreVoteResponse(PreVoteResponse { term, granted: true });
+    runtime.step(from_peer(term, granted)).unwrap();
     let term = status.wait_for(|status| status.role == "candidate").await.unwrap().term;
     runtime.step(from_peer(term, Payload::VoteResponse(VoteResponse { granted: true }))).unwrap();
     status.wait_for(|status| status.role == "leader").await.unwrap();

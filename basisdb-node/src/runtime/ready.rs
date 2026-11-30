@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use dedalus_raft::raft::{Effects, EntryPayload, Message};
+use dedalus_raft::raft::{Effects, EntryPayload, Message, Persistent};
 use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
 
 use super::inputs::{Input, Refusal, Reply};
@@ -43,8 +43,8 @@ pub(crate) struct Batch {
 pub(crate) trait Io {
     fn send(&mut self, message: Message);
     fn send_snapshot(&mut self, to: NodeId, term: Term);
-    /// Write one record and sync it.
-    fn write(&mut self, record: &Record) -> Result<(), RuntimeError>;
+    /// Write one record and sync it. `durable` is the Raft state the WAL holds once it lands.
+    fn write(&mut self, record: &Record, durable: &Persistent) -> Result<(), RuntimeError>;
     /// Make `state` the snapshot file and sync it.
     fn land(&mut self, meta: &SnapshotMeta, state: &KvState) -> Result<(), RuntimeError>;
     fn hand(&mut self, applying: Applying);
@@ -118,7 +118,11 @@ impl<I: Io> Ready<I> {
     ) -> Result<Ended, RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            let wait = if self.dirty { Duration::ZERO } else { next_tick.saturating_duration_since(Instant::now()) };
+            let wait = if self.dirty {
+                Duration::ZERO
+            } else {
+                next_tick.saturating_duration_since(Instant::now())
+            };
             let first = match inputs.recv_timeout(wait) {
                 Ok(input) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -133,9 +137,7 @@ impl<I: Io> Ready<I> {
             let now = Instant::now();
             while next_tick <= now {
                 next_tick += TICK_INTERVAL;
-                let was_leader = self.node.is_leader();
-                let effects = self.node.tick();
-                self.route(effects, was_leader);
+                self.tick();
             }
             self.turn()?;
             if self.stopping {
@@ -163,6 +165,18 @@ impl<I: Io> Ready<I> {
             Input::Compacted(index) => self.compact(index),
             Input::Stop => self.stopping = true,
         }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        let was_leader = self.node.is_leader();
+        let effects = self.node.tick();
+        self.route(effects, was_leader);
+    }
+
+    /// Whether the node's state is ahead of what the WAL holds.
+    #[cfg(test)]
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
     }
 
     pub(crate) fn step(&mut self, message: Message) {
@@ -250,12 +264,14 @@ impl<I: Io> Ready<I> {
         if self.waiting.proposals.is_empty() {
             return;
         }
-        let (commands, replies): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting.proposals).into_iter().unzip();
+        let (commands, replies): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.waiting.proposals).into_iter().unzip();
         let was_leader = self.node.is_leader();
         match self.node.propose_batch(commands) {
             Ok((first, effects)) => {
                 let term = self.node.term();
-                self.waits.extend((first..).zip(replies).map(|(index, reply)| (index, term, reply)));
+                self.waits
+                    .extend((first..).zip(replies).map(|(index, reply)| (index, term, reply)));
                 self.route(effects, was_leader);
             }
             Err(error) => {
@@ -287,7 +303,7 @@ impl<I: Io> Ready<I> {
         }
         self.dirty = false;
         let record = self.staged.stage(self.node.persistent())?;
-        self.io.write(&record)?;
+        self.io.write(&record, self.staged.persistent())?;
         if self.node.is_leader() {
             let written = self.node.persistent().log.last_index();
             let effects = self.node.disk_write_complete(written);
@@ -358,12 +374,23 @@ impl<I: Io> Ready<I> {
         let refused = !node.is_leader();
         let waiting = &mut self.waiting;
         waiting.reads.retain(|reply| !reply.is_closed());
-        waiting.rounds.retain_mut(|(read, reply)| settle(reply, refused, leader, node.read_index_ready(*read).then_some(())));
-        waiting.commits.retain_mut(|(index, reply)| settle(reply, refused, leader, (node.commit_index() >= *index).then_some(*index)));
-        waiting.transfers.retain_mut(|reply| settle(reply, false, leader, (!node.is_leader()).then_some(leader)));
+        waiting.rounds.retain_mut(|(read, reply)| {
+            settle(reply, refused, leader, node.read_index_ready(*read).then_some(()))
+        });
+        waiting.commits.retain_mut(|(index, reply)| {
+            settle(reply, refused, leader, (node.commit_index() >= *index).then_some(*index))
+        });
+        waiting.transfers.retain_mut(|reply| {
+            settle(reply, false, leader, (!node.is_leader()).then_some(leader))
+        });
         waiting.catch_ups.retain_mut(|(learner, commit, reply)| {
             let matched = node.match_index(*learner);
-            settle(reply, matched.is_none(), leader, matched.is_some_and(|m| m >= *commit).then_some(()))
+            settle(
+                reply,
+                matched.is_none(),
+                leader,
+                matched.is_some_and(|m| m >= *commit).then_some(()),
+            )
         });
     }
 }

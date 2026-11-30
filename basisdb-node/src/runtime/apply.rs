@@ -133,7 +133,8 @@ impl Applier {
         // Nothing waits for the result: a refused or lost compaction is retried at the next tenth.
         match encode(KvCommand::Compact { below }) {
             Ok(command) => {
-                let _ = self.inputs.send(Input::Propose(command, tokio::sync::oneshot::channel().0));
+                let _ =
+                    self.inputs.send(Input::Propose(command, tokio::sync::oneshot::channel().0));
             }
             Err(error) => warn!(%error, below, "could not propose compaction"),
         }

@@ -146,7 +146,7 @@ impl Ranges {
     pub(crate) async fn shutdown(&self, config: &NodeConfig) -> Result<(), RuntimeError> {
         let mut states = Vec::with_capacity(self.hosted.len());
         for range in &self.hosted {
-            states.push(range.runtime.flush()?);
+            states.push(range.runtime.flush().await?);
         }
         let member = self.first().runtime.member();
         config.durability.release(member, &digest(&states)?).await?;

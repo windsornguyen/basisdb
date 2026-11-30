@@ -43,7 +43,7 @@ use crate::transport::PeerTransport;
 use crate::watch::Changes;
 pub(crate) use identity::lock_std;
 use identity::retire;
-use inputs::Input;
+pub(crate) use inputs::Input;
 pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
@@ -136,6 +136,10 @@ pub(crate) struct Shared {
     clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
     failed: AtomicBool,
     status: watch::Sender<Status>,
+    /// Set once the Ready loop has ended, however it ended.
+    ended: watch::Sender<bool>,
+    /// The durable Raft state the Ready loop left when it stopped cleanly.
+    stopped: StdMutex<Option<Persistent>>,
 }
 
 impl Shared {
@@ -166,8 +170,6 @@ pub(crate) struct RaftRuntime {
     state: Arc<RwLock<KvState>>,
     inputs: Sender<Input>,
     parked: StdMutex<Option<Parked>>,
-    /// The durable Raft state the Ready loop left when it stopped.
-    stopped: StdMutex<Option<Persistent>>,
     /// The index of the snapshot on disk, held while a snapshot file is written.
     on_disk: Arc<StdMutex<LogIndex>>,
     /// The newest snapshot taken or installed when the runtime opened.
@@ -213,9 +215,12 @@ impl RaftRuntime {
         let (staged, wal) = store.split();
         let (inputs, receiver) = mpsc::channel();
         let reports = inputs.clone();
-        transport.register(range, Box::new(move |(to, outcome)| {
-            let _ = reports.send(Input::SnapshotReport(to, outcome));
-        }));
+        transport.register(
+            range,
+            Box::new(move |(to, outcome)| {
+                let _ = reports.send(Input::SnapshotReport(to, outcome));
+            }),
+        );
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
@@ -228,6 +233,8 @@ impl RaftRuntime {
             clients: StdRwLock::new(clients),
             failed: AtomicBool::new(false),
             status: watch::Sender::new(Status::of(&node)),
+            ended: watch::Sender::new(false),
+            stopped: StdMutex::new(None),
         });
         Ok(Self {
             config,
@@ -238,7 +245,6 @@ impl RaftRuntime {
             state,
             inputs,
             parked: StdMutex::new(Some(Parked { node, staged, wal, inputs: receiver })),
-            stopped: StdMutex::new(None),
             on_disk: Arc::new(StdMutex::new(snapshotted)),
             snapshotted,
             proposals,
@@ -251,9 +257,9 @@ impl RaftRuntime {
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
         let parked = lock_std(&self.parked).take().ok_or(RuntimeError::AlreadyRunning)?;
         let threads = io::start(&self, parked)?;
-        // A driver dropped mid-run ends the threads as a crash would, so a killed node stops.
+        // A driver dropped mid-run still stops the threads, after the turn in progress.
         let _halt = Halt(self.clone());
-        let mut ended = threads.ended();
+        let mut ended = self.shared.ended.subscribe();
         let rejoin = async {
             tokio::select! {
                 rejoined = self.clone().rejoin() => rejoined,
@@ -261,9 +267,7 @@ impl RaftRuntime {
             }
         };
         let (finished, rejoined) = tokio::join!(threads.join(), rejoin);
-        if let Some(persistent) = finished? {
-            *lock_std(&self.stopped) = Some(persistent);
-        }
+        finished?;
         rejoined
     }
 
@@ -361,14 +365,13 @@ impl RaftRuntime {
     }
 }
 
-/// Crashes the runtime when its driver is dropped before the threads end.
+/// Stops the threads when their driver is dropped before they end.
 struct Halt(Arc<RaftRuntime>);
 
 impl Drop for Halt {
     fn drop(&mut self) {
-        if lock_std(&self.0.stopped).is_none() {
-            self.0.shared.failed.store(true, Ordering::Release);
-            let _ = self.0.inputs.send(Input::Applied(0));
+        if !*self.0.shared.ended.borrow() {
+            self.0.stop();
         }
     }
 }
@@ -461,3 +464,7 @@ type Answer<T> = oneshot::Receiver<Result<T, inputs::Refusal>>;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use inputs::Refusal;
+#[cfg(test)]
+pub(crate) use ready::{Applying, Io, Ready};

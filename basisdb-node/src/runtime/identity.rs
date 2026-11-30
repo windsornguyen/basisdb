@@ -61,20 +61,17 @@ impl fmt::Display for Slots {
 
 impl RaftRuntime {
     /// The durable Raft state, for the node to vouch for with every other range's. A runtime
-    /// that ran returns what its Ready loop left when it stopped. One that never ran writes its
-    /// state now.
-    pub(crate) fn flush(&self) -> Result<Persistent, RuntimeError> {
-        if self.failed() {
-            return Err(RuntimeError::Failed);
+    /// that never ran writes its state now. One that ran returns what its Ready loop left once
+    /// it ends, and a crashed or failed one has nothing to vouch for.
+    pub(crate) async fn flush(&self) -> Result<Persistent, RuntimeError> {
+        if let Some(parked) = lock_std(&self.parked).as_mut() {
+            let record = parked.staged.stage(parked.node.persistent())?;
+            parked.wal.write(&record)?;
+            return Ok(parked.staged.persistent().clone());
         }
-        if let Some(persistent) = lock_std(&self.stopped).clone() {
-            return Ok(persistent);
-        }
-        let mut parked = lock_std(&self.parked);
-        let parked = parked.as_mut().ok_or(RuntimeError::AlreadyRunning)?;
-        let record = parked.staged.stage(parked.node.persistent())?;
-        parked.wal.write(&record)?;
-        Ok(parked.staged.persistent().clone())
+        let mut ended = self.shared.ended.subscribe();
+        let _ = ended.wait_for(|ended| *ended).await;
+        lock_std(&self.shared.stopped).clone().ok_or(RuntimeError::Failed)
     }
 
     pub(crate) fn member(&self) -> MemberId {

@@ -24,7 +24,10 @@ use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
 impl AdminService for KvApi {
-    #[expect(clippy::unused_async_trait_impl, reason = "the service trait declares every call async")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the service trait declares every call async"
+    )]
     async fn membership(
         &self,
         _ctx: RequestContext,
