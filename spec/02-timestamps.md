@@ -49,16 +49,24 @@ BasisDB validates every observable condition. The platform and provider remain
 responsible for real-time containment. The interval is a correctness input,
 not an estimate used for observability.
 
-BasisDB uses `realoj`, the Dedalus Labs Apache-2.0 crate, as its provider and
-specifies no time crate of its own. `TimeProvider::now_interval()` returns
-`[earliest, latest]` in microseconds since the Unix epoch, and
-`TimeProvider::healthy()` reports status. `realoj` ships two providers:
+BasisDB uses `basistime`, the Dedalus Labs Apache-2.0 crate published from
+github.com/dedalus-labs/basistime, as its provider, and specifies no time
+crate of its own. `TimeProvider::now_interval()` returns `[earliest, latest]`
+in microseconds since the Unix epoch, and `TimeProvider::healthy()` reports
+status. Its providers read:
 
-- a reader for the host's clock-bound daemon, the production provider, whose
-  deployment rules are in
-  [05-aws-time-infrastructure.md](05-aws-time-infrastructure.md)
-- an assumed-bound provider that widens the local clock by a configured
-  offset on both sides
+- the host's clock-bound daemon, the production provider, whose deployment
+  rules are in [05-aws-time-infrastructure.md](05-aws-time-infrastructure.md)
+- an NTP daemon's reported error bound
+- the kernel's NTP error estimate
+- an assumed bound that widens the local clock by a configured offset on both
+  sides
+
+The configuration names exactly one provider. BasisDB never detects one or
+chooses among them. When the named provider is unhealthy or its interval
+exceeds policy, every operation that needs the interval refuses with a typed
+time-source error naming that provider. BasisDB never falls back to another
+provider or to the bare local clock.
 
 In this document `now()` means `now_interval()`.
 
@@ -266,13 +274,12 @@ provider. Startup fails when the required capability is absent. Operations
 that depend on the interval fail when the provider becomes unhealthy or its
 interval exceeds policy.
 
-The clock-bound reader measures its interval. The assumed-bound provider only
-asserts one, so interval time accepts it only when the configuration names it,
-and the node reports which provider it runs.
+The daemon and kernel providers measure their intervals. The assumed bound
+only asserts one, and the node reports which provider it runs.
 
 ### Local mode
 
-Local mode uses the assumed-bound provider with a zero offset, so both bounds
+Local mode uses the assumed bound with a zero offset, so both bounds
 are the local clock. It
 serves one process without special hardware. Local mode keeps the same
 timestamp type, assignment rule and closed timestamps, so a local database
@@ -317,8 +324,8 @@ provider, whose uncertainty is tens of microseconds, so finer physical bits
 would only record noise. The logical bits carry the order within a
 microsecond, which a range needs only when it commits more than once in one.
 
-**A time crate of BasisDB's own.** `realoj` already defines the interval,
-its health and both providers, so a second crate would repeat it.
+**A time crate of BasisDB's own.** `basistime` already defines the interval,
+its health and every provider, so a second crate would repeat it.
 
 **A pair of nanoseconds and a logical counter.** Twelve bytes in every stored
 key, a two-field comparison everywhere, and no fit in a 64-bit field. The extra
