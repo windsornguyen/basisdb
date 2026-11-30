@@ -65,7 +65,7 @@ pub fn limit(tc: &TestCase) -> usize {
     }
 }
 
-fn atomic(tc: &TestCase) -> Op {
+pub fn atomic(tc: &TestCase) -> Op {
     let mutation =
         [Mutation::Add, Mutation::Max, Mutation::Min, Mutation::AppendIfFits][index(tc, 3)];
     // Three widths, so some deltas fold and some do not.

@@ -207,6 +207,25 @@ impl Model {
         }
     }
 
+    /// Consecutive writes of one mutation and width to one key, so delta
+    /// chains grow long enough to fold.
+    #[rule(weight = 1.0)]
+    fn burst(&mut self, tc: TestCase) {
+        let op = draw::atomic(&tc);
+        for _ in 0..2 + draw::index(&tc, 3) {
+            let version = self.last + 1;
+            let txn = Txn { success: vec![op.clone()], ..Txn::default() };
+            let expected = self.block_on(Snapshots::apply(self.store, version, txn.clone()));
+            let actual = self.block_on(self.engine.apply(version, txn.clone()));
+            let (actual, expected) = (plain(actual), plain(expected));
+            assert_eq!(actual, expected, "burst apply at {version}");
+            // A mutation of a key holding a document is refused, which ends the burst.
+            let Ok(outcome) = expected else { return };
+            self.last = version;
+            self.log.push(Entry::Apply { version, txn, outcome });
+        }
+    }
+
     #[rule(weight = 3.0)]
     fn get(&mut self, tc: TestCase) {
         let at = self.read_version(&tc);
@@ -304,6 +323,12 @@ impl Model {
         let window = self.window(&tc);
         self.block_on(self.engine.compact_runs(window.clone())).expect("a compaction succeeds");
         self.check_all(&format!("after compacting {window:?}"));
+    }
+
+    #[rule(weight = 1.0)]
+    fn compact_tiered(&mut self, _tc: TestCase) {
+        self.block_on(self.engine.compact_tiered()).expect("the tiered policy succeeds");
+        self.check_all("after the tiered policy");
     }
 
     #[rule(weight = 1.0)]
