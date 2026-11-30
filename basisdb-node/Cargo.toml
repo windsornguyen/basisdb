@@ -31,7 +31,7 @@ futures-util = { workspace = true }
 getrandom = { version = "0.3.4", features = ["std"] }
 hmac = { workspace = true }
 http-body-util = { workspace = true }
-object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+object_store = { workspace = true, features = ["aws"] }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 buffa = { workspace = true }
