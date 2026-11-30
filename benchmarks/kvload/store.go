@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"os"
@@ -51,6 +52,12 @@ type store interface {
 	// refused reports whether err is a refusal the same request would get
 	// again, such as a full store, rather than a fault a failover cures.
 	refused(err error) bool
+}
+
+// adder is a store that adds to a counter as the write applies, without
+// reading it first.
+type adder interface {
+	add(ctx context.Context, key []byte, delta uint64) error
 }
 
 // basisdbStore drives BasisDB through its Go client.
@@ -111,6 +118,16 @@ func (s *basisdbStore) apply(ctx context.Context, t txn) (bool, []entry, error) 
 		return response.GetSucceeded(), nil, nil
 	}
 	return false, entries(response.GetResponses()[0].GetResponseRange().GetKvs()), nil
+}
+
+// add sends one atomic add with no session. kvload never resends a write
+// whose outcome is unknown, so it cannot add twice; it counts the write
+// unknown instead.
+func (s *basisdbStore) add(ctx context.Context, key []byte, delta uint64) error {
+	op := &kvv1.AtomicOp{Key: key, Mutation: kvv1.AtomicOp_MUTATION_ADD,
+		Param: binary.LittleEndian.AppendUint64(nil, delta)}
+	_, err := s.client.Txn(ctx, &kvv1.TxnRequest{Success: []*kvv1.Op{{Request: &kvv1.Op_RequestAtomic{RequestAtomic: op}}}})
+	return err
 }
 
 func (s *basisdbStore) count(ctx context.Context, key, end []byte) (uint64, error) {

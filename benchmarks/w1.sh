@@ -6,7 +6,9 @@
 
 # W1: the hot-key read-modify-write counter, on 1,000 keys at Zipfian skew
 # 0.6 and 0.99 and on a single key, at 1 to 256 clients, three runs of every
-# cell. Run it on the benchmark host after setup.sh and build.sh.
+# cell. BasisDB runs twice: reading then comparing, as every other system
+# does, and with its atomic add, which no other system here offers inside a
+# transaction. Run it on the benchmark host after setup.sh and build.sh.
 #
 #   $1   The results directory. Rows go to its w1.csv, load lines to its
 #        noise.log.
@@ -47,6 +49,8 @@ for run in "${RUNS[@]}"; do
         "$BENCH/cell.sh" "$CELL_SECONDS" "w1 run=$run $system keys=$keys theta=$theta clients=$clients" "$NOISE" \
           "$BENCH/run-kv.sh" "$system" 1 counter -keys "$keys" -theta "$theta" -clients "$clients" -out "$OUT"
       done
+      "$BENCH/cell.sh" "$CELL_SECONDS" "w1 run=$run basisdb-atomic keys=$keys theta=$theta clients=$clients" "$NOISE" \
+        "$BENCH/run-kv.sh" basisdb 1 counter -atomic -keys "$keys" -theta "$theta" -clients "$clients" -out "$OUT"
     done
   done
 done
