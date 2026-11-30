@@ -375,6 +375,8 @@ fn resolve_peer_addr(host: &str, port: u16) -> Result<SocketAddr> {
 }
 
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests {
     use super::*;
 

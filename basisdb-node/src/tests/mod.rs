@@ -31,6 +31,7 @@ mod auth;
 mod cluster;
 mod codec;
 mod compaction;
+mod descriptor_cap;
 mod group;
 mod image;
 mod incarnation;
@@ -39,12 +40,16 @@ mod listener;
 mod ranges;
 mod recover;
 mod rollback_ranges;
+mod session_model;
 mod snapshot;
+mod store_model;
 mod streams;
+mod table_cache;
 mod tables;
 mod unknown_sender;
 mod versioned;
 mod watch;
+mod watch_model;
 
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {
