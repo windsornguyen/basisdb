@@ -216,8 +216,13 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
         resumed.push(node);
     }
     let runtimes = resumed.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    runtimes[leader].read_index().await?;
+    // Leadership may move right after the reboot, so the read follows it.
+    let group = Group::new(&runtimes, &[0, 1, 2]);
+    let read = |node: usize| {
+        let runtime = runtimes[node].clone();
+        async move { runtime.read_index().await.map(|_| node) }
+    };
+    let leader = group.call(read).await??;
     let state = resumed[leader].state.read().await;
     assert!(state.record(&KvName::new("test", "key")?)?.is_some());
     drop(state);
