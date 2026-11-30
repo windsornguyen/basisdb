@@ -19,6 +19,8 @@ export default {
         "storage",
         "node",
         "proto",
+        // Clients
+        "go",
         // Infrastructure
         "ci",
         "deps",

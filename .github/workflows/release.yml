@@ -58,6 +58,46 @@ jobs:
       - name: Driver lint
         run: uvx ruff@0.16.8 check tests/cluster/driver
         shell: bash
+  go:
+    name: Go
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - run: sudo apt-get update -qq
+        shell: bash
+      - run: sudo apt-get install --yes -qq protobuf-compiler
+        shell: bash
+      - run: rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Generate client
+        run: go/generate.sh
+        shell: bash
+      - run: git add --intent-to-add go/gen
+        shell: bash
+      - name: Generated client
+        run: git diff --exit-code -- go/gen
+        shell: bash
+      - name: Vet
+        run: go vet ./...
+        working-directory: go
+        shell: bash
+      - name: Build bdb
+        run: cargo build --locked --bin bdb
+        shell: bash
+      - name: Test
+        run: go test -count=1 ./...
+        working-directory: go
+        env:
+          BASISDB_BIN: ../target/debug/bdb
+        shell: bash
   console:
     name: Console
     runs-on: ubuntu-24.04
