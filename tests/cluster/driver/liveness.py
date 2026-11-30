@@ -22,7 +22,7 @@ import properties
 from checks import agree, check_agreement
 from hegel import generators
 from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot, spans
-from probes import FULL, empty_request
+from probes import FILL, FULL, empty_request
 from versioned import Progress, b64, progress, run, txn, watch
 
 EVENTUALLY_PROBABILITY = 0.001
@@ -184,14 +184,16 @@ class LivenessRules:
 
     @staticmethod
     def free_space() -> None:
+        """Delete the fill keys and compact their range's history away, which
+        the range holding them admits even when full."""
         try:
-            run(0, lambda url: txn(url, empty_request()))
-            applied = run(0, progress).applied
+            run(0, lambda url: txn(url, empty_request()), FILL)
+            at = run(0, lambda url: progress(url, FILL), FILL)
+            request = {"revision": str(at.applied), "rangeId": str(at.range_id)}
             run(
                 0,
-                lambda url: rpc(
-                    url, "Compact", {"revision": str(applied)}, refused=("is compacted",)
-                ),
+                lambda url: rpc(url, "Compact", request, refused=("is compacted",)),
+                FILL,
             )
         except (Unavailable, Refused):
             return

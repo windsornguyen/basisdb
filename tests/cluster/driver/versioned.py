@@ -42,6 +42,7 @@ class Progress(NamedTuple):
     """What Status says about a node's log and store."""
 
     node: int
+    range_id: int
     mode: str
     applied: int
     watermark: int
@@ -71,6 +72,7 @@ def progress(url: str, key: bytes = b"") -> Progress:
     entry = range_status(status, key)
     return Progress(
         node=slot(status["nodeId"]),
+        range_id=int(entry["rangeId"]),
         mode=entry.get("mode", ""),
         applied=int(entry.get("appliedIndex", 0)),
         watermark=int(entry.get("compactionWatermark", 0)),
