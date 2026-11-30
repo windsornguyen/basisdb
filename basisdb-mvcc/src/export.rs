@@ -42,9 +42,19 @@ impl Pin<'_> {
     /// pin, and each key's newest version at or below it when that one is
     /// live. `through` must be applied.
     pub fn export(&self, through: Version) -> impl Iterator<Item = Exported> + '_ {
-        let floor = self.version();
+        self.store().export(self.version(), through)
+    }
+}
+
+impl Store {
+    /// What a pin at `floor` exports. The caller holds that pin.
+    pub(crate) fn export(
+        &self,
+        floor: Version,
+        through: Version,
+    ) -> impl Iterator<Item = Exported> + '_ {
         let mut anchored: Option<Vec<u8>> = None;
-        self.store().walk((Bound::Unbounded, Bound::Unbounded)).filter_map(move |entry| {
+        self.walk((Bound::Unbounded, Bound::Unbounded)).filter_map(move |entry| {
             let (key, Reverse(version)) = entry.key();
             if *version > through {
                 return None;
@@ -59,9 +69,7 @@ impl Pin<'_> {
             Some(Exported { key: key.clone(), version: *version, record: entry.value().clone() })
         })
     }
-}
 
-impl Store {
     /// Rebuild a store from an export taken with its floor at `watermark`
     /// and through `applied`.
     pub fn import(
