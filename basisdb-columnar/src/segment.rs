@@ -10,14 +10,10 @@
 //! `Variant`. An array is not shredded: it is kept as JSON text in a column of
 //! type `Json` at the array's path.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow_array::builder::{
-    BooleanBuilder, Float64Builder, Int64Builder, StringBuilder, StringDictionaryBuilder,
-};
-use arrow_array::types::Int32Type;
-use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, StringBuilder};
+use arrow_array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray};
 use hashbrown::HashMap;
 use rayon::prelude::*;
 use sonic_rs::{JsonContainerTrait, JsonType, JsonValueTrait, Value};
@@ -30,10 +26,6 @@ pub const SEGMENT_ROWS: usize = 1 << 20;
 /// Lines are parsed in parallel this many at a time, which bounds the parsed
 /// documents held in memory.
 const PARSE_BATCH: usize = 1 << 16;
-
-/// A string column becomes a dictionary when it has fewer distinct values
-/// than its rows divided by this.
-const DICTIONARY_RATIO: usize = 8;
 
 /// Joins path components in column names. JSON keys rarely contain it, and a
 /// key that does is rejected rather than renamed.
@@ -347,32 +339,46 @@ impl Shredder {
     }
 }
 
-/// Dictionary-encodes a string column whose distinct values number under
-/// 1/8 of its rows, and returns any other column unchanged.
+/// Dictionary-encodes a string column whose distinct values and their
+/// offsets take fewer bytes than its values, so the keys cost no more than
+/// the offsets they replace, and returns any other column unchanged.
 fn dictionary_encode(array: ArrayRef) -> ArrayRef {
     let Some(strings) = array.as_any().downcast_ref::<StringArray>() else {
         return array;
     };
-    let limit = strings.len() / DICTIONARY_RATIO;
-    let mut distinct = HashSet::new();
-    for value in strings.iter().flatten() {
-        distinct.insert(value);
-        if distinct.len() >= limit {
-            return array;
-        }
-    }
-    let mut builder = StringDictionaryBuilder::<Int32Type>::with_capacity(
-        strings.len(),
-        distinct.len(),
-        distinct.iter().map(|value| value.len()).sum(),
-    );
+    let Some((keys, values)) = dictionary_keys(strings) else {
+        return array;
+    };
+    let keys = Int32Array::new(keys.into(), strings.nulls().cloned());
+    let values: ArrayRef = Arc::new(StringArray::from_iter_values(values));
+    Arc::new(DictionaryArray::new(keys, values))
+}
+
+/// Each row's key and the distinct values in key order, or `None` once the
+/// distinct values cost the column's value bytes. A null row's key is 0.
+fn dictionary_keys(strings: &StringArray) -> Option<(Vec<i32>, Vec<&str>)> {
+    let budget = strings.value_data().len();
+    let mut ids: HashMap<&str, i32> = HashMap::new();
+    let mut values: Vec<&str> = Vec::new();
+    let mut cost = 0;
+    let mut keys = Vec::with_capacity(strings.len());
     for value in strings {
-        match value {
-            Some(value) => {
-                builder.append_value(value);
-            }
-            None => builder.append_null(),
+        let Some(value) = value else {
+            keys.push(0);
+            continue;
+        };
+        if let Some(&id) = ids.get(value) {
+            keys.push(id);
+            continue;
         }
+        cost += value.len() + size_of::<i32>();
+        if cost >= budget {
+            return None;
+        }
+        let id = i32::try_from(values.len()).ok()?;
+        ids.insert(value, id);
+        values.push(value);
+        keys.push(id);
     }
-    Arc::new(builder.finish())
+    Some((keys, values))
 }

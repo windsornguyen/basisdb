@@ -234,7 +234,7 @@ fn sides(bound: &Bound<'_>, rows: &Range<usize>) -> Result<Vec<(Side, ScalarType
 pub(crate) fn boolean(bound: &Bound<'_>, rows: &Range<usize>) -> Result<BooleanArray, ArrowError> {
     let len = rows.len();
     match bound {
-        Bound::Const(Scalar::Bool(value)) => Ok(BooleanArray::from(vec![*value; len])),
+        Bound::Const(Scalar::Bool(value)) => Ok(constant(*value, len)),
         Bound::Columns(columns) => {
             Ok(columns.iter().find(|(_, ty)| *ty == ScalarType::Bool).map_or_else(
                 || BooleanArray::new_null(len),
@@ -244,7 +244,11 @@ pub(crate) fn boolean(bound: &Bound<'_>, rows: &Range<usize>) -> Result<BooleanA
         Bound::DictIn(dictionary, keys) => {
             let slice = dictionary.keys().slice(rows.start, len);
             let values = slice.values();
-            let matches = BooleanBuffer::collect_bool(len, |row| keys.contains(&values[row]));
+            // One key compares without a loop per row, so the comparison vectorizes.
+            let matches = match keys.as_slice() {
+                [key] => BooleanBuffer::collect_bool(len, |row| values[row] == *key),
+                _ => BooleanBuffer::collect_bool(len, |row| keys.contains(&values[row])),
+            };
             Ok(BooleanArray::new(matches, slice.nulls().cloned()))
         }
         Bound::Eq(a, b) => compare(a, b, rows),
@@ -256,13 +260,18 @@ pub(crate) fn boolean(bound: &Bound<'_>, rows: &Range<usize>) -> Result<BooleanA
     }
 }
 
+fn constant(value: bool, len: usize) -> BooleanArray {
+    let values = if value { BooleanBuffer::new_set(len) } else { BooleanBuffer::new_unset(len) };
+    BooleanArray::new(values, None)
+}
+
 fn fold(
     terms: &[Bound<'_>],
     rows: &Range<usize>,
     identity: bool,
     combine: fn(&BooleanArray, &BooleanArray) -> Result<BooleanArray, ArrowError>,
 ) -> Result<BooleanArray, ArrowError> {
-    let mut result = BooleanArray::from(vec![identity; rows.len()]);
+    let mut result = constant(identity, rows.len());
     for term in terms {
         result = combine(&result, &boolean(term, rows)?)?;
     }

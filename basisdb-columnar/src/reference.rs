@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::document;
-use crate::output::{Group, finish, finish_rows};
+use crate::output::{Group, candidates, finish, finish_rows};
 use crate::plan::{Agg, Expr, Out, Plan, PlanError, Scalar, Table};
 use crate::scalar::{and, cast_int, div_int, equal, hour_of_micros, or, sub};
 
@@ -61,8 +61,8 @@ where
             keys: keys.into_iter().map(|key| key.0).collect(),
             aggs: accumulators.into_iter().map(Accumulator::finish).collect(),
         })
-        .collect();
-    Ok(finish(plan, groups))
+        .collect::<Vec<Group>>();
+    Ok(finish(plan, candidates(plan, &groups)))
 }
 
 /// A projection: the output of every document that passes the filter, in
