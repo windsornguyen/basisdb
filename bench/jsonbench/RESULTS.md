@@ -6,8 +6,8 @@ twice. The no-hints table is `data JSON` with `ORDER BY tuple()`, the
 like-for-like with BasisDB. The hinted table is JSONBench's own DDL, with
 typed paths and an `ORDER BY` on them, the ceiling.
 
-- **Hardware:** occ-thdrpr-ts, AMD Ryzen Threadripper 9980X (64 cores, 128
-  threads), NVMe, shared with other work. Both systems run under
+- **Hardware:** a 64-core lab workstation (AMD Ryzen Threadripper 9980X),
+  128 threads, NVMe, shared with other work. Both systems run under
   `taskset -c 64-95`: 32 logical CPUs, the second threads of cores 0 to 31.
 - **ClickHouse:** 26.12.1.920, default configuration, `TZ=UTC`, ports moved
   off the defaults. Its default `max_threads` is 64, the host's physical
