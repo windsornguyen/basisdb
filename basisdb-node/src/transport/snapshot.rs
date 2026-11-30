@@ -185,9 +185,9 @@ pub(super) async fn receive(
     let first = first.map_err(IncomingError::Stream)?;
     let range = parse_envelope(first.view().header)?.range;
     let runtime = &ranges.get(range).ok_or(IncomingError::UnknownRange { range })?.runtime;
-    let dir = snapshot::create_dir(&runtime.snapshot_dir()).map_err(internal)?;
+    let dir = snapshot::create_dir(&runtime.config().snapshot_dir()).map_err(internal)?;
     let incoming = runtime.incoming(&dir);
-    let signer = runtime.signer().ok_or(IncomingError::Signer)?;
+    let signer = runtime.config().raft_key.signer().ok_or(IncomingError::Signer)?;
     let chunks = futures_util::stream::iter([Ok(first)]).chain(chunks);
     let envelope = stream_incoming(signer, chunks, incoming.path()).await?;
     let meta = snapshot::read_meta(incoming.path()).map_err(|error| {
@@ -195,7 +195,7 @@ pub(super) async fn receive(
     })?;
     let message = Message {
         from: envelope.from,
-        to: runtime.node_id(),
+        to: runtime.member().node(),
         term: envelope.term,
         payload: Payload::InstallSnapshotRequest(InstallSnapshotRequest { meta }),
     };

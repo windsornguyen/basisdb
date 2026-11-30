@@ -168,7 +168,7 @@ async fn shutdown_signal() -> Result<()> {
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
-    let auth = Arc::new(api.ranges.first().runtime.client_auth().clone());
+    let auth = Arc::new(api.ranges.first().runtime.config().auth.clone());
     // Routes added after the layer, the health and readiness probes, need no token.
     AxumRouter::new()
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
@@ -329,7 +329,7 @@ impl KvService for KvApi {
             mode: first.mode.clone(),
             key_count: first.key_count,
             store_bytes: first.store_bytes,
-            limit_bytes: self.ranges.first().runtime.store_config().max_bytes,
+            limit_bytes: self.ranges.first().runtime.config().store.max_bytes,
             ranges,
             applied_index: state.applied,
             compaction_watermark: state.store.watermark(),
@@ -390,8 +390,8 @@ impl KvApi {
 }
 
 async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
-    let mode = range.runtime.mode().await;
-    let leader_slot = range.runtime.leader_slot().await;
+    let mode = range.runtime.mode();
+    let leader_slot = range.runtime.progress().leader_slot.unwrap_or(0);
     let state = range.state.read().await;
     let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
     Ok(RangeStatus {
@@ -414,7 +414,7 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
 /// differ still apply the same log.
 pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), ConnectError> {
     let used = range.state.read().await.store.bytes();
-    let limit = range.runtime.store_config().max_bytes;
+    let limit = range.runtime.config().store.max_bytes;
     if used.saturating_add(bytes as u64) > limit {
         return Err(ConnectError::resource_exhausted(format!(
             "database is full: {used} of {limit} bytes"

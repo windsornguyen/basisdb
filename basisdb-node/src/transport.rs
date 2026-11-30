@@ -62,6 +62,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
 /// How a snapshot transfer to a follower ended.
 pub(crate) type SnapshotReport = (NodeId, SnapshotOutcome);
+/// Where a range takes the outcomes of its snapshot transfers.
+pub(crate) type Reporter = Box<dyn Fn(SnapshotReport) + Send + Sync>;
 
 /// One Raft message and the range whose group it belongs to.
 #[derive(Debug, Serialize, Deserialize)]
@@ -93,7 +95,7 @@ pub(crate) struct PeerTransport {
     raft_addr: SocketAddr,
     snapshot_chunk_delay: Duration,
     /// Where each range's snapshot transfer outcomes go, for its runtime to report to Raft.
-    snapshot_reports: RwLock<BTreeMap<RangeId, mpsc::UnboundedSender<SnapshotReport>>>,
+    snapshot_reports: RwLock<BTreeMap<RangeId, Reporter>>,
     /// Messages dropped at a full peer queue since boot.
     dropped: AtomicU64,
     /// Messages dropped for a range this node does not host, since boot.
@@ -117,13 +119,11 @@ impl PeerTransport {
     }
 
     /// Where `range`'s snapshot transfer outcomes arrive.
-    pub(crate) fn register(&self, range: RangeId) -> mpsc::UnboundedReceiver<SnapshotReport> {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    pub(crate) fn register(&self, range: RangeId, reporter: Reporter) {
         match self.snapshot_reports.write() {
-            Ok(mut reports) => reports.insert(range, sender),
+            Ok(mut reports) => reports.insert(range, reporter),
             Err(_poisoned) => std::process::abort(),
         };
-        receiver
     }
 
     fn report(&self, range: RangeId, report: SnapshotReport) {
@@ -131,9 +131,8 @@ impl PeerTransport {
             Ok(reports) => reports,
             Err(_poisoned) => std::process::abort(),
         };
-        // A runtime stops listening only once it has failed, when no report matters.
-        if let Some(sender) = reports.get(&range) {
-            let _ = sender.send(report);
+        if let Some(reporter) = reports.get(&range) {
+            reporter(report);
         }
     }
 
@@ -422,7 +421,7 @@ pub(crate) fn raft_app(ranges: Arc<Ranges>) -> AxumRouter {
 }
 
 impl RaftServer {
-    async fn step(
+    fn step(
         &self,
         sender: SocketAddr,
         RangeMessage { range, message }: RangeMessage,
@@ -446,7 +445,7 @@ impl RaftServer {
             debug!(%error, from = message.from.0, "dropping invalid Raft message");
             return Ok(());
         }
-        range.runtime.step(message).await.map_err(|error| ConnectError::internal(error.to_string()))
+        range.runtime.step(message).map_err(|error| ConnectError::internal(error.to_string()))
     }
 }
 
@@ -473,7 +472,7 @@ impl RaftService for RaftServer {
             let envelope = envelope?;
             let (sender, messages) = open(envelope.view(), &transport.key)?;
             for message in messages {
-                self.step(sender, message).await?;
+                self.step(sender, message)?;
             }
         }
     }

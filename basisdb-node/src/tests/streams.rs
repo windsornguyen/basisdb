@@ -13,8 +13,8 @@ use connectrpc::ServiceStream;
 use futures_util::StreamExt;
 
 use super::cluster::Cluster;
-use super::versioned::{ALL, append_all, range, wait_until};
-use super::wait_for_cluster_leader;
+use super::versioned::{ALL, append_all, range};
+use super::{until, wait_for_cluster_leader};
 use crate::config::StoreConfig;
 
 pub(super) fn records(start_revision: u64) -> WatchRequest {
@@ -97,7 +97,8 @@ async fn invariant_snapshot_carries_history_to_a_late_node() -> Result<()> {
 
     cluster.launch(2)?;
     let last = appended[appended.len() - 1];
-    wait_until(|| async { Ok(cluster.states[2].read().await.applied >= last) }).await?;
+    until(&[&cluster.runtimes[2]], || async { Ok(cluster.states[2].read().await.applied >= last) })
+        .await?;
     let late = cluster.apis[2].range_at(range(b"s/", b"s0", old)).await?;
     assert_eq!(expected.kvs, late.kvs, "the late node's history differs from the leader's");
     Ok(())

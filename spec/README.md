@@ -76,6 +76,7 @@ correctness contract.
 13. [Implementation roadmap](12-implementation-roadmap.md)
 14. [Developer console](13-developer-console.md)
 15. [Storage and durability](14-storage.md)
+16. [Range runtime](15-range-runtime.md)
 
 ## Specification Map
 
@@ -96,6 +97,7 @@ correctness contract.
 | [12-implementation-roadmap.md](12-implementation-roadmap.md) | Dependency-ordered delivery plan |
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
 | [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
+| [15-range-runtime.md](15-range-runtime.md) | One Ready loop per range on its own thread, joined to the WAL writer, applier and image writer by channels |
 
 ## Performance Claims
 
@@ -109,3 +111,8 @@ workload, hardware, topology, durability mode, and consistency mode.
 - [AWS ClockBound](https://github.com/aws/clock-bound)
 - [Amazon Time Sync on EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html)
 - [Raft](https://raft.github.io/)
+
+## Credits
+
+The range runtime (`15-range-runtime.md`) follows the Ready loop of etcd's raft
+package and the level-triggered reconcile loop of Kubernetes controllers.

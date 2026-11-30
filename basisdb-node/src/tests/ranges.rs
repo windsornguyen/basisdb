@@ -14,8 +14,10 @@ use connectrpc::ErrorCode;
 
 use super::cluster::Cluster;
 use super::group::Group;
-use super::versioned::{put, range, wait_until};
+use super::until;
+use super::versioned::{put, range};
 use crate::range::RangeId;
+use crate::runtime::RaftRuntime;
 
 const SPLITS: [&str; 3] = ["b", "c", "d"];
 /// One key in each range, in range order.
@@ -61,7 +63,9 @@ async fn invariant_each_range_serves_its_own_keys() -> Result<()> {
     // counts its key once the node has applied the write.
     let leader = range_group(&cluster, 1, &all)?.leader().await?;
     let api = cluster.apis[leader].clone();
-    wait_until(|| {
+    let runtimes: Vec<_> = api.ranges.iter().map(|range| range.runtime.clone()).collect();
+    let runtimes: Vec<&RaftRuntime> = runtimes.iter().map(AsRef::as_ref).collect();
+    until(&runtimes, || {
         let api = api.clone();
         async move {
             let status = api.range_statuses().await?;

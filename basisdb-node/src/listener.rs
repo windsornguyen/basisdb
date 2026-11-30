@@ -67,6 +67,12 @@ impl Capped {
     pub(crate) fn new(inner: TcpListener, connections: usize) -> Self {
         Self { inner, slots: Arc::new(Semaphore::new(connections)) }
     }
+
+    /// The connection slots, for a test to learn when a closed connection frees one.
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> Arc<Semaphore> {
+        self.slots.clone()
+    }
 }
 
 impl axum::serve::Listener for Capped {

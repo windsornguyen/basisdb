@@ -60,7 +60,9 @@ fn command(client_id: u64, n: u64) -> KvCommand {
 }
 
 fn snapshot_bytes(dir: &std::path::Path, meta: &SnapshotMeta, state: &KvState) -> Result<Vec<u8>> {
-    crate::snapshot::write(dir, meta, state)?;
+    let image = crate::snapshot::Image::new(meta.clone(), state)?;
+    let written = crate::snapshot::write_temp(dir, &image)?;
+    crate::snapshot::place(dir, &written)?;
     Ok(fs_err::read(dir.join("current"))?)
 }
 
