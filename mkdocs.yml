@@ -1,0 +1,140 @@
+# Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+# SPDX-License-Identifier: MIT
+
+site_name: BasisDB
+site_description: JSON in, SQL out, one binary, Raft built in.
+site_url: https://oss.dedaluslabs.ai/basisdb
+repo_url: https://github.com/dedalus-labs/basisdb
+repo_name: dedalus-labs/basisdb
+site_author: Dedalus Labs
+
+exclude_docs: |
+  requirements.txt
+  README.md
+  design-notes.md
+  guiding-stars.md
+  style/
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/theme-light-dark
+        name: "Theme: auto (click for light)"
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-sunny
+        name: "Theme: light (click for dark)"
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-night
+        name: "Theme: dark (click for auto)"
+  features:
+    - navigation.path
+    - navigation.instant
+    - navigation.instant.prefetch
+    - navigation.instant.progress
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - navigation.tracking
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+    - search.suggest
+    - search.highlight
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+  - llmstxt:
+      full_output: llms-full.txt
+      markdown_description: |
+        BasisDB is a database in one binary. It replicates with Raft, cuts its
+        keyspace into ranges that each run their own Raft group, serves a
+        versioned KV store with transactions, ranges and watches over Connect,
+        ingests JSON into columnar tables with no schema, and answers SQL over
+        the Postgres wire protocol.
+      sections:
+        Start:
+          - quickstart.md
+          - guides/container.md
+        Guides:
+          - guides/go-client.md
+          - guides/event-log.md
+        Reference:
+          - api.md
+  - llmstxt-md:
+      enable_markdown_urls: true
+      enable_llms_txt: false
+      enable_llms_full: false
+      enable_copy_button: true
+      copy_button_text: "Copy page"
+      copy_button_position:
+        top: "80px"
+        right: "20px"
+        z_index: "2000"
+      copy_button_style:
+        background: "#fdfcf8"
+        color: "#6b6f76"
+        border: "1px solid #e4e0d2"
+        padding: "8px 16px"
+        border_radius: "8px"
+        font_size: "13px"
+        font_weight: "400"
+        box_shadow: "none"
+      sections:
+        All:
+          - "*.md"
+          - "**/*.md"
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.magiclink
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.keys
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - tables
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+      anchorlink: true
+
+nav:
+  - Home: index.md
+  - Quick start: quickstart.md
+  - Guides:
+      - Run in a container: guides/container.md
+      - Call BasisDB from Go: guides/go-client.md
+      - Build an event log: guides/event-log.md
+  - API reference: api.md
+
+extra_css:
+  - assets/theme.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/dedalus-labs/basisdb
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn

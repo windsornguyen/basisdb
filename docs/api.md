@@ -2,8 +2,8 @@
 
 A node serves two Connect services on its `client_port`: `basisdb.kv.v1.KvService` for keys and
 `basisdb.admin.v1.AdminService` for the Raft group. The schemas are in
-[`basisdb-proto/proto`](../basisdb-proto/proto). Every example below ran against
-[`examples/single-node.toml`](../examples/single-node.toml), and each response is the node's real
+[`basisdb-proto/proto`](https://github.com/dedalus-labs/basisdb/blob/main/basisdb-proto/proto). Every example below ran against
+[`examples/single-node.toml`](https://github.com/dedalus-labs/basisdb/blob/main/examples/single-node.toml), and each response is the node's real
 output except where a section names another configuration.
 
 ## Conventions
@@ -60,8 +60,7 @@ export ADMIN_TOKEN=ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221
 
 A call without a bearer token fails with `unauthenticated`, and a call with any other token fails
 with `permission_denied`. The table routes answer the same cases with a plain 401 or 403. SQL
-clients log in with the client token as a cleartext password under any user name, such as
-`PGPASSWORD=$CLIENT_TOKEN psql`, and a wrong password fails with SQLSTATE `28P01`.
+clients log in with the client token as a cleartext password under any user name, which `psql` reads from `PGPASSWORD`, and a wrong password fails with SQLSTATE `28P01`.
 `GET /healthz` needs no token. Raft traffic on `raft_port` is signed with `raft_key` instead.
 
 `mode = "none"` trusts every caller. A node accepts it only when `[node] host` is a loopback
@@ -85,7 +84,7 @@ Send the request again to `client_url`. The detail's `value` is the message in p
 Connect client decodes it, and `debug` is its JSON form for tools such as `jq`. The text in
 `message` is for people. Each node learns every other node's client address from its
 `[cluster] peers` entries, whose `client_port` is required, and from `ChangeMembership`. On the
-cluster in [`examples/three-node`](../examples/three-node), with node 1 leading:
+cluster in [`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node), with node 1 leading:
 
 ```console
 $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Get \
@@ -512,7 +511,7 @@ Keys and values are bytes, so they travel as base64. A range is etcd's: with `ra
 the key alone, with `rangeEnd` `AA==` (one NUL byte) it is every key from `key` on, and otherwise it
 is `[key, rangeEnd)`. A key is 1 to 1,280 bytes and a value at most 65,536 bytes.
 
-The examples below ran on [`examples/three-node`](../examples/three-node), with node 1 leading on
+The examples below ran on [`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node), with node 1 leading on
 port 19090 and node 2 following on 19092. They append to a stream the way Flume does: the head key
 `s/head` (`cy9oZWFk`) names the newest record, and each record is `s/r/<sequence>`. `s/`
 (`cy8=`) to `s0` (`czA=`) is the whole stream, and `s/r/` (`cy9yLw==`) to `s/r0` (`cy9yMA==`) its
