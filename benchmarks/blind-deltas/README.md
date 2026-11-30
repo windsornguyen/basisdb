@@ -78,8 +78,8 @@ Every cell runs three ways, which separates the read cost from the sync cost:
 
 ### Measurement
 
-Before each run the script syncs and drops the page cache, then takes
-`/data/bench.lock`, which every benchmark on the host shares. Each run warms
+Before each run the script takes the lock that benchmarks sharing a host
+hold through their measured runs, then syncs and drops the page cache. Each run warms
 up for 30 seconds and measures for 120. Within the window it records:
 
 - operations per second;
@@ -104,7 +104,8 @@ when any run failed. The tables give the number of keys checked per run.
 
 ## Host
 
-- **Instance:** AWS EC2 i4i.2xlarge in us-east-1: 8 vCPUs of an Intel Xeon
+- **Instance:** AWS EC2 i4i.2xlarge `i-013776487bca81bda` in us-east-1,
+  dedicated to this experiment: 8 vCPUs of an Intel Xeon
   Platinum 8375C at 2.90 GHz (4 cores, 2 threads each), 61 GiB of memory.
 - **Disk:** the instance's local 1.7 TiB NVMe SSD, ext4 with `noatime`.
 - **OS:** Ubuntu 24.04.5, kernel 7.0.0-1018-aws.
@@ -115,13 +116,17 @@ when any run failed. The tables give the number of keys checked per run.
   `nix` 0.32.0, `clap` 4.6.10, `serde` 1.0.229, `serde_json` 1.0.154 and
   `anyhow` 1.0.105. `Cargo.lock` pins the rest.
 
-Other benchmarks share the host, but each holds `/data/bench.lock` through
-its measured runs, so none overlapped these.
+Nothing else ran on the instance, so the runs pointed `BLIND_LOCK` at a lock
+file of their own.
 
 ## Commands
 
 ```bash
 cargo build --release
+```
+
+```bash
+export BLIND_LOCK=/data/blind/bench.lock
 ```
 
 ```bash
