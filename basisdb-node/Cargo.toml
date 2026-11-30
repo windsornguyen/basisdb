@@ -46,4 +46,5 @@ url = "2.5.9"
 
 [dev-dependencies]
 base64 = { workspace = true }
+hegeltest = { workspace = true }
 tempfile = { workspace = true }
