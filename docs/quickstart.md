@@ -145,9 +145,9 @@ $ for port in 19090 19092 19094; do
     curl -sS http://127.0.0.1:$port/basisdb.kv.v1.KvService/Status \
       -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'; echo
   done
-{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296"}
-{"nodeId":"8589934593","mode":"follower","limitBytes":"4294967296"}
-{"nodeId":"12884901889","mode":"follower","limitBytes":"4294967296"}
+{"nodeId":"4294967297","mode":"leader","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1"}]}
+{"nodeId":"8589934593","mode":"follower","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"follower","leaderSlot":"1"}]}
+{"nodeId":"12884901889","mode":"follower","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"follower","leaderSlot":"1"}]}
 ```
 
 Send KV calls to the leader. A follower refuses them and names the leader's client API, in the
@@ -156,7 +156,7 @@ message and in a `NotLeader` error detail that clients follow:
 ```console
 $ curl -sS http://127.0.0.1:19094/basisdb.kv.v1.KvService/RegisterSession \
     -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}'
-{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
+{"code":"failed_precondition","message":"not leader of range 1; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTAYAQ","debug":{"clientUrl":"http://127.0.0.1:19090","rangeId":"1","slot":"1"}}]}
 $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{}'
 {"voters":["4294967297","8589934593","12884901889"]}
@@ -164,6 +164,30 @@ $ curl -sS http://127.0.0.1:19094/basisdb.admin.v1.AdminService/Membership \
 
 A write commits once two of the three nodes have it, so the cluster keeps serving with one node
 down. Stop the leader and the other two elect a new one within a few seconds.
+
+### Configs for a new cluster
+
+`bdb init` writes a config for each node of a new cluster, with a fresh Raft key and fresh client
+and admin tokens. Name each node's address with `--host`, once per node:
+
+```sh
+bdb init --cluster logs --host 10.0.0.1 --host 10.0.0.2 --host 10.0.0.3 --out ./logs
+```
+
+```text
+./logs/node-1.toml
+./logs/node-2.toml
+./logs/node-3.toml
+./logs/tokens.toml
+```
+
+Copy `node-<id>.toml` to the machine at that node's address and start it there. `tokens.toml`
+holds the client and admin tokens, and the configs keep only their digests. The directory is
+readable by its owner alone, and `bdb init` refuses a directory that already exists, so it never
+overwrites a cluster's tokens. One `--host` makes a single-node cluster. `--listen 0.0.0.0` binds
+every node on all its addresses while peers reach it at its `--host`, and
+`--incarnation-store s3://<bucket>/<prefix>` sets up nodes whose disks may roll back, such as
+Dedalus Machines.
 
 ## JSON in, SQL out
 
