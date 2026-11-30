@@ -26,7 +26,7 @@ use super::{
 use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
-use crate::range::{RangeId, Ranges};
+use crate::range::Ranges;
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
@@ -58,7 +58,7 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     copy_dir(&epoch, &data_dir(&config))?;
     let rebooted = Running::boot(config.clone(), sockets).await?;
     assert_eq!(MemberId::new(Slot(0), 2), rebooted.runtime.member());
-    assert!(data_dir(&config).join("stale-1/raft").exists());
+    assert!(data_dir(&config).join("stale-1/wal").exists());
     wait_for_mode(&rebooted.runtime, "quorum lost: members {0} restarted without stable state")
         .await?;
     drop(rebooted.stop().await?);
@@ -383,9 +383,9 @@ pub(super) fn rollback_configs(
     Ok((configs, sockets))
 }
 
-/// The directory of the node's one range, which holds its Raft state.
+/// The node's data directory, which holds its WAL and every range's snapshot.
 pub(super) fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
-    std::path::PathBuf::from(config.for_range(RangeId(1)).storage.data_dir.as_str())
+    std::path::PathBuf::from(config.storage.data_dir.as_str())
 }
 
 pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
@@ -437,7 +437,7 @@ async fn wait_for_body(state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
     bail!("the rejoined member never received the write it missed")
 }
 
-async fn wait_for_stale_removed(dir: &std::path::Path) -> Result<()> {
+pub(super) async fn wait_for_stale_removed(dir: &std::path::Path) -> Result<()> {
     for _ in 0..500 {
         if !dir.join("stale-1").exists() {
             return Ok(());

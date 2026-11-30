@@ -30,17 +30,18 @@ use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::time::{Duration, Instant, sleep_until};
-use tracing::info;
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
-use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
+use crate::incarnation::{IncarnationError, MemberId, Slot};
 use crate::metrics::Progress;
+use crate::node_wal::RangeWal;
 use crate::range::RangeId;
 use crate::snapshot::SnapshotError;
-use crate::store::{RaftStore, RaftWal, Staged, StoreError};
+use crate::store::{Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
-use identity::{lock_std, retire};
+use identity::lock_std;
+pub(crate) use identity::{Retired, retire};
 use jobs::{Applying, Job};
 use propose::PendingProposal;
 pub(crate) use snapshot::restore_snapshot;
@@ -88,6 +89,14 @@ pub(crate) enum MessageError {
     SelfMessage,
 }
 
+/// What the node recovered and decided for one range before it opens.
+pub(crate) struct RangeBoot {
+    pub(crate) member: MemberId,
+    pub(crate) persistent: Persistent,
+    pub(crate) wal: RangeWal,
+    pub(crate) retired: Option<Arc<Retired>>,
+}
+
 struct RaftMachine {
     node: RaftNode,
     staged: Staged,
@@ -100,13 +109,13 @@ pub(crate) struct RaftRuntime {
     range: RangeId,
     config: NodeConfig,
     member: MemberId,
-    /// The incarnation whose state this boot retired, until this member is a voter.
-    stale: Option<u32>,
+    /// The state this boot retired, until every range's member is a voter.
+    retired: Option<Arc<Retired>>,
     /// Why this rejoining boot is not yet a member, reported as its mode.
     quorum_lost: StdMutex<Option<String>>,
     machine: Mutex<RaftMachine>,
     /// Written only by the job task, so records reach the disk in the order steps staged them.
-    wal: Arc<StdMutex<RaftWal>>,
+    wal: RangeWal,
     jobs: UnboundedSender<Job>,
     pending_jobs: Mutex<UnboundedReceiver<Job>>,
     applies: UnboundedSender<Applying>,
@@ -135,63 +144,39 @@ pub(crate) struct RaftRuntime {
 }
 
 impl RaftRuntime {
-    /// Decide which member this boot is, open the WAL and the snapshot file,
-    /// and load the snapshot into `state`. Nothing votes or acks before this returns.
-    /// The Raft state stored for this range, which the node reads from every
-    /// range to decide one boot for all of them.
-    pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
-        validate_config(config)?;
-        Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
-    }
-
+    /// Restore the range's recovered Raft state and its snapshot, loading the
+    /// snapshot into `state`. Nothing votes or acks before this returns.
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
         range: RangeId,
         transport: Arc<PeerTransport>,
         proposals: Histogram,
-        boot: Boot,
+        boot: RangeBoot,
     ) -> Result<Self, RuntimeError> {
-        let mut store = RaftStore::open(&config.raft_dir(), initial_state(&config))?;
-        let member = boot.member();
-        info!(%member, %range, ?boot, "decided Raft member");
+        let RangeBoot { member, mut persistent, wal, retired } = boot;
         let mut consensus = config.consensus.clone();
         consensus.id = member.node();
-        let stale = match boot {
-            Boot::Fresh(_) | Boot::Resume(_) => None,
-            Boot::Rejoin { stale, .. } => {
-                drop(store);
-                retire(&config, stale)?;
-                let empty = RaftNode::new(consensus.clone(), &[]);
-                store = RaftStore::open(&config.raft_dir(), empty.persistent().clone())?;
-                Some(stale)
-            }
-        };
-        let mut persistent = store.persistent().clone();
+        // The WAL holds the state before the snapshot below moves its log on.
+        let staged = Staged::new(persistent.clone());
         if let Some((meta, restored)) = crate::snapshot::read(&config.snapshot_dir())? {
             restore_snapshot(&mut persistent, meta)?;
             *state.write().await = restored;
         }
         let node = RaftNode::restore(consensus, persistent);
         let applying = node.last_applied();
-        let (staged, wal) = store.split();
         let (jobs, pending_jobs) = unbounded_channel();
         let (applies, pending_applies) = unbounded_channel();
         let snapshot_reports = transport.register(range);
-        // Addresses the log replicated override the configured ones.
-        for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
-            transport.add(*slot, *addr);
-        }
-        let mut clients = config.client_peers.clone();
-        clients.extend(&state.read().await.clients);
+        let clients = routes(&config, &transport, &*state.read().await);
         Ok(Self {
             range,
             config,
             member,
-            stale,
+            retired,
             quorum_lost: StdMutex::new(None),
             machine: Mutex::new(RaftMachine { node, staged, applying }),
-            wal: Arc::new(StdMutex::new(wal)),
+            wal,
             jobs,
             pending_jobs: Mutex::new(pending_jobs),
             applies,
@@ -402,6 +387,11 @@ impl RaftRuntime {
         if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
     }
 
+    #[cfg(test)]
+    pub(crate) fn wal(&self) -> &RangeWal {
+        &self.wal
+    }
+
     /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.
     #[cfg(test)]
     pub(crate) fn crash(&self) {
@@ -439,9 +429,23 @@ fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Appli
     Applied { before, after: state.store.applied(), route, result }
 }
 
+/// Route every peer the config or the log names, the log's addresses winning, and name client APIs.
+fn routes(
+    config: &NodeConfig,
+    transport: &PeerTransport,
+    state: &KvState,
+) -> BTreeMap<Slot, SocketAddr> {
+    for (slot, addr) in config.peers.iter().chain(&state.peers) {
+        transport.add(*slot, *addr);
+    }
+    let mut clients = config.client_peers.clone();
+    clients.extend(&state.clients);
+    clients
+}
+
 /// A range's Raft state before its first write. A joining node starts with
 /// no voters and learns its configuration from the leader's log.
-fn initial_state(config: &NodeConfig) -> Persistent {
+pub(crate) fn initial_state(config: &NodeConfig) -> Persistent {
     let voters = if config.join {
         Vec::new()
     } else {
@@ -450,7 +454,7 @@ fn initial_state(config: &NodeConfig) -> Persistent {
     RaftNode::new(config.consensus.clone(), &voters).persistent().clone()
 }
 
-fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
+pub(crate) fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {
     if config.snapshot_entries == 0 {
         return Err(RuntimeError::ZeroSnapshotEntries);
     }

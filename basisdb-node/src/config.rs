@@ -98,9 +98,16 @@ impl NodeConfig {
         config
     }
 
+    /// A range's own Raft WAL, which releases before the node WAL kept.
     #[must_use]
     pub(crate) fn raft_dir(&self) -> PathBuf {
         Path::new(self.storage.data_dir.as_str()).join(RAFT_DIR)
+    }
+
+    /// The WAL every range of the node shares.
+    #[must_use]
+    pub(crate) fn wal_dir(&self) -> PathBuf {
+        Path::new(self.storage.data_dir.as_str()).join(WAL_DIR)
     }
 
     #[must_use]
@@ -122,9 +129,11 @@ impl NodeConfig {
 
 /// Where each range keeps its state, one directory per range id.
 pub(crate) const RANGES_DIR: &str = "ranges";
-/// The Raft WAL's directory, in a range's directory or a stale one.
+/// A range's own Raft WAL directory, from releases before the node WAL.
 pub(crate) const RAFT_DIR: &str = "raft";
-/// The state-machine snapshot's directory, beside [`RAFT_DIR`].
+/// The node WAL's directory, in the data directory or a stale one.
+pub(crate) const WAL_DIR: &str = "wal";
+/// The state-machine snapshot's directory, in a range's directory.
 pub(crate) const SNAPSHOT_DIR: &str = "snapshot";
 
 /// Prefix of the directories that keep state a rejoining boot could not prove current.

@@ -46,6 +46,8 @@ pub struct Wal {
     dir: PathBuf,
     options: WalOptions,
     _lock: File,
+    /// The oldest segment not yet removed.
+    first_id: u64,
     active_id: u64,
     active_len: u64,
     /// Bytes of the active segment on disk, zeros past `active_len`.
@@ -106,6 +108,7 @@ impl Wal {
         segment::create_dir_all(&dir)?;
         let lock = segment::lock(&dir)?;
         let (active_id, active_len) = segment::recover(&dir, options.segment_size)?;
+        let first_id = segment::segment_ids(&dir)?.first().copied().unwrap_or(active_id);
         let total_len = segment::total_len(&dir)?;
         if total_len > options.max_size {
             return Err(WalError::WalFull { len: total_len, max_size: options.max_size });
@@ -115,6 +118,7 @@ impl Wal {
             dir,
             options,
             _lock: lock,
+            first_id,
             active_id,
             active_len,
             allocated: active_len,
@@ -160,6 +164,24 @@ impl Wal {
         if let Err(source) = self.active.sync_data() {
             self.poisoned = true;
             return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
+        }
+        Ok(())
+    }
+
+    /// The segment the next record goes to, unless it must start a new one.
+    #[must_use]
+    pub const fn active_segment(&self) -> u64 {
+        self.active_id
+    }
+
+    /// Delete every segment before `segment_id`, oldest first, never the active one.
+    pub fn remove_before(&mut self, segment_id: u64) -> Result<()> {
+        self.ensure_healthy()?;
+        while self.first_id < segment_id.min(self.active_id) {
+            let len = segment::segment_len(&self.dir, self.first_id)?;
+            segment::remove_segment(&self.dir, self.first_id)?;
+            self.first_id += 1;
+            self.total_len = self.total_len.saturating_sub(len);
         }
         Ok(())
     }

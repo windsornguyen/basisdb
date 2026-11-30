@@ -10,6 +10,7 @@ use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
 use axum::http::Uri;
@@ -27,8 +28,9 @@ use tracing::{error, info, warn};
 use super::read::wait_for;
 use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand};
-use crate::config::{NodeConfig, STALE_PREFIX};
+use crate::config::{NodeConfig, RANGES_DIR, SNAPSHOT_DIR, STALE_PREFIX, WAL_DIR};
 use crate::incarnation::{Durability, MemberId, Rollback, Slot};
+use crate::range::RangeId;
 use crate::store::sync_dir;
 use crate::token::AdminToken;
 
@@ -74,23 +76,27 @@ impl RaftRuntime {
     }
 
     /// On a rejoining boot, ask the other slots to admit this member until one
-    /// does, then drop the retired state once this member's voting entry applies.
+    /// does, then drop the retired state once every range's voting entry applies.
     /// It never bootstraps a cluster of its own.
     pub(super) async fn rejoin(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let (Some(stale), Durability::Rollback(rollback)) = (self.stale, &self.config.durability)
+        let (Some(retired), Durability::Rollback(rollback)) =
+            (&self.retired, &self.config.durability)
         else {
             return Ok(());
         };
-        let stale = self.config.stale_dir(stale);
-        while let Err(lost) = self.request_rejoin(rollback, &stale).await {
+        while let Err(lost) = self.request_rejoin(rollback, &retired.dir).await {
             error!(error = %lost, "rejoin failed");
             *lock_std(&self.quorum_lost) = Some(lost.to_string());
             sleep(REJOIN_INTERVAL).await;
         }
         self.wait_until_voting().await;
         *lock_std(&self.quorum_lost) = None;
-        remove_stale(&self.config).map_err(|source| RuntimeError::Retire { dir: stale, source })?;
-        info!(member = %self.member, "rejoined as a voter and removed stale state");
+        if retired.rejoined() {
+            let dir = retired.dir.clone();
+            remove_stale(&retired.data_dir)
+                .map_err(|source| RuntimeError::Retire { dir, source })?;
+            info!(member = %self.member, "every range rejoined as a voter; removed stale state");
+        }
         Ok(())
     }
 
@@ -223,26 +229,59 @@ async fn call_rejoin(
     Ok(())
 }
 
-/// Move the state an unproven boot found into `stale-<incarnation>`, never to be opened as Raft state.
-pub(super) fn retire(config: &NodeConfig, incarnation: u32) -> Result<(), RuntimeError> {
+/// The state a rejoining boot moved aside, removed once every range's member is a voter.
+pub(crate) struct Retired {
+    dir: PathBuf,
+    data_dir: PathBuf,
+    rejoining: AtomicUsize,
+}
+
+impl Retired {
+    /// Count one more range rejoined, and say whether it was the last.
+    fn rejoined(&self) -> bool {
+        self.rejoining.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+}
+
+/// Move the node WAL and every range's snapshot into `stale-<incarnation>`, laid out as in the
+/// data directory, never to be opened as Raft state.
+pub(crate) fn retire(
+    config: &NodeConfig,
+    ranges: &[RangeId],
+    incarnation: u32,
+) -> Result<Arc<Retired>, RuntimeError> {
+    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
     let dir = config.stale_dir(incarnation);
     let moved = || -> io::Result<()> {
         fs::create_dir(&dir)?;
-        for current in [config.raft_dir(), config.snapshot_dir()] {
-            if let Some(name) = current.file_name().filter(|_| current.exists()) {
-                fs::rename(&current, dir.join(name))?;
+        let wal = config.wal_dir();
+        if wal.exists() {
+            fs::rename(&wal, dir.join(WAL_DIR))?;
+        }
+        let homes = dir.join(RANGES_DIR);
+        for range in ranges {
+            let range_config = config.for_range(*range);
+            let snapshot = range_config.snapshot_dir();
+            if snapshot.exists() {
+                let home = homes.join(range.to_string());
+                fs::create_dir_all(&home)?;
+                fs::rename(&snapshot, home.join(SNAPSHOT_DIR))?;
+                sync_dir(&home)?;
+                sync_dir(Path::new(range_config.storage.data_dir.as_str()))?;
             }
         }
+        if homes.exists() {
+            sync_dir(&homes)?;
+        }
         sync_dir(&dir)?;
-        sync_dir(Path::new(config.storage.data_dir.as_str()))
+        sync_dir(&data_dir)
     };
     moved().map_err(|source| RuntimeError::Retire { dir: dir.clone(), source })?;
     warn!(dir = %dir.display(), "kept unproven Raft state aside");
-    Ok(())
+    Ok(Arc::new(Retired { dir, data_dir, rejoining: AtomicUsize::new(ranges.len()) }))
 }
 
-fn remove_stale(config: &NodeConfig) -> io::Result<()> {
-    let data_dir = Path::new(config.storage.data_dir.as_str());
+fn remove_stale(data_dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(data_dir)? {
         let entry = entry?;
         if entry.file_name().to_string_lossy().starts_with(STALE_PREFIX) {

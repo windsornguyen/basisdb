@@ -380,12 +380,12 @@ WARNING: Acknowledged writes after index 812 may be lost.
 Start this node, then start the others so they rejoin as new members.
 ```
 
-The command reads the node's Raft state in `data_dir/raft` and in every `data_dir/stale-*` that a
-rollback-mode boot set aside, and keeps the most advanced one by last log term and index. It keeps
-the whole log and appends one configuration entry that names only this node, at a new incarnation.
-In rollback mode the incarnation comes from the counter object, which then vouches for the new
-state, so the next `bdb start` resumes as that member. The other state directories are moved aside
-and never deleted.
+The command reads each range's Raft state in the node WAL, `data_dir/wal`, and in every
+`data_dir/stale-*` that a rollback-mode boot set aside, and keeps the most advanced one for each
+range by last log term and index. It keeps the whole log and appends one configuration entry that
+names only this node, at a new incarnation. In rollback mode the incarnation comes from the counter
+object, which then vouches for the new state, so the next `bdb start` resumes as that member. The
+other state directories are moved aside and never deleted.
 
 Start the node and it elects itself and serves every entry its log held. Writes that other voters
 acknowledged after its last entry are lost. In rollback mode, start the other nodes and they rejoin

@@ -14,28 +14,32 @@
 //! configuration entry in the log overrides it, and truncating the log to
 //! remove those entries would discard entries a quorum may have acknowledged.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use basisdb_wal::{Wal, WalOptions};
 use dedalus_raft::raft::{Entry, EntryPayload, Persistent};
 use dedalus_raft::{Configuration, LogIndex, Term};
 use fs_err as fs;
 use thiserror::Error;
 use tracing::{info, warn};
 
-use crate::config::{NodeConfig, RAFT_DIR, SNAPSHOT_DIR, STALE_PREFIX};
+use crate::config::{NodeConfig, RANGES_DIR, SNAPSHOT_DIR, STALE_PREFIX, WAL_DIR};
 use crate::incarnation::{
     Durability, IncarnationError, MemberId, Reservation, Slot, configuration, digest, newest_member,
 };
-use crate::range::spans;
+use crate::legacy;
+use crate::node_wal::{NodeWal, write_bases};
+use crate::range::{RangeId, spans};
 use crate::runtime::{RuntimeError, restore_snapshot};
 use crate::snapshot::{SnapshotError, current_path, read_meta};
-use crate::store::{RaftStore, StoreError, sync_dir};
+use crate::store::{StoreError, sync_dir};
 
 #[derive(Debug, Error)]
 pub(crate) enum RecoverError {
-    #[error("{data_dir} holds no Raft state to recover")]
-    NoState { data_dir: PathBuf },
+    #[error("{data_dir} holds no Raft state to recover for range {range}")]
+    NoState { data_dir: PathBuf, range: RangeId },
     #[error("reading the Raft state in {dir} failed")]
     Store {
         dir: PathBuf,
@@ -62,7 +66,7 @@ pub(crate) enum RecoverError {
 pub struct Recovered {
     /// The only voter of the new configuration.
     pub member: MemberId,
-    /// The directory whose Raft state was kept.
+    /// The directory whose Raft state was kept: the data directory or a stale one in it.
     pub from: PathBuf,
     /// The last log entry of that state; acknowledged writes after it may be lost.
     pub last_index: LogIndex,
@@ -86,12 +90,10 @@ impl Candidate {
 /// one-voter cluster of this node, all at one new incarnation, and vouch for
 /// every range at once so the next boot resumes them together.
 pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recovered>> {
-    let mut chosen = Vec::new();
-    for (range, _) in spans(&config.split_keys)? {
-        let range_config = config.for_range(range);
-        let candidate = most_advanced(&PathBuf::from(range_config.storage.data_dir.as_str()))?;
-        chosen.push((range_config, candidate));
-    }
+    let ranges: Vec<RangeId> = spans(&config.split_keys)?.into_iter().map(|(id, _)| id).collect();
+    legacy::convert(config, &ranges, &Persistent::default()).map_err(RuntimeError::from)?;
+    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
+    let chosen = most_advanced(&data_dir, &ranges)?;
     let reservation = match &config.durability {
         Durability::Stable => None,
         Durability::Rollback(rollback) => Some(rollback.counter.reserve(config.slot).await?),
@@ -101,24 +103,39 @@ pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recove
     } else {
         local_member(config.slot, &chosen)?
     };
+    if chosen.values().any(|candidate| candidate.home != data_dir) {
+        make_live(config, &chosen, member)?;
+    }
+    let states: BTreeMap<RangeId, Persistent> = chosen
+        .iter()
+        .map(|(range, candidate)| (*range, alone(candidate.persistent.clone(), member)))
+        .collect();
+    let wal_dir = config.wal_dir();
+    let written = Wal::open(&wal_dir, WalOptions::default())
+        .map_err(StoreError::from)
+        .and_then(|mut wal| write_bases(&mut wal, &states));
+    written.map_err(|source| RecoverError::Store { dir: wal_dir, source })?;
     let mut recovered = Vec::with_capacity(chosen.len());
-    let mut states = Vec::with_capacity(chosen.len());
-    for (range_config, candidate) in chosen {
-        let (range, persistent) = recover(&range_config, candidate, member)?;
-        recovered.push(range);
-        states.push(persistent);
+    for candidate in chosen.into_values() {
+        let (last_term, last_index) = candidate.position();
+        warn!(%member, last_index, last_term, from = %candidate.home.display(), "forced a new cluster");
+        recovered.push(Recovered { member, from: candidate.home, last_index, last_term });
     }
     if let (Some(reservation), Durability::Rollback(rollback)) = (reservation, &config.durability) {
+        let states: Vec<Persistent> = states.into_values().collect();
         rollback.counter.vouch(reservation, &digest(&states)?).await?;
     }
     Ok(recovered)
 }
 
 /// On a stable disk, the next member of the slot after the newest any range names.
-fn local_member(slot: Slot, chosen: &[(NodeConfig, Candidate)]) -> Result<MemberId, RecoverError> {
+fn local_member(
+    slot: Slot,
+    chosen: &BTreeMap<RangeId, Candidate>,
+) -> Result<MemberId, RecoverError> {
     let mut newest = MemberId::first(slot);
-    for (range_config, candidate) in chosen {
-        let member = next_local_member(range_config, &candidate.persistent)?;
+    for candidate in chosen.values() {
+        let member = next_local_member(slot, &candidate.persistent)?;
         if member.incarnation() > newest.incarnation() {
             newest = member;
         }
@@ -126,122 +143,134 @@ fn local_member(slot: Slot, chosen: &[(NodeConfig, Candidate)]) -> Result<Member
     Ok(newest)
 }
 
-/// Rewrite one range's chosen state as a one-voter cluster of `member`.
-fn recover(
-    config: &NodeConfig,
-    chosen: Candidate,
-    member: MemberId,
-) -> Result<(Recovered, Persistent), RecoverError> {
-    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
-    let (last_term, last_index) = chosen.position();
-    if chosen.home != data_dir {
-        make_live(&data_dir, &chosen.home, member)?;
+/// For each range, the live state or a retired one, whichever is furthest by (last log term, last
+/// log index); a tie keeps the live one.
+fn most_advanced(
+    data_dir: &Path,
+    ranges: &[RangeId],
+) -> Result<BTreeMap<RangeId, Candidate>, RecoverError> {
+    let mut best: BTreeMap<RangeId, Candidate> = BTreeMap::new();
+    for home in homes(data_dir)? {
+        for (range, persistent) in load(&home, ranges)? {
+            let candidate = Candidate { home: home.clone(), persistent };
+            info!(dir = %home.display(), %range, position = ?candidate.position(), "found Raft state");
+            if best.get(&range).is_none_or(|best| candidate.position() > best.position()) {
+                best.insert(range, candidate);
+            }
+        }
     }
-    let persistent = alone(chosen.persistent, member);
-    let raft_dir = config.raft_dir();
-    let store_error = |source| RecoverError::Store { dir: raft_dir.clone(), source };
-    let mut store = RaftStore::open(&raft_dir, Persistent::default()).map_err(store_error)?;
-    store.save(&persistent).map_err(store_error)?;
-    warn!(%member, last_index, last_term, from = %chosen.home.display(), "forced a new cluster");
-    let recovered = Recovered { member, from: chosen.home, last_index, last_term };
-    Ok((recovered, store.persistent().clone()))
+    for range in ranges {
+        if best.get(range).is_none_or(|best| best.position() <= (0, 0)) {
+            return Err(RecoverError::NoState { data_dir: data_dir.to_path_buf(), range: *range });
+        }
+    }
+    Ok(best)
 }
 
-/// The live state and every retired one, by (last log term, last log index); a tie keeps the live one.
-fn most_advanced(data_dir: &Path) -> Result<Candidate, RecoverError> {
-    let mut homes = vec![data_dir.to_path_buf()];
-    let mut stale = Vec::new();
-    for entry in fs::read_dir(data_dir).map_err(|source| RecoverError::Store {
+/// The data directory, then each stale directory in it, in name order.
+fn homes(data_dir: &Path) -> Result<Vec<PathBuf>, RecoverError> {
+    let listing = |source: io::Error| RecoverError::Store {
         dir: data_dir.to_path_buf(),
         source: source.into(),
-    })? {
-        let entry = entry.map_err(|source| RecoverError::Store {
-            dir: data_dir.to_path_buf(),
-            source: source.into(),
-        })?;
+    };
+    let mut stale = Vec::new();
+    for entry in fs::read_dir(data_dir).map_err(listing)? {
+        let entry = entry.map_err(listing)?;
         if entry.file_name().to_string_lossy().starts_with(STALE_PREFIX) {
             stale.push(entry.path());
         }
     }
     stale.sort();
-    homes.extend(stale);
-    let mut best: Option<Candidate> = None;
-    for home in homes {
-        let Some(candidate) = load(&home)? else {
-            continue;
-        };
-        info!(dir = %home.display(), position = ?candidate.position(), "found Raft state");
-        if best.as_ref().is_none_or(|best| candidate.position() > best.position()) {
-            best = Some(candidate);
-        }
-    }
-    best.filter(|best| best.position() > (0, 0))
-        .ok_or_else(|| RecoverError::NoState { data_dir: data_dir.to_path_buf() })
+    Ok([data_dir.to_path_buf()].into_iter().chain(stale).collect())
 }
 
-/// The Raft state in `home`, brought up to its snapshot as a boot would.
-fn load(home: &Path) -> Result<Option<Candidate>, RecoverError> {
-    let raft = home.join(RAFT_DIR);
-    if !raft.exists() {
-        return Ok(None);
+/// Every range's Raft state in `home`, each brought up to its snapshot as a boot would.
+fn load(home: &Path, ranges: &[RangeId]) -> Result<BTreeMap<RangeId, Persistent>, RecoverError> {
+    let wal_dir = home.join(WAL_DIR);
+    if !wal_dir.exists() {
+        return Ok(BTreeMap::new());
     }
-    let store = RaftStore::open(&raft, Persistent::default())
-        .map_err(|source| RecoverError::Store { dir: raft.clone(), source })?;
-    let mut persistent = store.persistent().clone();
-    drop(store);
-    let snapshot = current_path(&home.join(SNAPSHOT_DIR));
-    if snapshot.exists() {
-        restore_snapshot(&mut persistent, read_meta(&snapshot)?)?;
+    let initial = ranges.iter().map(|range| (*range, Persistent::default())).collect();
+    let (wal, mut states) = NodeWal::open(&wal_dir, WalOptions::default(), initial)
+        .map_err(|source| RecoverError::Store { dir: wal_dir.clone(), source })?;
+    drop(wal);
+    for (range, persistent) in &mut states {
+        let snapshot = current_path(&range_home(home, *range).join(SNAPSHOT_DIR));
+        if snapshot.exists() {
+            restore_snapshot(persistent, read_meta(&snapshot)?)?;
+        }
     }
-    Ok(Some(Candidate { home: home.to_path_buf(), persistent }))
+    Ok(states)
+}
+
+/// A range's directory under `home`, which a stale directory lays out as the data directory does.
+fn range_home(home: &Path, range: RangeId) -> PathBuf {
+    home.join(RANGES_DIR).join(range.to_string())
 }
 
 /// On a stable disk, the member after the newest incarnation of this slot the state names.
-fn next_local_member(
-    config: &NodeConfig,
-    persistent: &Persistent,
-) -> Result<MemberId, IncarnationError> {
-    let slot = config.slot;
+fn next_local_member(slot: Slot, persistent: &Persistent) -> Result<MemberId, IncarnationError> {
     let newest = newest_member(slot, &configuration(persistent)).unwrap_or(MemberId::first(slot));
     let incarnation =
         newest.incarnation().checked_add(1).ok_or(IncarnationError::Exhausted { slot })?;
     Ok(MemberId::new(slot, incarnation))
 }
 
-/// Keep the live state as `stale-recover-<incarnation>` and move the chosen one into its place.
-fn make_live(data_dir: &Path, chosen: &Path, member: MemberId) -> Result<(), RecoverError> {
+/// Keep the live WAL and every snapshot a retired state replaces as `stale-recover-<incarnation>`,
+/// and move each chosen retired snapshot into its range.
+fn make_live(
+    config: &NodeConfig,
+    chosen: &BTreeMap<RangeId, Candidate>,
+    member: MemberId,
+) -> Result<(), RecoverError> {
+    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
     let aside = data_dir.join(format!("{STALE_PREFIX}recover-{}", member.incarnation()));
-    let moved = |from: &Path, to: &Path| {
-        fs::rename(from, to).map_err(|source| RecoverError::Move {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
-            source,
-        })
-    };
-    let create = fs::create_dir(&aside);
-    create.map_err(|source| RecoverError::Move {
-        from: data_dir.to_path_buf(),
-        to: aside.clone(),
+    create_dir_all(&aside)?;
+    moved(&config.wal_dir(), &aside.join(WAL_DIR))?;
+    for (range, candidate) in chosen.iter().filter(|(_, candidate)| candidate.home != data_dir) {
+        let (live, kept) = (range_home(&data_dir, *range), range_home(&aside, *range));
+        let retired = range_home(&candidate.home, *range);
+        create_dir_all(&kept)?;
+        moved(&live.join(SNAPSHOT_DIR), &kept.join(SNAPSHOT_DIR))?;
+        create_dir_all(&live)?;
+        moved(&retired.join(SNAPSHOT_DIR), &live.join(SNAPSHOT_DIR))?;
+        for dir in [&kept, &live, &retired].into_iter().filter(|dir| dir.exists()) {
+            synced(dir)?;
+        }
+    }
+    if aside.join(RANGES_DIR).exists() {
+        synced(&aside.join(RANGES_DIR))?;
+    }
+    synced(&aside)?;
+    synced(&data_dir)
+}
+
+/// Rename `from` to `to` when `from` exists.
+fn moved(from: &Path, to: &Path) -> Result<(), RecoverError> {
+    if !from.exists() {
+        return Ok(());
+    }
+    fs::rename(from, to).map_err(|source| RecoverError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
         source,
-    })?;
-    for name in [RAFT_DIR, SNAPSHOT_DIR] {
-        let live = data_dir.join(name);
-        if live.exists() {
-            moved(&live, &aside.join(name))?;
-        }
-        let retired = chosen.join(name);
-        if retired.exists() {
-            moved(&retired, &live)?;
-        }
-    }
-    for dir in [aside.as_path(), chosen, data_dir] {
-        sync_dir(dir).map_err(|source| RecoverError::Move {
-            from: chosen.to_path_buf(),
-            to: data_dir.to_path_buf(),
-            source,
-        })?;
-    }
-    Ok(())
+    })
+}
+
+fn create_dir_all(dir: &Path) -> Result<(), RecoverError> {
+    fs::create_dir_all(dir).map_err(|source| RecoverError::Move {
+        from: dir.to_path_buf(),
+        to: dir.to_path_buf(),
+        source,
+    })
+}
+
+fn synced(dir: &Path) -> Result<(), RecoverError> {
+    sync_dir(dir).map_err(|source| RecoverError::Move {
+        from: dir.to_path_buf(),
+        to: dir.to_path_buf(),
+        source,
+    })
 }
 
 /// `persistent` with one more entry, a configuration of only `member`, in a term past every one it saw.

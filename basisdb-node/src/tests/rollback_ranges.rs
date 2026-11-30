@@ -14,7 +14,9 @@ use anyhow::{Result, bail};
 use object_store::memory::InMemory;
 
 use super::group::Group;
-use super::incarnation::{Running, copy_dir, rollback_configs, wait_for_voters};
+use super::incarnation::{
+    Running, copy_dir, rollback_configs, wait_for_stale_removed, wait_for_voters,
+};
 use super::wait_for_cluster_leader;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::NodeConfig;
@@ -89,8 +91,8 @@ async fn invariant_clean_shutdown_resumes_every_range() -> Result<()> {
 }
 
 /// Witness: a member restored from an earlier copy of its disk boots as
-/// incarnation 2 in both ranges, and each range's leader swaps it in for
-/// its old identity.
+/// incarnation 2 in both ranges, each range's leader swaps it in for its old
+/// identity, and the state it retired goes once both ranges have done so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_rolled_back_member_rejoins_every_range() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -131,6 +133,7 @@ async fn invariant_rolled_back_member_rejoins_every_range() -> Result<()> {
         let group = Group::new(runtimes, &survivors);
         wait_for_voters(group.runtime(group.leader().await?), &expected).await?;
     }
+    wait_for_stale_removed(&victim_dir).await?;
     drop(rejoined.stop().await?);
     for node in nodes.into_iter().flatten() {
         drop(node.stop().await?);
