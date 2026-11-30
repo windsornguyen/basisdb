@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -168,6 +169,96 @@ async fn propose_on_leader(
         }
     }
     anyhow::bail!("the leader kept moving")
+}
+
+/// A member whose machine is recreated with an empty disk, as when a node is
+/// replaced, finds its slot's counter without a proof, rejoins as incarnation
+/// 2, and is swapped in for its old identity, then holds what it never saw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
+    let mut nodes = Vec::new();
+    for (config, sockets) in configs.iter().zip(&sockets) {
+        nodes.push(Some(Running::boot(config.clone(), sockets).await?));
+    }
+    let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    let client_id = registered_session(&runtimes[leader]).await?;
+    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
+    wait_for_replicated_key(&states).await?;
+
+    let victim = (leader + 1) % 3;
+    let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
+    drop(stopped.stop().await?);
+    fs::remove_dir_all(PathBuf::from(configs[victim].storage.data_dir.as_str()))?;
+
+    let rejoined = Running::boot(configs[victim].clone(), &sockets[victim]).await?;
+    let slot = Slot(u32::try_from(victim)?);
+    assert_eq!(MemberId::new(slot, 2), rejoined.runtime.member());
+    let mut expected = (0..3u32).map(|slot| MemberId::first(Slot(slot)).node()).collect::<Vec<_>>();
+    expected[victim] = MemberId::new(slot, 2).node();
+    let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
+    let leader = wait_for_cluster_leader(&runtimes, &survivors).await?;
+    wait_for_voters(&runtimes[leader], &expected).await?;
+    wait_for_body(&rejoined.state, b"value").await?;
+    drop(rejoined.stop().await?);
+    for node in nodes.into_iter().flatten() {
+        drop(node.stop().await?);
+    }
+    Ok(())
+}
+
+/// Every member shutting down cleanly at once, as a cell drain stops them
+/// all, leaves each a proof, so every member resumes as itself and the
+/// cluster elects again with everything it committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
+    let mut nodes = Vec::new();
+    for (config, sockets) in configs.iter().zip(&sockets) {
+        nodes.push(Running::boot(config.clone(), sockets).await?);
+    }
+    let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    let client_id = registered_session(&runtimes[leader]).await?;
+    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
+    wait_for_replicated_key(&states).await?;
+    drop((runtimes, states));
+
+    // Each machine comes back with the disk it shut down with. Copies stand in
+    // for those disks, since a stopped node's peer connections outlive it in
+    // one process and keep its files open, where a real exit closes them.
+    let mut rebooted = Vec::new();
+    for (node, config) in nodes.into_iter().zip(&configs) {
+        let runtime = node.stop().await?;
+        runtime.shutdown().await?;
+        let disk = PathBuf::from(format!("{}-rebooted", config.storage.data_dir.as_str()));
+        copy_dir(&PathBuf::from(config.storage.data_dir.as_str()), &disk)?;
+        let mut config = config.clone();
+        config.storage.data_dir = disk.to_string_lossy().into_owned().into();
+        rebooted.push(config);
+    }
+
+    let mut resumed = Vec::new();
+    for (slot, (config, sockets)) in rebooted.iter().zip(&sockets).enumerate() {
+        let node = Running::boot(config.clone(), sockets).await?;
+        assert_eq!(MemberId::first(Slot(u32::try_from(slot)?)), node.runtime.member());
+        resumed.push(node);
+    }
+    let runtimes = resumed.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    runtimes[leader].read_index().await?;
+    let state = resumed[leader].state.read().await;
+    assert!(state.record(&KvName::new("test", "key")?)?.is_some());
+    drop(state);
+    for node in resumed {
+        drop(node.stop().await?);
+    }
+    Ok(())
 }
 
 /// One node's driver and servers, aborted together to simulate a crash.
