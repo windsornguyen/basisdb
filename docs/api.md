@@ -129,6 +129,28 @@ Choose split keys that keep together the keys one call touches, such as everythi
 every `AdminService` call except `Rejoin`. Tables live in range 1. `Status` lists every range with
 its span, leader and size.
 
+#### Choosing ranges
+
+Split keys are fixed for the life of a cluster: a cluster cannot change them once it holds data.
+Choose them so that no key ever needs to move.
+
+- **Keep each call in one range.** A `Txn`, a `Range` and a `Watch` each stay inside one range.
+  Put the keys one call touches under one prefix, keep an index under a prefix of its own, and
+  watch one prefix rather than a parent that spans ranges.
+- **Keep revisions in their range.** A revision is a position in one range's log. Compare and
+  pass it only between calls on the same range.
+- **Spread time-ordered keys.** Keys that grow with time, such as UUIDv7 or timestamp IDs, all land
+  in the last range. Put a hash bucket before the ID, as in `o/<org>/s/<2-hex-digit hash>/<id>/`,
+  and split at bucket boundaries so writes spread across every range.
+- **Register sessions in the range you write.** A session belongs to one range. Pass
+  `RegisterSession` a `key` in that range. A session from another range is refused as unknown.
+- **Size by range count.** Each range has its own WAL and fsync stream, its own applier and its
+  own tick. About 16 ranges per 3-node group is comfortable, and 64 is the most to plan for.
+
+One range on one node, with local NVMe and 100-row inserts per transaction, commits about 1,200
+transactions per second from 16 clients and about 2,200 from 64. A 3-node range adds one network
+round trip to each commit. Throughput grows with the number of ranges.
+
 ### Revisions
 
 Today a revision is its range's log index. Revisions are becoming commit times, laid out as

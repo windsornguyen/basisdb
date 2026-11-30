@@ -216,8 +216,13 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
         resumed.push(node);
     }
     let runtimes = resumed.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    runtimes[leader].read_index().await?;
+    // Leadership may move right after the reboot, so the read follows it.
+    let group = Group::new(&runtimes, &[0, 1, 2]);
+    let read = |node: usize| {
+        let runtime = runtimes[node].clone();
+        async move { runtime.read_index().await.map(|()| node) }
+    };
+    let leader = group.call(read).await??;
     let state = resumed[leader].state.read().await;
     assert!(state.record(&KvName::new("test", "key")?)?.is_some());
     drop(state);
@@ -298,7 +303,7 @@ pub(super) struct Sockets {
 }
 
 impl Sockets {
-    fn bind() -> Result<Arc<Self>> {
+    pub(super) fn bind() -> Result<Arc<Self>> {
         let raft = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let client = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         raft.set_nonblocking(true)?;
@@ -306,7 +311,7 @@ impl Sockets {
         Ok(Arc::new(Self { raft, client, refusers: StdMutex::new(Vec::new()) }))
     }
 
-    fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
+    pub(super) fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
         Ok((self.raft.local_addr()?, self.client.local_addr()?))
     }
 

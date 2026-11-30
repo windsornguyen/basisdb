@@ -26,11 +26,7 @@ use super::{post_json, wait_for_cluster_leader};
 async fn invariant_refusal_names_the_leaders_client_api() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 8192).await?;
-    let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
-    let follower = cluster.configs[(leader + 1) % ALL.len()].client_addr;
-    let expected = &cluster.configs[leader];
-
-    let (message, not_leader) = refusal(follower).await?;
+    let (expected, message, not_leader) = refusal_from_current_leader(&cluster).await?;
     let url = format!("http://{}", expected.client_addr);
     assert_eq!(u64::from(expected.slot.0), not_leader.slot);
     assert_eq!(url, not_leader.client_url);
@@ -43,6 +39,23 @@ async fn invariant_refusal_names_the_leaders_client_api() -> Result<()> {
     let (status, body) = post_json(followed, "RegisterSession", "{}")?;
     assert_eq!(200, status, "{body}");
     Ok(())
+}
+
+/// A follower's refusal, taken again whenever leadership moved between finding the
+/// leader and the follower's answer, so the refusal names the leader of that moment.
+async fn refusal_from_current_leader(
+    cluster: &Cluster,
+) -> Result<(&crate::config::NodeConfig, String, NotLeader)> {
+    for _ in 0..10 {
+        let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
+        let follower = cluster.configs[(leader + 1) % ALL.len()].client_addr;
+        let (message, not_leader) = refusal(follower).await?;
+        let expected = &cluster.configs[leader];
+        if not_leader.slot == u64::from(expected.slot.0) {
+            return Ok((expected, message, not_leader));
+        }
+    }
+    bail!("leadership kept moving")
 }
 
 /// The follower's refusal message and detail, once the follower has heard from the leader.
