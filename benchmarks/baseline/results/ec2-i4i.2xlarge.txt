@@ -1,0 +1,32 @@
+CPU(s):                                  8
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      4
+Socket(s):                               1
+7.0.0-1018-aws
+nvme1n1 Amazon EC2 NVMe Instance Storage  1.7T
+sync bytes=4096 count=10000 p50_us=31.1 p99_us=45.0
+sync bytes=12288 count=10000 p50_us=37.4 p99_us=60.2
+sync bytes=4096 count=10000 p50_us=116.8 p99_us=165.9
+mem threads=1 txn_per_s=27471 per_thread=27471
+mem threads=8 txn_per_s=119931 per_thread=14991
+wal producers=1 txn_per_s=17551 syncs_per_s=17551 batch=1.0 p50_us=54 p99_us=89
+verify records=263290 acked=263290 ok
+wal producers=16 txn_per_s=61176 syncs_per_s=7647 batch=8.0 p50_us=261 p99_us=318
+verify records=917932 acked=917932 ok
+wal producers=64 txn_per_s=87040 syncs_per_s=2727 batch=31.9 p50_us=734 p99_us=918
+verify records=1306254 acked=1306254 ok
+wal producers=256 txn_per_s=96635 syncs_per_s=756 batch=127.8 p50_us=2601 p99_us=3103
+verify records=1450614 acked=1450614 ok
+client conns=1 txn_per_s=8019 p50_us=123 p99_us=161
+server io_threads=4 syncs_per_s=8019 batch=1.0
+verify records=120297 acked=120297 ok
+client conns=16 txn_per_s=53520 p50_us=285 p99_us=502
+server io_threads=4 syncs_per_s=15028 batch=3.6
+verify records=803018 acked=803018 ok
+client conns=64 txn_per_s=66419 p50_us=928 p99_us=1696
+server io_threads=4 syncs_per_s=13243 batch=5.0
+verify records=996650 acked=996650 ok
+client conns=256 txn_per_s=68084 p50_us=3864 p99_us=6498
+server io_threads=4 syncs_per_s=13301 batch=5.1
+verify records=1021703 acked=1021703 ok
