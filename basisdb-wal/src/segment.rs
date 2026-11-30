@@ -37,12 +37,12 @@ pub(crate) fn recover(dir: &Path, segment_size: u64) -> Result<(u64, u64)> {
 /// A sealed segment was synced before the next one began, so any damage in it is corruption.
 fn check_sealed(dir: &Path, segment_id: u64, segment_size: u64) -> Result<()> {
     let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
-    match scan {
-        Scan::End(offset) => ensure_zero(dir, segment_id, offset, physical_len),
-        Scan::Damaged(offset, reason) => {
-            Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason })
-        }
-    }
+    let (offset, reason) = match scan {
+        Scan::End(offset) if zeros_to_end(dir, segment_id, offset, physical_len)? => return Ok(()),
+        Scan::End(offset) => (offset, Corruption::DataAfterEnd),
+        Scan::Damaged(offset, reason) => (offset, reason),
+    };
+    Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason })
 }
 
 /// The active segment's valid length, after cutting off its preallocated space and any record a
@@ -58,28 +58,29 @@ fn recover_last(dir: &Path, segment_id: u64, segment_size: u64) -> Result<u64> {
             offset
         }
     };
-    if len != physical_len {
-        ensure_unsynced(dir, segment_id, len, physical_len)?;
-        truncate_segment(dir, segment_id, len)?;
+    if len == physical_len {
+        return Ok(len);
     }
+    // A record past the break that a sync covered makes the break damage, not a torn write.
+    let synced = synced_past(dir, segment_id, len, physical_len)?;
+    if synced > len {
+        return Err(WalError::CorruptRecord {
+            lsn: Lsn { segment_id, offset: len },
+            reason: Corruption::SyncedDamage { synced },
+        });
+    }
+    truncate_segment(dir, segment_id, len)?;
     Ok(len)
 }
 
-/// Refuse to cut the log at `cut` when a record past it says a sync had already covered `cut`:
-/// the break is then damage to acknowledged records, not a write the crash cut short.
-fn ensure_unsynced(dir: &Path, segment_id: u64, cut: u64, physical_len: u64) -> Result<()> {
+/// The furthest synced offset any record header past `cut` declares, or zero when none does.
+fn synced_past(dir: &Path, segment_id: u64, cut: u64, physical_len: u64) -> Result<u64> {
     let tail = usize::try_from(physical_len - cut).map_err(|_| WalError::SegmentIdExhausted)?;
     let mut bytes = vec![0; tail];
     read_at(dir, segment_id, cut, &mut bytes)?;
     let magic = format::MAGIC.to_le_bytes();
     let starts = memchr::memmem::find_iter(&bytes, &magic);
-    match starts.filter_map(|start| format::header_synced(&bytes[start..])).max() {
-        Some(synced) if synced > cut => Err(WalError::CorruptRecord {
-            lsn: Lsn { segment_id, offset: cut },
-            reason: Corruption::SyncedDamage { synced },
-        }),
-        _ => Ok(()),
-    }
+    Ok(starts.filter_map(|start| format::header_synced(&bytes[start..])).max().unwrap_or(0))
 }
 
 pub(crate) struct SegmentReader {
@@ -234,18 +235,12 @@ fn is_torn(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Resul
     Ok(sectors.any(format::is_zero))
 }
 
-/// A sealed segment ends in preallocated zeros, so anything else after its last record is damage.
-fn ensure_zero(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<()> {
+/// Whether a sealed segment holds only preallocated zeros past its last record.
+fn zeros_to_end(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<bool> {
     let tail = usize::try_from(physical_len - offset).map_err(|_| WalError::SegmentIdExhausted)?;
     let mut bytes = vec![0; tail];
     read_at(dir, segment_id, offset, &mut bytes)?;
-    if !format::is_zero(&bytes) {
-        return Err(WalError::CorruptRecord {
-            lsn: Lsn { segment_id, offset },
-            reason: Corruption::DataAfterEnd,
-        });
-    }
-    Ok(())
+    Ok(format::is_zero(&bytes))
 }
 
 fn read_at(dir: &Path, segment_id: u64, offset: u64, buf: &mut [u8]) -> Result<()> {
