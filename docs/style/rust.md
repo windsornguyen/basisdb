@@ -20,6 +20,22 @@ let clock = shared_memory().map_err(|source| TimeError::Unavailable { provider, 
 Outside tests there is no `unwrap`, `expect` or `panic!`. Clippy denies all
 three.
 
+## Declare facts, decide errors where they happen
+
+A function states what is true and returns it. The caller decides what that
+means. No `ensure_*` that checks and throws as a side effect.
+
+```rust
+// Bad
+ensure_unsynced(dir, segment_id, len, physical_len)?;
+
+// Good
+let synced = synced_past(dir, segment_id, len, physical_len)?;
+if synced > len {
+    return Err(WalError::CorruptRecord { lsn, reason: Corruption::SyncedDamage { synced } });
+}
+```
+
 ## Never cut acknowledged data quietly
 
 Recovery that finds damage either proves the damaged bytes were never
@@ -49,23 +65,47 @@ let mut applies = take_rx(&self.pending_applies)?;
 while let Some(applying) = applies.recv().await { ... }
 ```
 
-Work that must stay exclusive past a blocking call takes the guard with it.
-Then cancelling the waiting future cannot release the lock while the write
-continues.
+Work that must stay exclusive past a blocking call takes a std lock on the
+blocking thread. Cancelling the waiting future then cannot release the lock
+while the write continues.
 
 ```rust
 // Bad: a cancelled caller drops the guard while the thread still writes the file.
 let _file = self.snapshot_file.lock().await;
 spawn_blocking(move || snapshot::write(&dir, &image)).await?;
 
-// Good
-let file = self.snapshot_file.clone().lock_owned().await;
+// Good: the lock lives exactly as long as the write.
+let file = self.snapshot_file.clone();
 spawn_blocking(move || {
-    let _file = file;
-    snapshot::write(&dir, &image)
+    let mut on_disk = lock_std(&file);
+    snapshot::write(&dir, &image)?;
+    *on_disk = image.meta.index;
+    Ok(())
 })
 .await?;
 ```
+
+## Wait on events, never poll
+
+A task sleeps until the thing it waits for happens. A `Notify` permit or a
+channel wakes it. A sleep loop that re-checks state is a bug: it adds the
+sleep to every wait and burns CPU while idle.
+
+```rust
+// Bad
+while lock_std(&self.jobs).is_empty() {
+    sleep(Duration::from_millis(1)).await;
+}
+
+// Good: a job queued after the drain leaves a permit, so the wake is never lost.
+let group: Vec<Job> = lock_std(&self.jobs).drain(..).collect();
+if group.is_empty() {
+    self.job_wake.notified().await;
+}
+```
+
+To wait for a condition under a lock, arm the `Notify` before reading the
+state, then check, then await.
 
 ## Keep polling what a select started
 
