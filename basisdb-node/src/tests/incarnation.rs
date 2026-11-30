@@ -9,9 +9,8 @@ use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use fs_err as fs;
 use object_store::memory::InMemory;
 use tokio::net::TcpListener;
@@ -21,7 +20,7 @@ use tokio::task::JoinHandle;
 use super::group::Group;
 use super::{
     put_command, registered_session, test_config, wait_for_cluster_leader, wait_for_replicated_key,
-    wait_for_runtime_leader,
+    wait_for_runtime_leader, wait_on_runtime,
 };
 use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
@@ -110,7 +109,7 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     let client_id = write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
 
     let victim = (leader + 1) % 3;
     let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
@@ -132,8 +131,8 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     let mut expected = (0..3u32).map(|slot| MemberId::first(Slot(slot)).node()).collect::<Vec<_>>();
     expected[victim] = MemberId::new(slot, 2).node();
     wait_for_voters(&runtimes[leader], &expected).await?;
-    wait_for_stale_removed(&data_dir(&configs[victim])).await?;
-    wait_for_body(&rejoined.state, b"after the epoch").await?;
+    wait_for_stale_removed(&rejoined.runtime, &data_dir(&configs[victim])).await?;
+    wait_for_body(&rejoined.runtime, &rejoined.state, b"after the epoch").await?;
     drop(rejoined.stop().await?);
     for node in nodes.into_iter().flatten() {
         drop(node.stop().await?);
@@ -156,7 +155,7 @@ async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
     write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
 
     let victim = (leader + 1) % 3;
     let stopped = nodes[victim].take().ok_or_else(|| anyhow::anyhow!("victim is not running"))?;
@@ -171,7 +170,7 @@ async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
     let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
     let leader = wait_for_cluster_leader(&runtimes, &survivors).await?;
     wait_for_voters(&runtimes[leader], &expected).await?;
-    wait_for_body(&rejoined.state, b"value").await?;
+    wait_for_body(&rejoined.runtime, &rejoined.state, b"value").await?;
     drop(rejoined.stop().await?);
     for node in nodes.into_iter().flatten() {
         drop(node.stop().await?);
@@ -193,7 +192,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
     write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
     drop((runtimes, states));
 
     // Each machine comes back with the disk it shut down with. Copies stand in
@@ -242,13 +241,14 @@ async fn write_key(group: &Group) -> Result<u64> {
     Ok(session.client_id)
 }
 
-/// One node's driver and servers, aborted together to simulate a crash.
+/// One node's drivers and servers, stopped cooperatively or aborted to simulate a crash.
 pub(super) struct Running {
     pub(super) runtime: Arc<RaftRuntime>,
     pub(super) state: Arc<RwLock<KvState>>,
     pub(super) ranges: Arc<Ranges>,
     config: NodeConfig,
-    tasks: Vec<JoinHandle<()>>,
+    servers: Vec<JoinHandle<()>>,
+    drivers: Vec<JoinHandle<()>>,
     sockets: Arc<Sockets>,
 }
 
@@ -258,32 +258,45 @@ impl Running {
         let (ranges, runtime, state) = Ranges::open_first(&config).await?;
         let api = Arc::new(KvApi::new(ranges.clone()));
         let raft_app = raft_app(ranges.clone());
-        let mut tasks = vec![
+        let servers = vec![
             tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
             tokio::spawn(async move { drop(axum::serve(client, kv_app(api)).await) }),
         ];
+        let mut drivers = Vec::new();
         for range in ranges.iter() {
             let driver = range.runtime.clone();
-            tasks.push(tokio::spawn(async move { drop(driver.run().await) }));
+            drivers.push(tokio::spawn(async move { drop(driver.run().await) }));
         }
-        Ok(Self { runtime, state, ranges, config, tasks, sockets: sockets.clone() })
+        Ok(Self { runtime, state, ranges, config, servers, drivers, sockets: sockets.clone() })
+    }
+
+    /// Stop serving, drain each driver's in-flight disk writes and record a clean shutdown.
+    pub(super) async fn shutdown(self) -> Result<()> {
+        for server in &self.servers {
+            server.abort();
+        }
+        for server in self.servers {
+            let _ = server.await;
+        }
+        self.sockets.refuse()?;
+        self.ranges.transport().stop();
+        for range in self.ranges.iter() {
+            range.runtime.stop();
+        }
+        for driver in self.drivers {
+            let _ = driver.await;
+        }
+        self.ranges.shutdown(&self.config).await?;
+        Ok(())
     }
 
     /// Abort every task, refuse connections until the next boot, and return
     /// the runtime, which no task holds any more.
-    /// Stop the node and record its clean shutdown, as SIGTERM does.
-    pub(super) async fn shutdown(self) -> Result<()> {
-        let (ranges, config) = (self.ranges.clone(), self.config.clone());
-        drop(self.stop().await?);
-        ranges.shutdown(&config).await?;
-        Ok(())
-    }
-
     pub(super) async fn stop(self) -> Result<Arc<RaftRuntime>> {
-        for task in &self.tasks {
+        for task in self.servers.iter().chain(&self.drivers) {
             task.abort();
         }
-        for task in self.tasks {
+        for task in self.servers.into_iter().chain(self.drivers) {
             let _ = task.await;
         }
         self.sockets.refuse()?;
@@ -402,47 +415,42 @@ pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<(
 }
 
 pub(super) async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
-    for _ in 0..300 {
-        if runtime.mode().await.starts_with(prefix) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("mode never became `{prefix}`, it is `{}`", runtime.mode().await)
+    let what = format!("mode never became `{prefix}`");
+    wait_on_runtime(runtime, &what, || async {
+        Ok(runtime.mode().await.starts_with(prefix).then_some(()))
+    })
+    .await
 }
 
 pub(super) async fn wait_for_voters(
     runtime: &RaftRuntime,
     expected: &[dedalus_raft::NodeId],
 ) -> Result<()> {
-    for _ in 0..1000 {
+    let what = format!("voters never became {expected:?}");
+    wait_on_runtime(runtime, &what, || async {
         let configuration = runtime.configuration().await;
         let voters = configuration.voters().collect::<Vec<_>>();
-        if !configuration.is_joint() && voters == expected {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("voters never became {expected:?}: {:?}", runtime.configuration().await)
+        Ok((!configuration.is_joint() && voters == expected).then_some(()))
+    })
+    .await
 }
 
-async fn wait_for_body(state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
+async fn wait_for_body(runtime: &RaftRuntime, state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
     let name = KvName::new("test", "key")?;
-    for _ in 0..500 {
-        if state.read().await.record(&name)?.is_some_and(|record| record.body == body) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("the rejoined member never received the write it missed")
+    wait_on_runtime(runtime, "the rejoined member never received the write it missed", || async {
+        Ok(state
+            .read()
+            .await
+            .record(&name)?
+            .is_some_and(|record| record.body == body)
+            .then_some(()))
+    })
+    .await
 }
 
-async fn wait_for_stale_removed(dir: &std::path::Path) -> Result<()> {
-    for _ in 0..500 {
-        if !dir.join("stale-1").exists() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("stale state outlived the member's voting entry")
+async fn wait_for_stale_removed(runtime: &RaftRuntime, dir: &std::path::Path) -> Result<()> {
+    wait_on_runtime(runtime, "stale state outlived the member's voting entry", || async {
+        Ok((!dir.join("stale-1").exists()).then_some(()))
+    })
+    .await
 }

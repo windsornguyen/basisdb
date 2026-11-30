@@ -17,7 +17,7 @@ use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 
 use super::group::Group;
-use super::put_command;
+use super::{WAIT_LIMIT, put_command, wait_on_runtime};
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, StoreConfig};
@@ -30,12 +30,11 @@ const PUTS: u64 = 40;
 const SNAPSHOT_ENTRIES: u64 = 8;
 // Longer than the old snapshot deadline (20 election timeouts of 300 ticks at 1 ms).
 const CHUNK_DELAY: Duration = Duration::from_secs(8);
-const INSTALL_DEADLINE: Duration = Duration::from_secs(40);
 
 /// Scenario: two of three nodes commit enough puts to compact their logs,
 /// then the third starts empty and can only catch up from a snapshot whose
 /// transfer stalls for `CHUNK_DELAY`. Witness: the late node applies the
-/// last put within `INSTALL_DEADLINE`, which only an installed snapshot gives it.
+/// last put, which only an installed snapshot gives it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -117,17 +116,12 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     drivers.push(tokio::spawn(runtimes[2].clone().run()));
 
     let name = KvName::new("test", "key")?;
-    let started = tokio::time::Instant::now();
-    let installed = loop {
-        let generation = states[2].read().await.record(&name)?.map(|record| record.generation);
-        if generation == Some(last.generation) {
-            break true;
-        }
-        if started.elapsed() > INSTALL_DEADLINE {
-            break false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let installed =
+        wait_on_runtime(&runtimes[2], "late node never installed the slow snapshot", || async {
+            let generation = states[2].read().await.record(&name)?.map(|record| record.generation);
+            Ok((generation == Some(last.generation)).then_some(()))
+        })
+        .await;
     let late_mode = runtimes[2].mode().await;
     for task in drivers {
         task.abort();
@@ -135,8 +129,8 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     for task in servers {
         task.abort();
     }
-    if !installed {
-        bail!("late node never caught up within {INSTALL_DEADLINE:?}; it is {late_mode}");
+    if installed.is_err() {
+        bail!("late node never caught up within {WAIT_LIMIT:?}, it is {late_mode}");
     }
     Ok(())
 }

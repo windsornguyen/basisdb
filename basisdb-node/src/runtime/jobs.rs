@@ -131,7 +131,16 @@ impl RaftRuntime {
     /// Every job queued behind the first shares its sync, so concurrent proposals cost one fsync.
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut jobs = self.pending_jobs.lock().await;
-        while let Some(first) = jobs.recv().await {
+        let mut stopping = self.stop.subscribe();
+        loop {
+            let first = tokio::select! {
+                biased;
+                job = jobs.recv() => match job {
+                    Some(job) => job,
+                    None => break,
+                },
+                _ = stopping.wait_for(|stopped| *stopped) => break,
+            };
             self.ensure_healthy()?;
             let mut group = vec![first];
             while let Ok(job) = jobs.try_recv() {
@@ -201,7 +210,16 @@ impl RaftRuntime {
     /// Apply synced entries in log order, until applying fails.
     pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut applies = self.pending_applies.lock().await;
-        while let Some(applying) = applies.recv().await {
+        let mut stopping = self.stop.subscribe();
+        loop {
+            let applying = tokio::select! {
+                biased;
+                applying = applies.recv() => match applying {
+                    Some(applying) => applying,
+                    None => break,
+                },
+                _ = stopping.wait_for(|stopped| *stopped) => break,
+            };
             self.ensure_healthy()?;
             self.apply_job(applying).await.map_err(|error| self.fail(error))?;
         }
@@ -217,11 +235,13 @@ impl RaftRuntime {
         // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
         for (index, command) in applying.entries {
             let (command, result) = self.apply_command(index, command, applying.leading).await?;
+            #[cfg(test)]
+            self.progress.notify_waiters();
             if let Some(pending) = lock_waiters(&self.waiters).remove(&index) {
                 pending.complete(&command, result);
             }
         }
-        // Config and no-op entries carry no command; advancing past them lets read_index_ready see them.
+        // Config and no-op entries carry no command, so advancing past them lets read_index_ready see them.
         self.machine.lock().await.node.advance(applying.through);
         self.progress.notify_waiters();
         self.snapshot().await

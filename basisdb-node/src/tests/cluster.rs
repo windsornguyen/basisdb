@@ -45,18 +45,36 @@ impl Cluster {
         Self::start_with(dir, snapshot_entries, StoreConfig::default(), &[]).await
     }
 
+    /// Three nodes with custom Raft election and heartbeat intervals in ticks.
+    pub(super) async fn start_with_timing(
+        dir: &std::path::Path,
+        snapshot_entries: u64,
+        election_timeout: (u64, u64),
+        heartbeat_interval: u64,
+    ) -> Result<Self> {
+        Self::open(
+            dir,
+            snapshot_entries,
+            StoreConfig::default(),
+            &[],
+            &[],
+            Some((election_timeout, heartbeat_interval)),
+        )
+        .await
+    }
+
     pub(super) async fn start_with(
         dir: &std::path::Path,
         snapshot_entries: u64,
         store: StoreConfig,
         late: &[usize],
     ) -> Result<Self> {
-        Self::open(dir, snapshot_entries, store, late, &[]).await
+        Self::open(dir, snapshot_entries, store, late, &[], None).await
     }
 
     /// Three nodes whose keyspace is cut into ranges at `split_keys`.
     pub(super) async fn start_split(dir: &std::path::Path, split_keys: &[&str]) -> Result<Self> {
-        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys).await
+        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, None).await
     }
 
     async fn open(
@@ -65,6 +83,7 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
         split_keys: &[&str],
+        timing: Option<((u64, u64), u64)>,
     ) -> Result<Self> {
         let mut listeners = Vec::new();
         for _ in 0..3 {
@@ -93,6 +112,11 @@ impl Cluster {
         };
         for (id, (raft, client)) in listeners.into_iter().enumerate() {
             let slot = Slot(u32::try_from(id)?);
+            let mut consensus = crate::raft_config(slot);
+            if let Some((election_timeout, heartbeat_interval)) = timing {
+                consensus.election_timeout = election_timeout;
+                consensus.heartbeat_interval = heartbeat_interval;
+            }
             let config = NodeConfig {
                 slot,
                 listen: std::net::Ipv4Addr::LOCALHOST.into(),
@@ -105,7 +129,7 @@ impl Cluster {
                     name: SharedString::literal("test"),
                     data_dir: SharedString::from(dir.join(id.to_string()).to_string_lossy()),
                 },
-                consensus: crate::raft_config(slot),
+                consensus,
                 durability: Durability::Stable,
                 join: false,
                 split_keys: split_keys.iter().map(|key| key.as_bytes().to_vec()).collect(),

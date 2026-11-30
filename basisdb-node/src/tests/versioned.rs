@@ -6,7 +6,6 @@
 //! Txn, Range and Compact on three nodes, through the calls the RPCs make.
 
 use std::ops::Bound;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
@@ -18,7 +17,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{
 use connectrpc::{ConnectError, ErrorCode};
 
 use super::cluster::Cluster;
-use super::{not_leader, outcome_unknown, wait_for_cluster_leader};
+use super::{not_leader, outcome_unknown, wait_for_cluster_leader, wait_on_runtime};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::StoreConfig;
 use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS};
@@ -123,21 +122,6 @@ async fn append_once(cluster: &Cluster, nodes: &[usize], seq: u64, mut head: u64
     bail!("append {seq} found no stable leader")
 }
 
-/// Wait up to five seconds for `check` to hold.
-pub(super) async fn wait_until<F, Fut>(check: F) -> Result<()>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<bool>>,
-{
-    for _ in 0..500 {
-        if check().await? {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("the condition did not hold within five seconds")
-}
-
 fn values(response: &RangeResponse) -> Vec<(&[u8], &[u8])> {
     response.kvs.iter().map(|kv| (kv.key.as_slice(), kv.value.as_slice())).collect()
 }
@@ -197,8 +181,14 @@ async fn invariant_append_commits_on_the_head_it_read() -> Result<()> {
     let refused = cluster.apis[follower].range_at(range(b"s/", b"s0", 0)).await;
     assert_refused(refused, ErrorCode::FailedPrecondition, "not leader");
     // A quorum without this follower may have committed the revision it is about to serve.
-    wait_until(|| async { Ok(cluster.states[follower].read().await.applied >= revisions[0]) })
-        .await?;
+    wait_on_runtime(
+        &cluster.runtimes[follower],
+        "follower never applied the revision to serve",
+        || async {
+            Ok((cluster.states[follower].read().await.applied >= revisions[0]).then_some(()))
+        },
+    )
+    .await?;
     let at_follower = cluster.apis[follower].range_at(range(b"s/", b"s0", revisions[0])).await?;
     assert_eq!(values(&past), values(&at_follower), "a follower serves a past revision");
 
@@ -266,7 +256,10 @@ async fn invariant_retried_txn_applies_once() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_snapshots_keep_the_leader() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let cluster = Cluster::start(dir.path(), 8).await?;
+    // Wide election window prevents host scheduling pauses from deposing the leader.
+    let election_timeout = (2000, 4000);
+    let cluster = Cluster::start_with_timing(dir.path(), 8, election_timeout, 100).await?;
+    cluster.runtimes[0].tick(election_timeout.1).await?;
     let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
     let mut head = 0;
     for seq in 1..=200 {
@@ -329,10 +322,14 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
     assert_refused(result, ErrorCode::InvalidArgument, "log entry, over the limit");
 
     for node in ALL {
-        wait_until(|| async {
-            let state = cluster.states[node].read().await;
-            Ok(state.store.applied() >= heavy.revision)
-        })
+        wait_on_runtime(
+            &cluster.runtimes[node],
+            "replica never applied the heavy transaction",
+            || async {
+                let state = cluster.states[node].read().await;
+                Ok((state.store.applied() >= heavy.revision).then_some(()))
+            },
+        )
         .await?;
         let state = cluster.states[node].read().await;
         let keys = (Bound::Included(b"ops/".to_vec()), Bound::Excluded(b"ops0".to_vec()));
@@ -393,8 +390,12 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
         .await??;
     assert_eq!(deleted.revision, compacted.revision);
     for node in ALL {
-        let bytes = || async { Ok(cluster.states[node].read().await.store.bytes() == 0) };
-        wait_until(bytes).await?;
+        wait_on_runtime(
+            &cluster.runtimes[node],
+            "replica never compacted down to zero bytes",
+            || async { Ok((cluster.states[node].read().await.store.bytes() == 0).then_some(())) },
+        )
+        .await?;
     }
     let more = TxnRequest { success: vec![put(b"full/b", &[2; 4000])], ..Default::default() };
     assert!(txn(&cluster, &ALL, more).await?.succeeded);

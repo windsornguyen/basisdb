@@ -51,7 +51,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     let client_id = registered_session(&runtimes[survivor]).await?;
     runtimes[survivor].propose(put_command(client_id, 1, false)).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
     drop((runtimes, states));
 
     let crashed = (0..3).filter(|node| *node != survivor).collect::<Vec<_>>();

@@ -85,11 +85,13 @@ impl RaftRuntime {
         while let Err(lost) = self.request_rejoin(rollback, &stale).await {
             error!(error = %lost, "rejoin failed");
             *lock_std(&self.quorum_lost) = Some(lost.to_string());
+            self.progress.notify_waiters();
             sleep(REJOIN_INTERVAL).await;
         }
         self.wait_until_voting().await;
         *lock_std(&self.quorum_lost) = None;
         remove_stale(&self.config).map_err(|source| RuntimeError::Retire { dir: stale, source })?;
+        self.progress.notify_waiters();
         info!(member = %self.member, "rejoined as a voter and removed stale state");
         Ok(())
     }

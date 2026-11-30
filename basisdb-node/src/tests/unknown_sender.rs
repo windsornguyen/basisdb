@@ -9,14 +9,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use dedalus_raft::ConfigChange;
 
 use super::group::Group;
 use super::incarnation::{Running, Sockets, copy_dir};
-use super::{test_config, wait_for_cluster_leader};
+use super::{WAIT_LIMIT, test_config, wait_for_cluster_leader, wait_on_runtime};
 use crate::command::KvCommand;
 use crate::config::NodeConfig;
 use crate::incarnation::{MemberId, Slot};
@@ -27,17 +26,13 @@ const VOTERS: u32 = 3;
 const JOINING: usize = 3;
 /// The voter that is down while it joins.
 const MISSED: usize = 2;
-/// How long the restarted voter may take to follow the leader and catch up.
-const CATCH_UP: Duration = Duration::from_secs(10);
-const POLL: Duration = Duration::from_millis(10);
 
 /// A voter that was down while node 3 joined at a new address, became a voter
 /// and took leadership, restarts knowing only its configured peers. Its first
 /// word from node 3 is node 3's own messages, so it must route its replies by
 /// the address they advertise. Invariant: the restarted voter follows the
-/// leader and applies through the leader's applied index within 10 s.
-/// Witness: its mode and applied index, against the leader's applied index
-/// taken once node 3 leads.
+/// leader and applies through the leader's applied index. Witness: its mode
+/// and applied index, against the leader's applied index taken once node 3 leads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -70,25 +65,22 @@ async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> R
     {
         change_until_committed(&survivors, &change).await?;
     }
-    survivors
-        .call(|leader| survivors.runtime(leader).transfer_leadership(joining.node()))
-        .await??;
-    wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
+    transfer_until_leading(&runtimes, 2, joining.node()).await?;
     let leader_state = &nodes[JOINING].as_ref().context("the joining node is not running")?.state;
     let target = leader_state.read().await.applied;
 
     let restarted = Running::boot(rebooted, &sockets[MISSED]).await?;
-    let caught_up = async {
-        loop {
+    let caught_up = wait_on_runtime(
+        &restarted.runtime,
+        "restarted voter never followed the new leader and applied through its index",
+        || async {
             let mode = restarted.runtime.mode().await;
             let applied = restarted.state.read().await.applied;
-            if mode == "follower" && applied >= target {
-                return;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-    };
-    if tokio::time::timeout(CATCH_UP, caught_up).await.is_err() {
+            Ok((mode == "follower" && applied >= target).then_some(()))
+        },
+    )
+    .await;
+    if caught_up.is_err() {
         bail!(
             "the restarted voter is {} at applied index {}, the leader applied {target}",
             restarted.runtime.mode().await,
@@ -129,18 +121,66 @@ fn configs(dir: &std::path::Path, sockets: &[Arc<Sockets>]) -> Result<Vec<NodeCo
     Ok(configs)
 }
 
+/// Transfer leadership to `target_node` until `target_index` is the cluster's sole leader.
+async fn transfer_until_leading(
+    runtimes: &[Arc<RaftRuntime>],
+    target_index: usize,
+    target_node: dedalus_raft::NodeId,
+) -> Result<()> {
+    let all = [0, 1, 2];
+    let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
+    loop {
+        let leader = wait_for_cluster_leader(runtimes, &all).await?;
+        if leader == target_index {
+            return Ok(());
+        }
+        let waiters: Vec<_> = all
+            .iter()
+            .map(|&node| {
+                let mut notified = Box::pin(runtimes[node].notified());
+                notified.as_mut().enable();
+                notified
+            })
+            .collect();
+        if let Err(error) = runtimes[leader].transfer_leadership(target_node).await {
+            tracing::debug!(%error, "leadership transfer refused, retrying");
+            if tokio::time::timeout_at(deadline, futures_util::future::select_all(waiters))
+                .await
+                .is_err()
+            {
+                bail!("leadership never transferred to {target_node}: {error}");
+            }
+        } else if tokio::time::Instant::now() >= deadline {
+            bail!("leadership never transferred to {target_node}");
+        }
+    }
+}
+
 /// Propose `change` on the leader until it commits. A learner that has not
 /// caught up yet is refused as a voter, and the refusal clears once it has.
 async fn change_until_committed(group: &Group, change: &ConfigChange) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + CATCH_UP;
+    let (runtimes, nodes) = group.members();
+    let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
     loop {
+        let waiters: Vec<_> = nodes
+            .iter()
+            .map(|&node| {
+                let mut notified = Box::pin(runtimes[node].notified());
+                notified.as_mut().enable();
+                notified
+            })
+            .collect();
         match group.call(|leader| group.runtime(leader).change_membership(change.clone())).await? {
             Ok(_) => return Ok(()),
-            Err(error) if tokio::time::Instant::now() < deadline => {
+            Err(error) => {
                 tracing::debug!(%error, "membership change refused, retrying");
-                tokio::time::sleep(POLL).await;
+                if tokio::time::timeout_at(deadline, futures_util::future::select_all(waiters))
+                    .await
+                    .is_err()
+                {
+                    bail!("{change:?} never committed: {error}");
+                }
             }
-            Err(error) => bail!("{change:?} never committed: {error}"),
         }
     }
 }

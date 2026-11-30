@@ -4,6 +4,7 @@
 //===----------------------------------------------------------------------===//
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use connectrpc::{ConnectError, ErrorCode};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
+use self::group::Group;
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::{NodeConfig, StoreConfig};
@@ -42,6 +44,9 @@ mod tables;
 mod unknown_sender;
 mod versioned;
 mod watch;
+
+/// Outer hang guard for every event-driven test wait.
+pub(super) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 #[test]
 fn invariant_committed_failure_is_idempotent() -> Result<()> {
@@ -90,8 +95,9 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(axum::serve(listener, kv_app(api)).into_future());
-    let driver = tokio::spawn(runtime.run());
-    wait_for_leader(addr).await?;
+    runtime.tick(config.consensus.election_timeout.1).await?;
+    let driver = tokio::spawn(runtime.clone().run());
+    wait_for_runtime_leader(&runtime).await?;
 
     let (status, body) = post_json(addr, "RegisterSession", "{}")?;
     assert_eq!(200, status);
@@ -136,11 +142,17 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     Ok(())
 }
 
+/// The invariant: restarting a single-node runtime recovers every committed
+/// mutation from its WAL. The witness is two sequential puts on the same key
+/// followed by a stop and reopen, after which a linearizable read returns the
+/// second value and its etag.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_restart_recovers_committed_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
+    let election_timeout = config.consensus.election_timeout.1;
     let (_, runtime, state) = Ranges::open_first(&config).await?;
+    runtime.tick(election_timeout).await?;
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
 
@@ -178,12 +190,13 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
         bail!("put proposal returned the wrong result")
     };
 
-    driver.abort();
-    let _ = driver.await;
+    runtime.stop();
+    driver.await??;
     drop(runtime);
     drop(state);
 
     let (_, recovered, recovered_state) = Ranges::open_first(&config).await?;
+    recovered.tick(election_timeout).await?;
     let recovered_driver = tokio::spawn(recovered.clone().run());
     wait_for_runtime_leader(&recovered).await?;
     recovered.read_index().await?;
@@ -194,11 +207,18 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("recovered key is missing"))?;
     assert_eq!(b"replacement", record.body.as_slice());
     assert_eq!(second.etag, record.etag);
+    drop(state);
 
-    recovered_driver.abort();
+    recovered.stop();
+    recovered_driver.await??;
     Ok(())
 }
 
+/// The invariant: a three-node cluster replicates committed writes to every
+/// member and serves them from a replacement leader after the first leader
+/// fails. The witness is a committed put applied on all three state machines,
+/// then the leader killed and a surviving replacement serving the exact value,
+/// etag and generation after a linearizable read index.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -216,6 +236,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     let mut runtimes = Vec::new();
     let mut servers = Vec::new();
     let mut drivers = Vec::new();
+    let (election_min, election_max) = crate::raft_config(Slot(0)).election_timeout;
 
     for (id, listener) in listeners.into_iter().enumerate() {
         let slot = Slot(u32::try_from(id)?);
@@ -248,17 +269,30 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
         runtimes.push(runtime);
     }
 
-    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
-    let put = runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    runtimes[0].tick(election_max).await?;
+    let group = Group::new(&runtimes, &[0, 1, 2]);
+    let KvApplyResult::RegisterSession(session) = group.propose(KvCommand::RegisterSession).await?
+    else {
+        bail!("session proposal returned the wrong result")
+    };
+    let put = group.propose(put_command(session.client_id, 1, false)).await?;
     let KvApplyResult::Put(put) = put else { bail!("put proposal returned the wrong result") };
-    wait_for_replicated_key(&states).await?;
+    wait_for_replicated_key(&runtimes, &states).await?;
 
+    let leader = group.leader().await?;
+    runtimes[leader].crash();
     drivers[leader].abort();
     servers[leader].abort();
     let survivors = (0..3).filter(|node| *node != leader).collect::<Vec<_>>();
-    let replacement = wait_for_cluster_leader(&runtimes, &survivors).await?;
-    runtimes[replacement].read_index().await?;
+    // Advance the surviving followers past the old leader's contact window so one elects immediately.
+    runtimes[survivors[1]].tick(election_min).await?;
+    runtimes[survivors[0]].tick(election_max).await?;
+    let surviving = Group::new(&runtimes, &survivors);
+    let read = |node: usize| {
+        let runtime = runtimes[node].clone();
+        async move { runtime.read_index().await.map(|()| node) }
+    };
+    let replacement = surviving.call(read).await??;
     let state = states[replacement].read().await;
     let record = state
         .record(&KvName::new("test", "key")?)?
@@ -349,18 +383,75 @@ fn put_command(client_id: u64, sequence: u64, if_none_match: bool) -> KvCommand 
     }
 }
 
-async fn wait_for_runtime_leader(runtime: &RaftRuntime) -> Result<()> {
-    for _ in 0..100 {
-        if runtime.mode().await == "leader" {
-            return Ok(());
+/// Wait on `runtime`'s progress until `check` returns `Some`, or fail with `what` after `WAIT_LIMIT`.
+pub(super) async fn wait_on_runtime<T, F, Fut>(
+    runtime: &RaftRuntime,
+    what: &str,
+    mut check: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Option<T>>>,
+{
+    let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
+    loop {
+        let notified = runtime.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(value) = check().await? {
+            return Ok(value);
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            bail!("{what}");
+        }
     }
-    bail!("single-node Raft runtime did not elect a leader")
+}
+
+/// Wait on progress from any node in `nodes` until `check` returns `Some`, or fail with `what` after `WAIT_LIMIT`.
+pub(super) async fn wait_on_runtimes<T, F, Fut>(
+    runtimes: &[Arc<RaftRuntime>],
+    nodes: &[usize],
+    what: &str,
+    mut check: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Option<T>>>,
+{
+    if nodes.is_empty() {
+        bail!("{what}");
+    }
+    let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
+    loop {
+        let waiters: Vec<_> = nodes
+            .iter()
+            .map(|&node| {
+                let mut notified = Box::pin(runtimes[node].notified());
+                notified.as_mut().enable();
+                notified
+            })
+            .collect();
+        if let Some(value) = check().await? {
+            return Ok(value);
+        }
+        if tokio::time::timeout_at(deadline, futures_util::future::select_all(waiters))
+            .await
+            .is_err()
+        {
+            bail!("{what}");
+        }
+    }
+}
+
+async fn wait_for_runtime_leader(runtime: &RaftRuntime) -> Result<()> {
+    wait_on_runtime(runtime, "single-node Raft runtime did not elect a leader", || async {
+        Ok((runtime.mode().await == "leader").then_some(()))
+    })
+    .await
 }
 
 async fn wait_for_cluster_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize]) -> Result<usize> {
-    for _ in 0..500 {
+    wait_on_runtimes(runtimes, nodes, "Raft cluster did not elect exactly one leader", || async {
         let mut leader = None;
         for node in nodes {
             if runtimes[*node].mode().await == "leader" && leader.replace(*node).is_some() {
@@ -368,38 +459,31 @@ async fn wait_for_cluster_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize])
                 break;
             }
         }
-        if let Some(leader) = leader {
-            return Ok(leader);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("Raft cluster did not elect exactly one leader")
+        Ok(leader)
+    })
+    .await
 }
 
-async fn wait_for_replicated_key(states: &[Arc<RwLock<KvState>>]) -> Result<()> {
+async fn wait_for_replicated_key(
+    runtimes: &[Arc<RaftRuntime>],
+    states: &[Arc<RwLock<KvState>>],
+) -> Result<()> {
     let name = KvName::new("test", "key")?;
-    for _ in 0..200 {
-        let mut present = true;
-        for state in states {
-            present &= state.read().await.record(&name)?.is_some();
-        }
-        if present {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("committed key did not reach every state machine")
-}
-
-async fn wait_for_leader(addr: SocketAddr) -> Result<()> {
-    for _ in 0..100 {
-        let (status, body) = post_json(addr, "Status", "{}")?;
-        if status == 200 && body.contains("\"mode\":\"leader\"") {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("single-node Raft runtime did not elect a leader")
+    let nodes: Vec<usize> = (0..runtimes.len()).collect();
+    wait_on_runtimes(
+        runtimes,
+        &nodes,
+        "committed key did not reach every state machine",
+        || async {
+            for state in states {
+                if state.read().await.record(&name)?.is_none() {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(()))
+        },
+    )
+    .await
 }
 
 fn post_json(addr: SocketAddr, method: &str, body: &str) -> Result<(u16, String)> {
@@ -419,7 +503,7 @@ fn request_with(
     body: &str,
 ) -> Result<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(WAIT_LIMIT))?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\n\
          Host: {addr}\r\n\

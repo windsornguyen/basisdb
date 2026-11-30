@@ -8,12 +8,11 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::net::TcpListener;
 
-use super::{request_with, test_config, wait_for_runtime_leader};
+use super::{WAIT_LIMIT, request_with, test_config, wait_for_runtime_leader};
 use crate::range::Ranges;
 use crate::service::{KvApi, kv_app};
 use crate::token::{ClientAuth, TokenDigest};
@@ -95,7 +94,7 @@ async fn invariant_watch_opens_only_for_the_client_token() -> Result<()> {
 /// head, without waiting for a stream that stays open.
 fn open_watch(addr: SocketAddr, token: Option<&str>) -> Result<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(WAIT_LIMIT))?;
     let message = br#"{"key":"AA==","rangeEnd":"AA=="}"#;
     let mut body = vec![0];
     body.extend(frame_len(message.len())?);
@@ -155,7 +154,7 @@ const PROTOCOL_3_0: u32 = 196_608;
 /// and return what the server sends next.
 fn login(addr: SocketAddr, password: &str) -> Result<Vec<u8>> {
     let mut stream = std::net::TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(WAIT_LIMIT))?;
     let parameters = b"user\0anyone\0\0";
     let mut startup = frame_len(4 + 4 + parameters.len())?.to_vec();
     startup.extend(PROTOCOL_3_0.to_be_bytes());

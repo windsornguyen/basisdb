@@ -4,7 +4,6 @@
 //===----------------------------------------------------------------------===//
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use basisdb_columnar::exec::execute;
@@ -15,7 +14,7 @@ use basisdb_sql::{SqlError, bind, lower, parse};
 use tokio::sync::RwLock;
 
 use super::cluster::Cluster;
-use super::{request, wait_for_cluster_leader};
+use super::{request, wait_for_cluster_leader, wait_on_runtime};
 use crate::ingest::MAX_INGEST_BYTES;
 use crate::range::RangeId;
 use crate::tables::{SEAL_ROWS, SegmentCache};
@@ -206,12 +205,10 @@ async fn rows(cache: &SegmentCache, cluster: &Cluster, node: usize) -> Result<us
 }
 
 async fn wait_for_rows(cluster: &Cluster, node: usize) -> Result<()> {
-    for _ in 0..500 {
+    let what = format!("node {node} did not apply every ingested row");
+    wait_on_runtime(&cluster.runtimes[node], &what, || async {
         let applied = cluster.states[node].read().await.tables.get("docs").map_or(0, Vec::len);
-        if applied == ROWS {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("node {node} did not apply every ingested row")
+        Ok((applied == ROWS).then_some(()))
+    })
+    .await
 }

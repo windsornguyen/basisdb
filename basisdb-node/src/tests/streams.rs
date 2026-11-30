@@ -5,16 +5,14 @@
 
 //! Following a stream through Watch, and history that rides a snapshot.
 
-use std::time::Duration;
-
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use basisdb_proto::generated::basisdb::kv::v1::{WatchRequest, WatchResponse};
 use connectrpc::ServiceStream;
 use futures_util::StreamExt;
 
 use super::cluster::Cluster;
-use super::versioned::{ALL, append_all, range, wait_until};
-use super::wait_for_cluster_leader;
+use super::versioned::{ALL, append_all, range};
+use super::{WAIT_LIMIT, wait_for_cluster_leader, wait_on_runtime};
 use crate::config::StoreConfig;
 
 pub(super) fn records(start_revision: u64) -> WatchRequest {
@@ -33,7 +31,9 @@ pub(super) async fn take(
 ) -> Result<Vec<u64>> {
     let mut revisions = Vec::new();
     while revisions.len() < count {
-        let next = tokio::time::timeout(Duration::from_secs(5), watch.next()).await?;
+        let next = tokio::time::timeout(WAIT_LIMIT, watch.next()).await.with_context(|| {
+            format!("watch delivered only {} of {count} events", revisions.len())
+        })?;
         let Some(response) = next else { bail!("the watch ended after {revisions:?}") };
         let response = response?;
         revisions.extend(response.events.iter().map(|event| event.kv.mod_revision));
@@ -97,7 +97,12 @@ async fn invariant_snapshot_carries_history_to_a_late_node() -> Result<()> {
 
     cluster.launch(2)?;
     let last = appended[appended.len() - 1];
-    wait_until(|| async { Ok(cluster.states[2].read().await.applied >= last) }).await?;
+    wait_on_runtime(
+        &cluster.runtimes[2],
+        "late node never applied through the last append",
+        || async { Ok((cluster.states[2].read().await.applied >= last).then_some(())) },
+    )
+    .await?;
     let late = cluster.apis[2].range_at(range(b"s/", b"s0", old)).await?;
     assert_eq!(expected.kvs, late.kvs, "the late node's history differs from the leader's");
     Ok(())

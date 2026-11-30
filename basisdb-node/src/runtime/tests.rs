@@ -4,6 +4,7 @@
 //===----------------------------------------------------------------------===//
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 
 use basisdb_core::SharedString;
@@ -11,7 +12,7 @@ use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
 use basisdb_storage::StorageOptions;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::RaftKey;
 use crate::config::StoreConfig;
@@ -20,6 +21,27 @@ use crate::range::Ranges;
 
 use super::propose::lock_waiters;
 use super::*;
+
+/// Outer hang guard for every event-driven wait in runtime tests.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// Wait on `runtime`'s progress until `check` returns `Some`, or panic with `what` after `WAIT_LIMIT`.
+async fn wait_on_progress<T, F, Fut>(runtime: &RaftRuntime, what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        let notified = runtime.progress.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(value) = check().await {
+            return value;
+        }
+        timeout_at(deadline, notified).await.expect(what);
+    }
+}
 
 #[tokio::test]
 async fn invariant_log_overwrite_cannot_complete_a_different_proposal() {
@@ -46,49 +68,45 @@ fn invariant_runtime_identity_is_unambiguous() {
     assert!(matches!(validate_config(&config), Err(RuntimeError::DuplicatePeerAddress { .. })));
 }
 
+/// The invariant: cancelling a caller after its command applies removes its
+/// waiter without reapplying the command. The witness is a session proposal
+/// whose caller aborts after the state machine applies it and before delivery,
+/// followed by a second session that receives client id 2 with no leaked waiter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_cancelled_delivery_does_not_reapply_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());
+    let election_timeout = config.consensus.election_timeout.1;
     let (_, runtime, state) = Ranges::open_first(&config).await.unwrap();
+    runtime.tick(election_timeout).await.unwrap();
+    assert_eq!("leader", runtime.mode().await);
     let driver = tokio::spawn(runtime.clone().run());
-    timeout(Duration::from_secs(1), async {
-        while runtime.mode().await != "leader" {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
 
     let state_guard = state.write().await;
     let proposing = tokio::spawn({
         let runtime = runtime.clone();
         async move { runtime.propose(KvCommand::RegisterSession).await }
     });
-    timeout(Duration::from_secs(1), async {
-        loop {
-            if !runtime.waiters.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    let proposed = wait_on_progress(&runtime, "proposal never registered a waiter", || async {
+        runtime.waiters.lock().unwrap().keys().next().copied()
     })
-    .await
-    .unwrap();
+    .await;
     let waiters = runtime.waiters.clone();
     let (locked_sender, locked_receiver) = std::sync::mpsc::channel();
     let (release_sender, release_receiver) = std::sync::mpsc::channel();
     let lock_thread = std::thread::spawn(move || {
         let _guard = lock_waiters(&waiters);
         locked_sender.send(()).unwrap();
-        release_receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        release_receiver.recv_timeout(WAIT_LIMIT).expect("test never released the waiter lock");
     });
-    locked_receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    locked_receiver.recv_timeout(WAIT_LIMIT).expect("helper thread never acquired the waiter lock");
     drop(state_guard);
-    let applied_guard = timeout(Duration::from_secs(1), state.read()).await.unwrap();
+    wait_on_progress(&runtime, "state machine never applied the proposed session", || async {
+        (state.read().await.applied >= proposed).then_some(())
+    })
+    .await;
 
     proposing.abort();
-    drop(applied_guard);
     release_sender.send(()).unwrap();
     lock_thread.join().unwrap();
     let _ = proposing.await;
@@ -99,7 +117,8 @@ async fn invariant_cancelled_delivery_does_not_reapply_a_command() {
         panic!("session proposal returned the wrong result");
     };
     assert_eq!(2, response.client_id);
-    driver.abort();
+    runtime.stop();
+    let _ = driver.await;
 }
 
 /// The invariant: a leader that steps down fails its pending proposals at
@@ -132,20 +151,22 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
         let runtime = runtime.clone();
         async move { runtime.propose(KvCommand::RegisterSession).await }
     });
-    timeout(Duration::from_secs(1), async {
-        while runtime.waiters.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
+    wait_on_progress(&runtime, "proposal never registered a waiter", || async {
+        (!runtime.waiters.lock().unwrap().is_empty()).then_some(())
     })
-    .await
-    .unwrap();
+    .await;
     runtime.tick(election_timeout).await.unwrap();
     assert_eq!("follower", runtime.mode().await);
-    let Err(refused) = timeout(Duration::from_secs(1), proposing).await.unwrap().unwrap() else {
+    let Err(refused) = timeout(WAIT_LIMIT, proposing)
+        .await
+        .expect("deposed leader never failed its pending proposal")
+        .unwrap()
+    else {
         panic!("a leader no peer acked committed a proposal");
     };
     assert_eq!(Some("leadership changed; retry"), refused.message.as_deref());
-    flusher.abort();
+    runtime.stop();
+    let _ = flusher.await;
 }
 
 fn test_config(path: &std::path::Path) -> NodeConfig {

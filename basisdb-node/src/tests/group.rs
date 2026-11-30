@@ -38,6 +38,11 @@ impl Group {
         &self.runtimes[node]
     }
 
+    /// The runtimes backing this group and the indices that serve in it.
+    pub(super) fn members(&self) -> (&[Arc<RaftRuntime>], &[usize]) {
+        (&self.runtimes, &self.nodes)
+    }
+
     pub(super) async fn leader(&self) -> Result<usize> {
         wait_for_cluster_leader(&self.runtimes, &self.nodes).await
     }

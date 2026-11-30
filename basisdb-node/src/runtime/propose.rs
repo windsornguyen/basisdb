@@ -118,10 +118,15 @@ impl RaftRuntime {
         }
     }
 
-    /// Propose queued commands in batches; new ones queue behind a batch's fsync (§10.2.2).
+    /// Propose queued commands in batches so new ones queue behind a batch's fsync (§10.2.2).
     pub(super) async fn flush_proposals(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let mut stopping = self.stop.subscribe();
         loop {
-            self.flush.notified().await;
+            tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => break,
+                () = self.flush.notified() => {}
+            }
             let mut machine = self.machine.lock().await;
             loop {
                 let batch = {
@@ -135,6 +140,7 @@ impl RaftRuntime {
                 self.propose_batch(&mut machine, batch)?;
             }
         }
+        Ok(())
     }
 
     fn propose_batch(

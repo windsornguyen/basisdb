@@ -28,7 +28,7 @@ use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftN
 use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 use tracing::info;
 
@@ -133,6 +133,8 @@ pub(crate) struct RaftRuntime {
     /// Woken after every step, so reads and membership changes waiting on
     /// commit or a read-index round re-check without polling.
     progress: Notify,
+    /// Signals every runtime loop to stop after finishing in-flight disk work.
+    stop: watch::Sender<bool>,
 }
 
 impl RaftRuntime {
@@ -211,26 +213,55 @@ impl RaftRuntime {
             incoming: Mutex::new(()),
             snapshot_reports: Mutex::new(snapshot_reports),
             progress: Notify::new(),
+            stop: watch::Sender::new(false),
         })
     }
 
     /// Drive the clock, the proposal flusher, the log writer and applier, snapshot reports and any
-    /// rejoin until one fails.
+    /// rejoin until one fails or `stop` fires.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let mut stopping = self.stop.subscribe();
+        let rejoin = async {
+            tokio::select! {
+                result = self.clone().rejoin() => result,
+                _ = stopping.wait_for(|stopped| *stopped) => Ok(()),
+            }
+        };
         tokio::try_join!(
             self.clone().tick_forever(),
             Box::pin(self.clone().write_log()),
             Box::pin(self.clone().apply_log()),
             self.clone().flush_proposals(),
             self.clone().report_snapshots(),
-            self.rejoin()
+            rejoin
         )?;
         Ok(())
     }
 
+    /// Ask every runtime loop to finish its current step and exit cleanly.
+    #[cfg(test)]
+    pub(crate) fn stop(&self) {
+        let _ = self.stop.send(true);
+    }
+
+    /// A future woken on the next runtime step or state-machine apply.
+    #[cfg(test)]
+    pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.progress.notified()
+    }
+
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut reports = self.snapshot_reports.lock().await;
-        while let Some((to, outcome)) = reports.recv().await {
+        let mut stopping = self.stop.subscribe();
+        loop {
+            let next = tokio::select! {
+                biased;
+                report = reports.recv() => report,
+                _ = stopping.wait_for(|stopped| *stopped) => None,
+            };
+            let Some((to, outcome)) = next else {
+                break;
+            };
             self.ensure_healthy()?;
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
@@ -239,8 +270,13 @@ impl RaftRuntime {
 
     async fn tick_forever(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
+        let mut stopping = self.stop.subscribe();
         loop {
-            sleep_until(next_tick).await;
+            tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => break,
+                () = sleep_until(next_tick) => {}
+            }
             let now = Instant::now();
             let mut ticks = 0;
             // Count elapsed intervals, because one tick per late wake undercounts a stall.
@@ -250,6 +286,7 @@ impl RaftRuntime {
             }
             self.tick(ticks).await?;
         }
+        Ok(())
     }
 
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
@@ -321,7 +358,7 @@ impl RaftRuntime {
         .to_owned()
     }
 
-    async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
+    pub(crate) async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();

@@ -5,7 +5,7 @@
 
 //! Watchers that fall behind the applier's feed catch up from the store.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use basisdb_proto::generated::basisdb::kv::v1::{CompactRequest, TxnRequest, WatchRequest};
 use connectrpc::ErrorCode;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -13,7 +13,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use super::cluster::Cluster;
 use super::streams::{records, take};
 use super::versioned::{ALL, append_all, put, txn};
-use super::wait_for_cluster_leader;
+use super::{WAIT_LIMIT, wait_for_cluster_leader, wait_on_runtime};
 use crate::config::StoreConfig;
 
 /// More writes than the feed holds for a watcher that does not read.
@@ -69,21 +69,37 @@ async fn invariant_a_lagging_watch_catches_up_from_history() -> Result<()> {
 async fn invariant_compaction_ends_a_lagging_watch() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 1 << 20).await?;
-    let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
-    let mut watch = cluster.apis[leader].watch_from(quiet()).await?;
+    let watched = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
+    let mut watch = cluster.apis[watched].watch_from(quiet()).await?;
     let first = write(&cluster, "a/0".to_owned()).await?;
     assert_eq!(vec![first], take(&mut watch, 1).await?);
 
     burst(&cluster, 0).await?;
     let second = write(&cluster, "a/1".to_owned()).await?;
+    // A new leader may take over during the burst, so read_index brings its store through `second`.
+    let cluster_ref = &cluster;
     cluster
         .group(&ALL)
-        .call(|node| {
-            cluster.apis[node]
+        .call(|node| async move {
+            cluster_ref.runtimes[node].read_index().await?;
+            cluster_ref.apis[node]
                 .compact_below(CompactRequest { revision: second, ..Default::default() })
+                .await
         })
         .await??;
-    let ended = watch.next().await.expect("the watch ends with an error");
+    // Wait until the watched node applies the compaction before polling the stream.
+    wait_on_runtime(
+        &cluster.runtimes[watched],
+        "watched node never applied compaction past the lagging watch",
+        || async {
+            Ok((cluster.states[watched].read().await.store.watermark() >= second).then_some(()))
+        },
+    )
+    .await?;
+    let ended = tokio::time::timeout(WAIT_LIMIT, watch.next())
+        .await
+        .context("lagging watch never reported compaction")?
+        .expect("the watch ends with an error");
     let error = ended.expect_err("the watch is refused past the watermark");
     assert_eq!(ErrorCode::OutOfRange, error.code, "{error:?}");
     let watermark = format!("the compaction watermark is {second}");
