@@ -132,12 +132,12 @@ its span, leader and size.
 ### Revisions
 
 Today a revision is its range's log index. Revisions are becoming commit times, laid out as
-`(microseconds since the Unix epoch << 12) | logical` in the same 64-bit field. One integer compares,
-sorts and indexes as one value, and it fits a signed 64-bit integer until 2041-05-10, then an
-unsigned one until 2112. Microseconds match the precision of the clock's uncertainty bound. The 12
-logical bits order up to 4,096 commits per microsecond on one range, and a full microsecond rolls
-to the next one. To read a revision, `revision >> 12` is Unix microseconds and `revision & 0xFFF`
-is the logical counter, so `7356479738361675779` is `2026-11-30T05:12:41.123456Z #3`.
+`(microseconds since the Unix epoch << 11) | logical` in the same 64-bit field. One integer compares,
+sorts and indexes as one value, and it fits a signed 64-bit integer until 2112, so SQL `BIGINT` and
+JSON hold it unchanged. Microseconds match the precision of the clock's uncertainty bound. The 11
+logical bits order up to 2,048 commits per microsecond on one range, and a full microsecond rolls
+to the next one. To read a revision, `revision >> 11` is Unix microseconds and `revision & 0x7FF`
+is the logical counter, so `3678239869180837891` is `2026-11-30T05:12:41.123456Z #3`.
 
 ### Sessions and retries
 

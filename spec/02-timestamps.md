@@ -67,25 +67,26 @@ In this document `now()` means `now_interval()`.
 A commit timestamp is one unsigned 64-bit integer, the **revision**:
 
 ```rust
-/// (microseconds since the Unix epoch, UTC) << 12 | logical
+/// (microseconds since the Unix epoch, UTC) << 11 | logical
 struct Revision(u64);
 ```
 
-- The high 52 bits are microseconds since the Unix epoch in the provider's
-  time scale. They last until 2112-09-17.
-- The low 12 bits are the logical counter, which orders up to 4,096 commits
+- Bits 11 to 62 are microseconds since the Unix epoch in the provider's
+  time scale, 52 bits that last until 2112-09-17.
+- The low 11 bits are the logical counter, which orders up to 2,048 commits
   in one microsecond on one range.
+- The top bit is always 0, so every revision is below 2^63.
 - Plain integer order is timestamp order: microseconds first, then logical.
 - The successor of a revision is the revision plus 1. When a microsecond's
-  logical counter is exhausted at 4,095, the successor is the next
+  logical counter is exhausted at 2,047, the successor is the next
   microsecond with logical 0. The carry is plain addition, so every replica
   computes the same successor.
-- Revision 0 precedes every version and names an empty snapshot. `u64::MAX`
-  is reserved and never assigned.
+- Revision 0 precedes every version and names an empty snapshot. Values at
+  or above 2^63 are never assigned.
 
 **From the interval.** The provider reports whole microseconds, so a
-revision taken from `now().latest` is `latest << 12`, with logical 0. The
-instant of a revision `r` is `r >> 12` microseconds, and commit-wait compares
+revision taken from `now().latest` is `latest << 11`, with logical 0. The
+instant of a revision `r` is `r >> 11` microseconds, and commit-wait compares
 `now().earliest` with that instant.
 
 **On the wire.** The API's `revision` fields keep their name and their 64-bit
@@ -93,21 +94,19 @@ integer type, and mean commit time instead of a per-range log index. Revisions
 from different ranges compare directly. JSON carries a revision as a decimal
 string, as for every 64-bit integer, so no JSON parser rounds it.
 
-**Signed consumers.** The 64 bits leave no sign bit. A signed 64-bit integer,
-as in SQL `BIGINT`, holds a revision as a non-negative number only until
-2041-05-10, when microseconds reach 2^51. After that date a signed consumer
-sees negative revisions that sort before older ones. Systems that store
-revisions as signed integers must read them as unsigned.
+**Signed consumers.** The top bit stays 0 until 2112-09-17, so a signed
+64-bit integer, as in SQL `BIGINT`, holds every revision as a non-negative
+number in the same order, and signed and unsigned readers agree.
 
 **Human form.** Tools and docs print a revision as its UTC instant to the
 microsecond and its logical counter:
 
 ```text
-2026-11-30T05:12:41.123456Z #3   =   7356479738361675779
+2026-11-30T05:12:41.123456Z #3   =   3678239869180837891
 ```
 
-Decoding: `7356479738361675779 >> 12 = 1796015561123456` Unix microseconds,
-which is 2026-11-30T05:12:41.123456Z, and `7356479738361675779 & 0xFFF = 3`.
+Decoding: `3678239869180837891 >> 11 = 1796015561123456` Unix microseconds,
+which is 2026-11-30T05:12:41.123456Z, and `3678239869180837891 & 0x7FF = 3`.
 
 The storage encoding is in [14-storage.md](14-storage.md#keys).
 
@@ -225,7 +224,7 @@ condition.
 BasisDB acknowledges a write at timestamp `t` only after:
 
 ```text
-now().earliest > (t >> 12) microseconds
+now().earliest > (t >> 11) microseconds
 ```
 
 A read at snapshot `s` returns only after `now().earliest` passes the instant
@@ -246,7 +245,7 @@ headroom plus twice the uncertainty, which overlaps its admission round.
 **Why writes wait.** Suppose `T1` is acknowledged before `T2` starts. At the
 acknowledgment real time is past `t1`, because `earliest > t1`. `T2` takes a
 timestamp at or above some `now().latest`, which is at or above real time.
-Both bounds are whole microseconds, so `earliest > t1 >> 12` puts real time,
+Both bounds are whole microseconds, so `earliest > t1 >> 11` puts real time,
 and every later `latest`, at least one microsecond past `t1`'s instant.
 Therefore `t2 > t1`, and timestamp order respects real-time order.
 
@@ -311,7 +310,9 @@ Mixing the two domains is an error.
 
 **One integer.** A single 64-bit revision compares with one instruction,
 indexes as one fixed-width column, and fits every API field that already
-carries a revision. Microseconds match the precision of the bounded-time
+carries a revision, signed or unsigned. Eleven logical bits rather than
+twelve keep the top bit clear until 2112, at the cost of half the commits per
+microsecond, which no range approaches. Microseconds match the precision of the bounded-time
 provider, whose uncertainty is tens of microseconds, so finer physical bits
 would only record noise. The logical bits carry the order within a
 microsecond, which a range needs only when it commits more than once in one.
@@ -360,10 +361,10 @@ at once.
 | Invariant | Model test | Fault injection | History check |
 |---|---|---|---|
 | Containment | Contract tests feed malformed, inverted, too-wide and unhealthy intervals, and each fails with its typed error. | The production provider loses synchronization, steps the clock and suspends the host. The node becomes unready and never assigns a timestamp. | None. A mock proves protocol logic, not the host guarantee. |
-| Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log, including 5,000 commits in one microsecond, which carry into the next microsecond at logical 4,095. A mutant that drops `last + 1` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
+| Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log, including 3,000 commits in one microsecond, which carry into the next microsecond at logical 2,047. A mutant that drops `last + 1` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
 | Closed is final | Random admissions at random timestamps against a model of `closed`. A mutant that checks admission at proposal instead of at apply must admit below `closed`. | Partition the leader after it proposes an empty entry. `always("no admission at or below a committed closed")` and `sometimes("late refusal")`. | Elle list-append across ranges finds no G-single or G2 cycle. |
 | Uniqueness | Two coordinators pick one timestamp for overlapping ranges, and at most one is admitted per range. | `sometimes("duplicate timestamp refused")` under a coordinator clock fault that repeats timestamps. | Elle finds no G0 write cycle. |
-| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip the human form and decode `revision >> 12` to Unix microseconds. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
+| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip the human form and decode `revision >> 11` to Unix microseconds. A revision whose top bit is set is refused. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
 | No silent mode change | Startup without the provider fails. Losing it at run time fails every bounded-time operation with the typed error. | Kill the provider daemon mid-run. `always("no write acknowledged without a healthy interval")`. | None. |
 
 ## References

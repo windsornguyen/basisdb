@@ -118,8 +118,9 @@ at or below `s` of each user key.
    Plain integer order of revisions is timestamp order, so a key's versions
    sort from the newest timestamp to the oldest. The logical counter is the
    low bits of the same integer, so ties within a microsecond, and the carry
-   into the next microsecond at logical 4,095, need no separate field or
-   case.
+   into the next microsecond at logical 2,047, need no separate field or
+   case. This holds for every u64, so it holds for every revision below
+   2^63.
 5. **Kind never reorders versions.** Within a range a key has at most one
    version per timestamp, except an intent and its resolved version in intent
    mode, where the intent sorts first so readers find it.
@@ -127,10 +128,11 @@ at or below `s` of each user key.
    at or after `escape(a) || 0x00 0x00` and before `escape(b) || 0x00 0x00`, by
    1 through 3.
 
-Without escaping, the suffix breaks order. The inverted revision of any
-assignable timestamp starts with a byte above `0x00`, today `0x99`. The key
-`a` then encodes as `0x61 0x99 ...`, which sorts after the key `a\0` at `0x61
-0x00 ...`, although `a` precedes `a\0`.
+Without escaping, the suffix breaks order. Every revision is below 2^63, so
+its inverted form is at least 2^63 and starts with a byte of at least `0x80`,
+today `0xCC`. The key `a` then encodes as `0x61 0xCC ...`, which sorts after
+the key `a\0` at `0x61 0x00 ...`, although `a` precedes `a\0`. The same bound
+means a suffix never begins with `0x00`.
 
 User keys are at most 1,280 bytes, the longest namespaced key the API admits,
 so a stored key is at most 2,571 bytes. Dialects and tables order their keys
@@ -487,7 +489,7 @@ order. A separate intent keyspace costs a second lookup on every read.
 | Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
 | Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
 | Range tombstones | The range-delete model of 01-mvcc.md runs against the engine across flushes, overlapping deletes, fragmentation, whole-file drops and splits. A mutant that drops a whole file whose maximum timestamp equals the tombstone's must fail. | Delete large spans while writes, watches, compactions and snapshot installs run. `sometimes("a file dropped unread")` and `always("replica digests match at equal applied index")`. | Elle list-append with range deletes finds no anomaly. |
-| Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 4,095 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
+| Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 2,047 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
 | Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
 ## References
