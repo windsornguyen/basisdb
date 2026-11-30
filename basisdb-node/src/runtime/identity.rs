@@ -21,10 +21,10 @@ use dedalus_raft::raft::Persistent;
 use dedalus_raft::{ConfigChange, LogIndex, NodeId};
 use fs_err as fs;
 use thiserror::Error;
-use tokio::time::{Duration, Instant, sleep};
+use tokio::time::{Duration, sleep};
 use tracing::{error, info, warn};
 
-use super::read::wait_for;
+use super::inputs::Input;
 use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, STALE_PREFIX};
@@ -36,6 +36,7 @@ const REJOIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Long enough for the leader to add the learner, catch it up and swap it in.
 const REJOIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(20);
+const CAUGHT_UP: &str = "rejoining member did not catch up";
 
 #[derive(Debug, Error)]
 #[error(
@@ -59,16 +60,17 @@ impl fmt::Display for Slots {
 }
 
 impl RaftRuntime {
-    /// Persist the Raft state and return it, for the node to vouch for with
-    /// every other range's. The caller has stopped every RPC and the driver,
-    /// so nothing steps after the save.
+    /// The durable Raft state, for the node to vouch for with every other range's. A runtime
+    /// that never ran writes its state now. One that ran returns what its Ready loop left once
+    /// it ends, and a crashed or failed one has nothing to vouch for.
     pub(crate) async fn flush(&self) -> Result<Persistent, RuntimeError> {
-        if self.failed() {
-            return Err(RuntimeError::Failed);
+        if let Some(parked) = lock_std(&self.parked).as_mut() {
+            let record = parked.staged.stage(parked.node.persistent())?;
+            parked.wal.write(&record)?;
+            return Ok(parked.staged.persistent().clone());
         }
-        let mut machine = self.machine.lock().await;
-        self.write_queued(&mut machine)?;
-        Ok(machine.staged.persistent().clone())
+        self.ended().await;
+        lock_std(&self.shared.stopped).clone().ok_or(RuntimeError::Failed)
     }
 
     pub(crate) fn member(&self) -> MemberId {
@@ -86,14 +88,20 @@ impl RaftRuntime {
         let stale = self.config.stale_dir(stale);
         while let Err(lost) = self.request_rejoin(rollback, &stale).await {
             error!(error = %lost, "rejoin failed");
-            *lock_std(&self.quorum_lost) = Some(lost.to_string());
+            self.lose_quorum(Some(lost.to_string()));
             sleep(REJOIN_INTERVAL).await;
         }
         self.wait_until_voting().await;
-        *lock_std(&self.quorum_lost) = None;
         remove_stale(&self.config).map_err(|source| RuntimeError::Retire { dir: stale, source })?;
+        self.lose_quorum(None);
         info!(member = %self.member, "rejoined as a voter and removed stale state");
         Ok(())
+    }
+
+    /// Record why this member cannot serve, and wake status watchers to read the new mode.
+    fn lose_quorum(&self, lost: Option<String>) {
+        *lock_std(&self.quorum_lost) = lost;
+        self.shared.status.send_modify(|_| {});
     }
 
     async fn request_rejoin(&self, rollback: &Rollback, stale: &Path) -> Result<(), QuorumLost> {
@@ -102,7 +110,7 @@ impl RaftRuntime {
             member_id: self.member.node().0,
             raft_addr: self.config.raft_addr.to_string(),
             client_addr: self.config.client_addr.to_string(),
-            range_id: self.range.0,
+            range_id: self.shared.range.0,
             ..Default::default()
         };
         let mut refused = Vec::new();
@@ -124,23 +132,11 @@ impl RaftRuntime {
 
     /// Wait until this member is a voter and the entry that made it one has applied.
     async fn wait_until_voting(&self) {
-        let mut voting_by = None;
-        loop {
-            let notified = self.progress.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let machine = self.machine.lock().await;
-                let node = &machine.node;
-                if voting_by.is_none() && node.configuration().is_voter(self.member.node()) {
-                    voting_by = Some(node.persistent().log.last_index());
-                }
-                if voting_by.is_some_and(|index| node.last_applied() >= index) {
-                    return;
-                }
-            }
-            notified.await;
-        }
+        let member = self.member.node();
+        let mut status = self.status();
+        let voting = status.wait_for(|status| status.configuration.is_voter(member)).await;
+        let Ok(by) = voting.map(|status| status.last_index) else { return };
+        let _ = status.wait_for(|status| status.applied >= by).await;
     }
 
     /// Replace the member serving `member`'s slot with `member` (§4.3), on the leader.
@@ -150,15 +146,15 @@ impl RaftRuntime {
         raft_addr: SocketAddr,
         client_addr: SocketAddr,
     ) -> Result<LogIndex, ConnectError> {
-        let configuration = {
-            let machine = self.machine.lock().await;
-            if !machine.node.is_leader() {
-                return Err(self.not_leader(machine.node.leader()));
+        let (configuration, commit) = {
+            let status = self.shared.status.borrow();
+            if status.role != "leader" {
+                return Err(self.not_leader(status.leader));
             }
-            machine.node.configuration()
+            (status.configuration.clone(), status.commit)
         };
         if configuration.is_voter(member.node()) {
-            return Ok(self.machine.lock().await.node.commit_index());
+            return Ok(commit);
         }
         if !configuration.is_learner(member.node()) {
             let newest = configuration
@@ -180,7 +176,7 @@ impl RaftRuntime {
             self.change_membership(ConfigChange::AddLearner(member.node())).await?;
         }
         self.wait_until_caught_up(member.node()).await?;
-        let configuration = self.configuration().await;
+        let configuration = self.configuration();
         let other_slots = |id: &NodeId| MemberId::from(*id).slot() != member.slot();
         let voters = configuration.voters().filter(other_slots).chain([member.node()]).collect();
         let learners = configuration.learners().filter(other_slots).collect();
@@ -189,23 +185,10 @@ impl RaftRuntime {
 
     /// Wait until a learner holds everything committed when the wait began (§4.2.1:
     /// catch a new server up as a non-voting member before it votes).
-    async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
-        let deadline = Instant::now() + CATCH_UP_TIMEOUT;
-        loop {
-            let notified = self.progress.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let machine = self.machine.lock().await;
-                let Some(matched) = machine.node.match_index(learner) else {
-                    return Err(self.not_leader(machine.node.leader()));
-                };
-                if matched >= machine.node.commit_index() {
-                    return Ok(());
-                }
-            }
-            wait_for(deadline, notified, "rejoining member did not catch up").await?;
-        }
+    pub(crate) async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.ask(Input::CaughtUp(learner, reply))?;
+        self.await_answer(answer, CATCH_UP_TIMEOUT, CAUGHT_UP).await
     }
 }
 

@@ -6,7 +6,6 @@
 //! Txn, Range and Compact on three nodes, through the calls the RPCs make.
 
 use std::ops::Bound;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
@@ -18,7 +17,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{
 use connectrpc::{ConnectError, ErrorCode};
 
 use super::cluster::Cluster;
-use super::{not_leader, outcome_unknown, wait_for_cluster_leader};
+use super::{not_leader, outcome_unknown, until, wait_for_cluster_leader};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::StoreConfig;
 use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS};
@@ -123,21 +122,6 @@ async fn append_once(cluster: &Cluster, nodes: &[usize], seq: u64, mut head: u64
     bail!("append {seq} found no stable leader")
 }
 
-/// Wait up to five seconds for `check` to hold.
-pub(super) async fn wait_until<F, Fut>(check: F) -> Result<()>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<bool>>,
-{
-    for _ in 0..500 {
-        if check().await? {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("the condition did not hold within five seconds")
-}
-
 fn values(response: &RangeResponse) -> Vec<(&[u8], &[u8])> {
     response.kvs.iter().map(|kv| (kv.key.as_slice(), kv.value.as_slice())).collect()
 }
@@ -197,8 +181,10 @@ async fn invariant_append_commits_on_the_head_it_read() -> Result<()> {
     let refused = cluster.apis[follower].range_at(range(b"s/", b"s0", 0)).await;
     assert_refused(refused, ErrorCode::FailedPrecondition, "not leader");
     // A quorum without this follower may have committed the revision it is about to serve.
-    wait_until(|| async { Ok(cluster.states[follower].read().await.applied >= revisions[0]) })
-        .await?;
+    until(&[&cluster.runtimes[follower]], || async {
+        Ok(cluster.states[follower].read().await.applied >= revisions[0])
+    })
+    .await?;
     let at_follower = cluster.apis[follower].range_at(range(b"s/", b"s0", revisions[0])).await?;
     assert_eq!(values(&past), values(&at_follower), "a follower serves a past revision");
 
@@ -274,7 +260,7 @@ async fn invariant_snapshots_keep_the_leader() -> Result<()> {
         assert!(response.succeeded, "append {seq} found the head moved from {head}");
         head = response.revision;
     }
-    assert_eq!("leader", cluster.runtimes[leader].mode().await);
+    assert_eq!("leader", cluster.runtimes[leader].mode());
     Ok(())
 }
 
@@ -325,7 +311,7 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
     assert!(txn(&cluster, &ALL, wide).await?.succeeded, "every wide compare holds");
 
     for node in ALL {
-        wait_until(|| async {
+        until(&[&cluster.runtimes[node]], || async {
             let state = cluster.states[node].read().await;
             Ok(state.store.applied() >= heavy.revision)
         })
@@ -390,7 +376,7 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
     assert_eq!(deleted.revision, compacted.revision);
     for node in ALL {
         let bytes = || async { Ok(cluster.states[node].read().await.store.bytes() == 0) };
-        wait_until(bytes).await?;
+        until(&[&cluster.runtimes[node]], bytes).await?;
     }
     let more = TxnRequest { success: vec![put(b"full/b", &[2; 4000])], ..Default::default() };
     assert!(txn(&cluster, &ALL, more).await?.succeeded);

@@ -3,197 +3,76 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Client proposals and the waiters that deliver their results.
+//! Client proposals, and the client errors the Ready loop's refusals become.
 
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
-
-use connectrpc::ConnectError;
-use dedalus_raft::{Command, LogIndex, ProposeError};
+use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
+use connectrpc::{ConnectError, ErrorDetail};
+use dedalus_raft::{ConfigChangeError, NodeId, ProposeError, TransferError};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
-use tracing::warn;
+use tokio::time::{Duration, timeout};
 
-use super::{PROPOSAL_TIMEOUT, RaftMachine, RaftRuntime, RuntimeError, runtime_connect_error};
-use crate::command::{KvApplyResult, KvCommand, KvEntry};
+use super::inputs::{Input, Refusal};
+use super::{Answer, PROPOSAL_TIMEOUT, RaftRuntime, RuntimeError, encode, runtime_connect_error};
+use crate::command::{KvApplyResult, KvCommand};
+use crate::incarnation::MemberId;
 use crate::transport::MAX_COMMAND_BYTES;
 
-const MAX_BATCH: usize = 256;
-
-type Proposed = oneshot::Receiver<Result<KvApplyResult, ConnectError>>;
-
-pub(super) struct PendingProposal {
-    pub(super) id: u64,
-    pub(super) command: Vec<u8>,
-    pub(super) sender: oneshot::Sender<Result<KvApplyResult, ConnectError>>,
-}
-
-impl PendingProposal {
-    pub(super) fn complete(self, command: &Command, result: Result<KvApplyResult, ConnectError>) {
-        let result = if self.command == command.0 {
-            result
-        } else {
-            Err(ConnectError::aborted("Raft proposal was superseded"))
-        };
-        let _ = self.sender.send(result);
-    }
-}
-
-/// Removes a proposal's waiter if its caller gives up before Raft applies it.
-struct PendingCleanup {
-    waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    id: u64,
-}
-
-impl Drop for PendingCleanup {
-    fn drop(&mut self) {
-        lock_waiters(&self.waiters).retain(|_, pending| pending.id != self.id);
-    }
-}
+/// The Connect type name of the detail on every not-leader refusal.
+const NOT_LEADER_TYPE: &str = "basisdb.kv.v1.NotLeader";
 
 impl RaftRuntime {
-    /// Queue a command for the flusher and wait for its result.
+    /// Propose a command and wait for the result of the entry that applied it.
     pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
         let started = tokio::time::Instant::now();
-        let (proposal_id, receiver) = self.enqueue(command)?;
-        let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
-        match timeout(PROPOSAL_TIMEOUT, receiver).await {
-            Ok(Ok(result)) => {
-                self.proposals.observe(started.elapsed().as_secs_f64());
-                result
-            }
-            Ok(Err(_)) => Err(ConnectError::aborted("Raft proposal was dropped")),
-            Err(_) => Err(ConnectError::unavailable("Raft proposal timed out")),
-        }
-    }
-
-    /// A deposed leader cannot say when, or whether, its proposals past `committed` apply, so their
-    /// callers retry now.
-    pub(super) fn fail_waiters(&self, committed: LogIndex) {
-        for (_, pending) in lock_waiters(&self.waiters).extract_if(|index, _| *index > committed) {
-            let _ =
-                pending.sender.send(Err(ConnectError::unavailable("leadership changed; retry")));
-        }
-    }
-
-    /// Queue a command for the flusher without waiting for it.
-    pub(super) fn enqueue(&self, command: KvCommand) -> Result<(u64, Proposed), ConnectError> {
-        if self.failed() {
-            return Err(runtime_connect_error(&RuntimeError::Failed));
-        }
-        let proposal_id = self
-            .next_proposal_id
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
-        let entry = KvEntry { at_ms: unix_time_ms()?, command };
-        let command = postcard::to_stdvec(&entry)
-            .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
+        let command = encode(command)?;
         // An entry no message can carry would stall replication at its index for good.
-        if command.len() > MAX_COMMAND_BYTES {
+        if command.0.len() > MAX_COMMAND_BYTES {
             return Err(ConnectError::invalid_argument(format!(
                 "the request encodes to a {}-byte log entry, over the limit of {MAX_COMMAND_BYTES} bytes",
-                command.len()
+                command.0.len()
             )));
         }
-        let (sender, receiver) = oneshot::channel();
-        lock_queue(&self.queue).push(PendingProposal { id: proposal_id, command, sender });
-        self.flush.notify_one();
-        Ok((proposal_id, receiver))
+        let (reply, answer) = oneshot::channel();
+        self.ask(Input::Propose(command, reply))?;
+        let result = self.await_answer(answer, PROPOSAL_TIMEOUT, "Raft proposal timed out").await;
+        if result.is_ok() {
+            self.proposals.observe(started.elapsed().as_secs_f64());
+        }
+        result
     }
 
-    /// Each time the store's revision passes a multiple of a tenth of
-    /// `retain_versions`, propose discarding the history older than
-    /// `retain_versions`. Compaction is a log entry, so every replica
-    /// discards the same history at the same index, and it writes no key,
-    /// so it never triggers another.
-    pub(super) fn compact_history(&self, before: LogIndex, after: LogIndex) {
-        let retain = self.config.store.retain_versions;
-        let every = (retain / 10).max(1);
-        let below = after.saturating_sub(retain);
-        if below == 0 || before / every == after / every {
-            return;
-        }
-        // Nothing waits for the result: a refused or lost compaction is retried at the next tenth.
-        if let Err(error) = self.enqueue(KvCommand::Compact { below }) {
-            warn!(%error, below, "could not propose compaction");
-        }
+    /// Send the Ready loop a request whose answer the caller awaits.
+    pub(super) fn ask(&self, input: Input) -> Result<(), ConnectError> {
+        self.send(input).map_err(|error| runtime_connect_error(&error))
     }
 
-    /// Propose queued commands in batches; new ones queue behind a batch's fsync (§10.2.2).
-    pub(super) async fn flush_proposals(self: Arc<Self>) -> Result<(), RuntimeError> {
-        loop {
-            tokio::select! {
-                () = self.flush.notified() => {}
-                () = self.stopped() => return Ok(()),
-            }
-            let mut machine = self.machine.lock().await;
-            loop {
-                let batch = {
-                    let mut queue = lock_queue(&self.queue);
-                    let len = queue.len().min(MAX_BATCH);
-                    queue.drain(..len).collect::<Vec<_>>()
-                };
-                if batch.is_empty() {
-                    break;
-                }
-                self.propose_batch(&mut machine, batch)?;
-            }
-        }
-    }
-
-    fn propose_batch(
+    /// Wait for the loop's answer. A loop that ended drops the reply.
+    pub(super) async fn await_answer<T>(
         &self,
-        machine: &mut RaftMachine,
-        batch: Vec<PendingProposal>,
-    ) -> Result<(), RuntimeError> {
-        if self.failed() {
-            return Err(RuntimeError::Failed);
+        answer: Answer<T>,
+        within: Duration,
+        expired: &'static str,
+    ) -> Result<T, ConnectError> {
+        match timeout(within, answer).await {
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(refusal))) => Err(self.refused(refusal)),
+            Ok(Err(_)) => Err(runtime_connect_error(&RuntimeError::Failed)),
+            Err(_) => Err(ConnectError::unavailable(expired)),
         }
-        let commands = batch.iter().map(|pending| Command(pending.command.clone())).collect();
-        let was_leader = machine.node.is_leader();
-        let (first, effects) = match machine.node.propose_batch(commands) {
-            Ok(proposed) => proposed,
-            Err(error) => {
-                for pending in batch {
-                    let _ = pending.sender.send(Err(self.propose_error(&error)));
-                }
-                return Ok(());
-            }
-        };
-        lock_waiters(&self.waiters).extend((first..).zip(batch));
-        self.dispatch(machine, effects, was_leader).map_err(|error| self.fail(error))
     }
-}
 
-fn lock_queue(queue: &StdMutex<Vec<PendingProposal>>) -> StdMutexGuard<'_, Vec<PendingProposal>> {
-    match queue.lock() {
-        Ok(queue) => queue,
-        Err(_poisoned) => std::process::abort(),
+    fn refused(&self, refusal: Refusal) -> ConnectError {
+        match refusal {
+            Refusal::NotLeader(hint) => self.not_leader(hint),
+            Refusal::Propose(error) => self.propose_error(&error),
+            Refusal::ConfigChange(error) => config_change_error(&error),
+            Refusal::Transfer(error) => transfer_error(&error),
+            Refusal::Superseded => ConnectError::aborted("Raft proposal was superseded"),
+            Refusal::LeadershipChanged => ConnectError::unavailable("leadership changed; retry"),
+            Refusal::Applied(error) => error,
+        }
     }
-}
 
-// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock
-// (§6.3: "the leader augments each command that it appends to the Raft log with its current time").
-#[expect(clippy::disallowed_types, reason = "the leader stamps proposals with wall-clock time")]
-fn unix_time_ms() -> Result<u64, ConnectError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ConnectError::internal("system clock is before the Unix epoch"))?;
-    u64::try_from(elapsed.as_millis())
-        .map_err(|_| ConnectError::internal("system clock is past the u64 millisecond range"))
-}
-
-pub(super) fn lock_waiters(
-    waiters: &StdMutex<HashMap<LogIndex, PendingProposal>>,
-) -> StdMutexGuard<'_, HashMap<LogIndex, PendingProposal>> {
-    match waiters.lock() {
-        Ok(waiters) => waiters,
-        Err(_poisoned) => std::process::abort(),
-    }
-}
-
-impl RaftRuntime {
     fn propose_error(&self, error: &ProposeError) -> ConnectError {
         match error {
             ProposeError::NotLeader { leader_hint } => self.not_leader(*leader_hint),
@@ -201,4 +80,60 @@ impl RaftRuntime {
             ProposeError::TransferInProgress => ConnectError::aborted(error.to_string()),
         }
     }
+
+    /// Refuse as a follower, naming the leader's slot and client API as a typed detail.
+    pub(crate) fn not_leader(&self, leader_hint: Option<NodeId>) -> ConnectError {
+        let range = self.shared.range;
+        let slot = leader_hint.map(|leader| MemberId::from(leader).slot());
+        let client_addr = match self.shared.clients.read() {
+            Ok(clients) => slot.and_then(|slot| clients.get(&slot).copied()),
+            Err(_poisoned) => std::process::abort(),
+        };
+        let client_url = client_addr.map(|addr| format!("http://{addr}"));
+        let message = match (slot, &client_url) {
+            (Some(slot), Some(url)) => {
+                format!("not leader of range {range}; the leader is node {slot} at {url}")
+            }
+            (Some(slot), None) => format!("not leader of range {range}; the leader is node {slot}"),
+            (None, _) => format!("not leader of range {range}; no leader is known"),
+        };
+        let detail = NotLeader {
+            slot: slot.map_or(0, |slot| u64::from(slot.0)),
+            client_url: client_url.unwrap_or_default(),
+            range_id: range.0,
+            ..Default::default()
+        };
+        let mut error_detail = ErrorDetail::from_message(NOT_LEADER_TYPE, &detail);
+        error_detail.debug = serde_json::to_value(&detail).ok();
+        ConnectError::failed_precondition(message).with_detail(error_detail)
+    }
+}
+
+fn transfer_error(error: &TransferError) -> ConnectError {
+    match error {
+        TransferError::TransferInProgress => ConnectError::aborted(error.to_string()),
+        TransferError::TargetIsSelf => ConnectError::invalid_argument(error.to_string()),
+        TransferError::NotLeader | TransferError::TargetNotVoter => {
+            ConnectError::failed_precondition(error.to_string())
+        }
+    }
+}
+
+pub(super) fn config_change_error(error: &ConfigChangeError) -> ConnectError {
+    match error {
+        ConfigChangeError::ChangeInProgress => ConnectError::aborted(error.to_string()),
+        ConfigChangeError::CurrentTermNotCommitted => ConnectError::unavailable(error.to_string()),
+        _ => ConnectError::failed_precondition(error.to_string()),
+    }
+}
+
+// Session expiry runs on the time the leader stamps into each entry, never a replica's own clock
+// (§6.3: "the leader augments each command that it appends to the Raft log with its current time").
+#[expect(clippy::disallowed_types, reason = "the leader stamps proposals with wall-clock time")]
+pub(super) fn unix_time_ms() -> Result<u64, ConnectError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ConnectError::internal("system clock is before the Unix epoch"))?;
+    u64::try_from(elapsed.as_millis())
+        .map_err(|_| ConnectError::internal("system clock is past the u64 millisecond range"))
 }
