@@ -26,6 +26,65 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type AtomicOp_Mutation int32
+
+const (
+	AtomicOp_MUTATION_UNSPECIFIED AtomicOp_Mutation = 0
+	// The sum, wrapping at param's width.
+	AtomicOp_MUTATION_ADD AtomicOp_Mutation = 1
+	// The larger, or param when the key is absent.
+	AtomicOp_MUTATION_MAX AtomicOp_Mutation = 2
+	// The smaller, or param when the key is absent.
+	AtomicOp_MUTATION_MIN AtomicOp_Mutation = 3
+	// The value followed by param, unless that passes the value limit.
+	AtomicOp_MUTATION_APPEND_IF_FITS AtomicOp_Mutation = 4
+)
+
+// Enum value maps for AtomicOp_Mutation.
+var (
+	AtomicOp_Mutation_name = map[int32]string{
+		0: "MUTATION_UNSPECIFIED",
+		1: "MUTATION_ADD",
+		2: "MUTATION_MAX",
+		3: "MUTATION_MIN",
+		4: "MUTATION_APPEND_IF_FITS",
+	}
+	AtomicOp_Mutation_value = map[string]int32{
+		"MUTATION_UNSPECIFIED":    0,
+		"MUTATION_ADD":            1,
+		"MUTATION_MAX":            2,
+		"MUTATION_MIN":            3,
+		"MUTATION_APPEND_IF_FITS": 4,
+	}
+)
+
+func (x AtomicOp_Mutation) Enum() *AtomicOp_Mutation {
+	p := new(AtomicOp_Mutation)
+	*p = x
+	return p
+}
+
+func (x AtomicOp_Mutation) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AtomicOp_Mutation) Descriptor() protoreflect.EnumDescriptor {
+	return file_basisdb_kv_v1_kv_proto_enumTypes[0].Descriptor()
+}
+
+func (AtomicOp_Mutation) Type() protoreflect.EnumType {
+	return &file_basisdb_kv_v1_kv_proto_enumTypes[0]
+}
+
+func (x AtomicOp_Mutation) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AtomicOp_Mutation.Descriptor instead.
+func (AtomicOp_Mutation) EnumDescriptor() ([]byte, []int) {
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{25, 0}
+}
+
 type Compare_Result int32
 
 const (
@@ -62,11 +121,11 @@ func (x Compare_Result) String() string {
 }
 
 func (Compare_Result) Descriptor() protoreflect.EnumDescriptor {
-	return file_basisdb_kv_v1_kv_proto_enumTypes[0].Descriptor()
+	return file_basisdb_kv_v1_kv_proto_enumTypes[1].Descriptor()
 }
 
 func (Compare_Result) Type() protoreflect.EnumType {
-	return &file_basisdb_kv_v1_kv_proto_enumTypes[0]
+	return &file_basisdb_kv_v1_kv_proto_enumTypes[1]
 }
 
 func (x Compare_Result) Number() protoreflect.EnumNumber {
@@ -75,7 +134,7 @@ func (x Compare_Result) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Compare_Result.Descriptor instead.
 func (Compare_Result) EnumDescriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{25, 0}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{27, 0}
 }
 
 type Compare_Target int32
@@ -114,11 +173,11 @@ func (x Compare_Target) String() string {
 }
 
 func (Compare_Target) Descriptor() protoreflect.EnumDescriptor {
-	return file_basisdb_kv_v1_kv_proto_enumTypes[1].Descriptor()
+	return file_basisdb_kv_v1_kv_proto_enumTypes[2].Descriptor()
 }
 
 func (Compare_Target) Type() protoreflect.EnumType {
-	return &file_basisdb_kv_v1_kv_proto_enumTypes[1]
+	return &file_basisdb_kv_v1_kv_proto_enumTypes[2]
 }
 
 func (x Compare_Target) Number() protoreflect.EnumNumber {
@@ -127,7 +186,7 @@ func (x Compare_Target) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Compare_Target.Descriptor instead.
 func (Compare_Target) EnumDescriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{25, 1}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{27, 1}
 }
 
 type Event_EventType int32
@@ -160,11 +219,11 @@ func (x Event_EventType) String() string {
 }
 
 func (Event_EventType) Descriptor() protoreflect.EnumDescriptor {
-	return file_basisdb_kv_v1_kv_proto_enumTypes[2].Descriptor()
+	return file_basisdb_kv_v1_kv_proto_enumTypes[3].Descriptor()
 }
 
 func (Event_EventType) Type() protoreflect.EnumType {
-	return &file_basisdb_kv_v1_kv_proto_enumTypes[2]
+	return &file_basisdb_kv_v1_kv_proto_enumTypes[3]
 }
 
 func (x Event_EventType) Number() protoreflect.EnumNumber {
@@ -173,7 +232,7 @@ func (x Event_EventType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Event_EventType.Descriptor instead.
 func (Event_EventType) EnumDescriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{31, 0}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{33, 0}
 }
 
 type RegisterSessionRequest struct {
@@ -1801,6 +1860,107 @@ func (x *DeleteRangeOpResult) GetPrevKvs() []*KeyValue {
 	return nil
 }
 
+// Atomic mutations. Each combines the key's value with param
+// when the transaction's entry applies, so writers of one key never lose a
+// compare and never retry. The integer mutations read the value and param as
+// little-endian unsigned integers as long as param, padding or truncating the
+// value to that length.
+type AtomicOp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	Mutation      AtomicOp_Mutation      `protobuf:"varint,2,opt,name=mutation,proto3,enum=basisdb.kv.v1.AtomicOp_Mutation" json:"mutation,omitempty"`
+	Param         []byte                 `protobuf:"bytes,3,opt,name=param,proto3" json:"param,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AtomicOp) Reset() {
+	*x = AtomicOp{}
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AtomicOp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AtomicOp) ProtoMessage() {}
+
+func (x *AtomicOp) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AtomicOp.ProtoReflect.Descriptor instead.
+func (*AtomicOp) Descriptor() ([]byte, []int) {
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *AtomicOp) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *AtomicOp) GetMutation() AtomicOp_Mutation {
+	if x != nil {
+		return x.Mutation
+	}
+	return AtomicOp_MUTATION_UNSPECIFIED
+}
+
+func (x *AtomicOp) GetParam() []byte {
+	if x != nil {
+		return x.Param
+	}
+	return nil
+}
+
+type AtomicOpResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AtomicOpResult) Reset() {
+	*x = AtomicOpResult{}
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AtomicOpResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AtomicOpResult) ProtoMessage() {}
+
+func (x *AtomicOpResult) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AtomicOpResult.ProtoReflect.Descriptor instead.
+func (*AtomicOpResult) Descriptor() ([]byte, []int) {
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{26}
+}
+
 type Compare struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Result Compare_Result         `protobuf:"varint,1,opt,name=result,proto3,enum=basisdb.kv.v1.Compare_Result" json:"result,omitempty"`
@@ -1821,7 +1981,7 @@ type Compare struct {
 
 func (x *Compare) Reset() {
 	*x = Compare{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[25]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1833,7 +1993,7 @@ func (x *Compare) String() string {
 func (*Compare) ProtoMessage() {}
 
 func (x *Compare) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[25]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1846,7 +2006,7 @@ func (x *Compare) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Compare.ProtoReflect.Descriptor instead.
 func (*Compare) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{25}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Compare) GetResult() Compare_Result {
@@ -1955,6 +2115,7 @@ type Op struct {
 	//	*Op_RequestRange
 	//	*Op_RequestPut
 	//	*Op_RequestDeleteRange
+	//	*Op_RequestAtomic
 	Request       isOp_Request `protobuf_oneof:"request"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1962,7 +2123,7 @@ type Op struct {
 
 func (x *Op) Reset() {
 	*x = Op{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[26]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1974,7 +2135,7 @@ func (x *Op) String() string {
 func (*Op) ProtoMessage() {}
 
 func (x *Op) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[26]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1987,7 +2148,7 @@ func (x *Op) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Op.ProtoReflect.Descriptor instead.
 func (*Op) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{26}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *Op) GetRequest() isOp_Request {
@@ -2024,6 +2185,15 @@ func (x *Op) GetRequestDeleteRange() *DeleteRangeOp {
 	return nil
 }
 
+func (x *Op) GetRequestAtomic() *AtomicOp {
+	if x != nil {
+		if x, ok := x.Request.(*Op_RequestAtomic); ok {
+			return x.RequestAtomic
+		}
+	}
+	return nil
+}
+
 type isOp_Request interface {
 	isOp_Request()
 }
@@ -2040,11 +2210,17 @@ type Op_RequestDeleteRange struct {
 	RequestDeleteRange *DeleteRangeOp `protobuf:"bytes,3,opt,name=request_delete_range,json=requestDeleteRange,proto3,oneof"`
 }
 
+type Op_RequestAtomic struct {
+	RequestAtomic *AtomicOp `protobuf:"bytes,4,opt,name=request_atomic,json=requestAtomic,proto3,oneof"`
+}
+
 func (*Op_RequestRange) isOp_Request() {}
 
 func (*Op_RequestPut) isOp_Request() {}
 
 func (*Op_RequestDeleteRange) isOp_Request() {}
+
+func (*Op_RequestAtomic) isOp_Request() {}
 
 type OpResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2053,6 +2229,7 @@ type OpResult struct {
 	//	*OpResult_ResponseRange
 	//	*OpResult_ResponsePut
 	//	*OpResult_ResponseDeleteRange
+	//	*OpResult_ResponseAtomic
 	Response      isOpResult_Response `protobuf_oneof:"response"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2060,7 +2237,7 @@ type OpResult struct {
 
 func (x *OpResult) Reset() {
 	*x = OpResult{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[27]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2072,7 +2249,7 @@ func (x *OpResult) String() string {
 func (*OpResult) ProtoMessage() {}
 
 func (x *OpResult) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[27]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2085,7 +2262,7 @@ func (x *OpResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpResult.ProtoReflect.Descriptor instead.
 func (*OpResult) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{27}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *OpResult) GetResponse() isOpResult_Response {
@@ -2122,6 +2299,15 @@ func (x *OpResult) GetResponseDeleteRange() *DeleteRangeOpResult {
 	return nil
 }
 
+func (x *OpResult) GetResponseAtomic() *AtomicOpResult {
+	if x != nil {
+		if x, ok := x.Response.(*OpResult_ResponseAtomic); ok {
+			return x.ResponseAtomic
+		}
+	}
+	return nil
+}
+
 type isOpResult_Response interface {
 	isOpResult_Response()
 }
@@ -2138,11 +2324,17 @@ type OpResult_ResponseDeleteRange struct {
 	ResponseDeleteRange *DeleteRangeOpResult `protobuf:"bytes,3,opt,name=response_delete_range,json=responseDeleteRange,proto3,oneof"`
 }
 
+type OpResult_ResponseAtomic struct {
+	ResponseAtomic *AtomicOpResult `protobuf:"bytes,4,opt,name=response_atomic,json=responseAtomic,proto3,oneof"`
+}
+
 func (*OpResult_ResponseRange) isOpResult_Response() {}
 
 func (*OpResult_ResponsePut) isOpResult_Response() {}
 
 func (*OpResult_ResponseDeleteRange) isOpResult_Response() {}
+
+func (*OpResult_ResponseAtomic) isOpResult_Response() {}
 
 type TxnRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -2159,7 +2351,7 @@ type TxnRequest struct {
 
 func (x *TxnRequest) Reset() {
 	*x = TxnRequest{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[28]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2171,7 +2363,7 @@ func (x *TxnRequest) String() string {
 func (*TxnRequest) ProtoMessage() {}
 
 func (x *TxnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[28]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2184,7 +2376,7 @@ func (x *TxnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnRequest.ProtoReflect.Descriptor instead.
 func (*TxnRequest) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{28}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TxnRequest) GetCompare() []*Compare {
@@ -2235,7 +2427,7 @@ type TxnResponse struct {
 
 func (x *TxnResponse) Reset() {
 	*x = TxnResponse{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[29]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2247,7 +2439,7 @@ func (x *TxnResponse) String() string {
 func (*TxnResponse) ProtoMessage() {}
 
 func (x *TxnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[29]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2260,7 +2452,7 @@ func (x *TxnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TxnResponse.ProtoReflect.Descriptor instead.
 func (*TxnResponse) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{29}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *TxnResponse) GetRevision() uint64 {
@@ -2297,7 +2489,7 @@ type WatchRequest struct {
 
 func (x *WatchRequest) Reset() {
 	*x = WatchRequest{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[30]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2309,7 +2501,7 @@ func (x *WatchRequest) String() string {
 func (*WatchRequest) ProtoMessage() {}
 
 func (x *WatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[30]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2322,7 +2514,7 @@ func (x *WatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRequest.ProtoReflect.Descriptor instead.
 func (*WatchRequest) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{30}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *WatchRequest) GetKey() []byte {
@@ -2357,7 +2549,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[31]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2369,7 +2561,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[31]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2382,7 +2574,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{31}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Event) GetType() Event_EventType {
@@ -2410,7 +2602,7 @@ type WatchResponse struct {
 
 func (x *WatchResponse) Reset() {
 	*x = WatchResponse{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[32]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2422,7 +2614,7 @@ func (x *WatchResponse) String() string {
 func (*WatchResponse) ProtoMessage() {}
 
 func (x *WatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[32]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2435,7 +2627,7 @@ func (x *WatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchResponse.ProtoReflect.Descriptor instead.
 func (*WatchResponse) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{32}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *WatchResponse) GetRevision() uint64 {
@@ -2464,7 +2656,7 @@ type CompactRequest struct {
 
 func (x *CompactRequest) Reset() {
 	*x = CompactRequest{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[33]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2476,7 +2668,7 @@ func (x *CompactRequest) String() string {
 func (*CompactRequest) ProtoMessage() {}
 
 func (x *CompactRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[33]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2489,7 +2681,7 @@ func (x *CompactRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactRequest.ProtoReflect.Descriptor instead.
 func (*CompactRequest) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{33}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CompactRequest) GetRevision() uint64 {
@@ -2516,7 +2708,7 @@ type CompactResponse struct {
 
 func (x *CompactResponse) Reset() {
 	*x = CompactResponse{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[34]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2528,7 +2720,7 @@ func (x *CompactResponse) String() string {
 func (*CompactResponse) ProtoMessage() {}
 
 func (x *CompactResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[34]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2541,7 +2733,7 @@ func (x *CompactResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompactResponse.ProtoReflect.Descriptor instead.
 func (*CompactResponse) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{34}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *CompactResponse) GetRevision() uint64 {
@@ -2568,7 +2760,7 @@ type NotLeader struct {
 
 func (x *NotLeader) Reset() {
 	*x = NotLeader{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[35]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2580,7 +2772,7 @@ func (x *NotLeader) String() string {
 func (*NotLeader) ProtoMessage() {}
 
 func (x *NotLeader) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[35]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2593,7 +2785,7 @@ func (x *NotLeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotLeader.ProtoReflect.Descriptor instead.
 func (*NotLeader) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{35}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *NotLeader) GetSlot() uint64 {
@@ -2627,7 +2819,7 @@ type CrossRange struct {
 
 func (x *CrossRange) Reset() {
 	*x = CrossRange{}
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[36]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2639,7 +2831,7 @@ func (x *CrossRange) String() string {
 func (*CrossRange) ProtoMessage() {}
 
 func (x *CrossRange) ProtoReflect() protoreflect.Message {
-	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[36]
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2652,7 +2844,7 @@ func (x *CrossRange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CrossRange.ProtoReflect.Descriptor instead.
 func (*CrossRange) Descriptor() ([]byte, []int) {
-	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{36}
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *CrossRange) GetRangeIds() []uint64 {
@@ -2798,7 +2990,18 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"\aprev_kv\x18\x03 \x01(\bR\x06prevKv\"c\n" +
 	"\x13DeleteRangeOpResult\x12\x18\n" +
 	"\adeleted\x18\x01 \x01(\x04R\adeleted\x122\n" +
-	"\bprev_kvs\x18\x02 \x03(\v2\x17.basisdb.kv.v1.KeyValueR\aprevKvs\"\xe4\x03\n" +
+	"\bprev_kvs\x18\x02 \x03(\v2\x17.basisdb.kv.v1.KeyValueR\aprevKvs\"\xe9\x01\n" +
+	"\bAtomicOp\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\fR\x03key\x12<\n" +
+	"\bmutation\x18\x02 \x01(\x0e2 .basisdb.kv.v1.AtomicOp.MutationR\bmutation\x12\x14\n" +
+	"\x05param\x18\x03 \x01(\fR\x05param\"w\n" +
+	"\bMutation\x12\x18\n" +
+	"\x14MUTATION_UNSPECIFIED\x10\x00\x12\x10\n" +
+	"\fMUTATION_ADD\x10\x01\x12\x10\n" +
+	"\fMUTATION_MAX\x10\x02\x12\x10\n" +
+	"\fMUTATION_MIN\x10\x03\x12\x1b\n" +
+	"\x17MUTATION_APPEND_IF_FITS\x10\x04\"\x10\n" +
+	"\x0eAtomicOpResult\"\xe4\x03\n" +
 	"\aCompare\x125\n" +
 	"\x06result\x18\x01 \x01(\x0e2\x1d.basisdb.kv.v1.Compare.ResultR\x06result\x125\n" +
 	"\x06target\x18\x02 \x01(\x0e2\x1d.basisdb.kv.v1.Compare.TargetR\x06target\x12\x10\n" +
@@ -2819,17 +3022,19 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"\n" +
 	"TARGET_MOD\x10\x02\x12\x10\n" +
 	"\fTARGET_VALUE\x10\x03B\x0e\n" +
-	"\ftarget_union\"\xde\x01\n" +
+	"\ftarget_union\"\xa0\x02\n" +
 	"\x02Op\x12B\n" +
 	"\rrequest_range\x18\x01 \x01(\v2\x1b.basisdb.kv.v1.RangeRequestH\x00R\frequestRange\x127\n" +
 	"\vrequest_put\x18\x02 \x01(\v2\x14.basisdb.kv.v1.PutOpH\x00R\n" +
 	"requestPut\x12P\n" +
-	"\x14request_delete_range\x18\x03 \x01(\v2\x1c.basisdb.kv.v1.DeleteRangeOpH\x00R\x12requestDeleteRangeB\t\n" +
-	"\arequest\"\xf8\x01\n" +
+	"\x14request_delete_range\x18\x03 \x01(\v2\x1c.basisdb.kv.v1.DeleteRangeOpH\x00R\x12requestDeleteRange\x12@\n" +
+	"\x0erequest_atomic\x18\x04 \x01(\v2\x17.basisdb.kv.v1.AtomicOpH\x00R\rrequestAtomicB\t\n" +
+	"\arequest\"\xc2\x02\n" +
 	"\bOpResult\x12E\n" +
 	"\x0eresponse_range\x18\x01 \x01(\v2\x1c.basisdb.kv.v1.RangeResponseH\x00R\rresponseRange\x12?\n" +
 	"\fresponse_put\x18\x02 \x01(\v2\x1a.basisdb.kv.v1.PutOpResultH\x00R\vresponsePut\x12X\n" +
-	"\x15response_delete_range\x18\x03 \x01(\v2\".basisdb.kv.v1.DeleteRangeOpResultH\x00R\x13responseDeleteRangeB\n" +
+	"\x15response_delete_range\x18\x03 \x01(\v2\".basisdb.kv.v1.DeleteRangeOpResultH\x00R\x13responseDeleteRange\x12H\n" +
+	"\x0fresponse_atomic\x18\x04 \x01(\v2\x1d.basisdb.kv.v1.AtomicOpResultH\x00R\x0eresponseAtomicB\n" +
 	"\n" +
 	"\bresponse\"\xd1\x01\n" +
 	"\n" +
@@ -2896,101 +3101,107 @@ func file_basisdb_kv_v1_kv_proto_rawDescGZIP() []byte {
 	return file_basisdb_kv_v1_kv_proto_rawDescData
 }
 
-var file_basisdb_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_basisdb_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_basisdb_kv_v1_kv_proto_goTypes = []any{
-	(Compare_Result)(0),             // 0: basisdb.kv.v1.Compare.Result
-	(Compare_Target)(0),             // 1: basisdb.kv.v1.Compare.Target
-	(Event_EventType)(0),            // 2: basisdb.kv.v1.Event.EventType
-	(*RegisterSessionRequest)(nil),  // 3: basisdb.kv.v1.RegisterSessionRequest
-	(*RegisterSessionResponse)(nil), // 4: basisdb.kv.v1.RegisterSessionResponse
-	(*HeadRequest)(nil),             // 5: basisdb.kv.v1.HeadRequest
-	(*HeadResponse)(nil),            // 6: basisdb.kv.v1.HeadResponse
-	(*GetRequest)(nil),              // 7: basisdb.kv.v1.GetRequest
-	(*GetResponse)(nil),             // 8: basisdb.kv.v1.GetResponse
-	(*PutRequest)(nil),              // 9: basisdb.kv.v1.PutRequest
-	(*PutResponse)(nil),             // 10: basisdb.kv.v1.PutResponse
-	(*DeleteRequest)(nil),           // 11: basisdb.kv.v1.DeleteRequest
-	(*DeleteResponse)(nil),          // 12: basisdb.kv.v1.DeleteResponse
-	(*StatusRequest)(nil),           // 13: basisdb.kv.v1.StatusRequest
-	(*StatusResponse)(nil),          // 14: basisdb.kv.v1.StatusResponse
-	(*RangeStatus)(nil),             // 15: basisdb.kv.v1.RangeStatus
-	(*ListNamespacesRequest)(nil),   // 16: basisdb.kv.v1.ListNamespacesRequest
-	(*Namespace)(nil),               // 17: basisdb.kv.v1.Namespace
-	(*ListNamespacesResponse)(nil),  // 18: basisdb.kv.v1.ListNamespacesResponse
-	(*ListRequest)(nil),             // 19: basisdb.kv.v1.ListRequest
-	(*ListResponse)(nil),            // 20: basisdb.kv.v1.ListResponse
-	(*KeyValue)(nil),                // 21: basisdb.kv.v1.KeyValue
-	(*RangeRequest)(nil),            // 22: basisdb.kv.v1.RangeRequest
-	(*RangeResponse)(nil),           // 23: basisdb.kv.v1.RangeResponse
-	(*PutOp)(nil),                   // 24: basisdb.kv.v1.PutOp
-	(*PutOpResult)(nil),             // 25: basisdb.kv.v1.PutOpResult
-	(*DeleteRangeOp)(nil),           // 26: basisdb.kv.v1.DeleteRangeOp
-	(*DeleteRangeOpResult)(nil),     // 27: basisdb.kv.v1.DeleteRangeOpResult
-	(*Compare)(nil),                 // 28: basisdb.kv.v1.Compare
-	(*Op)(nil),                      // 29: basisdb.kv.v1.Op
-	(*OpResult)(nil),                // 30: basisdb.kv.v1.OpResult
-	(*TxnRequest)(nil),              // 31: basisdb.kv.v1.TxnRequest
-	(*TxnResponse)(nil),             // 32: basisdb.kv.v1.TxnResponse
-	(*WatchRequest)(nil),            // 33: basisdb.kv.v1.WatchRequest
-	(*Event)(nil),                   // 34: basisdb.kv.v1.Event
-	(*WatchResponse)(nil),           // 35: basisdb.kv.v1.WatchResponse
-	(*CompactRequest)(nil),          // 36: basisdb.kv.v1.CompactRequest
-	(*CompactResponse)(nil),         // 37: basisdb.kv.v1.CompactResponse
-	(*NotLeader)(nil),               // 38: basisdb.kv.v1.NotLeader
-	(*CrossRange)(nil),              // 39: basisdb.kv.v1.CrossRange
+	(AtomicOp_Mutation)(0),          // 0: basisdb.kv.v1.AtomicOp.Mutation
+	(Compare_Result)(0),             // 1: basisdb.kv.v1.Compare.Result
+	(Compare_Target)(0),             // 2: basisdb.kv.v1.Compare.Target
+	(Event_EventType)(0),            // 3: basisdb.kv.v1.Event.EventType
+	(*RegisterSessionRequest)(nil),  // 4: basisdb.kv.v1.RegisterSessionRequest
+	(*RegisterSessionResponse)(nil), // 5: basisdb.kv.v1.RegisterSessionResponse
+	(*HeadRequest)(nil),             // 6: basisdb.kv.v1.HeadRequest
+	(*HeadResponse)(nil),            // 7: basisdb.kv.v1.HeadResponse
+	(*GetRequest)(nil),              // 8: basisdb.kv.v1.GetRequest
+	(*GetResponse)(nil),             // 9: basisdb.kv.v1.GetResponse
+	(*PutRequest)(nil),              // 10: basisdb.kv.v1.PutRequest
+	(*PutResponse)(nil),             // 11: basisdb.kv.v1.PutResponse
+	(*DeleteRequest)(nil),           // 12: basisdb.kv.v1.DeleteRequest
+	(*DeleteResponse)(nil),          // 13: basisdb.kv.v1.DeleteResponse
+	(*StatusRequest)(nil),           // 14: basisdb.kv.v1.StatusRequest
+	(*StatusResponse)(nil),          // 15: basisdb.kv.v1.StatusResponse
+	(*RangeStatus)(nil),             // 16: basisdb.kv.v1.RangeStatus
+	(*ListNamespacesRequest)(nil),   // 17: basisdb.kv.v1.ListNamespacesRequest
+	(*Namespace)(nil),               // 18: basisdb.kv.v1.Namespace
+	(*ListNamespacesResponse)(nil),  // 19: basisdb.kv.v1.ListNamespacesResponse
+	(*ListRequest)(nil),             // 20: basisdb.kv.v1.ListRequest
+	(*ListResponse)(nil),            // 21: basisdb.kv.v1.ListResponse
+	(*KeyValue)(nil),                // 22: basisdb.kv.v1.KeyValue
+	(*RangeRequest)(nil),            // 23: basisdb.kv.v1.RangeRequest
+	(*RangeResponse)(nil),           // 24: basisdb.kv.v1.RangeResponse
+	(*PutOp)(nil),                   // 25: basisdb.kv.v1.PutOp
+	(*PutOpResult)(nil),             // 26: basisdb.kv.v1.PutOpResult
+	(*DeleteRangeOp)(nil),           // 27: basisdb.kv.v1.DeleteRangeOp
+	(*DeleteRangeOpResult)(nil),     // 28: basisdb.kv.v1.DeleteRangeOpResult
+	(*AtomicOp)(nil),                // 29: basisdb.kv.v1.AtomicOp
+	(*AtomicOpResult)(nil),          // 30: basisdb.kv.v1.AtomicOpResult
+	(*Compare)(nil),                 // 31: basisdb.kv.v1.Compare
+	(*Op)(nil),                      // 32: basisdb.kv.v1.Op
+	(*OpResult)(nil),                // 33: basisdb.kv.v1.OpResult
+	(*TxnRequest)(nil),              // 34: basisdb.kv.v1.TxnRequest
+	(*TxnResponse)(nil),             // 35: basisdb.kv.v1.TxnResponse
+	(*WatchRequest)(nil),            // 36: basisdb.kv.v1.WatchRequest
+	(*Event)(nil),                   // 37: basisdb.kv.v1.Event
+	(*WatchResponse)(nil),           // 38: basisdb.kv.v1.WatchResponse
+	(*CompactRequest)(nil),          // 39: basisdb.kv.v1.CompactRequest
+	(*CompactResponse)(nil),         // 40: basisdb.kv.v1.CompactResponse
+	(*NotLeader)(nil),               // 41: basisdb.kv.v1.NotLeader
+	(*CrossRange)(nil),              // 42: basisdb.kv.v1.CrossRange
 }
 var file_basisdb_kv_v1_kv_proto_depIdxs = []int32{
-	15, // 0: basisdb.kv.v1.StatusResponse.ranges:type_name -> basisdb.kv.v1.RangeStatus
-	17, // 1: basisdb.kv.v1.ListNamespacesResponse.namespaces:type_name -> basisdb.kv.v1.Namespace
-	6,  // 2: basisdb.kv.v1.ListResponse.entries:type_name -> basisdb.kv.v1.HeadResponse
-	21, // 3: basisdb.kv.v1.RangeResponse.kvs:type_name -> basisdb.kv.v1.KeyValue
-	21, // 4: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
-	21, // 5: basisdb.kv.v1.DeleteRangeOpResult.prev_kvs:type_name -> basisdb.kv.v1.KeyValue
-	0,  // 6: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
-	1,  // 7: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
-	22, // 8: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
-	24, // 9: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
-	26, // 10: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
-	23, // 11: basisdb.kv.v1.OpResult.response_range:type_name -> basisdb.kv.v1.RangeResponse
-	25, // 12: basisdb.kv.v1.OpResult.response_put:type_name -> basisdb.kv.v1.PutOpResult
-	27, // 13: basisdb.kv.v1.OpResult.response_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOpResult
-	28, // 14: basisdb.kv.v1.TxnRequest.compare:type_name -> basisdb.kv.v1.Compare
-	29, // 15: basisdb.kv.v1.TxnRequest.success:type_name -> basisdb.kv.v1.Op
-	29, // 16: basisdb.kv.v1.TxnRequest.failure:type_name -> basisdb.kv.v1.Op
-	30, // 17: basisdb.kv.v1.TxnResponse.responses:type_name -> basisdb.kv.v1.OpResult
-	2,  // 18: basisdb.kv.v1.Event.type:type_name -> basisdb.kv.v1.Event.EventType
-	21, // 19: basisdb.kv.v1.Event.kv:type_name -> basisdb.kv.v1.KeyValue
-	34, // 20: basisdb.kv.v1.WatchResponse.events:type_name -> basisdb.kv.v1.Event
-	3,  // 21: basisdb.kv.v1.KvService.RegisterSession:input_type -> basisdb.kv.v1.RegisterSessionRequest
-	5,  // 22: basisdb.kv.v1.KvService.Head:input_type -> basisdb.kv.v1.HeadRequest
-	7,  // 23: basisdb.kv.v1.KvService.Get:input_type -> basisdb.kv.v1.GetRequest
-	9,  // 24: basisdb.kv.v1.KvService.Put:input_type -> basisdb.kv.v1.PutRequest
-	11, // 25: basisdb.kv.v1.KvService.Delete:input_type -> basisdb.kv.v1.DeleteRequest
-	13, // 26: basisdb.kv.v1.KvService.Status:input_type -> basisdb.kv.v1.StatusRequest
-	16, // 27: basisdb.kv.v1.KvService.ListNamespaces:input_type -> basisdb.kv.v1.ListNamespacesRequest
-	19, // 28: basisdb.kv.v1.KvService.List:input_type -> basisdb.kv.v1.ListRequest
-	22, // 29: basisdb.kv.v1.KvService.Range:input_type -> basisdb.kv.v1.RangeRequest
-	31, // 30: basisdb.kv.v1.KvService.Txn:input_type -> basisdb.kv.v1.TxnRequest
-	33, // 31: basisdb.kv.v1.KvService.Watch:input_type -> basisdb.kv.v1.WatchRequest
-	36, // 32: basisdb.kv.v1.KvService.Compact:input_type -> basisdb.kv.v1.CompactRequest
-	4,  // 33: basisdb.kv.v1.KvService.RegisterSession:output_type -> basisdb.kv.v1.RegisterSessionResponse
-	6,  // 34: basisdb.kv.v1.KvService.Head:output_type -> basisdb.kv.v1.HeadResponse
-	8,  // 35: basisdb.kv.v1.KvService.Get:output_type -> basisdb.kv.v1.GetResponse
-	10, // 36: basisdb.kv.v1.KvService.Put:output_type -> basisdb.kv.v1.PutResponse
-	12, // 37: basisdb.kv.v1.KvService.Delete:output_type -> basisdb.kv.v1.DeleteResponse
-	14, // 38: basisdb.kv.v1.KvService.Status:output_type -> basisdb.kv.v1.StatusResponse
-	18, // 39: basisdb.kv.v1.KvService.ListNamespaces:output_type -> basisdb.kv.v1.ListNamespacesResponse
-	20, // 40: basisdb.kv.v1.KvService.List:output_type -> basisdb.kv.v1.ListResponse
-	23, // 41: basisdb.kv.v1.KvService.Range:output_type -> basisdb.kv.v1.RangeResponse
-	32, // 42: basisdb.kv.v1.KvService.Txn:output_type -> basisdb.kv.v1.TxnResponse
-	35, // 43: basisdb.kv.v1.KvService.Watch:output_type -> basisdb.kv.v1.WatchResponse
-	37, // 44: basisdb.kv.v1.KvService.Compact:output_type -> basisdb.kv.v1.CompactResponse
-	33, // [33:45] is the sub-list for method output_type
-	21, // [21:33] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	16, // 0: basisdb.kv.v1.StatusResponse.ranges:type_name -> basisdb.kv.v1.RangeStatus
+	18, // 1: basisdb.kv.v1.ListNamespacesResponse.namespaces:type_name -> basisdb.kv.v1.Namespace
+	7,  // 2: basisdb.kv.v1.ListResponse.entries:type_name -> basisdb.kv.v1.HeadResponse
+	22, // 3: basisdb.kv.v1.RangeResponse.kvs:type_name -> basisdb.kv.v1.KeyValue
+	22, // 4: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
+	22, // 5: basisdb.kv.v1.DeleteRangeOpResult.prev_kvs:type_name -> basisdb.kv.v1.KeyValue
+	0,  // 6: basisdb.kv.v1.AtomicOp.mutation:type_name -> basisdb.kv.v1.AtomicOp.Mutation
+	1,  // 7: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
+	2,  // 8: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
+	23, // 9: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
+	25, // 10: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
+	27, // 11: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
+	29, // 12: basisdb.kv.v1.Op.request_atomic:type_name -> basisdb.kv.v1.AtomicOp
+	24, // 13: basisdb.kv.v1.OpResult.response_range:type_name -> basisdb.kv.v1.RangeResponse
+	26, // 14: basisdb.kv.v1.OpResult.response_put:type_name -> basisdb.kv.v1.PutOpResult
+	28, // 15: basisdb.kv.v1.OpResult.response_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOpResult
+	30, // 16: basisdb.kv.v1.OpResult.response_atomic:type_name -> basisdb.kv.v1.AtomicOpResult
+	31, // 17: basisdb.kv.v1.TxnRequest.compare:type_name -> basisdb.kv.v1.Compare
+	32, // 18: basisdb.kv.v1.TxnRequest.success:type_name -> basisdb.kv.v1.Op
+	32, // 19: basisdb.kv.v1.TxnRequest.failure:type_name -> basisdb.kv.v1.Op
+	33, // 20: basisdb.kv.v1.TxnResponse.responses:type_name -> basisdb.kv.v1.OpResult
+	3,  // 21: basisdb.kv.v1.Event.type:type_name -> basisdb.kv.v1.Event.EventType
+	22, // 22: basisdb.kv.v1.Event.kv:type_name -> basisdb.kv.v1.KeyValue
+	37, // 23: basisdb.kv.v1.WatchResponse.events:type_name -> basisdb.kv.v1.Event
+	4,  // 24: basisdb.kv.v1.KvService.RegisterSession:input_type -> basisdb.kv.v1.RegisterSessionRequest
+	6,  // 25: basisdb.kv.v1.KvService.Head:input_type -> basisdb.kv.v1.HeadRequest
+	8,  // 26: basisdb.kv.v1.KvService.Get:input_type -> basisdb.kv.v1.GetRequest
+	10, // 27: basisdb.kv.v1.KvService.Put:input_type -> basisdb.kv.v1.PutRequest
+	12, // 28: basisdb.kv.v1.KvService.Delete:input_type -> basisdb.kv.v1.DeleteRequest
+	14, // 29: basisdb.kv.v1.KvService.Status:input_type -> basisdb.kv.v1.StatusRequest
+	17, // 30: basisdb.kv.v1.KvService.ListNamespaces:input_type -> basisdb.kv.v1.ListNamespacesRequest
+	20, // 31: basisdb.kv.v1.KvService.List:input_type -> basisdb.kv.v1.ListRequest
+	23, // 32: basisdb.kv.v1.KvService.Range:input_type -> basisdb.kv.v1.RangeRequest
+	34, // 33: basisdb.kv.v1.KvService.Txn:input_type -> basisdb.kv.v1.TxnRequest
+	36, // 34: basisdb.kv.v1.KvService.Watch:input_type -> basisdb.kv.v1.WatchRequest
+	39, // 35: basisdb.kv.v1.KvService.Compact:input_type -> basisdb.kv.v1.CompactRequest
+	5,  // 36: basisdb.kv.v1.KvService.RegisterSession:output_type -> basisdb.kv.v1.RegisterSessionResponse
+	7,  // 37: basisdb.kv.v1.KvService.Head:output_type -> basisdb.kv.v1.HeadResponse
+	9,  // 38: basisdb.kv.v1.KvService.Get:output_type -> basisdb.kv.v1.GetResponse
+	11, // 39: basisdb.kv.v1.KvService.Put:output_type -> basisdb.kv.v1.PutResponse
+	13, // 40: basisdb.kv.v1.KvService.Delete:output_type -> basisdb.kv.v1.DeleteResponse
+	15, // 41: basisdb.kv.v1.KvService.Status:output_type -> basisdb.kv.v1.StatusResponse
+	19, // 42: basisdb.kv.v1.KvService.ListNamespaces:output_type -> basisdb.kv.v1.ListNamespacesResponse
+	21, // 43: basisdb.kv.v1.KvService.List:output_type -> basisdb.kv.v1.ListResponse
+	24, // 44: basisdb.kv.v1.KvService.Range:output_type -> basisdb.kv.v1.RangeResponse
+	35, // 45: basisdb.kv.v1.KvService.Txn:output_type -> basisdb.kv.v1.TxnResponse
+	38, // 46: basisdb.kv.v1.KvService.Watch:output_type -> basisdb.kv.v1.WatchResponse
+	40, // 47: basisdb.kv.v1.KvService.Compact:output_type -> basisdb.kv.v1.CompactResponse
+	36, // [36:48] is the sub-list for method output_type
+	24, // [24:36] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_basisdb_kv_v1_kv_proto_init() }
@@ -2998,29 +3209,31 @@ func file_basisdb_kv_v1_kv_proto_init() {
 	if File_basisdb_kv_v1_kv_proto != nil {
 		return
 	}
-	file_basisdb_kv_v1_kv_proto_msgTypes[25].OneofWrappers = []any{
+	file_basisdb_kv_v1_kv_proto_msgTypes[27].OneofWrappers = []any{
 		(*Compare_Version)(nil),
 		(*Compare_CreateRevision)(nil),
 		(*Compare_ModRevision)(nil),
 		(*Compare_Value)(nil),
 	}
-	file_basisdb_kv_v1_kv_proto_msgTypes[26].OneofWrappers = []any{
+	file_basisdb_kv_v1_kv_proto_msgTypes[28].OneofWrappers = []any{
 		(*Op_RequestRange)(nil),
 		(*Op_RequestPut)(nil),
 		(*Op_RequestDeleteRange)(nil),
+		(*Op_RequestAtomic)(nil),
 	}
-	file_basisdb_kv_v1_kv_proto_msgTypes[27].OneofWrappers = []any{
+	file_basisdb_kv_v1_kv_proto_msgTypes[29].OneofWrappers = []any{
 		(*OpResult_ResponseRange)(nil),
 		(*OpResult_ResponsePut)(nil),
 		(*OpResult_ResponseDeleteRange)(nil),
+		(*OpResult_ResponseAtomic)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_basisdb_kv_v1_kv_proto_rawDesc), len(file_basisdb_kv_v1_kv_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   37,
+			NumEnums:      4,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

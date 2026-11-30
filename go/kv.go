@@ -118,6 +118,8 @@ func txnKey(request *kvv1.TxnRequest) []byte {
 		switch {
 		case op.GetRequestPut() != nil:
 			return op.GetRequestPut().GetKey()
+		case op.GetRequestAtomic() != nil:
+			return op.GetRequestAtomic().GetKey()
 		case op.GetRequestDeleteRange() != nil:
 			return op.GetRequestDeleteRange().GetKey()
 		case op.GetRequestRange() != nil:

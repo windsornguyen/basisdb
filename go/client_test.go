@@ -165,7 +165,8 @@ func (c *cluster) informedFollower(id uint64) string {
 
 // Witness: a client that knows only a follower of a range still writes and
 // reads that range's key, by following the NotLeader refusal to the leader,
-// and a session registers in the range of the key it names.
+// an atomic add routes by its key alone, and a session registers in the
+// range of the key it names.
 func TestClientRoutesEachKeyToItsRangeLeader(t *testing.T) {
 	c := startCluster(t)
 	ctx := context.Background()
@@ -184,6 +185,11 @@ func TestClientRoutesEachKeyToItsRangeLeader(t *testing.T) {
 		}
 	}
 	client, _ := New([]string{c.followerOf(t, 2)}, "")
+	add := &kvv1.AtomicOp{Key: []byte("zebra/count"), Mutation: kvv1.AtomicOp_MUTATION_ADD, Param: []byte{1}}
+	added, err := client.Txn(ctx, &kvv1.TxnRequest{Success: []*kvv1.Op{{Request: &kvv1.Op_RequestAtomic{RequestAtomic: add}}}})
+	if err != nil || !added.GetSucceeded() {
+		t.Fatalf("atomic add in range 2: %v", err)
+	}
 	session, err := client.RegisterSession(ctx, storeKey("zoo", "keeper"))
 	if err != nil {
 		t.Fatal(err)
