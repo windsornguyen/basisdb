@@ -500,6 +500,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "fs-err",
+ "hegeltest",
  "memchr",
  "tempfile",
  "thiserror",
