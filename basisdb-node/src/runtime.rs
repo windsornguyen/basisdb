@@ -8,6 +8,7 @@
 //! Every step is serialized with its WAL. Persistent state is synced before
 //! network effects are released, then committed commands are applied in order.
 
+mod apply;
 mod identity;
 mod jobs;
 mod propose;
@@ -17,7 +18,7 @@ mod snapshot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
@@ -43,7 +44,7 @@ use crate::transport::{PeerTransport, SnapshotReport};
 use crate::watch::Changes;
 use identity::{lock_std, retire};
 use jobs::{Applying, Job};
-use propose::PendingProposal;
+use propose::{PendingProposal, Queued};
 pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
@@ -81,6 +82,10 @@ pub(crate) enum RuntimeError {
     Failed,
     #[error("a blocking Raft runtime task panicked")]
     WorkerPanicked,
+    #[error("starting the applier thread failed")]
+    Applier(#[source] io::Error),
+    #[error("the runtime's applier already started")]
+    ApplierStarted,
 }
 
 #[derive(Debug, Error)]
@@ -111,9 +116,12 @@ pub(crate) struct RaftRuntime {
     /// Written only by the job task, so records reach the disk in the order steps staged them.
     wal: Arc<StdMutex<RaftWal>>,
     jobs: UnboundedSender<Job>,
+    /// Jobs queued for the writer whose applying moves the applied index.
+    held_by_writer: AtomicUsize,
     pending_jobs: Mutex<UnboundedReceiver<Job>>,
     applies: UnboundedSender<Applying>,
-    pending_applies: Mutex<UnboundedReceiver<Applying>>,
+    /// Taken by the applier thread when the runtime starts.
+    pending_applies: StdMutex<Option<UnboundedReceiver<Applying>>>,
     /// Held while a snapshot file is written, so an older one never replaces a newer one.
     snapshot_file: Mutex<()>,
     images: UnboundedSender<Image>,
@@ -121,10 +129,12 @@ pub(crate) struct RaftRuntime {
     /// Set from handing the writer an image until its file lands, so one is written at a time.
     imaging: AtomicBool,
     state: Arc<RwLock<KvState>>,
+    /// The store `state` holds, read without its lock to admit writes.
+    store: StdRwLock<Arc<basisdb_mvcc::Store>>,
     /// The client API of each slot, so a refusal can name the leader's.
     clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    queue: StdMutex<Vec<PendingProposal>>,
+    queue: StdMutex<Vec<Queued>>,
     flush: Notify,
     next_proposal_id: AtomicU64,
     /// Shared by every range on this node.
@@ -193,6 +203,7 @@ impl RaftRuntime {
         }
         let mut clients = config.client_peers.clone();
         clients.extend(&state.read().await.clients);
+        let store = StdRwLock::new(state.read().await.store.clone());
         Ok(Self {
             range,
             config,
@@ -202,14 +213,16 @@ impl RaftRuntime {
             machine: Mutex::new(RaftMachine { node, staged, applying }),
             wal: Arc::new(StdMutex::new(wal)),
             jobs,
+            held_by_writer: AtomicUsize::new(0),
             pending_jobs: Mutex::new(pending_jobs),
             applies,
-            pending_applies: Mutex::new(pending_applies),
+            pending_applies: StdMutex::new(Some(pending_applies)),
             snapshot_file: Mutex::new(()),
             images,
             pending_images: Mutex::new(pending_images),
             imaging: AtomicBool::new(false),
             state,
+            store,
             clients: StdRwLock::new(clients),
             waiters: Arc::new(StdMutex::new(HashMap::new())),
             queue: StdMutex::new(Vec::new()),
@@ -242,7 +255,9 @@ impl RaftRuntime {
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut reports = self.snapshot_reports.lock().await;
         while let Some((to, outcome)) = reports.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
         Ok(())
@@ -264,7 +279,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
@@ -333,7 +350,9 @@ impl RaftRuntime {
     }
 
     async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = Effects::none();
@@ -341,31 +360,6 @@ impl RaftRuntime {
             effects = effects.merge(machine.node.tick());
         }
         self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
-    }
-
-    async fn apply_command(
-        &self,
-        index: LogIndex,
-        command: Command,
-        leading: bool,
-    ) -> Result<(Command, Result<KvApplyResult, ConnectError>), RuntimeError> {
-        let state = self.state.clone();
-        // Decoding and applying a large entry takes tens of milliseconds, too long for an async worker.
-        let (command, applied) = tokio::task::spawn_blocking(move || {
-            let applied = apply_entry(&mut state.blocking_write(), index, &command);
-            (command, applied)
-        })
-        .await
-        .map_err(|_| RuntimeError::WorkerPanicked)?;
-        let Applied { before, after, route, result } = applied;
-        if leading {
-            self.compact_history(before, after);
-        }
-        if let (Some((slot, raft_addr, client_addr)), Ok(_)) = (route, &result) {
-            self.transport.add(slot, raft_addr);
-            self.route_client(slot, client_addr);
-        }
-        Ok((command, result))
     }
 
     pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
@@ -411,8 +405,9 @@ impl RaftRuntime {
         self.transport.contains(id)
     }
 
-    fn ensure_healthy(&self) -> Result<(), RuntimeError> {
-        if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
+    /// Whether a step, write or apply failed, after which the runtime answers nothing.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.

@@ -15,7 +15,6 @@ use dedalus_raft::raft::{Effects, EntryPayload, Message};
 use dedalus_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
 
 use super::identity::lock_std;
-use super::propose::lock_waiters;
 use super::{RaftMachine, RaftRuntime, RuntimeError};
 use crate::command::KvState;
 use crate::snapshot::Image;
@@ -32,13 +31,20 @@ pub(super) struct Job {
     /// The leader's last index in `term`, which counts toward commit once written (§10.2.1).
     written: Option<LogIndex>,
     applying: Applying,
+    /// Its applying moves the applied index, so no later commit may reach the applier first.
+    holds: bool,
 }
+
+/// A received snapshot and the state it holds.
+pub(super) type Install = (SnapshotMeta, KvState);
+/// A committed entry's index, term and command.
+pub(super) type Committed = (LogIndex, Term, Command);
 
 /// What the applier does once the writer has synced the records that hold it.
 pub(super) struct Applying {
     /// A received snapshot, swapped in before later entries apply.
-    install: Option<(SnapshotMeta, KvState)>,
-    entries: Vec<(LogIndex, Command)>,
+    install: Option<Install>,
+    entries: Vec<Committed>,
     /// The commit index the entries reach, past any trailing config or no-op entries.
     through: LogIndex,
     leading: bool,
@@ -54,6 +60,10 @@ impl Job {
 }
 
 impl Applying {
+    pub(super) fn into_parts(self) -> (Option<Install>, Vec<Committed>, LogIndex, bool) {
+        (self.install, self.entries, self.through, self.leading)
+    }
+
     fn is_idle(&self, last_applied: LogIndex) -> bool {
         self.install.is_none() && self.entries.is_empty() && self.through <= last_applied
     }
@@ -79,6 +89,22 @@ impl RaftRuntime {
         was_leader: bool,
         install: Option<(SnapshotMeta, KvState)>,
     ) -> Result<(), RuntimeError> {
+        if let Some(job) = self.stage_job(machine, effects, was_leader, install)? {
+            self.queue_job(job);
+        }
+        self.progress.notify_waiters();
+        Ok(())
+    }
+
+    /// Turn a step's effects into a job, sending a leader's own messages now, or `None` if
+    /// nothing is left to do.
+    fn stage_job(
+        &self,
+        machine: &mut RaftMachine,
+        effects: Effects,
+        was_leader: bool,
+        install: Option<(SnapshotMeta, KvState)>,
+    ) -> Result<Option<Job>, RuntimeError> {
         let node = &machine.node;
         let leading = node.is_leader();
         let record =
@@ -92,11 +118,12 @@ impl RaftRuntime {
             .slice(from + 1, through)
             .iter()
             .filter_map(|entry| match &entry.payload {
-                EntryPayload::Command(command) => Some((entry.index, command.clone())),
+                EntryPayload::Command(command) => Some((entry.index, entry.term, command.clone())),
                 EntryPayload::Config(_) | EntryPayload::Noop => None,
             })
             .collect();
         machine.applying = from.max(through);
+        let holds = install.is_some() || through > from;
         let mut job = Job {
             record,
             messages: Vec::new(),
@@ -104,6 +131,7 @@ impl RaftRuntime {
             term: node.term(),
             written: (effects.persist && leading).then(|| node.persistent().log.last_index()),
             applying: Applying { install, entries, through, leading },
+            holds,
         };
         let snapshots = effects.send_snapshots.into_iter().map(|snapshot| snapshot.to);
         if was_leader && leading {
@@ -121,12 +149,15 @@ impl RaftRuntime {
         if was_leader && !leading {
             self.fail_waiters(through);
         }
-        if !job.is_idle(node.last_applied()) {
-            // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
-            let _ = self.jobs.send(job);
+        Ok((!job.is_idle(node.last_applied())).then_some(job))
+    }
+
+    fn queue_job(&self, job: Job) {
+        if job.holds {
+            self.held_by_writer.fetch_add(1, Ordering::AcqRel);
         }
-        self.progress.notify_waiters();
-        Ok(())
+        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
+        let _ = self.jobs.send(job);
     }
 
     /// Sync queued records in step order and release what waited for each, until a write fails.
@@ -134,7 +165,9 @@ impl RaftRuntime {
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut jobs = self.pending_jobs.lock().await;
         while let Some(first) = jobs.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             let mut group = vec![first];
             while let Ok(job) = jobs.try_recv() {
                 group.push(job);
@@ -180,74 +213,45 @@ impl RaftRuntime {
 
     /// Send what waited for the job's sync, then queue its entries to apply.
     async fn release(&self, job: Job) -> Result<(), RuntimeError> {
-        let applying = job.applying;
         for to in job.snapshots {
             self.send_snapshot(to, job.term);
         }
         for message in job.messages {
             self.transport.send(self.range, message);
         }
+        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
+        let _ = self.applies.send(job.applying);
+        if job.holds {
+            self.held_by_writer.fetch_sub(1, Ordering::AcqRel);
+        }
         if let Some(written) = job.written {
             let mut machine = self.machine.lock().await;
             // Within one term a leader's log only grows, so every entry through `written` is on disk.
             if machine.node.is_leader() && machine.node.term() == job.term {
                 let effects = machine.node.disk_write_complete(written);
-                self.dispatch(&mut machine, effects, true)?;
+                self.release_commit(&mut machine, effects)?;
             }
-        }
-        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
-        let _ = self.applies.send(applying);
-        Ok(())
-    }
-
-    /// Apply synced entries in log order, until applying fails.
-    pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut applies = self.pending_applies.lock().await;
-        while let Some(applying) = applies.recv().await {
-            self.ensure_healthy()?;
-            self.apply_job(applying).await.map_err(|error| self.fail(error))?;
         }
         Ok(())
     }
 
-    async fn apply_job(&self, applying: Applying) -> Result<(), RuntimeError> {
-        if let Some((_, mut restored)) = applying.install {
-            let mut state = self.state.write().await;
-            restored.snapshots_installed = state.snapshots_installed + 1;
-            *state = restored;
-        }
-        // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
-        for (index, command) in applying.entries {
-            let (command, result) = self.apply_command(index, command, applying.leading).await?;
-            if let Some(pending) = lock_waiters(&self.waiters).remove(&index) {
-                pending.complete(&command, result);
+    /// Entries this write committed are on disk already, so they go straight to the applier,
+    /// unless a job still queued for the writer holds earlier ones.
+    fn release_commit(
+        &self,
+        machine: &mut RaftMachine,
+        effects: Effects,
+    ) -> Result<(), RuntimeError> {
+        if let Some(job) = self.stage_job(machine, effects, true, None)? {
+            let synced =
+                job.record.is_none() && job.messages.is_empty() && job.snapshots.is_empty();
+            if synced && self.held_by_writer.load(Ordering::Acquire) == 0 {
+                let _ = self.applies.send(job.applying);
+            } else {
+                self.queue_job(job);
             }
         }
-        // Config and no-op entries carry no command; advancing past them lets read_index_ready see them.
-        self.machine.lock().await.node.advance(applying.through);
         self.progress.notify_waiters();
-        self.snapshot().await
-    }
-
-    /// Once enough entries apply and no snapshot is being written, hand the writer an image of the
-    /// applied state (§5.1.2). The image shares the store, so later entries apply while it is written.
-    async fn snapshot(&self) -> Result<(), RuntimeError> {
-        if self.imaging.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let meta = {
-            let machine = self.machine.lock().await;
-            let applied = machine.node.last_applied();
-            let compacted = machine.node.snapshot_meta().index;
-            if applied.saturating_sub(compacted) < self.config.snapshot_entries {
-                return Ok(());
-            }
-            machine.node.snapshot_meta_at(applied)
-        };
-        let image = Image::new(meta, &*self.state.read().await)?;
-        self.imaging.store(true, Ordering::Release);
-        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
-        let _ = self.images.send(image);
         Ok(())
     }
 
@@ -256,7 +260,9 @@ impl RaftRuntime {
     pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut images = self.pending_images.lock().await;
         while let Some(image) = images.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.write_image(image).await.map_err(|error| self.fail(error))?;
             self.imaging.store(false, Ordering::Release);
         }

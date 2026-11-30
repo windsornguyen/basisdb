@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
 use connectrpc::ConnectError;
-use dedalus_raft::{Command, LogIndex, ProposeError};
+use dedalus_raft::{Command, LogIndex, ProposeError, Term};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing::warn;
@@ -21,17 +21,28 @@ use crate::transport::MAX_COMMAND_BYTES;
 
 const MAX_BATCH: usize = 256;
 
+type Sender = oneshot::Sender<Result<KvApplyResult, ConnectError>>;
 type Proposed = oneshot::Receiver<Result<KvApplyResult, ConnectError>>;
 
+/// An encoded command waiting for the flusher to propose it.
+pub(super) struct Queued {
+    id: u64,
+    command: Vec<u8>,
+    sender: Sender,
+}
+
+/// The caller of a proposal at one log index, and the term it was proposed in.
 pub(super) struct PendingProposal {
     pub(super) id: u64,
-    pub(super) command: Vec<u8>,
-    pub(super) sender: oneshot::Sender<Result<KvApplyResult, ConnectError>>,
+    pub(super) term: Term,
+    pub(super) sender: Sender,
 }
 
 impl PendingProposal {
-    pub(super) fn complete(self, command: &Command, result: Result<KvApplyResult, ConnectError>) {
-        let result = if self.command == command.0 {
+    /// The entry that applied at this index is this proposal only if it carries the same term
+    /// (§3.6.2 Leader Append-Only and §3.5 Log Matching).
+    pub(super) fn complete(self, term: Term, result: Result<KvApplyResult, ConnectError>) {
+        let result = if self.term == term {
             result
         } else {
             Err(ConnectError::aborted("Raft proposal was superseded"))
@@ -44,11 +55,15 @@ impl PendingProposal {
 struct PendingCleanup {
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
     id: u64,
+    /// Cleared once the result arrives, since whoever sent it already removed the waiter.
+    armed: bool,
 }
 
 impl Drop for PendingCleanup {
     fn drop(&mut self) {
-        lock_waiters(&self.waiters).retain(|_, pending| pending.id != self.id);
+        if self.armed {
+            lock_waiters(&self.waiters).retain(|_, pending| pending.id != self.id);
+        }
     }
 }
 
@@ -57,8 +72,11 @@ impl RaftRuntime {
     pub(crate) async fn propose(&self, command: KvCommand) -> Result<KvApplyResult, ConnectError> {
         let started = tokio::time::Instant::now();
         let (proposal_id, receiver) = self.enqueue(command)?;
-        let _cleanup = PendingCleanup { waiters: self.waiters.clone(), id: proposal_id };
-        match timeout(PROPOSAL_TIMEOUT, receiver).await {
+        let mut cleanup =
+            PendingCleanup { waiters: self.waiters.clone(), id: proposal_id, armed: true };
+        let received = timeout(PROPOSAL_TIMEOUT, receiver).await;
+        cleanup.armed = received.is_err();
+        match received {
             Ok(Ok(result)) => {
                 self.proposals.observe(started.elapsed().as_secs_f64());
                 result
@@ -79,7 +97,9 @@ impl RaftRuntime {
 
     /// Queue a command for the flusher without waiting for it.
     pub(super) fn enqueue(&self, command: KvCommand) -> Result<(u64, Proposed), ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        if self.failed() {
+            return Err(runtime_connect_error(&RuntimeError::Failed));
+        }
         let proposal_id = self
             .next_proposal_id
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -95,7 +115,7 @@ impl RaftRuntime {
             )));
         }
         let (sender, receiver) = oneshot::channel();
-        lock_queue(&self.queue).push(PendingProposal { id: proposal_id, command, sender });
+        lock_queue(&self.queue).push(Queued { id: proposal_id, command, sender });
         self.flush.notify_one();
         Ok((proposal_id, receiver))
     }
@@ -140,26 +160,33 @@ impl RaftRuntime {
     fn propose_batch(
         &self,
         machine: &mut RaftMachine,
-        batch: Vec<PendingProposal>,
+        batch: Vec<Queued>,
     ) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
-        let commands = batch.iter().map(|pending| Command(pending.command.clone())).collect();
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
+        let (commands, callers): (Vec<_>, Vec<_>) = batch
+            .into_iter()
+            .map(|queued| (Command(queued.command), (queued.id, queued.sender)))
+            .unzip();
         let was_leader = machine.node.is_leader();
         let (first, effects) = match machine.node.propose_batch(commands) {
             Ok(proposed) => proposed,
             Err(error) => {
-                for pending in batch {
-                    let _ = pending.sender.send(Err(self.propose_error(&error)));
+                for (_, sender) in callers {
+                    let _ = sender.send(Err(self.propose_error(&error)));
                 }
                 return Ok(());
             }
         };
-        lock_waiters(&self.waiters).extend((first..).zip(batch));
+        let term = machine.node.term();
+        let pending = callers.into_iter().map(|(id, sender)| PendingProposal { id, term, sender });
+        lock_waiters(&self.waiters).extend((first..).zip(pending));
         self.dispatch(machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 }
 
-fn lock_queue(queue: &StdMutex<Vec<PendingProposal>>) -> StdMutexGuard<'_, Vec<PendingProposal>> {
+fn lock_queue(queue: &StdMutex<Vec<Queued>>) -> StdMutexGuard<'_, Vec<Queued>> {
     match queue.lock() {
         Ok(queue) => queue,
         Err(_poisoned) => std::process::abort(),
