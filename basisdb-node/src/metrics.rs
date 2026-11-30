@@ -105,7 +105,7 @@ impl Metrics {
     }
 }
 
-/// Gauges are signed; an index past `i64::MAX` reads as the maximum.
+/// Gauges are signed, so an index past `i64::MAX` reads as the maximum.
 fn gauge(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }

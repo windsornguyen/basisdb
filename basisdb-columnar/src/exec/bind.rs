@@ -124,7 +124,7 @@ pub(crate) fn string_dictionary<'a>(bound: &Bound<'a>) -> Option<&'a StringArray
         .map(|dictionary| dictionary.values().as_string::<i32>())
 }
 
-/// The dictionary keys holding these strings; a string not in the
+/// The dictionary keys holding these strings. A string not in the
 /// dictionary matches no row.
 fn dictionary_keys(dictionary: &DictionaryArray<Int32Type>, wanted: &[&str]) -> Vec<i32> {
     let values = dictionary.values().as_string::<i32>();
@@ -152,7 +152,7 @@ fn bind_eq<'a>(a: Bound<'a>, b: Bound<'a>) -> Bound<'a> {
     }
 }
 
-/// `In` is the OR of `Eq` against each item; the string items share one
+/// `In` is the OR of `Eq` against each item. The string items share one
 /// dictionary lookup when the value is a dictionary column.
 fn bind_in<'a>(value: &'a Expr, items: &'a [Scalar], segment: &'a Segment) -> Bound<'a> {
     let strings = bind(value, segment, Want::Type(ScalarType::Str));
@@ -230,7 +230,7 @@ fn sides(bound: &Bound<'_>, rows: &Range<usize>) -> Result<Vec<(Side, ScalarType
     })
 }
 
-/// Evaluates a boolean expression over `rows`; any other type is `Null`.
+/// Evaluates a boolean expression over `rows`. Any other type is `Null`.
 pub(crate) fn boolean(bound: &Bound<'_>, rows: &Range<usize>) -> Result<BooleanArray, ArrowError> {
     let len = rows.len();
     match bound {
@@ -298,7 +298,7 @@ fn compare(a: &Bound<'_>, b: &Bound<'_>, rows: &Range<usize>) -> Result<BooleanA
     Ok(BooleanArray::new(values, Some(NullBuffer::new(valid))))
 }
 
-/// Evaluates an integer expression over `rows`; any other type is `Null`.
+/// Evaluates an integer expression over `rows`. Any other type is `Null`.
 pub(crate) fn int(bound: &Bound<'_>, rows: &Range<usize>) -> Result<Int64Array, ArrowError> {
     let len = rows.len();
     match bound {

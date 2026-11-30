@@ -33,7 +33,7 @@ class Replica(NamedTuple):
 
 
 class Unavailable(Exception):
-    """The request never obtained a definitive response; `code` is the
+    """The request never obtained a definitive response, and `code` is the
     Connect code of a transient refusal, empty for any other cause."""
 
     def __init__(self, message: str, code: str = "") -> None:
@@ -189,7 +189,7 @@ def range_status(status: dict[str, object], key: bytes) -> dict[str, str]:
 
 
 def span(url: str, key: bytes) -> tuple[bytes, bytes]:
-    """The [start, end) of the range holding key on the node at url; an empty
+    """The [start, end) of the range holding key on the node at url. An empty
     end is unbounded."""
     for _, start, end in spans(url):
         if start <= key and (not end or key < end):

@@ -47,7 +47,7 @@ func (e *OutcomeUnknownError) Error() string {
 
 func (e *OutcomeUnknownError) Unwrap() error { return e.Err }
 
-// span is the keys [start, end) one range holds; the last range has no end.
+// span is the keys [start, end) one range holds. The last range has no end.
 type span struct {
 	id         uint64
 	start, end []byte

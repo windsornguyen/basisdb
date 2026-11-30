@@ -45,7 +45,7 @@ impl fmt::Display for RangeId {
     }
 }
 
-/// The keys `[start, end)` one range holds; the last range has no end.
+/// The keys `[start, end)` one range holds. The last range has no end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Span {
     pub(crate) start: Vec<u8>,

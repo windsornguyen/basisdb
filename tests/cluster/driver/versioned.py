@@ -85,7 +85,7 @@ def range_at(
     url: str, start: bytes, end: bytes, revision: int = 0, limit: int = 0
 ) -> dict[str, object]:
     """A Range of [start, end) at revision, 0 being linearizable on the
-    leader; refused when the node has not applied or has compacted it."""
+    leader. Refused when the node has not applied or has compacted it."""
     request = {"key": b64(start), "rangeEnd": b64(end), "revision": str(revision)}
     if limit:
         request["limit"] = str(limit)

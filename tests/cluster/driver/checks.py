@@ -70,7 +70,7 @@ class CheckRules:
     @hegel.rule(weight=1)
     def compare_replicas(self, case: hegel.TestCase) -> None:
         """Digest every replica at the leader's applied index or a drawn
-        revision it still serves; replicas that have not applied it sit out."""
+        revision it still serves. Replicas that have not applied it sit out."""
         try:
             hosted = spans(replicas()[0])
         except Unavailable:
@@ -141,7 +141,7 @@ class CheckRules:
 
     @staticmethod
     def check_past(url: str, kv: dict[str, str], watermark: int) -> None:
-        """At its create revision a key is new; just before its last write
+        """At its create revision a key is new. Just before its last write
         it held one version fewer of the same incarnation."""
         create, mod, version = (
             int(kv[name]) for name in ("createRevision", "modRevision", "version")

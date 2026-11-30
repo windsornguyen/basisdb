@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The log writer and the applier. A step stages what it must persist and queues a job; the writer
+//! The log writer and the applier. A step stages what it must persist and queues a job. The writer
 //! syncs each record in step order and releases the messages that waited for it, and the applier
 //! then applies what had committed. Both run outside the machine lock, as etcd's raft node keeps
 //! stepping while a `Ready` is persisted and applied.

@@ -7,7 +7,7 @@
 //!
 //! A leaf is a path and a typed scalar, or an array, as the shredder stores
 //! them. The reference interpreter takes leaves from the parsed document and
-//! the executor from a row's columns; both write them here, so the two agree
+//! the executor from a row's columns. Both write them here, so the two agree
 //! on every byte. The text is compact, with object keys sorted, because a
 //! segment keeps no key order.
 

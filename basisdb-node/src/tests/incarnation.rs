@@ -32,7 +32,7 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 use crate::v1::KvName;
 
-/// A clean shutdown's proof resumes one boot as the same member; a second boot
+/// A clean shutdown's proof resumes one boot as the same member. A second boot
 /// from the same epoch finds the proof consumed and must rejoin as a new one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
@@ -96,7 +96,7 @@ async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result
     Ok(())
 }
 
-/// Fresh rollback-mode nodes form a cluster; a member restored from an earlier
+/// Fresh rollback-mode nodes form a cluster. A member restored from an earlier
 /// copy of its disk rejoins as incarnation 2 and replaces its old identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
