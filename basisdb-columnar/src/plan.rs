@@ -199,7 +199,7 @@ impl Out {
 }
 
 impl Expr {
-    fn collect_paths(&self, paths: &mut Vec<Path>) {
+    pub(crate) fn collect_paths(&self, paths: &mut Vec<Path>) {
         match self {
             Self::Path(path) => {
                 if !paths.contains(path) {

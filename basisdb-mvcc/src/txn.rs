@@ -6,7 +6,7 @@
 //! Transactions in etcd's shape: compares choose a branch of operations.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::ops::{Bound, RangeBounds};
 
 use serde::{Deserialize, Serialize};
@@ -133,12 +133,18 @@ impl Compare {
 /// etcd's rule: a branch writes each key at most once, so one version holds
 /// at most one entry per key and the branch's order cannot matter to writes.
 pub(crate) fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
-    let mut puts = BTreeSet::new();
+    let deletes: Vec<&KeyRange> = ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::DeleteRange { keys } => Some(keys),
+            _ => None,
+        })
+        .collect();
+    let mut puts = HashSet::with_capacity(ops.len());
     for op in ops {
         let (Op::Put { key, .. } | Op::Atomic { key, .. }) = op else { continue };
-        let deleted =
-            ops.iter().any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
-        if deleted || !puts.insert(key) {
+        let deleted = deletes.iter().any(|keys| keys.contains(key));
+        if deleted || !puts.insert(key.as_slice()) {
             return Err(Conflict::DuplicateKey { key: key.clone() });
         }
     }

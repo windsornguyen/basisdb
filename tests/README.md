@@ -3,19 +3,19 @@
 The Raft simulator and property suite live with the library, in
 [dedalus-labs/raft](https://github.com/dedalus-labs/raft).
 
-`cluster/` runs four instrumented `bdb` processes and one Hegel driver.
+`cluster/` runs four `bdb` processes and one Hegel driver.
 Each replica has a stable address and a separate persistent volume. Nodes 1
 to 3 boot as the voters and list only each other in `cluster.peers`. Node 4
 sets `cluster.join = true`, so it boots outside the voter set until a leader
-adds it. Every node sets `storage.snapshot_entries = 64`, so any run that
-commits more than 64 entries compacts its log, and a node that falls behind
-or joins late installs a snapshot. The driver writes immutable keys and
-checks that acknowledged values remain readable through the public KV API,
-including after a leader change.
+adds it. Each node waits for the storage limits the driver draws for it
+(below), so a run snapshots, compacts and fills its store within minutes,
+and a node that falls behind or joins late installs a snapshot. The driver
+writes immutable keys and checks that acknowledged values remain readable
+through the public KV API, including after a leader change.
 
-`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md),
-either against SSH-managed Linux nodes or, in its own container, against the
-Compose cluster.
+`jepsen/` runs the [register and CAS linearizability checker](jepsen/README.md)
+and Elle's list-append checker, either against SSH-managed Linux nodes or, in
+its own container, against the Compose cluster.
 
 ## Local cluster
 
@@ -63,19 +63,48 @@ curl -s -X POST -H 'Content-Type: application/json' \
   http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
 ```
 
-## Antithesis
+## Fault-injection runs
 
-Build the images and validate setup on a Linux x86-64 host:
+The same Compose config runs under a fault-injection service, which injects
+faults into the replicas while the driver and Jepsen run. Its test commands
+live under `/opt/harness/test/v1/` in the driver and Jepsen images: `main`
+starts the Hegel driver, and `jepsen` runs one Jepsen history. Runs are
+submitted from a private overlay kept outside this repository, which adds the
+service's coverage instrumentation to `bdb` and replaces
+`driver/properties.py` with a module that reports to the service.
 
-```sh
-tests/cluster/build.sh
-snouty validate tests/cluster/config --timeout 3m
+`driver/properties.py` is the driver's only interface to the harness. Each
+`always`, `sometimes`, `reachable` and `unreachable` call names a property by
+its message, and locally the module prints one JSON line the first time a
+property holds and the first time it fails:
+
+```json
+{"property": "Acknowledged immutable key returns the written value", "kind": "always", "holds": true, "details": {"key": "smoke", "expected": "NDI=", "actual": "NDI=", "writer": 1, "reader": 2}}
 ```
 
-The driver reports setup complete after every replica answers Status and a
-leader serves a read. Besides writing and reading keys, it changes the Raft
-group through `AdminService`. Its four group rules share one cooldown, so at
-most one change starts every ten seconds:
+A failed `always` or a reached `unreachable` makes the driver exit 1 when its
+command ends, so `smoke.sh` fails on it.
+
+The driver reports setup complete at once, because no node serves yet: each
+node's `start-node` waits for its file in the shared `knobs` volume. Once
+the timeline branches, the driver draws every node's limits from Hegel and
+writes them, after FoundationDB's `BUGGIFY`: the node runs its one code path,
+with limits at the extremes.
+
+| Limit | Drawn from |
+|---|---|
+| `storage.snapshot_entries` | 4 to 64 |
+| `storage.retain_versions` | 8 to 1,000 |
+| `storage.max_store_bytes` | 1 MiB to 64 MiB, a power of two |
+| `testing.watch_buffer` | 4 to 4,096 |
+
+The Jepsen template's `first_draw_knobs` and the local scripts run `knobs.py`
+before they start the nodes, drawing from the harness's randomness. The driver
+then waits until every replica answers Status and a leader serves a read.
+
+Besides writing and reading keys, it changes the Raft group through
+`AdminService`. Its four group rules share one cooldown, so at most one change
+starts every ten seconds:
 
 | Rule | What it does | Property |
 |---|---|---|
@@ -91,19 +120,28 @@ clock, a Put on it must be refused as an unknown session
 (`An abandoned session is refused as unknown`, and
 `An abandoned session expires` once that happens).
 
+The versioned rules check the store the way FoundationDB's `Cycle` and
+`ConsistencyCheck` and SQLite's `integrity_check` do. Every choice comes from
+Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
+
+| Rule | What it does | Properties |
+|---|---|---|
+| `cycle_swap` | Keys `cycle/00` to `cycle/31` each name the next, one ring. A swap reads a->b->c->d and, in one Txn compared on the three keys' mod revisions, rewires them to a->c->b->d. It retries a lost compare, and starts among 1, 2 or 32 nodes so swaps contend | `A cycle swap commits`, `A cycle swap loses its compare`, `A cycle swap commits after ten compare losses`, `A leader changes while a Txn is in flight`, `A Txn outcome is unknown after a leader change` |
+| `cycle_check` | Ranges the ring at a drawn revision on a drawn replica, or linearizably on the leader, and now and then below the compaction watermark | `The cycle is one ring of 32`, `A read below the compaction watermark is refused` |
+| `compare_replicas` | Asks every replica for `AdminService.Digest` at one revision, and notes snapshot installs and restarts from `Status` | `Replicas agree on the store at a revision`, `A follower installs a snapshot`, `A node restarts three times in one timeline`, `The cluster has applied 5,000 entries` |
+| `check_history` | Reads up to 64 keys at a drawn revision, then reads one at its create revision and just before its last write | `A key's revisions are ordered`, `A key reads as new at its create revision`, `A key's version counts its writes` |
+| `fill_store` | Puts values of up to 64 KiB until the store refuses one, and sometimes deletes them all | `A put is refused because the store is full` |
+| `slow_watch` | Watches a drawn range from up to 2,000 revisions back on a thread, pausing up to 5 ms between messages | `A watcher lags 1,000 revisions and catches up`, `A compaction passes a live watch`, `A follower installs a snapshot while a watch is open on it` |
+| `eventually` | Now and then, in a group of its own: stops faults, waits for every replica, then checks within 10 s each that a write commits, a fresh watch on every member receives it, no member campaigns, every member applies through the leader's index and node 4 agrees on its membership, and that replicas agree. It then ends the timeline | `The liveness check ran` and one `always` each |
+
+`BASISDB_EVENTUALLY=off` turns the eventually off, as `soak.sh` does, and
+`BASISDB_EVENTUALLY_AFTER=<seconds>` runs it after that much workload.
+
 Every rule treats `failed_precondition` and `aborted` from the group
 operations as an expected refusal, such as a learner that has not caught up
-or another change still in progress. Antithesis injects faults while all of
-this runs. Each timeline runs one of two test templates: `main` starts the
-Hegel driver, and `jepsen` runs one Jepsen history against all four nodes
-with Antithesis injecting the faults, failing when Jepsen finds the history
-invalid.
-
-Launch from a machine where snouty is logged in and `DOCKER_HOST` reaches the
-images:
-
-```sh
-tests/cluster/launch.sh 48 bdb-jepsen-v1 'one-line description'
-```
-
-Runs share the `bdb` source, so reports compare their property history.
+or another change still in progress. The harness injects faults while all of
+this runs. Each timeline runs one of the two test templates. The `jepsen`
+template runs one history against all four nodes and fails when Jepsen finds
+it invalid, and the harness picks the register workload or the list-append
+one for each Jepsen timeline. Run the list-append workload locally with
+`WORKLOAD=append tests/cluster/jepsen.sh 120`.

@@ -111,11 +111,19 @@ pub(crate) struct KvState {
     /// What each applied entry wrote, for watchers.
     #[serde(skip)]
     pub(crate) changes: Changes,
+    /// Snapshots this node installed from a leader since it started.
+    #[serde(skip)]
+    pub(crate) snapshots_installed: u64,
 }
 
 impl KvState {
     pub(crate) fn new() -> Self {
         Self { next_client_id: 1, ..Self::default() }
+    }
+
+    /// An empty state whose watch feed holds `watch_buffer` entries.
+    pub(crate) fn with_feed(watch_buffer: usize) -> Self {
+        Self { changes: Changes::new(watch_buffer), ..Self::new() }
     }
 
     /// Apply the entry at `index`, which every key it writes takes as its revision.

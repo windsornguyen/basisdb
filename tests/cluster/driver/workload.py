@@ -19,8 +19,11 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import hegel
-from antithesis import assertions, lifecycle
+import properties
+from checks import CheckRules
+from cycle import CycleRules
 from hegel import generators
+from knobs import draw_nodes
 from kv import (
     ADMIN,
     TRANSIENT_CODES,
@@ -33,10 +36,18 @@ from kv import (
     rpc,
     slot,
 )
+from liveness import LivenessRules
+from probes import ProbeRules
 from streams import Streams
 from tables import Tables
 
 NAMESPACE = "fault-test"
+# The store keys of the register workload, which one range holds.
+REGISTERS = NAMESPACE.encode() + b"\0"
+# The first key of the stream workload's range.
+STREAM_KEYS = b"s/"
+# Sessions serve one range, so the register workload registers in its own.
+SESSION_RANGE = {"key": base64.b64encode(REGISTERS).decode()}
 WORKLOAD_ACTIVE = Path("/workload-active")
 # A membership change can be refused for reasons the cluster expects: the
 # learner has not caught up, or another change has not committed yet.
@@ -86,7 +97,7 @@ def client_addr(node: int) -> str:
 
 
 def write(replica: Replica, key: str, value: int) -> AcknowledgedWrite:
-    client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
+    client_id = rpc(replica.url, "RegisterSession", SESSION_RANGE)["clientId"]
     body = base64.b64encode(str(value).encode()).decode()
     rpc(
         replica.url,
@@ -169,8 +180,8 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
         "writer": acknowledged.writer,
         "reader": replica.node_id,
     }
-    assertions.always(agrees, "Acknowledged immutable key returns the written value", details)
-    assertions.sometimes(
+    properties.always(agrees, "Acknowledged immutable key returns the written value", details)
+    properties.sometimes(
         agrees and replica.node_id != acknowledged.writer,
         "Acknowledged key is read from another leader",
         details,
@@ -178,7 +189,7 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
     return agrees
 
 
-class Workload(hegel.StateMachine):
+class Workload(CycleRules, CheckRules, ProbeRules, LivenessRules, hegel.StateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.lock = Lock()
@@ -205,13 +216,13 @@ class Workload(hegel.StateMachine):
             key = f"generated/{next(self.keys)}"
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            acknowledged = write(leader(first_replica), key, value)
+            acknowledged = write(leader(first_replica, REGISTERS), key, value)
         except Unavailable:
             # An ambiguous write may land. The key is never reused.
             return
         with self.lock:
             self.acknowledged.append(acknowledged)
-        assertions.reachable("A Put is acknowledged")
+        properties.reachable("A Put is acknowledged")
 
     @hegel.rule(weight=2)
     def ingest_documents(self, case: hegel.TestCase) -> None:
@@ -221,7 +232,7 @@ class Workload(hegel.StateMachine):
         writer = case.draw(generators.integers(0, len(replicas()) - 1))
         reader = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            self.tables.ingest_and_count(writer, reader, documents)
+            self.tables.check_rows(writer, reader, documents)
         except Unavailable:
             return
 
@@ -251,7 +262,7 @@ class Workload(hegel.StateMachine):
             change_membership(replica, change, node)
         except Unavailable:
             return
-        assertions.reachable(
+        properties.reachable(
             "A membership change commits",
             {"change": change, "node": node, "voters": voters, "learners": learners},
         )
@@ -276,7 +287,7 @@ class Workload(hegel.StateMachine):
         except Unavailable:
             return
         if change == "MEMBERSHIP_CHANGE_ADD_VOTER":
-            assertions.reachable(
+            properties.reachable(
                 "A node joins at a new address",
                 {"node": JOINING_NODE, "raft_addr": raft_addr(JOINING_NODE), "voters": voters},
             )
@@ -311,7 +322,7 @@ class Workload(hegel.StateMachine):
         except (Unavailable, Refused):
             return
         if len(set(voters) ^ set(target)) > 1:
-            assertions.reachable(
+            properties.reachable(
                 "A joint membership change commits", {"from": voters, "to": target}
             )
 
@@ -340,7 +351,7 @@ class Workload(hegel.StateMachine):
         except Unavailable:
             return
         if status["mode"] == "leader":
-            assertions.reachable(
+            properties.reachable(
                 "A leadership transfer completes", {"from": replica.node_id, "to": target}
             )
 
@@ -362,11 +373,11 @@ class Workload(hegel.StateMachine):
         try:
             replica = leader(first_replica)
             if session is None:
-                client_id = rpc(replica.url, "RegisterSession", {})["clientId"]
+                client_id = rpc(replica.url, "RegisterSession", SESSION_RANGE)["clientId"]
                 with self.lock:
                     self.abandoned.append(AbandonedSession(client_id, time.monotonic()))
                 return
-            refusal = self.put_on_abandoned(replica, session)
+            refusal = self.put_abandoned(replica, session)
         except Unavailable:
             return
         details = {
@@ -376,12 +387,12 @@ class Workload(hegel.StateMachine):
             "refusal": refusal,
         }
         expired = refusal == ("invalid_argument", UNKNOWN_SESSION)
-        assertions.always(expired, "An abandoned session is refused as unknown", details)
+        properties.always(expired, "An abandoned session is refused as unknown", details)
         if expired:
-            assertions.reachable("An abandoned session expires", details)
+            properties.reachable("An abandoned session expires", details)
 
     @staticmethod
-    def put_on_abandoned(replica: Replica, session: AbandonedSession) -> tuple[str, str] | None:
+    def put_abandoned(replica: Replica, session: AbandonedSession) -> tuple[str, str] | None:
         """The code and message a Put on the session is refused with, or None
         if the Put is acknowledged."""
         try:
@@ -406,7 +417,8 @@ class Workload(hegel.StateMachine):
     def txn_append(self, case: hegel.TestCase) -> None:
         """Append to the stream with a Txn on the head's revision."""
         try:
-            self.streams.append(leader(case.draw(generators.integers(0, len(replicas()) - 1))))
+            start = case.draw(generators.integers(0, len(replicas()) - 1))
+            self.streams.append(leader(start, STREAM_KEYS))
         except Unavailable:
             return
 
@@ -437,13 +449,16 @@ class Workload(hegel.StateMachine):
         acknowledged = case.draw(generators.sampled_from(writes))
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            matches(leader(first_replica), acknowledged)
+            matches(leader(first_replica, REGISTERS), acknowledged)
         except Unavailable:
             return
 
 
 @hegel.main(phases=[hegel.Phase.generate])
 def exercise(case: hegel.TestCase) -> None:
+    # The nodes start once their limits are drawn, so every timeline runs its own.
+    draw_nodes(lambda low, high: case.draw(generators.integers(low, high)))
+    wait_for_cluster()
     hegel.run_state_machine(case, Workload(), steps=2**63 - 1, max_concurrency=4)
 
 
@@ -453,7 +468,7 @@ def wait_for_cluster() -> None:
         try:
             for url in replicas():
                 rpc(url, "Status", {})
-            read(leader(), "readiness-check")
+            read(leader(key=REGISTERS), "readiness-check")
             return
         except Unavailable:
             time.sleep(0.1)
@@ -463,7 +478,7 @@ def smoke(arguments: list[str]) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            replica = leader()
+            replica = leader(key=REGISTERS)
             if arguments == ["write"]:
                 print(json.dumps(write(replica, "smoke", 42)._asdict()), flush=True)
                 return
@@ -481,12 +496,14 @@ def smoke(arguments: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
+    if sys.argv[1:] == ["ready"]:
+        wait_for_cluster()
+    elif len(sys.argv) > 1:
         smoke(sys.argv[1:])
     else:
-        wait_for_cluster()
-        lifecycle.setup_complete({"replicas": replicas()})
+        # The nodes wait for the limits exercise draws, so no node serves yet.
+        properties.setup_complete({"replicas": replicas()})
         while not WORKLOAD_ACTIVE.exists():
             time.sleep(0.1)
-        assertions.reachable("The workload starts")
+        properties.reachable("The workload starts")
         exercise()

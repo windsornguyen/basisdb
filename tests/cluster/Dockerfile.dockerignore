@@ -4,3 +4,4 @@
 !rust-toolchain.toml
 !basisdb*/
 !basisdb*/**
+!tests/cluster/start-node.sh

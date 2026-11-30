@@ -1,0 +1,6 @@
+#!/bin/sh
+# Draw the nodes' storage limits for a Jepsen timeline, then wait until the
+# cluster they start serves a read.
+set -eu
+python /driver/knobs.py
+exec python /driver/workload.py ready

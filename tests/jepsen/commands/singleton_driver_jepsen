@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run a Jepsen workload against the Compose cluster. The fault-injection
+# harness runs it once per timeline with faults on, and a non-zero exit is the failure: Jepsen
+# exits 1 when the history is invalid.
+#
+#   WORKLOAD            register (default), checked linearizable by Knossos,
+#                       or append, Elle's list-append checked strict
+#                       serializable.
+#   JEPSEN_TIME_LIMIT   Seconds of workload, default 60. Each register key
+#                       takes at most 200 operations, so longer runs add keys
+#                       rather than growing the linearizability search.
+set -euo pipefail
+
+exec java -Djava.awt.headless=true -Xmx2g -jar /opt/jepsen/basisdb-jepsen.jar test \
+  --existing-cluster --no-ssh --nodes node-1,node-2,node-3,node-4 \
+  --time-limit "${JEPSEN_TIME_LIMIT:-60}" --concurrency 3n --workload "${WORKLOAD:-register}"

@@ -24,7 +24,7 @@ from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from antithesis import assertions
+import properties
 from kv import (
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
@@ -35,6 +35,7 @@ from kv import (
     Unavailable,
     leader,
     rpc,
+    span,
 )
 
 HEAD = base64.b64encode(b"s/head").decode()
@@ -47,7 +48,6 @@ END_STREAM = 0x02
 EXPECTED_ENDS = {"out_of_range"}
 REVISION_REFUSALS = ("is compacted", "is ahead of applied")
 # Every key: a range_end of "\0" reads every key at or above the key.
-ALL_KEYS = base64.b64encode(b"\0").decode()
 SLOW = base64.b64encode(b"slow/").decode()
 SLOW_END = base64.b64encode(b"slow0").decode()
 # Large values, so the events a stalled reader leaves unread fill the socket
@@ -154,10 +154,11 @@ def put_slow(replica: Replica, key: str, value: str) -> int:
 
 
 def burst(replica: Replica, n: int) -> None:
-    """One small write to another range. A write of unknown outcome is
+    """One small write beside the watched keys, in the same Raft range, so
+    it moves the feed the slow watch reads. A write of unknown outcome is
     left alone: `entries_between` counts what committed."""
     try:
-        put_slow(replica, f"burst/{n % BURST_KEYS:02}", b64(str(n)))
+        put_slow(replica, f"slow-burst/{n % BURST_KEYS:02}", b64(str(n)))
     except Unavailable:
         pass
 
@@ -165,7 +166,10 @@ def burst(replica: Replica, n: int) -> None:
 def entries_between(replica: Replica, after: int, before: int) -> int:
     """How many applied entries wrote a key after revision `after` and
     before `before`: each sent the node's feed one entry."""
-    with open_watch(replica.url, ALL_KEYS, ALL_KEYS, after + 1) as response:
+    start, end = span(replica.url, b"slow/")
+    keys = base64.b64encode(start).decode()
+    range_end = base64.b64encode(end or b"\0").decode()
+    with open_watch(replica.url, keys, range_end, after + 1) as response:
         revisions, _ = read_events(response, SLOW_READ_SECONDS, through=before)
     return len({revision for revision in revisions if revision < before})
 
@@ -193,14 +197,14 @@ class Streams:
         response = rpc(url, "Txn", append_request(seq + 1, head_revision))
         details = {"seq": seq + 1, "head": head_revision, "response": response}
         if response.get("succeeded"):
-            assertions.reachable("A stream append commits", details)
+            properties.reachable("A stream append commits", details)
             return
         moved = response["responses"][0]["responseRange"].get("kvs", [])
         moved_revision = int(moved[0]["modRevision"]) if moved else 0
-        assertions.always(
+        properties.always(
             moved_revision != head_revision, "A refused append found the head moved", details
         )
-        assertions.reachable("An append loses the head to another", details)
+        properties.reachable("An append loses the head to another", details)
 
     def follow(self, replica: Replica) -> None:
         with self.lock:
@@ -214,11 +218,11 @@ class Streams:
         }
         if ended is not None:
             expected = ended.get("code") in EXPECTED_ENDS
-            assertions.always(expected, "A watch ends only for expected reasons", details)
+            properties.always(expected, "A watch ends only for expected reasons", details)
             if "is compacted" in ended.get("message", ""):
                 self.restart_after_compaction(replica)
         ordered = all(earlier < later for earlier, later in pairwise(revisions))
-        assertions.always(ordered, "Watch events arrive in revision order", details)
+        properties.always(ordered, "Watch events arrive in revision order", details)
         if not revisions:
             return
         last = revisions[-1]
@@ -238,11 +242,11 @@ class Streams:
         )
         details["committed"] = committed
         missed = committed != revisions
-        assertions.always(not missed, "A resumed watch misses no committed append", details)
+        properties.always(not missed, "A resumed watch misses no committed append", details)
         with self.lock:
             self.follow_from = max(self.follow_from, last + 1)
         if start > 1:
-            assertions.reachable("A watch resumes from the last revision it received", details)
+            properties.reachable("A watch resumes from the last revision it received", details)
 
     def restart_after_compaction(self, replica: Replica) -> None:
         """History before the watermark is gone, so follow from the present."""
@@ -250,7 +254,7 @@ class Streams:
         revision = int(rpc(replica.url, "Range", present).get("revision", "0"))
         with self.lock:
             self.follow_from = max(self.follow_from, revision + 1)
-        assertions.reachable("A follower restarts after compaction", {"revision": revision})
+        properties.reachable("A follower restarts after compaction", {"revision": revision})
 
     def slow_follow(self, replica: Replica) -> None:
         """Watch a range that only this follower writes, fill it with large
@@ -261,11 +265,11 @@ class Streams:
         if not self.slow.acquire(blocking=False):
             return
         try:
-            self.stall_and_read(replica, leader())
+            self.stall_watch(replica, leader(key=b"slow/"))
         finally:
             self.slow.release()
 
-    def stall_and_read(self, replica: Replica, writer: Replica) -> None:
+    def stall_watch(self, replica: Replica, writer: Replica) -> None:
         with open_watch(replica.url, SLOW, SLOW_END, present(writer) + 1) as response:
             written = [put_slow(writer, f"slow/{n:03}", SLOW_VALUE) for n in range(SLOW_WRITES)]
             stalled = written[-1]
@@ -279,7 +283,7 @@ class Streams:
             "revisions": revisions,
             "ended": ended,
         }
-        assertions.always(
+        properties.always(
             ended is None or ended.get("code") in EXPECTED_ENDS,
             "A watch on a quiet range is never ended by other ranges' writes",
             details,
@@ -287,10 +291,10 @@ class Streams:
         if revisions[-1:] != written[-1:]:
             return
         delivered = revisions == written
-        assertions.always(
+        properties.always(
             delivered, "A slow watch receives every write to its range once, in order", details
         )
         passed = entries_between(writer, stalled, written[-1])
         details["passed"] = passed
         if delivered and passed > CHANGES_BUFFER:
-            assertions.reachable("A watch falls behind and catches up", details)
+            properties.reachable("A watch falls behind and catches up", details)

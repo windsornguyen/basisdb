@@ -18,8 +18,8 @@ use serde::Serialize;
 
 use super::{
     AuthSection, ClusterSection, ConfigFile, ConsensusSection, DEFAULT_SNAPSHOT_ENTRIES, Disk,
-    DurabilitySection, NodeSection, PeerSection, StorageSection, default_max_store_bytes,
-    default_retain_versions, parse_node_config,
+    DurabilitySection, NodeSection, PeerSection, StorageSection, TestingSection,
+    default_max_store_bytes, default_retain_versions, parse_node_config,
 };
 
 /// The tokens file holds secrets, so only its owner may read the directory.
@@ -92,6 +92,7 @@ pub(crate) fn write_cluster(cluster: &NewCluster, out: &Path) -> Result<Vec<Path
                 max_store_bytes: default_max_store_bytes(),
                 retain_versions: default_retain_versions(),
             },
+            testing: TestingSection::default(),
             cluster: ClusterSection {
                 name: Some(cluster.name.clone()),
                 raft_key: raft_key.clone(),

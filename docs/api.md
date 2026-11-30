@@ -129,6 +129,28 @@ Choose split keys that keep together the keys one call touches, such as everythi
 every `AdminService` call except `Rejoin`. Tables live in range 1. `Status` lists every range with
 its span, leader and size.
 
+#### Choosing ranges
+
+Split keys are fixed for the life of a cluster: a cluster cannot change them once it holds data.
+Choose them so that no key ever needs to move.
+
+- **Keep each call in one range.** A `Txn`, a `Range` and a `Watch` each stay inside one range.
+  Put the keys one call touches under one prefix, keep an index under a prefix of its own, and
+  watch one prefix rather than a parent that spans ranges.
+- **Keep revisions in their range.** A revision is a position in one range's log. Compare and
+  pass it only between calls on the same range.
+- **Spread time-ordered keys.** Keys that grow with time, such as UUIDv7 or timestamp IDs, all land
+  in the last range. Put a hash bucket before the ID, as in `o/<org>/s/<2-hex-digit hash>/<id>/`,
+  and split at bucket boundaries so writes spread across every range.
+- **Register sessions in the range you write.** A session belongs to one range. Pass
+  `RegisterSession` a `key` in that range. A session from another range is refused as unknown.
+- **Size by range count.** Each range has its own WAL and fsync stream, its own applier and its
+  own tick. About 16 ranges per 3-node group is comfortable, and 64 is the most to plan for.
+
+One range on one node, with local NVMe and 100-row inserts per transaction, commits about 1,200
+transactions per second from 16 clients and about 2,200 from 64. A 3-node range adds one network
+round trip to each commit. Throughput grows with the number of ranges.
+
 ### Sessions and retries
 
 `Put`, `Delete` and [table ingests](#ingest) carry a `clientId` from `RegisterSession` and a
@@ -354,16 +376,20 @@ Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `pre
 live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
 `[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
 take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
-`Compact` are always admitted, so a full database can free space. `ranges` lists each range this
-node hosts with its span (`startKey` up to `endKey`, which the last range leaves empty), its role
-here, its leader's node id, and its own key count and bytes. The top-level fields describe range 1.
-Every node answers from local state, without a read index.
+`Compact` are always admitted, so a full database can free space. It also reports the log index of
+the last entry the node applied (`appliedIndex`), the revision below which reads are refused as
+compacted (`compactionWatermark`), how many snapshots the node installed from a leader since it
+started (`snapshotsInstalled`), and the milliseconds since it started (`uptimeMs`). `ranges` lists
+each range this node hosts with its span (`startKey` up to `endKey`, which the last range leaves
+empty), its role here, its leader's node id, and its own key count, bytes, applied index, compaction
+watermark and snapshot installs. Each range numbers its own revisions. The top-level fields
+other than `uptimeMs` describe range 1. Every node answers from local state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
-{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19"}]}
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19","appliedIndex":"3"}],"appliedIndex":"3","uptimeMs":"1754"}
 ```
 
 `Status` has no error cases of its own.
@@ -503,6 +529,31 @@ admin_token = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 | `failed_precondition` | The node is not the leader, or the slot already has this incarnation or a newer one. |
 | `aborted` | Another configuration change or a leadership transfer is in progress. |
 | `unavailable` | The new member did not catch up in time. |
+
+### Digest
+
+Returns the SHA-256 of every live key a read at `revision` sees on this node, its value and its
+create and mod revisions and version, in key order, with the log index the node has applied. Any
+node answers from its own state, so two replicas that report the same `digest` at one revision hold
+the same keys there. `revision` 0 reads at the latest revision the node applied.
+
+With the one key above at revision 3:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"3"}'
+{"digest":"1e810ec086ccaa437c85cb4f79c65eae7c45b701af390e86f62a5b9fb6fb2ebd","applied":"3"}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"9"}'
+{"code":"out_of_range","message":"revision 9 is ahead of applied 3"}
+```
+
+| Code | When |
+|---|---|
+| `out_of_range` | `revision` is ahead of what the node applied, or below the compaction watermark. |
 
 ## Versioned KV
 
@@ -671,7 +722,9 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 
 A watcher that falls behind, because it reads slowly or the node writes other ranges faster than it
 reads, or because the node replaces its state from a snapshot, catches up from the stored history
-and then follows new writes again. It never skips or repeats a write. A watch ends only when
+and then follows new writes again. A watcher falls behind once it trails the node's feed by
+`[testing] watch_buffer` entries, 4,096 by default; tests set it as low as 4 so catch-up runs often.
+It never skips or repeats a write. A watch ends only when
 compaction passes the next revision it needs, when the connection drops, or when the node shuts
 down. To resume, watch again from the revision after the last one received.
 

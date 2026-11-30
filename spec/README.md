@@ -2,9 +2,7 @@
 
 BasisDB is an open-source Spanner and MLIR for databases.
 
-These documents define the target architecture. They distinguish implemented
-behavior from planned behavior. The repository currently provides Raft, a
-durable write-ahead log, replicated key-value operations, and Jepsen tests.
+These documents define BasisDB's architecture.
 
 ## Product Contract
 
@@ -33,20 +31,20 @@ lowering may select row, key-value, document, object, or columnar execution.
 
 See [07-sql-kv-unification.md](07-sql-kv-unification.md).
 
-### Capability-gated TrueTime
+### Capability-gated interval time
 
-BasisDB exposes a TrueTime-shaped bounded-time API:
+BasisDB exposes a bounded-time API:
 
 ```text
 now() -> [earliest, latest]
 ```
 
-TrueTime mode starts only with a healthy, approved bounded-time provider. The
+Interval time starts only with a healthy, approved bounded-time provider. The
 first production backend is AWS ClockBound on supported Linux EC2 hardware.
 BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
 Local mode has no bounded-time hardware requirement. It does not claim
-hardware-backed TrueTime or cross-machine external consistency.
+hardware-backed interval time or cross-machine external consistency.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and
@@ -84,32 +82,25 @@ correctness contract.
 | File | Decision |
 |------|----------|
 | [00-vision.md](00-vision.md) | Product and consistency contract |
-| [01-mvcc.md](01-mvcc.md) | Version visibility and retention |
-| [02-timestamps.md](02-timestamps.md) | Bounded-time provider interface |
+| [01-mvcc.md](01-mvcc.md) | Timestamped versions, resolved reads and retention |
+| [02-timestamps.md](02-timestamps.md) | Bounded time, timestamp assignment and closed timestamps |
 | [03-external-consistency.md](03-external-consistency.md) | Commit timestamp and commit-wait protocol |
 | [04-truetime-analysis.md](04-truetime-analysis.md) | Proof obligations and uncertainty cost |
 | [05-aws-time-infrastructure.md](05-aws-time-infrastructure.md) | ClockBound deployment requirements |
 | [06-sharding-partitioning.md](06-sharding-partitioning.md) | Ranges, replicas, and locality |
 | [07-sql-kv-unification.md](07-sql-kv-unification.md) | Database dialects and lowering pipeline |
-| [08-transactions.md](08-transactions.md) | Single-range and distributed transactions |
+| [08-transactions.md](08-transactions.md) | Single-round timestamp commit and interactive validation |
 | [09-market-analysis.md](09-market-analysis.md) | Product thesis and validation |
 | [10-consensus.md](10-consensus.md) | Raft persistence and replication |
 | [11-indexes-schema.md](11-indexes-schema.md) | Catalog, schema, index, and projection lifecycle |
 | [12-implementation-roadmap.md](12-implementation-roadmap.md) | Dependency-ordered delivery plan |
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
-| [14-storage.md](14-storage.md) | Log-as-database durability, snapshots in object storage, and epoch fencing |
+| [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 
-## Status Language
+## Performance Claims
 
-Specifications use three status terms:
-
-- **Implemented** means code and tests exist in this repository.
-- **In progress** means an implementation exists but lacks a required proof.
-- **Target** means architecture is specified but not implemented.
-
-Performance goals are targets until a reproducible benchmark supports them.
-Every result must name the workload, hardware, topology, durability mode, and
-consistency mode.
+A performance claim requires a reproducible benchmark. Every result names the
+workload, hardware, topology, durability mode, and consistency mode.
 
 ## References
 

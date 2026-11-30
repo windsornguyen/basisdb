@@ -21,6 +21,12 @@ readonly -a COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docke
 readonly -a REPLICAS=(node-1 node-2 node-3 node-4)
 readonly -a DRIVER=("${COMPOSE[@]}" run --rm --no-deps -T driver)
 
+# Print the driver's acknowledged write from its JSON lines on stdin, which
+# also report the properties it checked.
+acknowledged_write() {
+  jq -ce 'select(has("writer"))'
+}
+
 # Print the replica that acknowledged the write described by the JSON in $1.
 # Only the three voters can lead, so any other value is an error.
 writer_of() {
@@ -38,12 +44,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build the images and start the cluster.
+# Build the images, draw the nodes' storage limits and start the cluster.
 "$HERE/build.sh"
+"${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python driver knobs.py
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}"
 
 # Write one key and learn which replica led when it was acknowledged.
-ACKNOWLEDGED=$("${DRIVER[@]}" write)
+ACKNOWLEDGED=$("${DRIVER[@]}" write | acknowledged_write)
 readonly ACKNOWLEDGED
 WRITER=$(writer_of "$ACKNOWLEDGED")
 readonly WRITER

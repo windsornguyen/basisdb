@@ -6,9 +6,9 @@ the invariants established earlier.
 Dates are not part of this specification. A phase is complete when its exit
 tests pass.
 
-## Current Foundation
+## Foundation
 
-The repository currently contains:
+The foundation is:
 
 - a pure Raft state machine;
 - durable write-ahead log storage;
@@ -16,9 +16,8 @@ The repository currently contains:
 - a process-level database interface;
 - a Jepsen harness.
 
-This foundation is not yet the complete database. MVCC, distributed
-transactions, production bounded time, and the additional dialects remain
-target work.
+MVCC, distributed transactions, production interval time, and the additional
+dialects are the phases below.
 
 ## Phase 1: Replication Kernel
 
@@ -75,7 +74,14 @@ Deliver:
 - atomic batches;
 - retry identity;
 - timestamp assignment and commit-wait;
-- serializable local mode.
+- serializable local mode;
+- timestamps as versions, with closed timestamps and transaction state in the
+  log and binary entries, before any file format;
+- the range manifest, with background snapshots at an applied index;
+- sorted runs in object storage, flushed per replica at flush entries;
+- shared compaction, and snapshots as manifests passed by reference;
+- range tombstones and blind deltas;
+- blobs, then columnar segments.
 
 Exit tests:
 
@@ -94,17 +100,17 @@ Deliver:
 
 - range metadata and routing;
 - split, merge, and replica movement;
-- distributed transaction records;
-- two-phase commit across ranges;
-- durable recovery of coordinator failure;
-- safe-time tracking for follower reads.
+- closed timestamps and pending transactions in each range's log;
+- single-round timestamp commit across ranges;
+- participant-driven recovery of coordinator failure;
+- follower reads at closed timestamps.
 
 Exit tests:
 
 - split and merge under load;
 - participant and coordinator failure;
 - ambiguous client outcomes;
-- leader change during prepare and commit-wait;
+- leader change during admission and commit-wait;
 - cross-range Jepsen transactions;
 - locality and residency policy enforcement.
 
@@ -229,6 +235,5 @@ Every phase must provide:
 5. A recovery procedure.
 6. Reproducible performance results for performance claims.
 
-BasisDB does not label target behavior as implemented. It does not trade a
-documented consistency guarantee for availability without an explicit mode
-change.
+BasisDB does not trade a documented consistency guarantee for availability
+without an explicit mode change.

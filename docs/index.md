@@ -5,7 +5,7 @@ An open-source Spanner and MLIR for databases.
 BasisDB keeps one sorted keyspace, cut into ranges that are each their own Raft
 group, so a database grows across machines and regions without a shard key or
 a migration. Transactions are multi-version, over a replicated log, and ordered
-by bounded-time timestamps: when one transaction finishes before another starts,
+by interval-time timestamps: when one transaction finishes before another starts,
 every reader everywhere sees the first one earlier. The same database speaks
 SQL, key-value, documents, objects and analytical queries, each lowered through
 typed intermediate representations to the engine that suits it.
@@ -21,7 +21,7 @@ the same data model and the same transactions.
 - **One log per range.** Each range applies its log in order on every replica,
   so a transaction's outcome is decided by its compares, deterministically, and
   never by a lock or a race between writers.
-- **Bounded time.** A TrueTime-shaped clock, `now() -> [earliest, latest]`,
+- **Bounded time.** A bounded-time clock, `now() -> [earliest, latest]`,
   orders transactions across ranges. A node that cannot prove its clock bound
   refuses to serve that guarantee rather than weaken it.
 - **Dialects that keep their meaning.** SQL, key-value, document, object and
