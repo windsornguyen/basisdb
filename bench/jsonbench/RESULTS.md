@@ -14,8 +14,9 @@ typed paths and an `ORDER BY` on them, the ceiling.
   cores, so every client call passes `--max_threads 32` to match the pinned
   set. BasisDB's rayon pool sizes itself from the affinity mask, 32 threads.
 - **BasisDB:** release builds. The 10M table is the `perf(columnar)` commit
-  that keeps group keys as bytes in one arena, step 3 of the ladder below.
-  The 1M table is step 1, which reads only the projected columns.
+  that compares one dictionary key without a loop per row, step 12 of the
+  ladder below. The 1M table is step 1, which reads only the projected
+  columns.
 - **Script:** `bench/jsonbench/run.sh`. It fetches JSONBench's DDL and
   queries at commit `e63711f` and checks their sha256.
 
@@ -75,19 +76,18 @@ rounds 1, 2 and 3.
 
 | | BasisDB cold | BasisDB hot | no-hints cold | no-hints hot | hinted cold | hinted hot |
 |---|---|---|---|---|---|---|
-| Q1 | 0.060 | 0.037 | 1.049 | 1.129 | 0.009 | 0.004 |
-| Q2 | 0.336 | 0.150 | 1.181 | 1.135 | 0.064 | 0.056 |
-| Q3 | 0.111 | 0.068 | 0.743 | 0.713 | 0.023 | 0.015 |
-| Q4 | 0.241 | 0.197 | 0.091 | 0.073 | 0.037 | 0.039 |
-| Q5 | 0.266 | 0.218 | 0.091 | 0.074 | 0.040 | 0.030 |
-| Load (s) | 10.06 | | 38.32 | | 37.06 | |
-| Size (bytes) | 1,155,674,399 | | 1,123,011,231 | | 1,036,345,896 | |
+| Q1 | 0.057 | 0.032 | 1.216 | 1.112 | 0.007 | 0.004 |
+| Q2 | 0.158 | 0.118 | 1.227 | 1.137 | 0.042 | 0.033 |
+| Q3 | 0.061 | 0.030 | 0.686 | 0.685 | 0.016 | 0.011 |
+| Q4 | 0.078 | 0.040 | 0.073 | 0.047 | 0.035 | 0.027 |
+| Q5 | 0.101 | 0.077 | 0.106 | 0.048 | 0.039 | 0.027 |
+| Load (s) | 6.76 | | 56.34 | | 48.40 | |
+| Size (bytes) | 1,066,274,639 | | 1,122,239,543 | | 1,036,345,896 | |
 
-Seconds. Load averages: 31.50 before round 1, 48.04, 55.56 and 58.16 after
-rounds 1, 2 and 3, higher than in earlier runs, so every system is slower
-than in the ladder's earlier rows. ClickHouse loads the ten files one after
-another, as JSONBench's `load_data.sh` does. BasisDB loads them in parallel,
-so the load row is not a like-for-like comparison yet.
+Seconds. Load averages: 36.34 before round 1, 36.72, 36.98 and 34.58 after
+rounds 1, 2 and 3. ClickHouse loads the ten files one after another, as
+JSONBench's `load_data.sh` does. BasisDB loads them in parallel, so the load
+row is not a like-for-like comparison yet.
 
 ## The 2x bar at 10M
 
@@ -97,17 +97,17 @@ way.
 
 | | Before, BasisDB / no-hints | Now, BasisDB / no-hints | Bar |
 |---|---|---|---|
-| Q1 | 0.198 / 1.051 = 0.19x | 0.037 / 1.129 = 0.03x | met |
-| Q2 | 0.322 / 1.116 = 0.29x | 0.150 / 1.135 = 0.13x | met |
-| Q3 | 0.237 / 0.688 = 0.34x | 0.068 / 0.713 = 0.10x | met |
-| Q4 | 0.794 / 0.043 = 18.5x | 0.197 / 0.073 = 2.7x | missed |
-| Q5 | 0.826 / 0.046 = 18.0x | 0.218 / 0.074 = 2.9x | missed |
+| Q1 | 0.198 / 1.051 = 0.19x | 0.032 / 1.112 = 0.03x | met |
+| Q2 | 0.322 / 1.116 = 0.29x | 0.118 / 1.137 = 0.10x | met |
+| Q3 | 0.237 / 0.688 = 0.34x | 0.030 / 0.685 = 0.04x | met |
+| Q4 | 0.794 / 0.043 = 18.5x | 0.040 / 0.047 = 0.85x | met |
+| Q5 | 0.826 / 0.046 = 18.0x | 0.077 / 0.048 = 1.6x | met |
 
-When neither side declares a schema, BasisDB is 8 to 30 times faster than
-ClickHouse on Q1 to Q3, where ClickHouse groups by a `Dynamic` key, and 2.7
-and 2.9 times slower on Q4 and Q5, which group 895,614 filtered rows into
+When neither side declares a schema, BasisDB is 10 to 35 times faster than
+ClickHouse on Q1 to Q3, where ClickHouse groups by a `Dynamic` key, faster on
+Q4, and 1.6 times slower on Q5, which groups 895,614 filtered rows into
 327,190 groups by `did`. Against JSONBench's typed DDL, ClickHouse is faster
-on every query: 9x on Q1, 2.7x on Q2, 4.5x on Q3, 5.1x on Q4 and 7.3x on Q5.
+on every query: 8x on Q1, 3.6x on Q2, 2.7x on Q3, 1.5x on Q4 and 2.9x on Q5.
 
 ## Performance ladder
 
@@ -122,6 +122,13 @@ the ratio to no-hints in the same run is the comparable number.
 | 1. Read only the projected columns | 0.030 | 0.171 | 0.056 | 0.650 | 0.725 | 0.044, 0.048 | 14.8x, 15.1x |
 | 2. Partitioned merge and top-K | 0.027 | 0.150 | 0.058 | 0.238 | 0.278 | 0.042, 0.050 | 5.7x, 5.6x |
 | 3. Byte keys in one arena per table | 0.037 | 0.150 | 0.068 | 0.197 | 0.218 | 0.073, 0.074 | 2.7x, 2.9x |
+| 6. Top K within each merge partition | 0.026 | 0.125 | 0.052 | 0.114 | 0.115 | 0.043, 0.046 | 2.7x, 2.5x |
+| 7. Segments as record batches of one morsel | 0.026 | 0.124 | 0.053 | 0.093 | 0.127 | 0.045, 0.045 | 2.1x, 2.8x |
+| 8. Decode each batch where it is aggregated | 0.030 | 0.121 | 0.036 | 0.086 | 0.097 | 0.047, 0.048 | 1.8x, 2.0x |
+| 9. Dictionary when smaller | 0.032 | 0.124 | 0.055 | 0.076 | 0.084 | 0.052, 0.053 | 1.5x, 1.6x |
+| 10. Partition states without a vector per group | 0.029 | 0.107 | 0.059 | 0.063 | 0.069 | 0.047, 0.046 | 1.3x, 1.5x |
+| 11. Skip batches past a min or max top K | 0.030 | 0.115 | 0.052 | 0.041 | 0.077 | 0.056, 0.054 | 0.73x, 1.4x |
+| 12. One dictionary key without a loop per row | 0.026 | 0.113 | 0.028 | 0.038 | 0.084 | 0.044, 0.046 | 0.86x, 1.8x |
 
 After step 2, Q5's profile had no serial tail, and the busiest threads held
 390 samples each. The kernel held 61% of the samples, 32% in `osq_lock` and
@@ -133,12 +140,44 @@ flat vector, so a group costs no allocation. The kernel's share fell to 32%.
 The top cost is now zstd decompression of the needed columns, 25% of the
 samples, then the kernel's page faults on freshly decompressed buffers, 15%.
 
+Steps 6 to 12 each remove the top cost of the profile before them.
+
+- **6.** After step 3, 20.7% of the Q5 samples sat in
+  `native_queued_spin_lock_slowpath` under `free`: all 327,190 groups became
+  output rows, and the rows past the limit were freed on threads that had not
+  allocated them. Each merge partition now keeps only its first K rows.
+- **7.** Each segment was one record batch, so ten threads decoded the ten
+  segments while the rest waited, then one thread spent 40 ms unmapping the
+  decoded columns. Segments are now record batches of 65,536 rows that share
+  the segment's dictionaries.
+- **8.** All 160 batches were decoded before the scan, about 560 MB of fresh
+  pages at once, and the page allocator's lock took 16% to 23%. Each batch is
+  now decoded on the thread that aggregates it and freed before the next.
+- **9.** `did` has about 300,000 distinct values per 1M-row segment, above the
+  old 1/8 cardinality rule, so its text was decompressed whole. A string
+  column is now a dictionary whenever its distinct values take fewer bytes
+  than its values, which also shrinks the 10M table by 11%.
+- **10.** Sorting a batch's group states into partitions built a vector per
+  group, 8% of the Q5 samples.
+- **11.** Q4 keeps the three groups with the smallest `min`. Any three groups'
+  minimums so far bound it, so a batch whose selected rows all lie above the
+  bound can change no result group and is skipped before its `did` column is
+  decoded. A first pass orders the batches by their least selected value and
+  proves no selected input is null.
+- **12.** Comparing one dictionary key per row through `contains` kept the
+  filter from vectorizing, 10.6% of the Q4 samples, now 2.3%.
+
+Measured and not kept: freeing segments in parallel, LZ4 frames in place of
+zstd (the table grows to 2.14 GB and every query slows), starting a file's
+batches while other files decode their dictionaries, and ending each batch's
+body buffer at its last projected column, all within noise or slower.
+
 ### Load
 
-Step 4 of the ladder, batch kernels for filters on dictionary keys, is not
-taken. After step 3, Q3's profile with DWARF call graphs puts all filter
-evaluation, the dictionary-key comparisons included, at 1.7% of the samples,
-so a faster kernel cannot move the queries.
+Step 4 of the ladder, batch kernels for filters on dictionary keys, was not
+taken after step 3, when Q3's profile put all filter evaluation at 1.7% of
+the samples. Once step 11 removed most of Q4's grouping, the one-key
+comparison was 10.6% of Q4, and step 12 takes it.
 
 Step 5 is the load. Seconds, pinned and interleaved, best of three rounds.
 One file is the like-for-like: each system loads one gzipped file of
@@ -182,3 +221,12 @@ parallel scan: freeing the groups (`_int_free_chunk` 9.1%, dropping
 thread. The next step is aggregation partitioned by key hash, so threads
 merge disjoint partitions in parallel, with keys that allocate nothing per
 group and a top-k selection in place of the full sort.
+
+After step 12, Q5 at 10M keeps 32 threads busy except for about 10 ms at the
+start, when each of the ten files decodes its 10 MB `did` dictionary on one
+thread. zstd decompression is 19% of the samples, then `table::resolve`,
+which turns each batch's dictionary keys into strings for the merge, 8%,
+`GroupTable::entry` 8% and `memcmp` 6% on the 41-byte merge keys. All 16
+batches of a file share one `did` dictionary, so the next step is to
+aggregate a file's batches by dictionary key into one dense state array, so
+each key resolves once per file and the batch-level hash table goes away.
