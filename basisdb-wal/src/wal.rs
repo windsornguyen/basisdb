@@ -135,7 +135,9 @@ impl Wal {
 
     /// Append a record and return its LSN.
     pub fn append(&mut self, kind: RecordKind, payload: impl AsRef<[u8]>) -> Result<Lsn> {
-        self.ensure_healthy()?;
+        if self.poisoned {
+            return Err(WalError::Poisoned);
+        }
         let payload = payload.as_ref();
         let record_len = format::encoded_len(payload.len())?;
         let record_bytes = u64::try_from(record_len)
@@ -161,7 +163,9 @@ impl Wal {
 
     /// Force pending bytes to stable storage; `sync_data` skips only timestamps, never read back.
     pub fn sync(&mut self) -> Result<()> {
-        self.ensure_healthy()?;
+        if self.poisoned {
+            return Err(WalError::Poisoned);
+        }
         if let Err(source) = self.active.sync_data() {
             self.poisoned = true;
             return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
@@ -172,7 +176,9 @@ impl Wal {
 
     /// Stream every valid record in LSN order.
     pub fn records(&self) -> Result<Records<'_>> {
-        self.ensure_healthy()?;
+        if self.poisoned {
+            return Err(WalError::Poisoned);
+        }
         Ok(Records {
             dir: &self.dir,
             segment_size: self.options.segment_size,
@@ -239,10 +245,6 @@ impl Wal {
         self.total_len += target - self.allocated;
         self.allocated = target;
         Ok(())
-    }
-
-    fn ensure_healthy(&self) -> Result<()> {
-        if self.poisoned { Err(WalError::Poisoned) } else { Ok(()) }
     }
 }
 
