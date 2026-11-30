@@ -42,6 +42,7 @@ expect_used = "warn"
 panic = "warn"
 todo = "warn"
 unimplemented = "warn"
+await_holding_invalid_type = "warn"
 
 [workspace.dependencies]
 prometheus-client = "0.26"

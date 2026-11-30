@@ -129,8 +129,46 @@ pub(crate) fn current_path(dir: &Path) -> PathBuf {
     dir.join(CURRENT_FILE)
 }
 
-pub(crate) fn incoming_path(dir: &Path) -> PathBuf {
-    dir.join(INCOMING_FILE)
+/// The file one receive streams into. Each receive has its own, so concurrent receives never
+/// share a file, and dropping the handle deletes what a cancelled or refused receive left.
+pub(crate) struct Incoming(PathBuf);
+
+impl Incoming {
+    pub(crate) fn new(dir: &Path, rx: u64) -> Self {
+        Self(dir.join(format!("{INCOMING_FILE}-{rx}")))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.0)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "removing a received snapshot file");
+        }
+    }
+}
+
+/// Delete what receives a crash interrupted. Boot runs this before any receive starts.
+pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
+    if !fs::exists(dir)? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let stale = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(INCOMING_FILE));
+        if stale {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Read `dir/current`, or `None` if no snapshot was ever written.
@@ -140,12 +178,6 @@ pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, Snapsh
         return Ok(None);
     }
     read_file(&path).map(Some)
-}
-
-/// Delete a received snapshot Raft did not install.
-pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
-    fs::remove_file(incoming_path(dir))?;
-    Ok(())
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), SnapshotError> {

@@ -6,10 +6,10 @@
 //! Taking and installing state-machine snapshots (dissertation chapter 5).
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use dedalus_raft::raft::{Message, Persistent};
 use dedalus_raft::{NodeId, SnapshotMeta};
-use tokio::sync::MutexGuard;
 use tracing::info;
 
 use super::{RaftRuntime, RuntimeError};
@@ -19,18 +19,23 @@ use crate::snapshot;
 use crate::watch::Changes;
 
 impl RaftRuntime {
-    /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it
-    /// (Figure 5.3 step 8: reset the state machine from the snapshot).
-    pub(crate) async fn install_snapshot(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+    /// Step the request for the received file. Decode and swap its state in only if Raft accepts
+    /// it (Figure 5.3 step 8: reset the state machine from the snapshot).
+    pub(crate) async fn install_snapshot(
+        &self,
+        message: Message,
+        incoming: snapshot::Incoming,
+    ) -> Result<(), RuntimeError> {
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = machine.node.step(message);
         let installed = || {
-            let dir = self.config.snapshot_dir();
             let install = match effects.install_snapshot.take() {
                 Some(meta) => {
-                    let (_, mut restored) = snapshot::read_file(&snapshot::incoming_path(&dir))?;
+                    let (_, mut restored) = snapshot::read_file(incoming.path())?;
                     info!(index = meta.index, term = meta.term, "installed Raft snapshot");
                     for (id, addr) in &restored.peers {
                         self.transport.add(*id, *addr);
@@ -44,15 +49,15 @@ impl RaftRuntime {
                 None => None,
             };
             // The job writes the state as the current file, after any compaction queued before it.
-            snapshot::remove_incoming(&dir)?;
+            drop(incoming);
             self.dispatch_install(&mut machine, effects, was_leader, install)
         };
         installed().map_err(|error| self.fail(error))
     }
 
-    /// Serialize receivers, which all stream into the same `incoming` file.
-    pub(crate) async fn lock_incoming(&self) -> MutexGuard<'_, ()> {
-        self.incoming.lock().await
+    /// A file for one snapshot receive.
+    pub(crate) fn incoming(&self, dir: &std::path::Path) -> snapshot::Incoming {
+        snapshot::Incoming::new(dir, self.next_rx.fetch_add(1, Ordering::Relaxed))
     }
 
     pub(crate) fn snapshot_dir(&self) -> PathBuf {

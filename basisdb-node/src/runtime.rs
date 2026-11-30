@@ -14,7 +14,7 @@ mod propose;
 mod read;
 mod snapshot;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,7 +28,7 @@ use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftN
 use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 use tracing::info;
 
@@ -41,7 +41,8 @@ use crate::snapshot::{Image, SnapshotError};
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
 use crate::watch::Changes;
-use identity::{lock_std, retire};
+pub(crate) use identity::lock_std;
+use identity::retire;
 use jobs::{Applying, Job};
 use propose::PendingProposal;
 pub(crate) use snapshot::restore_snapshot;
@@ -81,6 +82,8 @@ pub(crate) enum RuntimeError {
     Failed,
     #[error("a blocking Raft runtime task panicked")]
     WorkerPanicked,
+    #[error("this range's runtime is already running")]
+    AlreadyRunning,
 }
 
 #[derive(Debug, Error)]
@@ -110,14 +113,16 @@ pub(crate) struct RaftRuntime {
     machine: Mutex<RaftMachine>,
     /// Written only by the job task, so records reach the disk in the order steps staged them.
     wal: Arc<StdMutex<RaftWal>>,
-    jobs: UnboundedSender<Job>,
-    pending_jobs: Mutex<UnboundedReceiver<Job>>,
+    /// Steps whose records wait for the log writer. Shutdown drains what the writer left.
+    jobs: StdMutex<VecDeque<Job>>,
+    job_wake: Notify,
     applies: UnboundedSender<Applying>,
-    pending_applies: Mutex<UnboundedReceiver<Applying>>,
-    /// Held while a snapshot file is written, so an older one never replaces a newer one.
-    snapshot_file: Mutex<()>,
+    pending_applies: StdMutex<Option<UnboundedReceiver<Applying>>>,
+    /// The index of the snapshot on disk. Each write holds it on its blocking thread, so an older
+    /// snapshot never replaces a newer one, even when the task that started the write is cancelled.
+    snapshot_file: Arc<StdMutex<LogIndex>>,
     images: UnboundedSender<Image>,
-    pending_images: Mutex<UnboundedReceiver<Image>>,
+    pending_images: StdMutex<Option<UnboundedReceiver<Image>>>,
     /// Set from handing the writer an image until its file lands, so one is written at a time.
     imaging: AtomicBool,
     state: Arc<RwLock<KvState>>,
@@ -132,10 +137,12 @@ pub(crate) struct RaftRuntime {
     /// How long each proposal takes to return its result.
     proposals: Histogram,
     failed: AtomicBool,
-    /// Held while a received snapshot streams into `snapshot/incoming`.
-    incoming: Mutex<()>,
+    /// Names each snapshot receive's own file.
+    next_rx: AtomicU64,
+    /// Set by shutdown. Each loop stops waiting for work and returns, and none is dropped mid-step.
+    stop: watch::Sender<bool>,
     /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
-    snapshot_reports: Mutex<UnboundedReceiver<SnapshotReport>>,
+    snapshot_reports: StdMutex<Option<UnboundedReceiver<SnapshotReport>>>,
     /// Woken after every step, so reads and membership changes waiting on
     /// commit or a read-index round re-check without polling.
     progress: Notify,
@@ -175,6 +182,7 @@ impl RaftRuntime {
             }
         };
         let mut persistent = store.persistent().clone();
+        crate::snapshot::remove_incoming(&config.snapshot_dir())?;
         if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
             restored.changes = Changes::new(config.store.watch_buffer);
             restore_snapshot(&mut persistent, meta)?;
@@ -182,8 +190,8 @@ impl RaftRuntime {
         }
         let node = RaftNode::restore(consensus, persistent);
         let applying = node.last_applied();
+        let on_disk = node.snapshot_meta().index;
         let (staged, wal) = store.split();
-        let (jobs, pending_jobs) = unbounded_channel();
         let (applies, pending_applies) = unbounded_channel();
         let (images, pending_images) = unbounded_channel();
         let snapshot_reports = transport.register(range);
@@ -201,13 +209,13 @@ impl RaftRuntime {
             quorum_lost: StdMutex::new(None),
             machine: Mutex::new(RaftMachine { node, staged, applying }),
             wal: Arc::new(StdMutex::new(wal)),
-            jobs,
-            pending_jobs: Mutex::new(pending_jobs),
+            jobs: StdMutex::new(VecDeque::new()),
+            job_wake: Notify::new(),
             applies,
-            pending_applies: Mutex::new(pending_applies),
-            snapshot_file: Mutex::new(()),
+            pending_applies: StdMutex::new(Some(pending_applies)),
+            snapshot_file: Arc::new(StdMutex::new(on_disk)),
             images,
-            pending_images: Mutex::new(pending_images),
+            pending_images: StdMutex::new(Some(pending_images)),
             imaging: AtomicBool::new(false),
             state,
             clients: StdRwLock::new(clients),
@@ -218,8 +226,9 @@ impl RaftRuntime {
             transport,
             proposals,
             failed: AtomicBool::new(false),
-            incoming: Mutex::new(()),
-            snapshot_reports: Mutex::new(snapshot_reports),
+            next_rx: AtomicU64::new(0),
+            stop: watch::Sender::new(false),
+            snapshot_reports: StdMutex::new(Some(snapshot_reports)),
             progress: Notify::new(),
         })
     }
@@ -234,24 +243,52 @@ impl RaftRuntime {
             Box::pin(self.clone().write_images()),
             self.clone().flush_proposals(),
             self.clone().report_snapshots(),
-            self.rejoin()
+            async {
+                tokio::select! {
+                    rejoined = self.clone().rejoin() => rejoined,
+                    () = self.stopped() => Ok(()),
+                }
+            }
         )?;
         Ok(())
     }
 
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut reports = self.snapshot_reports.lock().await;
-        while let Some((to, outcome)) = reports.recv().await {
-            self.ensure_healthy()?;
+        let mut reports = take_rx(&self.snapshot_reports)?;
+        loop {
+            let report = tokio::select! {
+                report = reports.recv() => report,
+                () = self.stopped() => None,
+            };
+            let Some((to, outcome)) = report else {
+                return Ok(());
+            };
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
-        Ok(())
+    }
+
+    /// Ask every loop of this runtime to return once it holds no work.
+    pub(crate) fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    /// Resolve once shutdown has called `stop`.
+    async fn stopped(&self) {
+        let mut stop = self.stop.subscribe();
+        // The sender lives in `self`, so the wait ends only when the flag is set.
+        let _ = stop.wait_for(|stop| *stop).await;
     }
 
     async fn tick_forever(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            sleep_until(next_tick).await;
+            tokio::select! {
+                () = sleep_until(next_tick) => {}
+                () = self.stopped() => return Ok(()),
+            }
             let now = Instant::now();
             let mut ticks = 0;
             // Count elapsed intervals, because one tick per late wake undercounts a stall.
@@ -264,7 +301,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
@@ -333,7 +372,9 @@ impl RaftRuntime {
     }
 
     async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = Effects::none();
@@ -411,8 +452,9 @@ impl RaftRuntime {
         self.transport.contains(id)
     }
 
-    fn ensure_healthy(&self) -> Result<(), RuntimeError> {
-        if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
+    /// Whether an earlier error stopped this runtime.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.
@@ -486,3 +528,8 @@ fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
 
 #[cfg(test)]
 mod tests;
+
+/// Hand a loop its rx end for life. A second taker gets an error, never a wait.
+fn take_rx<T>(slot: &StdMutex<Option<T>>) -> Result<T, RuntimeError> {
+    lock_std(slot).take().ok_or(RuntimeError::AlreadyRunning)
+}

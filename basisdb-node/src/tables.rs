@@ -14,8 +14,8 @@
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use basisdb_columnar::segment::{InvalidLines, Segment, ShredError};
 use basisdb_columnar::store::{self, SegmentEntry, StoreError};
@@ -23,9 +23,10 @@ use basisdb_sql::serve::{Catalog, CatalogError};
 use connectrpc::{ConnectError, ErrorCode};
 use dedalus_raft::LogIndex;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 use crate::command::{KvApplyResult, KvState};
+use crate::runtime::lock_std;
 use crate::service::KvApi;
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::validate_mutation_request;
@@ -118,45 +119,54 @@ fn lines_sha256(lines: &[String]) -> [u8; 32] {
     digest.finalize().into()
 }
 
+/// A table's sealed segments, loaded from disk on its first scan.
+type Sealed = Arc<StdMutex<Option<Vec<Segment>>>>;
+
 /// The sealed segments of every table this node has scanned.
 pub(crate) struct SegmentCache {
     dir: PathBuf,
-    sealed: Mutex<HashMap<String, Vec<Segment>>>,
+    tables: StdMutex<HashMap<String, Sealed>>,
 }
 
 impl SegmentCache {
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, sealed: Mutex::new(HashMap::new()) }
+        Self { dir, tables: StdMutex::new(HashMap::new()) }
     }
 
-    /// Every applied row of `table`, as segments.
+    /// Every applied row of `table`, as segments. One blocking thread extends the table's
+    /// segments and persists them under its lock, so a cancelled query never leaves half a catalog.
     pub(crate) async fn scan(
         &self,
         table: &str,
-        state: &RwLock<KvState>,
+        state: &Arc<RwLock<KvState>>,
     ) -> Result<Vec<Segment>, TableError> {
-        let dir = self.dir.join(table);
-        let mut cache = self.sealed.lock().await;
-        let sealed = match cache.entry(table.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let (dir, name) = (dir.clone(), table.to_owned());
-                entry.insert(tokio::task::spawn_blocking(move || load(&dir, &name)).await??)
-            }
-        };
-        loop {
-            let start = sealed.len() * SEAL_ROWS;
-            let lines = rows_from(state, table, start).await?;
-            let full = lines.len() == SEAL_ROWS;
-            let segment = build(lines, start).await?;
-            if !full {
-                return Ok(sealed.iter().cloned().chain([segment]).collect());
-            }
-            let (dir, name, index, copy) =
-                (dir.clone(), table.to_owned(), sealed.len(), segment.clone());
-            tokio::task::spawn_blocking(move || persist(&dir, &name, index, &copy)).await??;
-            sealed.push(segment);
+        let sealed = lock_std(&self.tables).entry(table.to_owned()).or_default().clone();
+        let (dir, table, state) = (self.dir.join(table), table.to_owned(), state.clone());
+        tokio::task::spawn_blocking(move || extend(&dir, &table, &state, &sealed)).await?
+    }
+}
+
+fn extend(
+    dir: &Path,
+    table: &str,
+    state: &RwLock<KvState>,
+    sealed: &StdMutex<Option<Vec<Segment>>>,
+) -> Result<Vec<Segment>, TableError> {
+    let mut slot = lock_std(sealed);
+    let sealed = match &mut *slot {
+        Some(sealed) => sealed,
+        None => slot.insert(load(dir, table)?),
+    };
+    loop {
+        let start = sealed.len() * SEAL_ROWS;
+        let lines = rows_from(state, table, start)?;
+        let full = lines.len() == SEAL_ROWS;
+        let segment = Segment::build(&lines, start + 1, InvalidLines::Reject)?.segment;
+        if !full {
+            return Ok(sealed.iter().cloned().chain([segment]).collect());
         }
+        persist(dir, table, sealed.len(), &segment)?;
+        sealed.push(segment);
     }
 }
 
@@ -181,12 +191,12 @@ impl Catalog for KvApi {
 
 /// Up to `SEAL_ROWS` lines of `table` from row `start`, copied so the state
 /// lock is not held while they shred.
-async fn rows_from(
+fn rows_from(
     state: &RwLock<KvState>,
     table: &str,
     start: usize,
 ) -> Result<Vec<String>, TableError> {
-    let state = state.read().await;
+    let state = state.blocking_read();
     let lines = state.tables.get(table).ok_or_else(|| TableError::Unknown(table.to_owned()))?;
     let end = lines.len().min(start + SEAL_ROWS);
     let rows = lines.get(start..end).ok_or_else(|| TableError::CacheAhead {
@@ -195,14 +205,6 @@ async fn rows_from(
         applied: lines.len(),
     })?;
     Ok(rows.to_vec())
-}
-
-async fn build(lines: Vec<String>, start: usize) -> Result<Segment, TableError> {
-    let built = tokio::task::spawn_blocking(move || {
-        Segment::build(&lines, start + 1, InvalidLines::Reject)
-    })
-    .await??;
-    Ok(built.segment)
 }
 
 fn segment_file(index: usize) -> String {
