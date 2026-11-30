@@ -21,7 +21,7 @@ BasisDB targets two deployment extremes:
 
 The data model and transaction interfaces stay stable between them. Hardware
 capabilities may differ. In particular, local mode does not claim
-hardware-backed TrueTime.
+hardware-backed interval time.
 
 ## Database Dialects
 
@@ -64,7 +64,7 @@ transaction finishes before another starts, the first must appear earlier.
 
 ## Bounded Time
 
-BasisDB exposes a TrueTime-shaped interval API:
+BasisDB exposes a bounded-time interval API:
 
 ```text
 now() -> [earliest, latest]
@@ -73,10 +73,10 @@ now() -> [earliest, latest]
 The interval must contain real time. A valid bound permits commit-wait and safe
 ordering across machines.
 
-TrueTime mode requires a supported bounded-time source. The first target is AWS
+Interval time requires a supported bounded-time source. The first provider is AWS
 ClockBound on supported Linux EC2 hardware.
 
-BasisDB refuses TrueTime mode when the provider is absent, unhealthy, or outside
+BasisDB refuses interval time when the provider is absent, unhealthy, or outside
 the configured uncertainty bound. There is no silent fallback to Hybrid
 Logical Clocks (HLCs).
 
@@ -88,10 +88,3 @@ An object read should not become a document query.
 
 Performance claims require reproducible benchmarks. Each result must state the
 workload, topology, hardware, durability, and consistency mode.
-
-## Current Boundary
-
-The repository is an implementation in progress. Current code includes Raft,
-durable log storage, replicated key-value operations, and Jepsen tests. The
-remaining dialects, MVCC, distributed transactions, physical engines, and
-bounded-time integration are target architecture.

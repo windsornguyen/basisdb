@@ -6,11 +6,11 @@ contract.
 
 ## Deployment Contract
 
-A TrueTime-enabled node requires:
+A node running interval time requires:
 
 - supported Linux on EC2;
 - an AWS precision-time placement group;
-- a currently supported Nitro instance family;
+- a supported Nitro instance family;
 - a supported Elastic Network Adapter (ENA) driver;
 - the Amazon Time Sync precision hardware clock (PHC);
 - a healthy ClockBound daemon and client library;
@@ -43,7 +43,7 @@ bound.
 
 ## Startup Checks
 
-A node configured for TrueTime mode becomes ready only after it verifies:
+A node configured for interval time becomes ready only after it verifies:
 
 1. The required PHC is present.
 2. ClockBound is installed and reachable.
@@ -68,7 +68,7 @@ The node publishes:
 - sample failures;
 - commit-wait duration;
 - time since the last healthy sample;
-- readiness for TrueTime-dependent operations.
+- readiness for interval-time-dependent operations.
 
 Alerts should fire before uncertainty reaches the rejection threshold.
 
@@ -92,13 +92,13 @@ BasisDB does not:
 Service resumes after ClockBound is healthy and the node re-establishes the
 provider contract.
 
-## ClockBound and TrueTime
+## ClockBound and Interval Time
 
 ClockBound supplies a host-local bounded-time interval. BasisDB supplies the
 database protocol that consumes it.
 
-The integration is TrueTime-shaped because both expose an interval around real
-time. BasisDB does not claim to run Google's TrueTime service.
+ClockBound fits interval time because it exposes an interval around real
+time.
 
 ## Security Boundary
 
@@ -111,7 +111,7 @@ time configuration in host attestation and change control.
 ## Local Development
 
 Local mode does not emulate ClockBound and does not claim hardware-backed
-TrueTime. Tests may inject a deterministic bounded-time provider to exercise
+bounded time. Tests may inject a deterministic bounded-time provider to exercise
 protocol logic.
 
 Production certification still requires the supported EC2 path. A mock cannot

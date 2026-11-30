@@ -73,7 +73,9 @@ still uses the durable log and application order.
 A leader may serve a current read only after proving its authority. Valid
 mechanisms include Raft ReadIndex or a lease protocol with a proven fence.
 
-A follower requires an applied-index and safe-time proof. Being caught up at
+A follower serves a read at a timestamp only after it has applied an entry
+that closes that timestamp
+([02-timestamps.md](02-timestamps.md#closed-timestamps)). Being caught up at
 some earlier instant is insufficient.
 
 ## Membership Changes
