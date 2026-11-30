@@ -33,3 +33,7 @@ twox-hash = { workspace = true }
 async-trait = "0.1.89"
 hegeltest = { workspace = true }
 tempfile = { workspace = true }
+
+[[bench]]
+name = "engine"
+harness = false
