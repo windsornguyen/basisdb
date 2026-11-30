@@ -1,135 +1,316 @@
 # Timestamp Model
 
-BasisDB uses bounded physical time for external consistency. The provider
-returns an interval that contains real UTC:
+Every version in BasisDB carries a commit timestamp drawn from bounded
+physical time. This document defines the bounded-time provider, the timestamp
+type, how a range assigns timestamps to its log entries, how a range closes
+timestamps, and the commit-wait rule that turns timestamp order into real-time
+order.
 
-```text
-now() -> [earliest, latest]
-```
+Status: the provider contract is a target. Today a version is the log index of
+the entry that wrote it (`basisdb-mvcc/src/store.rs`), and no provider runs.
 
-The interval is a correctness input. It is not an estimate used only for
-observability.
+## Invariants
+
+1. **Containment.** Every interval the provider returns contains real UTC.
+2. **Order within a range.** Each log entry of a range carries a timestamp
+   greater than the timestamp of every earlier entry of that range.
+3. **Closed is final.** Once an entry that closes timestamp `c` is committed,
+   no entry at or below `c` is ever admitted to the range. A range's closed
+   timestamp never decreases, across restarts and leader changes.
+4. **Uniqueness.** Within a range, a timestamp names at most one transaction.
+5. **Commit-wait.** BasisDB acknowledges a write at timestamp `t`, and returns
+   a read at snapshot `s`, only after the provider reports
+   `now().earliest > t` (or `> s`).
+6. **No silent mode change.** When bounded time is unavailable, every
+   operation that needs it fails with a typed time-source error.
 
 ## Provider Contract
 
-A bounded-time provider returns:
+The provider returns an interval that contains real UTC:
 
 ```text
-TimeInterval {
+now() -> TimeInterval {
     earliest
     latest
     status
 }
 ```
 
-The provider must guarantee:
+The provider guarantees:
 
-1. Real UTC is within the closed interval.
+1. Real UTC is within the closed interval `[earliest, latest]`.
 2. `earliest <= latest`.
 3. The reported status is healthy.
-4. The interval width is within configured policy.
-5. Synchronization status and time-scale behavior are defined.
+4. The width `latest - earliest` is within configured policy.
+5. Synchronization status and time-scale behavior, including leap seconds,
+   are defined.
 
 BasisDB validates every observable condition. The platform and provider remain
-responsible for the real-time containment guarantee.
+responsible for real-time containment. The interval is a correctness input,
+not an estimate used for observability.
 
-## Commit Timestamps
+The first production provider and its deployment rules are in
+[05-aws-time-infrastructure.md](05-aws-time-infrastructure.md).
 
-A commit timestamp contains bounded physical time and a deterministic
-tie-breaker:
+## The Timestamp Type
 
-```text
-CommitTimestamp {
-    physical
-    logical
+```rust
+struct CommitTimestamp {
+    /// Nanoseconds since the Unix epoch, UTC, in the provider's time scale.
+    physical_ns: u64,
+    /// Orders timestamps that share a physical value.
+    logical: u32,
 }
 ```
 
-The physical component is at or after the provider's `latest` bound. BasisDB
-rounds upward when timestamp precision requires it. The logical component
-orders transactions that share a physical value.
+Timestamps order by `physical_ns`, then by `logical`. `(0, 0)` precedes every
+version and names an empty snapshot. `(u64::MAX, u32::MAX)` is reserved and
+never assigned.
 
-The tie-breaker does not replace bounded time. It only completes the order
-among concurrent transactions.
+The successor of `(p, l)` is `(p, l + 1)`, or `(p + 1, 0)` when `l` is
+`u32::MAX`. A timestamp is never a float, a string, or a count of anything
+other than nanoseconds.
+
+The wire form carries both fields: `physical_ns` as a `uint64` and `logical` as
+a `uint32`. JSON carries `physical_ns` as a decimal string, as for every 64-bit
+integer. The human-readable form is `physical_ns.logical`, for example
+`1764374400123456789.3`. The storage encoding is in
+[14-storage.md](14-storage.md#keys).
+
+## Two Positions, Two Meanings
+
+Each committed entry of a range has two positions:
+
+- Its **log index** is its replication position. Raft uses it for
+  replication, commit, apply order, snapshots and log truncation.
+- Its **timestamp** is its MVCC version. Reads, snapshots, conflict
+  validation, change streams and garbage collection use it.
+
+The two orders agree for the entries a range assigns itself. They differ for
+cross-range transactions, which the coordinator places at a future timestamp
+before the range applies them
+([08-transactions.md](08-transactions.md#cross-range-transactions)). Every
+range manifest records both the applied index and the closed timestamp
+([14-storage.md](14-storage.md#the-manifest)).
+
+## Assigning Timestamps in a Range
+
+The leader of a range assigns every entry it proposes a timestamp:
+
+```text
+entry.timestamp = max(successor(last), now().latest)
+```
+
+`last` is the greatest timestamp of any entry in the leader's log, including
+entries it proposed that are not yet committed. Every entry carries one,
+including entries that write nothing. When the result names a cross-range
+transaction the range has admitted, the leader takes the next successor that
+names none.
+
+The leader may assign a timestamp above `now().latest`, for example to close a
+timestamp a reader asked for. It never assigns one below.
+
+A new leader derives `last` from the greatest entry timestamp in its own log
+before it proposes anything. Entries the old leader proposed and the new
+leader does not hold were never committed, so nothing depends on them.
+
+A follower checks the rule when it applies an entry. An entry whose timestamp
+does not exceed the previous entry's is a corruption error, never a silent
+reorder.
+
+## Coordinator Timestamps
+
+A cross-range transaction takes its timestamp from its coordinator, not from
+any range:
+
+```text
+t = now().latest + headroom
+```
+
+The headroom covers the time an admission request takes to reach every
+participant leader, plus the difference between the coordinator's and the
+leaders' uncertainty. With too little headroom, participants have already
+closed `t` and refuse the transaction as late. With too much, the transaction
+waits longer to commit. The headroom is configured per deployment, starting at
+the measured p99 one-way delay from coordinators to range leaders plus the
+provider's uncertainty bound, and a coordinator raises it for a retry after a
+late refusal.
+
+The admission rule and the protocol are in
+[08-transactions.md](08-transactions.md#cross-range-transactions).
+
+## Uniqueness
+
+A range never applies two transactions at one timestamp:
+
+- The entries a leader assigns are strictly increasing, and skip the
+  timestamps of admitted transactions, so no two writes share one.
+- Every entry timestamp is at or below `closed` once applied, so admission
+  above `closed` never collides with one.
+- A range refuses to admit a cross-range transaction at the timestamp of a
+  transaction it has already admitted. The coordinator retries at a new
+  timestamp, exactly as for a late refusal.
+
+Two transactions at one timestamp therefore share no range, touch disjoint
+keys, and commute. The global serial order is timestamp order, broken by
+transaction identity for transactions on disjoint ranges.
+
+## Closed Timestamps
+
+A range's closed timestamp `closed` is a promise: every write the range will
+ever hold at or below `closed` is already in its committed log.
+
+**Closing.** Applying an entry closes the entry's timestamp. `closed` is the
+timestamp of the last applied entry. It lives in the log, so a restarted
+replica and a new leader recover it by replay, and a snapshot carries it in
+its manifest.
+
+**Admission.** A cross-range transaction at `t` is admitted only by an entry
+applied while `closed < t`
+([08-transactions.md](08-transactions.md#admission)). The check runs at apply
+time, so every replica makes the same decision.
+
+**Advancing an idle range.** A range without writes appends an empty entry when
+a reader or a pending transaction waits for a timestamp above `closed`, and at
+most once per configured close interval while followers serve reads. An idle
+range with no waiters appends nothing.
+
+**Closing the future.** A leader may close a timestamp ahead of its clock when
+a reader asks for it, up to `now().latest` plus the configured maximum skew.
+It refuses a request beyond that with a typed error. A write proposed after a
+future close takes a timestamp above it, and so waits longer in commit-wait.
+
+**What closed does not promise.** A closed timestamp fixes the set of writes
+at or below it. It does not mean they are applied. A cross-range transaction
+admitted at `t <= closed` may still be waiting for its outcome. The resolved
+timestamp in [01-mvcc.md](01-mvcc.md#resolved-timestamps) adds that
+condition.
 
 ## Commit-Wait
 
-BasisDB may acknowledge a commit only after:
+BasisDB acknowledges a write at timestamp `t` only after:
 
 ```text
-now().earliest > commit_timestamp.physical
+now().earliest > t
 ```
 
-Raft replication and transaction decision durability happen before this wait.
-The response happens after it.
+A read at snapshot `s` returns only after `now().earliest > s`.
 
-This order is part of the transaction protocol:
+The order of a write is:
 
-1. Read a valid time interval.
-2. Select the commit timestamp.
-3. Make the commit decision durable.
-4. Wait until the commit timestamp is certainly in the past.
-5. Acknowledge the transaction.
+1. Read a valid interval.
+2. Assign the timestamp.
+3. Make the write durable in every participant's committed log.
+4. Wait until a fresh interval has `earliest > t`.
+5. Acknowledge.
+
+Replication overlaps the wait. A single-range write waits about twice the
+provider's uncertainty from step 1. A cross-range write waits about the
+headroom plus twice the uncertainty, which overlaps its admission round.
+
+**Why writes wait.** Suppose `T1` is acknowledged before `T2` starts. At the
+acknowledgment real time is past `t1`, because `earliest > t1`. `T2` takes a
+timestamp at or above some `now().latest`, which is at or above real time.
+Therefore `t2 > t1`, and timestamp order respects real-time order.
+
+**Why reads wait.** A write at `t` becomes readable once its range resolves
+`t`, which can happen before real time reaches `t`. Suppose read `R1` at `s1`
+sees a write at `t <= s1` and returns before real time reaches `t`. A read
+`R2` that starts after `R1` returns may pick `s2 < t` and miss the write, so
+`R1` and `R2` contradict real-time order. Requiring `earliest > s1` before
+`R1` returns puts real time past `t` and makes `s2 > t`. A read at a past
+snapshot satisfies the rule without waiting.
 
 ## Provider Modes
 
-### TrueTime mode
+### Bounded-time mode
 
-TrueTime mode requires an approved bounded-time provider. The first production
-backend is AWS ClockBound on supported Linux EC2 hardware with Amazon Time Sync
-and a precision hardware clock.
-
-Startup fails when the required capability is absent. Operations that depend
-on bounded time fail when the provider becomes unhealthy.
+Bounded-time mode requires an approved provider. Startup fails when the
+required capability is absent. Operations that depend on bounded time fail
+when the provider becomes unhealthy or its interval exceeds policy.
 
 ### Local mode
 
-Local mode may use a local physical clock plus logical ordering. It supports
-single-process development without special hardware.
+Local mode uses the local clock as both bounds of a zero-width interval. It
+serves one process without special hardware. Local mode keeps the same
+timestamp type, assignment rule and closed timestamps, so a local database
+promotes to a cluster without rewriting its versions. It does not advertise
+cross-machine external consistency.
 
-Local mode is a distinct consistency mode. It does not advertise
-hardware-backed TrueTime or cross-machine external consistency.
+## Logical Clocks
 
-## Hybrid Logical Clocks
-
-A Hybrid Logical Clock (HLC) can carry causal metadata and order events. It
-cannot prove a bound around real UTC by itself.
-
-BasisDB may use HLC-style metadata inside a subsystem. It cannot use an HLC as a
-silent replacement for a failed bounded-time provider.
+A logical or hybrid logical clock can carry causal metadata and order events.
+It cannot prove a bound around real UTC by itself. BasisDB never uses one as a
+replacement for a failed provider.
 
 ## Failure Rules
 
 BasisDB fails closed when:
 
-- the provider cannot return an interval;
-- provider status is unhealthy;
-- interval width exceeds policy;
-- timestamps move outside the provider contract;
-- the host loses the required clock capability.
+- the provider cannot return an interval
+- the provider reports an unhealthy status
+- the interval width exceeds policy
+- timestamps move outside the provider contract
+- the host loses the required clock capability
 
-The node becomes unready for operations that require bounded time. It does not
-change consistency mode.
+The node becomes unready for operations that need bounded time: assigning
+timestamps, closing, commit-wait and current reads. Reads at a snapshot the
+range has already resolved need no interval and keep working. The node does
+not change consistency mode.
 
 ## Separate Clocks
 
-Elapsed-time mechanisms use a monotonic clock. This includes timeouts, retries,
-election timers, and lease duration measurement.
+Elapsed time uses a monotonic clock. This covers retries, election timers,
+lease durations and close intervals. Transaction timestamps use bounded UTC.
+Mixing the two domains is an error.
 
-Transaction timestamps use bounded UTC. Mixing these clock domains is an
-error.
+## Rationale and Rejected Alternatives
+
+**Log index as the version.** Today's version is the log index, which needs no
+clock and is dense, so change streams are gapless. It cannot name one snapshot
+across ranges, it means nothing after a merge, and a cross-range transaction
+cannot share one version across ranges whose logs advance independently.
+BasisDB keeps the log index for replication and uses the timestamp as the
+version.
+
+**One central timestamp service.** A single replicated counter gives every
+transaction a unique, dense timestamp without bounded time. Every
+transaction then pays a round trip to one place, the service becomes a
+regional dependency of every range, and real-time order still needs a
+separate argument. Per-range assignment from bounded time removes the round
+trip and the shared dependency.
+
+**A transaction identity inside the version.** Versions of `(timestamp,
+transaction)` make timestamps unique by construction, at the cost of 16 more
+bytes in every stored key. Refusing a duplicate timestamp at admission costs a
+rare retry instead.
+
+**Closing through leader leases.** A leader could promise closed timestamps
+through its lease and publish them on heartbeats, so an idle range never
+appends to close. A new leader would then have to recover a promise that
+lives in no log, bounded by the old leader's lease measured in bounded time.
+Logged closing costs one empty entry per waited-for close and needs no
+second proof. Lease-based closing is a later optimization that must state
+that proof first.
+
+**Closing only on the clock.** A range could refuse to close ahead of its
+clock. A reader whose interval runs ahead of the leader's would then wait for
+the leader's clock. Closing on request up to a skew bound serves that reader
+at once.
 
 ## Tests
 
-The timestamp layer requires:
+| Invariant | Model test | Fault injection | History check |
+|---|---|---|---|
+| Containment | Contract tests feed malformed, inverted, too-wide and unhealthy intervals, and each fails with its typed error. | The production provider loses synchronization, steps the clock and suspends the host. The node becomes unready and never assigns a timestamp. | None. A mock proves protocol logic, not the host guarantee. |
+| Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log. A mutant that drops `successor(last)` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
+| Closed is final | Random admissions at random timestamps against a model of `closed`. A mutant that checks admission at proposal instead of at apply must admit below `closed`. | Partition the leader after it proposes an empty entry. `always("no admission at or below a committed closed")` and `sometimes("late refusal")`. | Elle list-append across ranges finds no G-single or G2 cycle. |
+| Uniqueness | Two coordinators pick one timestamp for overlapping ranges, and at most one is admitted per range. | `sometimes("duplicate timestamp refused")` under a coordinator clock fault that repeats timestamps. | Elle finds no G0 write cycle. |
+| Commit-wait | Boundary tests at `earliest == t`, `earliest == t + 1ns` and a stale interval. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
+| No silent mode change | Startup without the provider fails. Losing it at run time fails every bounded-time operation with the typed error. | Kill the provider daemon mid-run. `always("no write acknowledged without a healthy interval")`. | None. |
 
-- provider contract tests;
-- malformed and excessive interval tests;
-- provider loss and recovery tests;
-- leap-state tests;
-- commit-wait boundary tests;
-- clock-step and suspend tests;
-- Jepsen histories that verify real-time transaction order.
+## References
 
-Tests must include the actual production provider. A mock proves protocol
-logic, not the host time guarantee.
+- J. C. Corbett et al., "Spanner: Google's Globally-Distributed Database",
+  OSDI 2012.
+- S. Kulkarni, M. Demirbas et al., "Logical Physical Clocks", OPODIS 2014.
