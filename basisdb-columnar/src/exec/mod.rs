@@ -28,8 +28,8 @@ use arrow_array::{Array, StringArray};
 use arrow_schema::ArrowError;
 use rayon::prelude::*;
 
-use crate::output::{Group, finish};
-use crate::plan::{Agg, Plan, PlanError, Table};
+use crate::output::{Group, candidates, finish};
+use crate::plan::{Agg, Plan, PlanError, Scalar, Table};
 use crate::segment::{ScalarType, Segment};
 use bind::{Bound, Want, bind, boolean, int, string_dictionary};
 use group::{Acc, Input, Reader, fixed_hasher};
@@ -86,17 +86,18 @@ pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
         })
         .collect::<Result<_, _>>()?;
     let aggs = plan.aggs.len();
-    let mut groups: Vec<Group> = (0..PARTITIONS)
+    let mut rows: Vec<Vec<Scalar>> = (0..PARTITIONS)
         .into_par_iter()
-        .flat_map_iter(|partition| merge_partition(&partitioned, partition, aggs))
+        .flat_map_iter(|partition| {
+            candidates(plan, &merge_partition(&partitioned, partition, aggs))
+        })
         .collect();
-    if plan.group_by.is_empty() && groups.is_empty() {
-        groups.push(Group {
-            keys: Vec::new(),
-            aggs: new_states(plan).iter().map(Acc::finish).collect(),
-        });
+    if plan.group_by.is_empty() && rows.is_empty() {
+        let empty =
+            Group { keys: Vec::new(), aggs: new_states(plan).iter().map(Acc::finish).collect() };
+        rows = candidates(plan, &[empty]);
     }
-    Ok(finish(plan, groups))
+    Ok(finish(plan, rows))
 }
 
 /// Each item's rows cut into morsels, in item then row order.
