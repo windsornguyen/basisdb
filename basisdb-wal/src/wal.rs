@@ -48,6 +48,8 @@ pub struct Wal {
     _lock: File,
     active_id: u64,
     active_len: u64,
+    /// Bytes of the active segment the last completed sync covers.
+    synced: u64,
     /// Bytes of the active segment on disk, zeros past `active_len`.
     allocated: u64,
     /// Bytes of every segment on disk, preallocated zeros included, as recovery counts them.
@@ -117,6 +119,7 @@ impl Wal {
             _lock: lock,
             active_id,
             active_len,
+            synced: 0,
             allocated: active_len,
             total_len,
             active,
@@ -125,6 +128,8 @@ impl Wal {
         wal.active.seek(SeekFrom::Start(active_len)).map_err(|source| {
             WalError::io(segment::segment_path(&wal.dir, wal.active_id), source)
         })?;
+        // Recovery read what the page cache held, which a power loss can still take.
+        wal.sync()?;
         Ok(wal)
     }
 
@@ -140,7 +145,7 @@ impl Wal {
             return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
         }
         self.make_room(record_len)?;
-        let encoded = format::encode_record(kind, payload)?;
+        let encoded = format::encode_record(kind, payload, self.synced)?;
         let lsn = Lsn { segment_id: self.active_id, offset: self.active_len };
         let next_len = checked_add_len(self.active_len, encoded.len())?;
         self.allocate(next_len)?;
@@ -161,6 +166,7 @@ impl Wal {
             self.poisoned = true;
             return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
         }
+        self.synced = self.active_len;
         Ok(())
     }
 
@@ -199,6 +205,7 @@ impl Wal {
             self.active_id = active_id;
             self.active = active;
             self.active_len = 0;
+            self.synced = 0;
             self.allocated = 0;
         }
         Ok(())

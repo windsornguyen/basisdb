@@ -228,3 +228,55 @@ fn invariant_wal_capacity_is_bounded() {
 
     assert!(matches!(wal.append(kind(1), payload(3)), Err(WalError::WalFull { .. })));
 }
+
+/// Write zeros over the header of the record at `offset` in segment 0.
+fn zero_header(dir: &std::path::Path, offset: u64) {
+    let mut file = OpenOptions::new().write(true).open(segment_path(dir, 0)).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    file.write_all(&[0; crate::format::HEADER_LEN]).unwrap();
+    file.sync_all().unwrap();
+}
+
+/// Invariant: recovery never drops a synced record. Witness: three records, each synced, and
+/// zeros over the second's header. The third says a sync covered the second, so recovery
+/// refuses where it once cut the log at the zeros and dropped two acknowledged records.
+#[test]
+fn invariant_recovery_refuses_damage_a_sync_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = Wal::open(dir.path(), WalOptions::default()).unwrap();
+    for value in 1..=3 {
+        wal.append(kind(1), payload(value)).unwrap();
+        wal.sync().unwrap();
+    }
+    drop(wal);
+    zero_header(dir.path(), 40);
+
+    let err = Wal::open(dir.path(), WalOptions::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        WalError::CorruptRecord {
+            lsn: Lsn { segment_id: 0, offset: 40 },
+            reason: Corruption::SyncedDamage { synced: 80 },
+        }
+    ));
+}
+
+/// Invariant: a crash inside an unsynced write still recovers. Witness: one synced record, then
+/// two written without a sync and zeros over the first of them. Both later records say only
+/// the first was synced, so recovery keeps it and cuts the rest.
+#[test]
+fn invariant_recovery_cuts_damage_no_sync_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = Wal::open(dir.path(), WalOptions::default()).unwrap();
+    wal.append(kind(1), payload(1)).unwrap();
+    wal.sync().unwrap();
+    wal.append(kind(1), payload(2)).unwrap();
+    wal.append(kind(1), payload(3)).unwrap();
+    drop(wal);
+    zero_header(dir.path(), 40);
+
+    let wal = Wal::open(dir.path(), WalOptions::default()).unwrap();
+    let records = wal.records().unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].record.payload, payload(1));
+}

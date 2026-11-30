@@ -499,6 +499,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "fs-err",
+ "memchr",
  "tempfile",
  "thiserror",
 ]
