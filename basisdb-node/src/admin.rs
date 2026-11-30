@@ -24,12 +24,13 @@ use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
 impl AdminService for KvApi {
+    #[expect(clippy::unused_async_trait_impl, reason = "the service trait declares every call async")]
     async fn membership(
         &self,
         _ctx: RequestContext,
         request: ServiceRequest<'_, MembershipRequest>,
     ) -> ServiceResult<MembershipResponse> {
-        let configuration = self.ranges.select(request.range_id)?.runtime.configuration().await;
+        let configuration = self.ranges.select(request.range_id)?.runtime.configuration();
         Response::ok(MembershipResponse {
             voters: configuration.voters().map(|id| id.0).collect(),
             learners: configuration.learners().map(|id| id.0).collect(),

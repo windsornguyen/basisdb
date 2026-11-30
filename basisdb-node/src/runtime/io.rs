@@ -1,0 +1,164 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+//! The runtime's three threads, and the disk and network the Ready loop drives.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use dedalus_raft::raft::{Message, Persistent};
+use dedalus_raft::{LogIndex, NodeId, SnapshotMeta, Term};
+use tokio::sync::{oneshot, watch};
+
+use super::apply::{Applier, write_images};
+use super::identity::lock_std;
+use super::ready::{Applying, Ended, Io, Ready};
+use super::{Parked, RaftRuntime, RuntimeError, Shared, Status};
+use crate::command::KvState;
+use crate::incarnation::MemberId;
+use crate::store::{RaftWal, Record};
+
+/// The WAL, the snapshot file, the transport and the applier, as the Ready loop sees them.
+struct Disk {
+    wal: RaftWal,
+    shared: Arc<Shared>,
+    member: MemberId,
+    snapshot_dir: PathBuf,
+    snapshot_index: Arc<StdMutex<LogIndex>>,
+    applies: Sender<Applying>,
+}
+
+impl Io for Disk {
+    fn send(&mut self, message: Message) {
+        self.shared.transport.send(self.shared.range, message);
+    }
+
+    fn send_snapshot(&mut self, to: NodeId, term: Term) {
+        let path = crate::snapshot::current_path(&self.snapshot_dir);
+        let from = self.member.node();
+        self.shared.transport.send_snapshot(self.shared.range, to, from, term, path);
+    }
+
+    fn write(&mut self, record: &Record) -> Result<(), RuntimeError> {
+        Ok(self.wal.write(record)?)
+    }
+
+    fn land(&mut self, meta: &SnapshotMeta, state: &KvState) -> Result<(), RuntimeError> {
+        let mut current = lock_std(&self.snapshot_index);
+        crate::snapshot::write(&self.snapshot_dir, meta, state)?;
+        *current = meta.index;
+        Ok(())
+    }
+
+    fn hand(&mut self, applying: Applying) {
+        // The applier outlives the loop, and an applier that failed has nothing left to apply.
+        let _ = self.applies.send(applying);
+    }
+
+    fn publish(&mut self, status: Status) {
+        self.shared.status.send_if_modified(|current| {
+            let changed = *current != status;
+            *current = status;
+            changed
+        });
+    }
+}
+
+/// The running threads' results.
+pub(super) struct Threads {
+    ready: oneshot::Receiver<Result<Option<Persistent>, RuntimeError>>,
+    apply: oneshot::Receiver<Result<(), RuntimeError>>,
+    image: oneshot::Receiver<Result<(), RuntimeError>>,
+    ended: watch::Receiver<bool>,
+}
+
+impl Threads {
+    /// Resolve once the Ready loop has ended.
+    pub(super) fn ended(&self) -> watch::Receiver<bool> {
+        self.ended.clone()
+    }
+
+    /// Wait for every thread. The durable Raft state comes back when the loop stopped cleanly.
+    pub(super) async fn join(self) -> Result<Option<Persistent>, RuntimeError> {
+        let ready = self.ready.await.map_err(|_| RuntimeError::WorkerPanicked)?;
+        self.apply.await.map_err(|_| RuntimeError::WorkerPanicked)??;
+        self.image.await.map_err(|_| RuntimeError::WorkerPanicked)??;
+        ready
+    }
+}
+
+/// Start the Ready loop, the applier and the image writer on their own threads.
+pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError> {
+    let Parked { node, staged, wal, inputs } = parked;
+    let (applies, applying) = mpsc::channel();
+    let (images, imaged) = mpsc::channel();
+    let imaging = Arc::new(AtomicBool::new(false));
+    let shared = runtime.shared.clone();
+    let mut applier = Applier {
+        state: runtime.state.clone(),
+        shared: shared.clone(),
+        inputs: runtime.inputs.clone(),
+        images,
+        config: runtime.config.clone(),
+        imaging: imaging.clone(),
+        imaged: runtime.snapshotted,
+        applied: node.last_applied(),
+        waiters: HashMap::new(),
+    };
+    let disk = Disk {
+        wal,
+        shared: shared.clone(),
+        member: runtime.member,
+        snapshot_dir: runtime.config.snapshot_dir(),
+        snapshot_index: runtime.on_disk.clone(),
+        applies,
+    };
+    let range = shared.range;
+    let (ended_tx, ended) = watch::channel(false);
+    let ready = spawn(format!("raft-{range}"), move || {
+        let mut ready = Ready::new(node, staged, disk);
+        let ended = ready.run(&inputs, &|| shared.failed.load(Ordering::Acquire));
+        let result = match ended {
+            Ok(Ended::Stopped) => Ok(Some(ready.staged.persistent().clone())),
+            Ok(Ended::Crashed) => Ok(None),
+            Err(error) => {
+                shared.failed.store(true, Ordering::Release);
+                Err(error)
+            }
+        };
+        ended_tx.send_replace(true);
+        result
+    })?;
+    let failed = runtime.shared.clone();
+    let apply = spawn(format!("apply-{range}"), move || {
+        applier.run(&applying).inspect_err(|_| failed.failed.store(true, Ordering::Release))
+    })?;
+    let (on_disk, config, inputs) =
+        (runtime.on_disk.clone(), runtime.config.clone(), runtime.inputs.clone());
+    let image = spawn(format!("image-{range}"), move || {
+        write_images(&imaged, &on_disk, &config, &imaging, &inputs)
+    })?;
+    Ok(Threads { ready, apply, image, ended })
+}
+
+/// Run `work` on a named thread with the async runtime entered, and return its result later.
+fn spawn<T: Send + 'static>(
+    name: String,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<oneshot::Receiver<T>, RuntimeError> {
+    let (done, result) = oneshot::channel();
+    let handle = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            let _entered = handle.enter();
+            let _ = done.send(work());
+        })
+        .map_err(RuntimeError::Spawn)?;
+    Ok(result)
+}

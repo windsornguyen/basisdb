@@ -390,8 +390,8 @@ impl KvApi {
 }
 
 async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
-    let mode = range.runtime.mode().await;
-    let leader_slot = range.runtime.leader_slot().await;
+    let mode = range.runtime.mode();
+    let leader_slot = range.runtime.leader_slot();
     let state = range.state.read().await;
     let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
     Ok(RangeStatus {

@@ -128,7 +128,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    let late_mode = runtimes[2].mode().await;
+    let late_mode = runtimes[2].mode();
     for task in drivers {
         task.abort();
     }

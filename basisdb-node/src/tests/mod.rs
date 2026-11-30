@@ -354,7 +354,7 @@ fn put_command(client_id: u64, sequence: u64, if_none_match: bool) -> KvCommand 
 
 async fn wait_for_runtime_leader(runtime: &RaftRuntime) -> Result<()> {
     for _ in 0..100 {
-        if runtime.mode().await == "leader" {
+        if runtime.mode() == "leader" {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -366,7 +366,7 @@ async fn wait_for_cluster_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize])
     for _ in 0..500 {
         let mut leader = None;
         for node in nodes {
-            if runtimes[*node].mode().await == "leader" && leader.replace(*node).is_some() {
+            if runtimes[*node].mode() == "leader" && leader.replace(*node).is_some() {
                 leader = None;
                 break;
             }

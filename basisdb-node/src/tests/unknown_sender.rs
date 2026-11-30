@@ -80,7 +80,7 @@ async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> R
     let restarted = Running::boot(rebooted, &sockets[MISSED]).await?;
     let caught_up = async {
         loop {
-            let mode = restarted.runtime.mode().await;
+            let mode = restarted.runtime.mode();
             let applied = restarted.state.read().await.applied;
             if mode == "follower" && applied >= target {
                 return;
@@ -91,7 +91,7 @@ async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> R
     if tokio::time::timeout(CATCH_UP, caught_up).await.is_err() {
         bail!(
             "the restarted voter is {} at applied index {}, the leader applied {target}",
-            restarted.runtime.mode().await,
+            restarted.runtime.mode(),
             restarted.state.read().await.applied,
         );
     }

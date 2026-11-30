@@ -274,7 +274,7 @@ async fn invariant_snapshots_keep_the_leader() -> Result<()> {
         assert!(response.succeeded, "append {seq} found the head moved from {head}");
         head = response.revision;
     }
-    assert_eq!("leader", cluster.runtimes[leader].mode().await);
+    assert_eq!("leader", cluster.runtimes[leader].mode());
     Ok(())
 }
 

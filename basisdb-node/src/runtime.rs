@@ -3,33 +3,33 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Async driver for the pure Raft state machine.
-//!
-//! Every step is serialized with its WAL. Persistent state is synced before
-//! network effects are released, then committed commands are applied in order.
+//! A range replica's runtime: a Ready loop that owns the Raft state machine and the WAL, an
+//! applier that owns the key-value state and an image writer that owns the snapshot file, each on
+//! its own thread and joined only by channels (`spec/15-range-runtime.md`).
 
+mod apply;
 mod identity;
-mod jobs;
+mod inputs;
+mod io;
 mod propose;
 mod read;
+mod ready;
 mod snapshot;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io;
+use std::collections::{BTreeMap, HashSet};
+use std::io as stdio;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
-use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
-use connectrpc::{ConnectError, ErrorDetail};
-use dedalus_raft::raft::Persistent;
-use dedalus_raft::raft::{Effects, Message};
+use connectrpc::ConnectError;
+use dedalus_raft::raft::{Message, Persistent};
 use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, Notify, RwLock, watch};
-use tokio::time::{Duration, Instant, sleep_until};
+use tokio::sync::{RwLock, oneshot, watch};
+use tokio::time::Duration;
 use tracing::info;
 
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
@@ -37,27 +37,24 @@ use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
 use crate::metrics::Progress;
 use crate::range::RangeId;
-use crate::snapshot::{Image, SnapshotError};
+use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
-use crate::transport::{PeerTransport, SnapshotReport};
+use crate::transport::PeerTransport;
 use crate::watch::Changes;
 pub(crate) use identity::lock_std;
 use identity::retire;
-use jobs::{Applying, Job};
-use propose::PendingProposal;
+use inputs::Input;
 pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
 const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
-/// The Connect type name of the detail on every not-leader refusal.
-const NOT_LEADER_TYPE: &str = "basisdb.kv.v1.NotLeader";
 
 #[derive(Debug, Error)]
 pub(crate) enum RuntimeError {
     #[error("cluster peers do not map slot {slot} to its Raft address {raft_addr}")]
-    InvalidSelfPeer { slot: crate::incarnation::Slot, raft_addr: std::net::SocketAddr },
+    InvalidSelfPeer { slot: Slot, raft_addr: SocketAddr },
     #[error("cluster peers contain duplicate Raft address {address}")]
-    DuplicatePeerAddress { address: std::net::SocketAddr },
+    DuplicatePeerAddress { address: SocketAddr },
     #[error("storage.snapshot_entries must be at least 1")]
     ZeroSnapshotEntries,
     #[error(transparent)]
@@ -74,14 +71,16 @@ pub(crate) enum RuntimeError {
     Retire {
         dir: std::path::PathBuf,
         #[source]
-        source: io::Error,
+        source: stdio::Error,
     },
     #[error("snapshot at index {snapshot} is behind the Raft log's snapshot at index {log}")]
     SnapshotBehindLog { snapshot: LogIndex, log: LogIndex },
     #[error("Raft runtime previously failed")]
     Failed,
-    #[error("a blocking Raft runtime task panicked")]
+    #[error("a Raft runtime thread panicked")]
     WorkerPanicked,
+    #[error("starting a Raft runtime thread failed")]
+    Spawn(#[source] stdio::Error),
     #[error("this range's runtime is already running")]
     AlreadyRunning,
 }
@@ -94,63 +93,92 @@ pub(crate) enum MessageError {
     SelfMessage,
 }
 
-struct RaftMachine {
+/// What the Ready loop publishes after every turn, for queries and waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Status {
+    pub(crate) leader: Option<NodeId>,
+    pub(crate) role: &'static str,
+    pub(crate) term: dedalus_raft::Term,
+    pub(crate) commit: LogIndex,
+    pub(crate) applied: LogIndex,
+    pub(crate) last_index: LogIndex,
+    pub(crate) configuration: Configuration,
+}
+
+impl Status {
+    fn of(node: &RaftNode) -> Self {
+        let role = if node.is_leader() {
+            "leader"
+        } else if node.is_candidate() {
+            "candidate"
+        } else if node.is_precandidate() {
+            "precandidate"
+        } else {
+            "follower"
+        };
+        Self {
+            leader: node.leader(),
+            role,
+            term: node.term(),
+            commit: node.commit_index(),
+            applied: node.last_applied(),
+            last_index: node.persistent().log.last_index(),
+            configuration: node.configuration(),
+        }
+    }
+}
+
+/// What every thread of the runtime reads.
+pub(crate) struct Shared {
+    range: RangeId,
+    transport: Arc<PeerTransport>,
+    /// The client API of each slot, so a refusal can name the leader's.
+    clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
+    failed: AtomicBool,
+    status: watch::Sender<Status>,
+}
+
+impl Shared {
+    fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
+        match self.clients.write() {
+            Ok(mut clients) => clients.insert(slot, client_addr),
+            Err(_poisoned) => std::process::abort(),
+        };
+    }
+}
+
+/// The parts the threads take when the runtime starts.
+struct Parked {
     node: RaftNode,
     staged: Staged,
-    /// The last index queued to apply, at or past the node's `last_applied`.
-    applying: LogIndex,
+    wal: RaftWal,
+    inputs: Receiver<Input>,
 }
 
 pub(crate) struct RaftRuntime {
-    /// The range whose Raft group this runtime drives.
-    range: RangeId,
     config: NodeConfig,
     member: MemberId,
     /// The incarnation whose state this boot retired, until this member is a voter.
     stale: Option<u32>,
     /// Why this rejoining boot is not yet a member, reported as its mode.
     quorum_lost: StdMutex<Option<String>>,
-    machine: Mutex<RaftMachine>,
-    /// Written only by the job task, so records reach the disk in the order steps staged them.
-    wal: Arc<StdMutex<RaftWal>>,
-    /// Steps whose records wait for the log writer. Shutdown drains what the writer left.
-    jobs: StdMutex<VecDeque<Job>>,
-    job_wake: Notify,
-    applies: UnboundedSender<Applying>,
-    pending_applies: StdMutex<Option<UnboundedReceiver<Applying>>>,
-    /// The index of the snapshot on disk. Each write holds it on its blocking thread, so an older
-    /// snapshot never replaces a newer one, even when the task that started the write is cancelled.
-    snapshot_file: Arc<StdMutex<LogIndex>>,
-    images: UnboundedSender<Image>,
-    pending_images: StdMutex<Option<UnboundedReceiver<Image>>>,
-    /// Set from handing the writer an image until its file lands, so one is written at a time.
-    imaging: AtomicBool,
+    shared: Arc<Shared>,
     state: Arc<RwLock<KvState>>,
-    /// The client API of each slot, so a refusal can name the leader's.
-    clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
-    waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    queue: StdMutex<Vec<PendingProposal>>,
-    flush: Notify,
-    next_proposal_id: AtomicU64,
-    /// Shared by every range on this node.
-    transport: Arc<PeerTransport>,
+    inputs: Sender<Input>,
+    parked: StdMutex<Option<Parked>>,
+    /// The durable Raft state the Ready loop left when it stopped.
+    stopped: StdMutex<Option<Persistent>>,
+    /// The index of the snapshot on disk, held while a snapshot file is written.
+    on_disk: Arc<StdMutex<LogIndex>>,
+    /// The newest snapshot taken or installed when the runtime opened.
+    snapshotted: LogIndex,
     /// How long each proposal takes to return its result.
     proposals: Histogram,
-    failed: AtomicBool,
     /// Names each snapshot receive's own file.
     next_rx: AtomicU64,
-    /// Set by shutdown. Each loop stops waiting for work and returns, and none is dropped mid-step.
-    stop: watch::Sender<bool>,
-    /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
-    snapshot_reports: StdMutex<Option<UnboundedReceiver<SnapshotReport>>>,
-    /// Woken after every step, so reads and membership changes waiting on
-    /// commit or a read-index round re-check without polling.
-    progress: Notify,
 }
 
 impl RaftRuntime {
-    /// Decide which member this boot is, open the WAL and the snapshot file,
-    /// and load the snapshot into `state`. Nothing votes or acks before this returns.
     /// The Raft state stored for this range, which the node reads from every
     /// range to decide one boot for all of them.
     pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
@@ -158,6 +186,8 @@ impl RaftRuntime {
         Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
     }
 
+    /// Decide which member this boot is, open the WAL and the snapshot file,
+    /// and load the snapshot into `state`. Nothing votes or acks before this returns.
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
@@ -166,21 +196,11 @@ impl RaftRuntime {
         proposals: Histogram,
         boot: Boot,
     ) -> Result<Self, RuntimeError> {
-        let mut store = RaftStore::open(&config.raft_dir(), initial_state(&config))?;
         let member = boot.member();
         info!(%member, %range, ?boot, "decided Raft member");
         let mut consensus = config.consensus.clone();
         consensus.id = member.node();
-        let stale = match boot {
-            Boot::Fresh(_) | Boot::Resume(_) => None,
-            Boot::Rejoin { stale, .. } => {
-                drop(store);
-                retire(&config, stale)?;
-                let empty = RaftNode::new(consensus.clone(), &[]);
-                store = RaftStore::open(&config.raft_dir(), empty.persistent().clone())?;
-                Some(stale)
-            }
-        };
+        let (store, stale) = open_store(&config, &consensus, &boot)?;
         let mut persistent = store.persistent().clone();
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
         if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
@@ -189,125 +209,78 @@ impl RaftRuntime {
             *state.write().await = restored;
         }
         let node = RaftNode::restore(consensus, persistent);
-        let applying = node.last_applied();
-        let on_disk = node.snapshot_meta().index;
+        let snapshotted = node.snapshot_meta().index;
         let (staged, wal) = store.split();
-        let (applies, pending_applies) = unbounded_channel();
-        let (images, pending_images) = unbounded_channel();
-        let snapshot_reports = transport.register(range);
+        let (inputs, receiver) = mpsc::channel();
+        let reports = inputs.clone();
+        transport.register(range, Box::new(move |(to, outcome)| {
+            let _ = reports.send(Input::SnapshotReport(to, outcome));
+        }));
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
         }
         let mut clients = config.client_peers.clone();
         clients.extend(&state.read().await.clients);
-        Ok(Self {
+        let shared = Arc::new(Shared {
             range,
+            transport,
+            clients: StdRwLock::new(clients),
+            failed: AtomicBool::new(false),
+            status: watch::Sender::new(Status::of(&node)),
+        });
+        Ok(Self {
             config,
             member,
             stale,
             quorum_lost: StdMutex::new(None),
-            machine: Mutex::new(RaftMachine { node, staged, applying }),
-            wal: Arc::new(StdMutex::new(wal)),
-            jobs: StdMutex::new(VecDeque::new()),
-            job_wake: Notify::new(),
-            applies,
-            pending_applies: StdMutex::new(Some(pending_applies)),
-            snapshot_file: Arc::new(StdMutex::new(on_disk)),
-            images,
-            pending_images: StdMutex::new(Some(pending_images)),
-            imaging: AtomicBool::new(false),
+            shared,
             state,
-            clients: StdRwLock::new(clients),
-            waiters: Arc::new(StdMutex::new(HashMap::new())),
-            queue: StdMutex::new(Vec::new()),
-            flush: Notify::new(),
-            next_proposal_id: AtomicU64::new(1),
-            transport,
+            inputs,
+            parked: StdMutex::new(Some(Parked { node, staged, wal, inputs: receiver })),
+            stopped: StdMutex::new(None),
+            on_disk: Arc::new(StdMutex::new(snapshotted)),
+            snapshotted,
             proposals,
-            failed: AtomicBool::new(false),
             next_rx: AtomicU64::new(0),
-            stop: watch::Sender::new(false),
-            snapshot_reports: StdMutex::new(Some(snapshot_reports)),
-            progress: Notify::new(),
         })
     }
 
-    /// Drive the clock, the proposal flusher, the log writer, applier and snapshot writer, snapshot
-    /// reports and any rejoin until one fails.
+    /// Run the Ready loop, the applier and the image writer, and any rejoin, until one fails or
+    /// shutdown stops them.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
-        tokio::try_join!(
-            self.clone().tick_forever(),
-            Box::pin(self.clone().write_log()),
-            Box::pin(self.clone().apply_log()),
-            Box::pin(self.clone().write_images()),
-            self.clone().flush_proposals(),
-            self.clone().report_snapshots(),
-            async {
-                tokio::select! {
-                    rejoined = self.clone().rejoin() => rejoined,
-                    () = self.stopped() => Ok(()),
-                }
-            }
-        )?;
-        Ok(())
-    }
-
-    async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut reports = take_rx(&self.snapshot_reports)?;
-        loop {
-            let report = tokio::select! {
-                report = reports.recv() => report,
-                () = self.stopped() => None,
-            };
-            let Some((to, outcome)) = report else {
-                return Ok(());
-            };
-            if self.failed() {
-                return Err(RuntimeError::Failed);
-            }
-            self.machine.lock().await.node.report_snapshot(to, outcome);
-        }
-    }
-
-    /// Ask every loop of this runtime to return once it holds no work.
-    pub(crate) fn stop(&self) {
-        self.stop.send_replace(true);
-    }
-
-    /// Resolve once shutdown has called `stop`.
-    async fn stopped(&self) {
-        let mut stop = self.stop.subscribe();
-        // The sender lives in `self`, so the wait ends only when the flag is set.
-        let _ = stop.wait_for(|stop| *stop).await;
-    }
-
-    async fn tick_forever(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut next_tick = Instant::now() + TICK_INTERVAL;
-        loop {
+        let parked = lock_std(&self.parked).take().ok_or(RuntimeError::AlreadyRunning)?;
+        let threads = io::start(&self, parked)?;
+        // A driver dropped mid-run ends the threads as a crash would, so a killed node stops.
+        let _halt = Halt(self.clone());
+        let mut ended = threads.ended();
+        let rejoin = async {
             tokio::select! {
-                () = sleep_until(next_tick) => {}
-                () = self.stopped() => return Ok(()),
+                rejoined = self.clone().rejoin() => rejoined,
+                _ = ended.wait_for(|ended| *ended) => Ok(()),
             }
-            let now = Instant::now();
-            let mut ticks = 0;
-            // Count elapsed intervals, because one tick per late wake undercounts a stall.
-            while next_tick <= now {
-                next_tick += TICK_INTERVAL;
-                ticks += 1;
-            }
-            self.tick(ticks).await?;
+        };
+        let (finished, rejoined) = tokio::join!(threads.join(), rejoin);
+        if let Some(persistent) = finished? {
+            *lock_std(&self.stopped) = Some(persistent);
         }
+        rejoined
     }
 
-    pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
+    /// Ask the Ready loop to finish its turn and stop. The applier drains after it.
+    pub(crate) fn stop(&self) {
+        let _ = self.inputs.send(Input::Stop);
+    }
+
+    pub(crate) fn step(&self, message: Message) -> Result<(), RuntimeError> {
+        self.send(Input::Message(message))
+    }
+
+    fn send(&self, input: Input) -> Result<(), RuntimeError> {
         if self.failed() {
             return Err(RuntimeError::Failed);
         }
-        let mut machine = self.machine.lock().await;
-        let was_leader = machine.node.is_leader();
-        let effects = machine.node.step(message);
-        self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
+        self.inputs.send(input).map_err(|_| RuntimeError::Failed)
     }
 
     /// Check a signed message from the peer at `sender`, its advertised Raft address.
@@ -328,120 +301,41 @@ impl RaftRuntime {
         // A sender the log has not routed yet, such as a leader that joined
         // while this node was down, is answered where it says it listens.
         // Raft, not the transport, decides whether to heed it.
-        self.transport.route_reply(MemberId::from(message.from).slot(), sender);
+        self.shared.transport.route_reply(MemberId::from(message.from).slot(), sender);
         Ok(())
     }
 
-    pub(crate) async fn configuration(&self) -> Configuration {
-        self.machine.lock().await.node.configuration()
+    /// What the Ready loop published after its last turn.
+    pub(crate) fn status(&self) -> watch::Receiver<Status> {
+        self.shared.status.subscribe()
+    }
+
+    pub(crate) fn configuration(&self) -> Configuration {
+        self.shared.status.borrow().configuration.clone()
     }
 
     /// This range's leader, commit and applied indexes, read together.
-    pub(crate) async fn progress(&self) -> Progress {
-        let machine = self.machine.lock().await;
-        let leader = machine.node.leader();
+    pub(crate) fn progress(&self) -> Progress {
+        let status = self.shared.status.borrow();
         Progress {
-            leader_slot: leader.map(|leader| u64::from(MemberId::from(leader).slot().0)),
-            is_leader: machine.node.is_leader(),
-            commit: machine.node.commit_index(),
-            applied: machine.node.last_applied(),
+            leader_slot: status.leader.map(|leader| u64::from(MemberId::from(leader).slot().0)),
+            is_leader: status.role == "leader",
+            commit: status.commit,
+            applied: status.applied,
         }
     }
 
     /// The configured node id of this range's leader, or 0 when none is known.
-    pub(crate) async fn leader_slot(&self) -> u64 {
-        let leader = self.machine.lock().await.node.leader();
+    pub(crate) fn leader_slot(&self) -> u64 {
+        let leader = self.shared.status.borrow().leader;
         leader.map_or(0, |leader| u64::from(MemberId::from(leader).slot().0))
     }
 
-    pub(crate) async fn mode(&self) -> String {
+    pub(crate) fn mode(&self) -> String {
         if let Some(quorum_lost) = lock_std(&self.quorum_lost).clone() {
             return quorum_lost;
         }
-        let machine = self.machine.lock().await;
-        if machine.node.is_leader() {
-            "leader"
-        } else if machine.node.is_candidate() {
-            "candidate"
-        } else if machine.node.is_precandidate() {
-            "precandidate"
-        } else {
-            "follower"
-        }
-        .to_owned()
-    }
-
-    async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
-        if self.failed() {
-            return Err(RuntimeError::Failed);
-        }
-        let mut machine = self.machine.lock().await;
-        let was_leader = machine.node.is_leader();
-        let mut effects = Effects::none();
-        for _ in 0..ticks {
-            effects = effects.merge(machine.node.tick());
-        }
-        self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
-    }
-
-    async fn apply_command(
-        &self,
-        index: LogIndex,
-        command: Command,
-        leading: bool,
-    ) -> Result<(Command, Result<KvApplyResult, ConnectError>), RuntimeError> {
-        let state = self.state.clone();
-        // Decoding and applying a large entry takes tens of milliseconds, too long for an async worker.
-        let (command, applied) = tokio::task::spawn_blocking(move || {
-            let applied = apply_entry(&mut state.blocking_write(), index, &command);
-            (command, applied)
-        })
-        .await
-        .map_err(|_| RuntimeError::WorkerPanicked)?;
-        let Applied { before, after, route, result } = applied;
-        if leading {
-            self.compact_history(before, after);
-        }
-        if let (Some((slot, raft_addr, client_addr)), Ok(_)) = (route, &result) {
-            self.transport.add(slot, raft_addr);
-            self.route_client(slot, client_addr);
-        }
-        Ok((command, result))
-    }
-
-    pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
-        match self.clients.write() {
-            Ok(mut clients) => clients.insert(slot, client_addr),
-            Err(_poisoned) => std::process::abort(),
-        };
-    }
-
-    /// Refuse as a follower, naming the leader's slot and client API as a typed detail.
-    pub(crate) fn not_leader(&self, leader_hint: Option<NodeId>) -> ConnectError {
-        let slot = leader_hint.map(|leader| MemberId::from(leader).slot());
-        let client_addr = match self.clients.read() {
-            Ok(clients) => slot.and_then(|slot| clients.get(&slot).copied()),
-            Err(_poisoned) => std::process::abort(),
-        };
-        let client_url = client_addr.map(|addr| format!("http://{addr}"));
-        let message = match (slot, &client_url) {
-            (Some(slot), Some(url)) => {
-                format!("not leader of range {}; the leader is node {slot} at {url}", self.range)
-            }
-            (Some(slot), None) => {
-                format!("not leader of range {}; the leader is node {slot}", self.range)
-            }
-            (None, _) => format!("not leader of range {}; no leader is known", self.range),
-        };
-        let detail = NotLeader {
-            slot: slot.map_or(0, |slot| u64::from(slot.0)),
-            client_url: client_url.unwrap_or_default(),
-            range_id: self.range.0,
-            ..Default::default()
-        };
-        let mut error_detail = ErrorDetail::from_message(NOT_LEADER_TYPE, &detail);
-        error_detail.debug = serde_json::to_value(&detail).ok();
-        ConnectError::failed_precondition(message).with_detail(error_detail)
+        self.shared.status.borrow().role.to_owned()
     }
 
     pub(crate) fn client_auth(&self) -> &crate::token::ClientAuth {
@@ -449,28 +343,55 @@ impl RaftRuntime {
     }
 
     pub(crate) fn knows_peer(&self, id: NodeId) -> bool {
-        self.transport.contains(id)
+        self.shared.transport.contains(id)
     }
 
     /// Whether an earlier error stopped this runtime.
     fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.shared.failed.load(Ordering::Acquire)
     }
 
-    /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.
+    /// Stop answering peers as a crashed process would. The Ready loop ends at its next turn
+    /// without persisting, and open peer streams outlive the runtime.
     #[cfg(test)]
     pub(crate) fn crash(&self) {
-        self.failed.store(true, Ordering::Release);
-        self.transport.stop();
-    }
-
-    fn fail(&self, error: RuntimeError) -> RuntimeError {
-        self.failed.store(true, Ordering::Release);
-        error
+        self.shared.failed.store(true, Ordering::Release);
+        self.shared.transport.stop();
+        let _ = self.inputs.send(Input::Applied(0));
     }
 }
 
-/// What applying one entry changed, for the runtime to act on.
+/// Crashes the runtime when its driver is dropped before the threads end.
+struct Halt(Arc<RaftRuntime>);
+
+impl Drop for Halt {
+    fn drop(&mut self) {
+        if lock_std(&self.0.stopped).is_none() {
+            self.0.shared.failed.store(true, Ordering::Release);
+            let _ = self.0.inputs.send(Input::Applied(0));
+        }
+    }
+}
+
+/// Open the WAL, retiring the old state first on a rejoining boot.
+fn open_store(
+    config: &NodeConfig,
+    consensus: &dedalus_raft::ConsensusConfig,
+    boot: &Boot,
+) -> Result<(RaftStore, Option<u32>), RuntimeError> {
+    match boot {
+        Boot::Fresh(_) | Boot::Resume(_) => {
+            Ok((RaftStore::open(&config.raft_dir(), initial_state(config))?, None))
+        }
+        Boot::Rejoin { stale, .. } => {
+            retire(config, *stale)?;
+            let empty = RaftNode::new(consensus.clone(), &[]);
+            Ok((RaftStore::open(&config.raft_dir(), empty.persistent().clone())?, Some(*stale)))
+        }
+    }
+}
+
+/// What applying one entry changed, for the applier to act on.
 struct Applied {
     before: LogIndex,
     after: LogIndex,
@@ -526,10 +447,17 @@ fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
     ConnectError::internal(format!("Raft runtime failed: {error}"))
 }
 
+/// Encode a command as the log entry the leader stamps with its wall-clock time.
+fn encode(command: KvCommand) -> Result<Command, ConnectError> {
+    let entry = KvEntry { at_ms: propose::unix_time_ms()?, command };
+    postcard::to_stdvec(&entry)
+        .map(Command)
+        .map_err(|_| ConnectError::internal("failed to encode Raft command"))
+}
+
+/// The loop's answer to one request.
+type Answer<T> = oneshot::Receiver<Result<T, inputs::Refusal>>;
+
 #[cfg(test)]
 mod tests;
 
-/// Hand a loop its rx end for life. A second taker gets an error, never a wait.
-fn take_rx<T>(slot: &StdMutex<Option<T>>) -> Result<T, RuntimeError> {
-    lock_std(slot).take().ok_or(RuntimeError::AlreadyRunning)
-}

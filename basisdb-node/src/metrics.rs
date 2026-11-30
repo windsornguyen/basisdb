@@ -114,7 +114,7 @@ fn gauge(value: u64) -> i64 {
 pub(crate) async fn metrics(State(api): State<Arc<KvApi>>) -> Result<String, StatusCode> {
     let metrics = api.ranges.metrics();
     for range in api.ranges.iter() {
-        metrics.record(range.id, &range.runtime.progress().await);
+        metrics.record(range.id, &range.runtime.progress());
     }
     let mut text = String::new();
     encode(&mut text, &metrics.registry).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -127,7 +127,7 @@ pub(crate) async fn metrics(State(api): State<Arc<KvApi>>) -> Result<String, Sta
 pub(crate) async fn readyz(State(api): State<Arc<KvApi>>) -> (StatusCode, String) {
     let mut waiting = String::new();
     for range in api.ranges.iter() {
-        let progress = range.runtime.progress().await;
+        let progress = range.runtime.progress();
         if progress.leader_slot.is_none() {
             let _ = writeln!(waiting, "range {}: no leader is known", range.id);
         } else if progress.applied < progress.commit {

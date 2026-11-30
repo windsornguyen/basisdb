@@ -403,12 +403,12 @@ pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<(
 
 pub(super) async fn wait_for_mode(runtime: &RaftRuntime, prefix: &str) -> Result<()> {
     for _ in 0..300 {
-        if runtime.mode().await.starts_with(prefix) {
+        if runtime.mode().starts_with(prefix) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    bail!("mode never became `{prefix}`, it is `{}`", runtime.mode().await)
+    bail!("mode never became `{prefix}`, it is `{}`", runtime.mode())
 }
 
 pub(super) async fn wait_for_voters(
@@ -416,14 +416,14 @@ pub(super) async fn wait_for_voters(
     expected: &[dedalus_raft::NodeId],
 ) -> Result<()> {
     for _ in 0..1000 {
-        let configuration = runtime.configuration().await;
+        let configuration = runtime.configuration();
         let voters = configuration.voters().collect::<Vec<_>>();
         if !configuration.is_joint() && voters == expected {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    bail!("voters never became {expected:?}: {:?}", runtime.configuration().await)
+    bail!("voters never became {expected:?}: {:?}", runtime.configuration())
 }
 
 async fn wait_for_body(state: &RwLock<KvState>, body: &[u8]) -> Result<()> {
