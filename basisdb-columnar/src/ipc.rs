@@ -21,8 +21,9 @@ use arrow_array::RecordBatch;
 use arrow_buffer::Buffer;
 use arrow_ipc::convert::try_fb_to_schema;
 use arrow_ipc::reader::{FileDecoder, read_footer_length};
-use arrow_ipc::{Block, Message, root_as_footer, root_as_message};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_ipc::{Block, Footer, Message, root_as_footer, root_as_message};
+use arrow_schema::{ArrowError, DataType, Field, Schema};
+use rayon::prelude::*;
 
 use crate::store::StoreError;
 
@@ -32,68 +33,120 @@ const FOOTER_TAIL: usize = 10;
 /// Marks an encapsulated message whose length follows in the next 4 bytes.
 const CONTINUATION_MARKER: [u8; 4] = [0xff; 4];
 
-/// Reads the single record batch of `path`, with only the columns `choose`
-/// accepts, in file order.
+/// Reads every record batch of `path`, with only the columns `choose`
+/// accepts, in file order. Batches decode in parallel.
 pub(crate) fn read_projected(
     path: &Path,
     mut choose: impl FnMut(&Field) -> bool,
-) -> Result<RecordBatch, StoreError> {
+) -> Result<Vec<RecordBatch>, StoreError> {
     let corrupt = |reason: String| StoreError::Ipc { file: path.to_owned(), reason };
     let file = fs_err::File::open(path)?;
-    let length = file.metadata()?.len();
-    let tail_at = length
-        .checked_sub(FOOTER_TAIL as u64)
-        .ok_or_else(|| corrupt("it is shorter than an IPC footer".into()))?;
-    let mut tail = [0; FOOTER_TAIL];
-    file.file().read_exact_at(&mut tail, tail_at)?;
-    let footer_length = read_footer_length(tail)?;
-    let footer_at = tail_at
-        .checked_sub(footer_length as u64)
-        .ok_or_else(|| corrupt("its footer is longer than the file".into()))?;
-    let footer_bytes = read(&file, footer_at, footer_length)?;
+    let footer_bytes = read_footer(&file).map_err(|error| error.into_store(path))?;
     let footer = root_as_footer(&footer_bytes).map_err(|error| corrupt(error.to_string()))?;
     let fb_schema = footer.schema().ok_or_else(|| corrupt("its footer has no schema".into()))?;
-    let fb_fields = fb_schema.fields().ok_or_else(|| corrupt("its schema has no fields".into()))?;
     let schema = Arc::new(try_fb_to_schema(fb_schema)?);
     let projection: Vec<usize> =
         (0..schema.fields().len()).filter(|&index| choose(&schema.fields()[index])).collect();
+    let decoder = decoder(&file, &footer, &schema, &projection).map_err(|error| match error {
+        Decode::Read(error) => error.into_store(path),
+        Decode::Arrow(error) => StoreError::Arrow(error),
+    })?;
+    let blocks: Vec<Block> = footer.recordBatches().into_iter().flatten().copied().collect();
+    if blocks.is_empty() {
+        return Err(StoreError::NoBatches { file: path.to_owned() });
+    }
+    blocks
+        .par_iter()
+        .map(|block| {
+            let body = read_columns(&file, block, &schema, &projection)
+                .map_err(|error| error.into_store(path))?;
+            decoder
+                .read_record_batch(block, &body)?
+                .ok_or(StoreError::NoBatches { file: path.to_owned() })
+        })
+        .collect()
+}
+
+/// The footer's bytes.
+fn read_footer(file: &fs_err::File) -> Result<Vec<u8>, Read> {
+    let length = file.metadata()?.len();
+    let tail_at = length
+        .checked_sub(FOOTER_TAIL as u64)
+        .ok_or(Read::Corrupt("it is shorter than an IPC footer".into()))?;
+    let mut tail = [0; FOOTER_TAIL];
+    file.file().read_exact_at(&mut tail, tail_at)?;
+    let footer_length =
+        read_footer_length(tail).map_err(|error| Read::Corrupt(error.to_string()))?;
+    let footer_at = tail_at
+        .checked_sub(footer_length as u64)
+        .ok_or(Read::Corrupt("its footer is longer than the file".into()))?;
+    Ok(read(file, footer_at, footer_length)?)
+}
+
+enum Decode {
+    Read(Read),
+    Arrow(ArrowError),
+}
+
+impl From<Read> for Decode {
+    fn from(error: Read) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl From<ArrowError> for Decode {
+    fn from(error: ArrowError) -> Self {
+        Self::Arrow(error)
+    }
+}
+
+/// A decoder of the projected columns, holding the dictionaries they use,
+/// which every batch of the file shares.
+fn decoder(
+    file: &fs_err::File,
+    footer: &Footer<'_>,
+    schema: &Arc<Schema>,
+    projection: &[usize],
+) -> Result<FileDecoder, Decode> {
+    let fb_fields = footer
+        .schema()
+        .and_then(|schema| schema.fields())
+        .ok_or(Read::Corrupt("its schema has no fields".into()))?;
     let dictionaries: HashSet<i64> = projection
         .iter()
         .filter_map(|&index| fb_fields.get(index).dictionary())
         .map(|encoding| encoding.id())
         .collect();
     let mut decoder =
-        FileDecoder::new(Arc::clone(&schema), footer.version()).with_projection(projection.clone());
+        FileDecoder::new(Arc::clone(schema), footer.version()).with_projection(projection.to_vec());
     for block in footer.dictionaries().into_iter().flatten() {
         let (offset, metadata, body) =
-            extent(block).ok_or_else(|| corrupt("a block is negative".into()))?;
-        let id = message(&read(&file, offset, metadata)?)
-            .map_err(&corrupt)?
+            extent(block).ok_or(Read::Corrupt("a block is negative".into()))?;
+        let id = message(&read(file, offset, metadata).map_err(Read::Io)?)
+            .map_err(Read::Corrupt)?
             .header_as_dictionary_batch()
-            .ok_or_else(|| corrupt("a dictionary block holds no dictionary".into()))?
+            .ok_or(Read::Corrupt("a dictionary block holds no dictionary".into()))?
             .id();
         if dictionaries.contains(&id) {
-            decoder
-                .read_dictionary(block, &Buffer::from_vec(read(&file, offset, metadata + body)?))?;
+            let bytes = read(file, offset, metadata + body).map_err(Read::Io)?;
+            decoder.read_dictionary(block, &Buffer::from_vec(bytes))?;
         }
     }
-    let batches = footer.recordBatches().map_or(0, |blocks| blocks.len());
-    let block = match footer.recordBatches() {
-        Some(blocks) if batches == 1 => blocks.get(0),
-        _ => return Err(StoreError::Batches { file: path.to_owned(), batches }),
-    };
-    let body = read_columns(&file, block, &schema, &projection).map_err(|error| match error {
-        Read::Io(error) => StoreError::Io(error),
-        Read::Corrupt(reason) => corrupt(reason),
-    })?;
-    decoder
-        .read_record_batch(block, &body)?
-        .ok_or(StoreError::Batches { file: path.to_owned(), batches: 0 })
+    Ok(decoder)
 }
 
 enum Read {
     Io(std::io::Error),
     Corrupt(String),
+}
+
+impl Read {
+    fn into_store(self, file: &Path) -> StoreError {
+        match self {
+            Self::Io(error) => StoreError::Io(error),
+            Self::Corrupt(reason) => StoreError::Ipc { file: file.to_owned(), reason },
+        }
+    }
 }
 
 impl From<std::io::Error> for Read {
