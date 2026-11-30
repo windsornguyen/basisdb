@@ -260,16 +260,14 @@ impl<'a> SegmentPlan<'a> {
             next[partition] += 1;
         }
         let keys = order.iter().map(|&group| placed[group].1).collect();
-        let states = order
-            .iter()
-            .flat_map(|&group| {
-                states[group * aggs..(group + 1) * aggs]
-                    .iter_mut()
-                    .map(|state| std::mem::replace(state, Acc::Count(0)))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        Partitioned { arena, keys, states, bounds }
+        let mut sorted = Vec::with_capacity(states.len());
+        for &group in &order {
+            let group_states = &mut states[group * aggs..(group + 1) * aggs];
+            sorted.extend(
+                group_states.iter_mut().map(|state| std::mem::replace(state, Acc::Count(0))),
+            );
+        }
+        Partitioned { arena, keys, states: sorted, bounds }
     }
 
     /// Groups a morsel's selected rows and partitions the groups.
