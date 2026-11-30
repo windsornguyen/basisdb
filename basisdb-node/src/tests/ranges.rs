@@ -8,26 +8,21 @@
 //! API of whichever node leads the range a call routes to, as a client that
 //! follows `NotLeader` would.
 
-use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
-
 use anyhow::{Result, bail};
 use basisdb_proto::generated::basisdb::kv::v1::{CrossRange, RangeResponse, TxnRequest};
-use connectrpc::{ConnectError, ErrorCode};
+use connectrpc::ErrorCode;
 
 use super::cluster::Cluster;
+use super::group::Group;
 use super::versioned::{put, range, wait_until};
-use super::wait_for_cluster_leader;
 use crate::range::RangeId;
-use crate::runtime::RaftRuntime;
 
 const SPLITS: [&str; 3] = ["b", "c", "d"];
 /// One key in each range, in range order.
 const KEYS: [&[u8]; 4] = [b"apple", b"banana", b"cherry", b"durian"];
 
-/// Every node's runtime for range `id`, indexed by node.
-fn runtimes(cluster: &Cluster, id: u64) -> Result<Vec<Arc<RaftRuntime>>> {
+/// Range `id` on `nodes`, reached through whichever of them leads it.
+fn range_group(cluster: &Cluster, id: u64, nodes: &[usize]) -> Result<Group> {
     let mut runtimes = Vec::new();
     for (node, api) in cluster.apis.iter().enumerate() {
         let Some(range) = api.ranges.get(RangeId(id)) else {
@@ -35,42 +30,12 @@ fn runtimes(cluster: &Cluster, id: u64) -> Result<Vec<Arc<RaftRuntime>>> {
         };
         runtimes.push(range.runtime.clone());
     }
-    Ok(runtimes)
-}
-
-/// The node leading range `id` among `nodes`.
-async fn leader_of(cluster: &Cluster, nodes: &[usize], id: u64) -> Result<usize> {
-    wait_for_cluster_leader(&runtimes(cluster, id)?, nodes).await
-}
-
-/// Run `call` on the leader of range `id`, again while leadership moves.
-async fn on_range_leader<T, F, Fut>(
-    cluster: &Cluster,
-    nodes: &[usize],
-    id: u64,
-    call: F,
-) -> Result<Result<T, ConnectError>>
-where
-    F: Fn(usize) -> Fut,
-    Fut: Future<Output = Result<T, ConnectError>>,
-{
-    for _ in 0..20 {
-        let leader = leader_of(cluster, nodes, id).await?;
-        match call(leader).await {
-            Err(error)
-                if error.message.as_deref().is_some_and(|message| {
-                    message.starts_with("not leader") || message == "leadership changed; retry"
-                }) => {}
-            result => return Ok(result),
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    bail!("the leader of range {id} kept moving")
+    Ok(Group::new(&runtimes, nodes))
 }
 
 async fn read(cluster: &Cluster, nodes: &[usize], id: u64, key: &[u8]) -> Result<RangeResponse> {
-    Ok(on_range_leader(cluster, nodes, id, |node| cluster.apis[node].range_at(range(key, b"", 0)))
-        .await??)
+    let group = range_group(cluster, id, nodes)?;
+    Ok(group.call(|node| cluster.apis[node].range_at(range(key, b"", 0))).await??)
 }
 
 /// Witness: a transaction commits in each range and reads back only there,
@@ -83,10 +48,9 @@ async fn invariant_each_range_serves_its_own_keys() -> Result<()> {
     for (index, key) in KEYS.iter().enumerate() {
         let id = index as u64 + 1;
         let request = TxnRequest { success: vec![put(key, b"ripe")], ..Default::default() };
-        let committed = on_range_leader(&cluster, &all, id, |node| {
-            cluster.apis[node].txn_apply(request.clone())
-        })
-        .await??;
+        let committed = range_group(&cluster, id, &all)?
+            .call(|node| cluster.apis[node].txn_apply(request.clone()))
+            .await??;
         assert!(committed.succeeded);
     }
     for (index, key) in KEYS.iter().enumerate() {
@@ -95,7 +59,7 @@ async fn invariant_each_range_serves_its_own_keys() -> Result<()> {
     }
     // Status reads each range's local state, so a range this node follows
     // counts its key once the node has applied the write.
-    let leader = leader_of(&cluster, &all, 1).await?;
+    let leader = range_group(&cluster, 1, &all)?.leader().await?;
     let api = cluster.apis[leader].clone();
     wait_until(|| {
         let api = api.clone();
@@ -123,7 +87,7 @@ async fn invariant_cross_range_calls_are_refused_whole() -> Result<()> {
         success: vec![put(KEYS[0], b"left"), put(KEYS[2], b"right")],
         ..Default::default()
     };
-    let leader = leader_of(&cluster, &all, 1).await?;
+    let leader = range_group(&cluster, 1, &all)?.leader().await?;
     let Err(refused) = cluster.apis[leader].txn_apply(request).await else {
         bail!("a transaction across ranges 1 and 3 committed");
     };
@@ -153,22 +117,21 @@ async fn invariant_ranges_elect_independently() -> Result<()> {
     let all = [0, 1, 2];
     for (index, key) in KEYS.iter().enumerate() {
         let request = TxnRequest { success: vec![put(key, b"ripe")], ..Default::default() };
-        on_range_leader(&cluster, &all, index as u64 + 1, |node| {
-            cluster.apis[node].txn_apply(request.clone())
-        })
-        .await??;
+        range_group(&cluster, index as u64 + 1, &all)?
+            .call(|node| cluster.apis[node].txn_apply(request.clone()))
+            .await??;
     }
     let mut leaders = Vec::new();
     for id in 1..=4 {
-        leaders.push(leader_of(&cluster, &all, id).await?);
+        leaders.push(range_group(&cluster, id, &all)?.leader().await?);
     }
     let target = (leaders[1] + 1) % 3;
-    let runtimes = runtimes(&cluster, 2)?;
-    runtimes[leaders[1]].transfer_leadership(runtimes[target].member().node()).await?;
-    assert_eq!(target, leader_of(&cluster, &all, 2).await?);
+    let moved = range_group(&cluster, 2, &all)?;
+    moved.runtime(leaders[1]).transfer_leadership(moved.runtime(target).member().node()).await?;
+    assert_eq!(target, range_group(&cluster, 2, &all)?.leader().await?);
     for (index, leader) in leaders.iter().enumerate().filter(|(index, _)| *index != 1) {
         let id = index as u64 + 1;
-        assert_eq!(*leader, leader_of(&cluster, &all, id).await?, "range {id}");
+        assert_eq!(*leader, range_group(&cluster, id, &all)?.leader().await?, "range {id}");
     }
 
     let victim = leaders[0];

@@ -130,11 +130,11 @@ impl Wal {
         if next_total > self.options.max_size {
             return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
         }
-        self.rotate_if_needed(record_len)?;
+        self.make_room(record_len)?;
         let encoded = format::encode_record(kind, payload)?;
         let lsn = Lsn { segment_id: self.active_id, offset: self.active_len };
         let next_len = checked_add_len(self.active_len, encoded.len())?;
-        write_or_poison(&mut self.active, &encoded, &mut self.poisoned).map_err(|source| {
+        write_record(&mut self.active, &encoded, &mut self.poisoned).map_err(|source| {
             WalError::io(segment::segment_path(&self.dir, self.active_id), source)
         })?;
         self.active_len = next_len;
@@ -167,7 +167,7 @@ impl Wal {
         })
     }
 
-    fn rotate_if_needed(&mut self, record_len: usize) -> Result<()> {
+    fn make_room(&mut self, record_len: usize) -> Result<()> {
         let record_len = u64::try_from(record_len).map_err(|_| WalError::RecordTooLarge {
             len: u64::MAX,
             segment_size: self.options.segment_size,
@@ -199,11 +199,8 @@ impl Wal {
     }
 }
 
-fn write_or_poison(
-    writer: &mut impl Write,
-    bytes: &[u8],
-    poisoned: &mut bool,
-) -> std::io::Result<()> {
+/// Write `bytes`, poisoning the log on failure: the segment may now end in a partial record.
+fn write_record(writer: &mut impl Write, bytes: &[u8], poisoned: &mut bool) -> std::io::Result<()> {
     if let Err(error) = writer.write_all(bytes) {
         *poisoned = true;
         return Err(error);
@@ -245,7 +242,7 @@ fn checked_add_len(offset: u64, len: usize) -> Result<u64> {
 mod tests {
     use std::io::{self, Write};
 
-    use super::write_or_poison;
+    use super::write_record;
 
     struct PartialWriter(bool);
 
@@ -269,7 +266,7 @@ mod tests {
         let mut writer = PartialWriter(false);
         let mut poisoned = false;
 
-        assert!(write_or_poison(&mut writer, &[1, 2], &mut poisoned).is_err());
+        assert!(write_record(&mut writer, &[1, 2], &mut poisoned).is_err());
         assert!(poisoned);
     }
 }

@@ -18,9 +18,10 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
+use super::group::Group;
 use super::{
-    outcome_unknown, put_command, registered_session, test_config, wait_for_cluster_leader,
-    wait_for_replicated_key, wait_for_runtime_leader,
+    put_command, registered_session, test_config, wait_for_cluster_leader, wait_for_replicated_key,
+    wait_for_runtime_leader,
 };
 use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
@@ -112,7 +113,7 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    let client_id = write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
+    let client_id = write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
@@ -127,7 +128,7 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         *body = b"after the epoch".to_vec();
     }
     let survivors: Vec<usize> = (0..3).filter(|node| *node != victim).collect();
-    propose_on_leader(&runtimes, &survivors, replace).await?;
+    Group::new(&runtimes, &survivors).propose(replace).await?;
     fs::remove_dir_all(data_dir(&configs[victim]))?;
     copy_dir(&epoch, &data_dir(&configs[victim]))?;
 
@@ -146,30 +147,6 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
     Ok(())
 }
 
-/// Propose `command` on whichever of `nodes` leads, again after leadership
-/// moves. The command carries a session, so one that committed before the
-/// move applies once.
-async fn propose_on_leader(
-    runtimes: &[Arc<RaftRuntime>],
-    nodes: &[usize],
-    command: KvCommand,
-) -> Result<KvApplyResult> {
-    for _ in 0..20 {
-        let leader = wait_for_cluster_leader(runtimes, nodes).await?;
-        match runtimes[leader].propose(command.clone()).await {
-            Ok(applied) => return Ok(applied),
-            Err(error)
-                if outcome_unknown(&error)
-                    || error
-                        .message
-                        .as_deref()
-                        .is_some_and(|text| text.starts_with("not leader")) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    anyhow::bail!("the leader kept moving")
-}
-
 /// A member whose machine is recreated with an empty disk, as when a node is
 /// replaced, finds its slot's counter without a proof, rejoins as incarnation
 /// 2, and is swapped in for its old identity, then holds what it never saw.
@@ -182,7 +159,7 @@ async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
         nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
+    write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
@@ -220,7 +197,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
         nodes.push(Running::boot(config.clone(), sockets).await?);
     }
     let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
+    write_key(&Group::new(&runtimes, &[0, 1, 2])).await?;
     let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
     drop((runtimes, states));
@@ -257,15 +234,13 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     Ok(())
 }
 
-/// Register a session and write the test key through whichever of `nodes`
-/// leads, again after leadership moves, as a client following the leader would.
-async fn write_key_on_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize]) -> Result<u64> {
-    let KvApplyResult::RegisterSession(session) =
-        propose_on_leader(runtimes, nodes, KvCommand::RegisterSession).await?
+/// Register a session in `group` and write the test key with it.
+async fn write_key(group: &Group) -> Result<u64> {
+    let KvApplyResult::RegisterSession(session) = group.propose(KvCommand::RegisterSession).await?
     else {
         anyhow::bail!("session proposal returned the wrong result");
     };
-    propose_on_leader(runtimes, nodes, put_command(session.client_id, 1, false)).await?;
+    group.propose(put_command(session.client_id, 1, false)).await?;
     Ok(session.client_id)
 }
 

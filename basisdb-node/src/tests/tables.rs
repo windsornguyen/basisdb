@@ -46,7 +46,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     bodies.push(DRIFTING.to_owned());
     for (sequence, body) in (1..).zip(&bodies) {
         let path = ingest_path(client_id, sequence);
-        let (_, status, reply) = on_leader(&cluster, &all, "POST", &path, body).await?;
+        let (_, status, reply) = deliver(&cluster, &all, "POST", &path, body).await?;
         assert_eq!(200, status, "{reply}");
         assert!(reply.contains(&format!("\"rows\":{}", body.lines().count())), "{reply}");
     }
@@ -61,7 +61,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
         assert_eq!(400, status, "{reply}");
         assert!(reply.contains(message), "{reply}");
     }
-    let (leader, status, reply) = on_leader(&cluster, &all, "GET", COUNT, "").await?;
+    let (leader, status, reply) = deliver(&cluster, &all, "GET", COUNT, "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
     assert_eq!(ROWS, sql_count(&*cluster.apis[leader], "docs").await?);
     let missing = parse("SELECT count(*) FROM missing")?;
@@ -85,7 +85,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
 
     cluster.kill(leader);
     let survivors = (0..3).filter(|node| *node != leader).collect::<Vec<_>>();
-    let (_, status, reply) = on_leader(&cluster, &survivors, "GET", COUNT, "").await?;
+    let (_, status, reply) = deliver(&cluster, &survivors, "GET", COUNT, "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
 
     let snapshot = cluster.configs[follower].for_range(RangeId(1)).snapshot_dir();
@@ -114,12 +114,12 @@ async fn invariant_retried_ingest_applies_once() -> Result<()> {
     let send = |path: String, body: &'static str| {
         let cluster = &cluster;
         async move {
-            let (_, status, reply) = on_leader(cluster, &all, "POST", &path, body).await?;
+            let (_, status, reply) = deliver(cluster, &all, "POST", &path, body).await?;
             anyhow::Ok((status, reply))
         }
     };
     let count = || async {
-        let (_, status, reply) = on_leader(&cluster, &all, "GET", COUNT, "").await?;
+        let (_, status, reply) = deliver(&cluster, &all, "GET", COUNT, "").await?;
         anyhow::Ok((status, reply))
     };
 
@@ -171,7 +171,7 @@ fn ingest_path(client_id: u64, sequence: u64) -> String {
 
 async fn register_session(cluster: &Cluster, nodes: &[usize]) -> Result<u64> {
     let path = "/basisdb.kv.v1.KvService/RegisterSession";
-    let (_, status, reply) = on_leader(cluster, nodes, "POST", path, "{}").await?;
+    let (_, status, reply) = deliver(cluster, nodes, "POST", path, "{}").await?;
     if status != 200 {
         bail!("RegisterSession failed: {reply}");
     }
@@ -182,7 +182,7 @@ async fn register_session(cluster: &Cluster, nodes: &[usize]) -> Result<u64> {
 /// Send a request to the leader among `nodes`, unchanged to each new leader
 /// while the reply says the node no longer leads, so an ingest keeps its
 /// sequence. Returns the node that answered, and its reply.
-async fn on_leader(
+async fn deliver(
     cluster: &Cluster,
     nodes: &[usize],
     method: &str,

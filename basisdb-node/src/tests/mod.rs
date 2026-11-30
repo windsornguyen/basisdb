@@ -28,6 +28,7 @@ use crate::v1::{KvName, MAX_VALUE_BYTES};
 
 mod auth;
 mod cluster;
+mod group;
 mod incarnation;
 mod leader;
 mod ranges;

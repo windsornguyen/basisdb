@@ -200,12 +200,12 @@ impl RaftRuntime {
         // Config and no-op entries carry no command; advancing past them lets read_index_ready see them.
         self.machine.lock().await.node.advance(applying.through);
         self.progress.notify_waiters();
-        self.compact_if_due().await
+        self.snapshot().await
     }
 
     /// Write a snapshot of the applied state, then compact the log through it, once enough entries
     /// apply (§5.1.2). The file lands first, so on restart it never trails the WAL.
-    async fn compact_if_due(&self) -> Result<(), RuntimeError> {
+    async fn snapshot(&self) -> Result<(), RuntimeError> {
         // A snapshot the writer installs meanwhile must not be overwritten by this older one.
         let _file = self.snapshot_file.lock().await;
         let meta = {
