@@ -1,7 +1,17 @@
 # BasisDB Documentation
 
-This directory holds the style guides and the historical design notes. The
-normative specifications live in [`/spec/`](../spec/).
+## Use BasisDB
+
+- [Quickstart](quickstart.md): one node, then three, on this machine.
+- [Run in a container](guides/container.md): the image, a config and one node.
+- [API reference](api.md): every KV, transaction, range, watch and admin call,
+  with its errors.
+- [Go client](guides/go-client.md): generated Connect types and a runnable
+  example.
+- [Build an event log](guides/event-log.md): appends as transactions, reads
+  as ranges and follows as watches.
+
+The normative specifications live in [`/spec/`](../spec/).
 
 ## Specifications
 

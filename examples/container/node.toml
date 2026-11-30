@@ -1,0 +1,22 @@
+[node]
+id = 1
+host = "0.0.0.0"
+client_port = 19090
+raft_port = 19091
+
+[storage]
+data_dir = "/data"
+
+[durability]
+disk = "stable"
+
+[cluster]
+raft_key = "RAFT_KEY"
+peers = [
+  { id = 1, host = "0.0.0.0", client_port = 19090, raft_port = 19091 },
+]
+
+[auth]
+mode = "token"
+client_token_sha256 = "CLIENT_TOKEN_SHA256"
+admin_token_sha256 = "ADMIN_TOKEN_SHA256"
