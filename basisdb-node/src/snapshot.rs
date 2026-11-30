@@ -78,11 +78,16 @@ pub(crate) fn write_image(dir: &Path, image: &Image) -> Result<(), SnapshotError
     writer.write_all(&meta_len.to_le_bytes())?;
     writer.write_all(&meta)?;
     let head = StoreHead { watermark: image.pin.version(), applied: image.through };
-    postcard::to_io(&head, &mut writer).map_err(SnapshotError::Encode)?;
-    postcard::to_io(&image.state, &mut writer).map_err(SnapshotError::Encode)?;
+    // Encoding into a buffer, not the writer, because writing a value to an
+    // io::Write flushes it, a syscall for every version.
+    let mut encoded = postcard::to_stdvec(&head).map_err(SnapshotError::Encode)?;
+    encoded = postcard::to_extend(&image.state, encoded).map_err(SnapshotError::Encode)?;
+    writer.write_all(&encoded)?;
     for version in image.pin.export(image.through) {
-        writer.write_all(&[VERSION_TAG])?;
-        postcard::to_io(&version, &mut writer).map_err(SnapshotError::Encode)?;
+        encoded.clear();
+        encoded.push(VERSION_TAG);
+        encoded = postcard::to_extend(&version, encoded).map_err(SnapshotError::Encode)?;
+        writer.write_all(&encoded)?;
     }
     writer.write_all(&[END_TAG])?;
     let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
