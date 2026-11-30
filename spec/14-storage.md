@@ -193,6 +193,40 @@ wrote it, a reader drops a posting whose version is not the document's newest
 at its snapshot, and compaction drops such postings below the watermark. Index
 lifecycle is in [11-indexes-schema.md](11-indexes-schema.md).
 
+## Range Tombstones
+
+A range delete ([01-mvcc.md](01-mvcc.md#range-deletes)) is stored as one
+range tombstone `[a, b)@t`, in a range-key space kept in separate blocks of
+the same sorted runs.
+
+**Fragments.** Within one run, range tombstones are cut at every start and
+end key they contain into non-overlapping fragments. Each fragment holds its
+span and the stack of timestamps of every tombstone that covers it, newest
+first. Fragments sort by `escape(start) || 0x00 0x00`, and since they do not
+overlap, by end key too. A flush and every compaction re-fragment their
+output, so fragments stay non-overlapping within each run.
+
+**Reads.** A point read of `k` at `s` seeks the fragment covering `k` in each
+run it consults, takes the newest timestamp at or below `s` in that fragment,
+and hides any point version below the greatest such timestamp. A scan steps
+through fragments alongside point keys. The range-key blocks are small and
+cached with the index blocks.
+
+**Compaction.** At or below the watermark:
+
+- A point version below a covering range tombstone at or below the watermark
+  goes, and a fragment's stack keeps only its newest timestamp at or below
+  the watermark, since that one hides everything the older ones hid.
+- An input file goes whole, unread, when its key bounds lie inside one
+  fragment whose timestamp is at or below the watermark and the file's
+  maximum timestamp is below that timestamp. The per-file key and timestamp
+  bounds in the manifest decide it.
+- A range tombstone goes once the compaction includes the oldest files that
+  overlap its span, so no version below it remains anywhere in the range.
+
+**Splits.** A file reference's narrow key span clips the fragments it holds,
+so a split cuts range tombstones at the split key with no rewrite.
+
 ## Flushes
 
 Flush boundaries are log entries. The leader proposes a flush entry when its
@@ -357,36 +391,26 @@ identity.
 
 ## Machines That Roll Back
 
-Machines restored from an older disk image forget writes they already made.
-Raft assumes stable storage: a node never forgets its term, its vote, or an
-entry it acknowledged. A node that forgets can vote twice in one term and help
-elect two leaders.
-
-Status: implemented.
+Status: implemented. A machine restored from an older disk image forgets its
+term, its vote and entries it acknowledged, and a node that forgets can help
+elect two leaders in one term.
 
 - Each node takes an incarnation from a counter object in object storage,
-  changed only by conditional writes. Object storage does not roll back with
-  the machine.
-- A node whose counter object does not exist has never voted. It creates the
-  object at incarnation 1 and boots normally, so a new cluster forms without
-  a rejoin.
-- A graceful shutdown records a digest of the node's Raft state in the counter
-  object. The next boot consumes that proof with one conditional write and
-  resumes as the same member. A second boot from the same image finds the
-  proof consumed.
-- A node that cannot prove its state current rejoins as a new member with a
-  higher incarnation, and a membership change retires the old identity. It
-  moves its old state aside as `stale-<incarnation>` and deletes it only after
-  its new identity becomes a voter.
-- If a majority of members restart without proof, the range refuses writes
-  rather than risk two leaders. `bdb recover --force-new-cluster`, run on one
-  stopped node, keeps the most advanced of its live and stale states by last
-  log term and index, appends a configuration naming only that node at a new
-  incarnation, and warns that writes acknowledged after that state's last
-  entry may be lost. The other nodes then rejoin as new incarnations.
+  which changes only by conditional writes and never rolls back. A node with
+  no counter object has never voted and starts at incarnation 1.
+- A graceful shutdown records a digest of the node's Raft state in the
+  counter. The next boot consumes that proof with one conditional write and
+  resumes as the same member. A second boot from the same image finds it
+  consumed.
+- A node without proof rejoins as a new member at a higher incarnation. It
+  keeps its old state as `stale-<incarnation>` until its new identity votes.
+- If a majority restart without proof, the range refuses writes. `bdb recover
+  --force-new-cluster` on one stopped node keeps its most advanced state by
+  last log term and index, names only that node at a new incarnation, and
+  warns that later acknowledged writes may be lost. The others rejoin.
 
-Manifests in object storage shrink that loss: a member that restarts without
-proof still finds its last flushed state intact.
+Manifests in object storage shrink that loss: a member without proof still
+finds its last flushed state.
 
 ## Limits
 
@@ -396,7 +420,7 @@ Applied entries always apply, so replicas whose configuration differs never
 diverge.
 
 - A transaction carries at most 1,024 operations and 256 KiB of keys and
-  inline values. Blob pointers count by their size, not their blob's.
+  inline values. A range delete counts as one operation whatever its span. Blob pointers count by their size, not their blob's.
 - `[storage] max_store_bytes` caps the bytes of every version the in-memory
   store holds. Once sorted runs land it caps the memtable instead. Deletes,
   compaction and flushes are always admitted, so a full store can recover.
@@ -404,59 +428,51 @@ diverge.
 
 ## Order of Work
 
-1. Versions become timestamps, with `closed` and the transaction state in the
-   log, and entries in a binary encoding, before any file format exists.
-2. The manifest, with snapshots written in the background at an applied index.
+1. Timestamps as versions, `closed` and transaction state in the log, and
+   binary entries, before any file format.
+2. The manifest, with background snapshots at an applied index.
 3. Sorted runs in object storage, flushed per replica at flush entries.
-4. Shared compaction and snapshots as manifests, with `InstallSnapshot`
-   carrying a reference.
-5. Blind deltas for qualifying mutations, folded by reads and compaction.
-6. Blobs for large values.
-7. Columnar segments under the manifest.
-8. A journal interface behind the Raft log, so a conditional-append log in
-   object storage can replace replicated local disks for ranges that sleep or
-   write rarely.
+4. Shared compaction, and snapshots as manifests passed by reference.
+5. Range tombstones and blind deltas.
+6. Blobs, then columnar segments.
+7. A journal interface behind the Raft log, so ranges that sleep or write
+   rarely can log to object storage with conditional appends.
 
 ## Rationale and Rejected Alternatives
 
-**An engine with its own write-ahead log.** Two logs mean two durability
-points, two recovery procedures and every write synced twice. The Raft log
-already orders and persists every entry.
+**An engine with its own write-ahead log.** Two durability points, two
+recovery procedures, and every write synced twice.
 
-**A general-purpose storage library with its own manifest and fencing.** It
-would bring a second authority for which files exist, a second writer fence
-and its own garbage collection, each of which must agree with Raft and MVCC.
-BasisDB may reuse such a library's file format and block cache, never its
-manifest.
+**A storage library with its own manifest and fencing.** A second authority
+for which files exist, a second writer fence and a second garbage collector,
+each of which must agree with Raft and MVCC. BasisDB may reuse such a
+library's file format and block cache, never its manifest.
 
-**Whole-state snapshots streamed between peers.** Implemented today. Cost
-grows with the data, the snapshot competes with the apply path, and a lagging
-peer copies everything across the network. A manifest of shared objects costs
-one small object.
+**Whole-state snapshots streamed between peers.** Implemented today. Their
+cost grows with the data and competes with apply. A manifest of shared
+objects costs one small object.
 
 **Every replica compacting every level.** Triples compaction CPU and object
-writes, and replicas' files differ physically, so nothing can be shared or
-handed to a new replica.
+writes, and leaves nothing to share with a new replica.
 
-**The leader writing every file, flushes included.** Followers would download
-data they already hold in memory, and the leader would carry every range's
-write bandwidth. Private flushes cost nothing to share, and only the large,
-long-lived levels are worth sharing.
+**The leader writing every file.** Followers would download data they already
+hold in memory. Only the large, long-lived levels are worth sharing.
 
-**Flushing at any index, tagging each version with its log index.** Lets a
-replica flush whenever it likes and split runs at any index, at 8 bytes per
-version. Flush entries cost one tiny entry per flush and keep runs aligned.
+**Flushing at any index.** Needs the log index in every version, 8 bytes
+each, to split runs later. Flush entries keep runs aligned for one tiny entry
+per flush.
 
-**The log itself in object storage.** A conditional append to object storage
-takes tens of milliseconds per commit, and the fast tiers live in one zone. It
-fits ranges that sleep or write rarely, so it stays a later journal behind the
-log interface.
+**A tombstone per deleted key.** Today's form. A delete costs time, log size
+and events in proportion to the keys it covers, and a pending transaction
+then defers one write per key.
 
-**Other key layouts.** Length-prefixed keys break order across keys of
-different lengths. A timestamp before the key breaks key-ordered scans.
-Uninverted timestamps make a point read seek past every newer version.
-Variable-width timestamps break byte order. A separate keyspace for intents
-costs a second lookup on every read.
+**The log in object storage.** Tens of milliseconds per commit, and the fast
+tiers live in one zone. It stays a later journal for quiet ranges.
+
+**Other key layouts.** Length prefixes break order across key lengths. A
+timestamp before the key breaks scans. Uninverted timestamps make a point
+read seek past every newer version. Variable-width timestamps break byte
+order. A separate intent keyspace costs a second lookup on every read.
 
 ## Tests
 
@@ -470,6 +486,7 @@ costs a second lookup on every read.
 | Reachable files stay | Sweeps run against compactions, snapshot installs and lagging followers. A mutant that ignores lagging members must delete an object a follower later needs. | `always("no manifest names a missing object")` and `sometimes("a lagging follower adopted a compaction")`. | None. |
 | Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
 | Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
+| Range tombstones | The range-delete model of 01-mvcc.md runs against the engine across flushes, overlapping deletes, fragmentation, whole-file drops and splits. A mutant that drops a whole file whose maximum timestamp equals the tombstone's must fail. | Delete large spans while writes, watches, compactions and snapshot installs run. `sometimes("a file dropped unread")` and `always("replica digests match at equal applied index")`. | Elle list-append with range deletes finds no anomaly. |
 | Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 4,095 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
 | Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
