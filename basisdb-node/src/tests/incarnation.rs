@@ -303,7 +303,7 @@ pub(super) struct Sockets {
 }
 
 impl Sockets {
-    fn bind() -> Result<Arc<Self>> {
+    pub(super) fn bind() -> Result<Arc<Self>> {
         let raft = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let client = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         raft.set_nonblocking(true)?;
@@ -311,7 +311,7 @@ impl Sockets {
         Ok(Arc::new(Self { raft, client, refusers: StdMutex::new(Vec::new()) }))
     }
 
-    fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
+    pub(super) fn addrs(&self) -> Result<(SocketAddr, SocketAddr)> {
         Ok((self.raft.local_addr()?, self.client.local_addr()?))
     }
 

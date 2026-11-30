@@ -24,14 +24,20 @@ message Envelope {
   // A JSON array of dedalus_raft Message values, in send order.
   bytes messages = 1;
 
-  // HMAC-SHA256 of messages under the cluster's Raft key, in lowercase hex,
-  // so every envelope is verified on its own.
+  // HMAC-SHA256 under the cluster's Raft key, in lowercase hex, of
+  // sender_raft_addr, a newline, then messages, so every envelope is
+  // verified on its own.
   string signature = 2;
+
+  // The sender's advertised Raft address, as an IP address and port. A
+  // receiver that has no route to the sender's slot yet replies to it here.
+  string sender_raft_addr = 3;
 }
 
 // SnapshotChunk carries one piece of a snapshot transfer.
 message SnapshotChunk {
-  // First chunk only: the JSON sender and term the transfer runs under.
+  // First chunk only: the JSON range, sender, sender's advertised Raft
+  // address and term the transfer runs under.
   bytes header = 1;
 
   // The next bytes of the leader's snapshot file.

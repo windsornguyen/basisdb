@@ -84,8 +84,6 @@ pub(crate) enum RuntimeError {
 pub(crate) enum MessageError {
     #[error("Raft message addressed to {actual}, expected {expected}")]
     WrongRecipient { expected: NodeId, actual: NodeId },
-    #[error("Raft message sender {sender} is not in the cluster")]
-    UnknownSender { sender: NodeId },
     #[error("Raft message claims this node's slot as its sender")]
     SelfMessage,
 }
@@ -260,7 +258,12 @@ impl RaftRuntime {
         self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
     }
 
-    pub(crate) fn validate_message(&self, message: &Message) -> Result<(), MessageError> {
+    /// Check a signed message from the peer at `sender`, its advertised Raft address.
+    pub(crate) fn validate_message(
+        &self,
+        message: &Message,
+        sender: SocketAddr,
+    ) -> Result<(), MessageError> {
         if message.to != self.member.node() {
             return Err(MessageError::WrongRecipient {
                 expected: self.member.node(),
@@ -270,9 +273,10 @@ impl RaftRuntime {
         if MemberId::from(message.from).slot() == self.config.slot {
             return Err(MessageError::SelfMessage);
         }
-        if !self.transport.contains(message.from) {
-            return Err(MessageError::UnknownSender { sender: message.from });
-        }
+        // A sender the log has not routed yet, such as a leader that joined
+        // while this node was down, is answered where it says it listens.
+        // Raft, not the transport, decides whether to heed it.
+        self.transport.route_reply(MemberId::from(message.from).slot(), sender);
         Ok(())
     }
 
