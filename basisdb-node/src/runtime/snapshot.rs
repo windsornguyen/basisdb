@@ -22,7 +22,9 @@ impl RaftRuntime {
     /// Step the request for `snapshot/incoming`; decode and swap its state in only if Raft accepts it
     /// (Figure 5.3 step 8: reset the state machine from the snapshot).
     pub(crate) async fn install_snapshot(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = machine.node.step(message);

@@ -8,6 +8,7 @@
 //! Every step is serialized with its WAL. Persistent state is synced before
 //! network effects are released, then committed commands are applied in order.
 
+mod apply;
 mod identity;
 mod jobs;
 mod propose;
@@ -81,6 +82,10 @@ pub(crate) enum RuntimeError {
     Failed,
     #[error("a blocking Raft runtime task panicked")]
     WorkerPanicked,
+    #[error("starting the applier thread failed")]
+    Applier(#[source] io::Error),
+    #[error("the runtime's applier already started")]
+    ApplierStarted,
 }
 
 #[derive(Debug, Error)]
@@ -115,7 +120,8 @@ pub(crate) struct RaftRuntime {
     held_by_writer: AtomicUsize,
     pending_jobs: Mutex<UnboundedReceiver<Job>>,
     applies: UnboundedSender<Applying>,
-    pending_applies: Mutex<UnboundedReceiver<Applying>>,
+    /// Taken by the applier thread when the runtime starts.
+    pending_applies: StdMutex<Option<UnboundedReceiver<Applying>>>,
     /// Held while a snapshot file is written, so an older one never replaces a newer one.
     snapshot_file: Mutex<()>,
     images: UnboundedSender<Image>,
@@ -210,7 +216,7 @@ impl RaftRuntime {
             held_by_writer: AtomicUsize::new(0),
             pending_jobs: Mutex::new(pending_jobs),
             applies,
-            pending_applies: Mutex::new(pending_applies),
+            pending_applies: StdMutex::new(Some(pending_applies)),
             snapshot_file: Mutex::new(()),
             images,
             pending_images: Mutex::new(pending_images),
@@ -249,7 +255,9 @@ impl RaftRuntime {
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut reports = self.snapshot_reports.lock().await;
         while let Some((to, outcome)) = reports.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.machine.lock().await.node.report_snapshot(to, outcome);
         }
         Ok(())
@@ -271,7 +279,9 @@ impl RaftRuntime {
     }
 
     pub(crate) async fn step(&self, message: Message) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = machine.node.step(message);
@@ -340,7 +350,9 @@ impl RaftRuntime {
     }
 
     async fn tick(&self, ticks: u64) -> Result<(), RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let mut effects = Effects::none();
@@ -348,30 +360,6 @@ impl RaftRuntime {
             effects = effects.merge(machine.node.tick());
         }
         self.dispatch(&mut machine, effects, was_leader).map_err(|error| self.fail(error))
-    }
-
-    async fn apply_command(
-        &self,
-        index: LogIndex,
-        command: Command,
-        leading: bool,
-    ) -> Result<Result<KvApplyResult, ConnectError>, RuntimeError> {
-        let state = self.state.clone();
-        // Decoding and applying a large entry takes tens of milliseconds, too long for an async worker.
-        let applied = tokio::task::spawn_blocking(move || {
-            apply_entry(&mut state.blocking_write(), index, &command)
-        })
-        .await
-        .map_err(|_| RuntimeError::WorkerPanicked)?;
-        let Applied { before, after, route, result } = applied;
-        if leading {
-            self.compact_history(before, after);
-        }
-        if let (Some((slot, raft_addr, client_addr)), Ok(_)) = (route, &result) {
-            self.transport.add(slot, raft_addr);
-            self.route_client(slot, client_addr);
-        }
-        Ok(result)
     }
 
     pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
@@ -417,8 +405,9 @@ impl RaftRuntime {
         self.transport.contains(id)
     }
 
-    fn ensure_healthy(&self) -> Result<(), RuntimeError> {
-        if self.failed.load(Ordering::Acquire) { Err(RuntimeError::Failed) } else { Ok(()) }
+    /// Whether a step, write or apply failed, after which the runtime answers nothing.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// Stop answering peers as a crashed process would; open peer streams outlive aborted tasks.

@@ -63,7 +63,9 @@ impl RaftRuntime {
     /// every other range's. The caller has stopped every RPC and the driver,
     /// so nothing steps after the save.
     pub(crate) async fn flush(&self) -> Result<Persistent, RuntimeError> {
-        self.ensure_healthy()?;
+        if self.failed() {
+            return Err(RuntimeError::Failed);
+        }
         let mut machine = self.machine.lock().await;
         self.write_queued(&mut machine).await?;
         Ok(machine.staged.persistent().clone())

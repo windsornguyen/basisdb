@@ -15,7 +15,6 @@ use dedalus_raft::raft::{Effects, EntryPayload, Message};
 use dedalus_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
 
 use super::identity::lock_std;
-use super::propose::lock_waiters;
 use super::{RaftMachine, RaftRuntime, RuntimeError};
 use crate::command::KvState;
 use crate::snapshot::Image;
@@ -36,11 +35,16 @@ pub(super) struct Job {
     holds: bool,
 }
 
+/// A received snapshot and the state it holds.
+pub(super) type Install = (SnapshotMeta, KvState);
+/// A committed entry's index, term and command.
+pub(super) type Committed = (LogIndex, Term, Command);
+
 /// What the applier does once the writer has synced the records that hold it.
 pub(super) struct Applying {
     /// A received snapshot, swapped in before later entries apply.
-    install: Option<(SnapshotMeta, KvState)>,
-    entries: Vec<(LogIndex, Term, Command)>,
+    install: Option<Install>,
+    entries: Vec<Committed>,
     /// The commit index the entries reach, past any trailing config or no-op entries.
     through: LogIndex,
     leading: bool,
@@ -56,6 +60,10 @@ impl Job {
 }
 
 impl Applying {
+    pub(super) fn into_parts(self) -> (Option<Install>, Vec<Committed>, LogIndex, bool) {
+        (self.install, self.entries, self.through, self.leading)
+    }
+
     fn is_idle(&self, last_applied: LogIndex) -> bool {
         self.install.is_none() && self.entries.is_empty() && self.through <= last_applied
     }
@@ -157,7 +165,9 @@ impl RaftRuntime {
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut jobs = self.pending_jobs.lock().await;
         while let Some(first) = jobs.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             let mut group = vec![first];
             while let Ok(job) = jobs.try_recv() {
                 group.push(job);
@@ -245,66 +255,14 @@ impl RaftRuntime {
         Ok(())
     }
 
-    /// Apply synced entries in log order, until applying fails.
-    pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut applies = self.pending_applies.lock().await;
-        while let Some(applying) = applies.recv().await {
-            self.ensure_healthy()?;
-            self.apply_job(applying).await.map_err(|error| self.fail(error))?;
-        }
-        Ok(())
-    }
-
-    async fn apply_job(&self, applying: Applying) -> Result<(), RuntimeError> {
-        if let Some((_, mut restored)) = applying.install {
-            let store = restored.store.clone();
-            let mut state = self.state.write().await;
-            restored.snapshots_installed = state.snapshots_installed + 1;
-            *state = restored;
-            drop(state);
-            self.replace_store(store);
-        }
-        // Figure 3.1, All Servers: apply committed entries in log order (§3.5).
-        for (index, term, command) in applying.entries {
-            let result = self.apply_command(index, command, applying.leading).await?;
-            if let Some(pending) = lock_waiters(&self.waiters).remove(&index) {
-                pending.complete(term, result);
-            }
-        }
-        // Config and no-op entries carry no command; advancing past them lets read_index_ready see them.
-        self.machine.lock().await.node.advance(applying.through);
-        self.progress.notify_waiters();
-        self.snapshot().await
-    }
-
-    /// Once enough entries apply and no snapshot is being written, hand the writer an image of the
-    /// applied state (§5.1.2). The image shares the store, so later entries apply while it is written.
-    async fn snapshot(&self) -> Result<(), RuntimeError> {
-        if self.imaging.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let meta = {
-            let machine = self.machine.lock().await;
-            let applied = machine.node.last_applied();
-            let compacted = machine.node.snapshot_meta().index;
-            if applied.saturating_sub(compacted) < self.config.snapshot_entries {
-                return Ok(());
-            }
-            machine.node.snapshot_meta_at(applied)
-        };
-        let image = Image::new(meta, &*self.state.read().await)?;
-        self.imaging.store(true, Ordering::Release);
-        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
-        let _ = self.images.send(image);
-        Ok(())
-    }
-
     /// Write each image, then compact the log through it, until writing fails. The file lands
     /// first, so on restart it never trails the WAL.
     pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
         let mut images = self.pending_images.lock().await;
         while let Some(image) = images.recv().await {
-            self.ensure_healthy()?;
+            if self.failed() {
+                return Err(RuntimeError::Failed);
+            }
             self.write_image(image).await.map_err(|error| self.fail(error))?;
             self.imaging.store(false, Ordering::Release);
         }

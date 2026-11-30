@@ -14,7 +14,7 @@ use dedalus_raft::{
 };
 use tokio::time::{Instant, timeout_at};
 
-use super::{PROPOSAL_TIMEOUT, RaftRuntime, runtime_connect_error};
+use super::{PROPOSAL_TIMEOUT, RaftRuntime, RuntimeError, runtime_connect_error};
 
 impl RaftRuntime {
     /// Key and value bytes the store holds, without waiting on the applier.
@@ -37,7 +37,9 @@ impl RaftRuntime {
     /// has applied everything committed at that point (step 4). The caller then
     /// runs the query (step 5).
     pub(crate) async fn read_index(&self) -> Result<(), ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        if self.failed() {
+            return Err(runtime_connect_error(&RuntimeError::Failed));
+        }
         let deadline = Instant::now() + PROPOSAL_TIMEOUT;
         let read = loop {
             let notified = self.progress.notified();
@@ -91,7 +93,9 @@ impl RaftRuntime {
         &self,
         change: ConfigChange,
     ) -> Result<LogIndex, ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        if self.failed() {
+            return Err(runtime_connect_error(&RuntimeError::Failed));
+        }
         let deadline = Instant::now() + PROPOSAL_TIMEOUT;
         let index = {
             let mut machine = self.machine.lock().await;
@@ -141,7 +145,9 @@ impl RaftRuntime {
         &self,
         target: NodeId,
     ) -> Result<Option<NodeId>, ConnectError> {
-        self.ensure_healthy().map_err(|error| runtime_connect_error(&error))?;
+        if self.failed() {
+            return Err(runtime_connect_error(&RuntimeError::Failed));
+        }
         let deadline = Instant::now() + PROPOSAL_TIMEOUT;
         {
             let mut machine = self.machine.lock().await;
