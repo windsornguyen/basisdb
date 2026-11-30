@@ -35,6 +35,10 @@ event that woke it.
 | `apply-<range>` | writes to `KvState` and its `Store`, proposal waiters | `applies` | `inputs`, `images` |
 | `image-<range>` | `snapshot/current` and its temporary file | `images` | `inputs` |
 
+The applier and the image writer run at a lower scheduling priority than the
+Ready loop and the WAL writer, so a node short of CPU still ticks, heartbeats
+and syncs inside an election timeout.
+
 - **`inputs`**: `Propose`, `Message`, `Install` (a snapshot streamed to
   `snapshot/incoming`), `SnapshotReport`, `ReadIndex`, `Configure`,
   `Transfer`, `CaughtUp`, `Applied(index)`, `Written(seq, index)`,

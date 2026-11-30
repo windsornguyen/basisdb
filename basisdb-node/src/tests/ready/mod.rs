@@ -260,10 +260,9 @@ impl Cluster {
             replica.ready.input(Input::Message(message));
             return self.turn(slot);
         }
-        let (reply, _answer) = tokio::sync::oneshot::channel();
         let file = crate::snapshot::Incoming::new(replica.dir.path(), self.proposals);
         let received = Received { message: message.clone(), state: KvState::new(), file };
-        replica.ready.input(Input::Install(Box::new(received), reply));
+        replica.ready.input(Input::Install(Box::new(received)));
         self.turn(slot)?;
         self.report(&message, SnapshotOutcome::Delivered)
     }

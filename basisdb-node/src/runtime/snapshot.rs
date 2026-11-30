@@ -3,21 +3,18 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Taking and installing state-machine snapshots (dissertation chapter 5).
+//! The snapshot file, and snapshots a peer sends (dissertation chapter 5).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::Ordering;
 
-use dedalus_raft::raft::{Message, Persistent};
-use dedalus_raft::{LogIndex, NodeId, SnapshotMeta};
-use tokio::sync::oneshot;
+use dedalus_raft::LogIndex;
+use dedalus_raft::raft::Message;
 
 use super::identity::lock_std;
 use super::inputs::{Input, Received};
 use super::{RaftRuntime, RuntimeError};
-use crate::auth::RaftSigner;
-use crate::config::StoreConfig;
 use crate::snapshot;
 use crate::store::sync_dir;
 
@@ -66,51 +63,11 @@ impl RaftRuntime {
         let (_, state) = tokio::task::spawn_blocking(move || snapshot::read_file(&path))
             .await
             .map_err(|_| RuntimeError::WorkerPanicked)??;
-        let (reply, answer) = oneshot::channel();
-        self.send(Input::Install(Box::new(Received { message, state, file: incoming }), reply))?;
-        match answer.await {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(RuntimeError::Failed),
-        }
+        self.send(Input::Install(Box::new(Received { message, state, file: incoming })))
     }
 
     /// A file for one snapshot receive.
-    pub(crate) fn incoming(&self, dir: &std::path::Path) -> snapshot::Incoming {
+    pub(crate) fn incoming(&self, dir: &Path) -> snapshot::Incoming {
         snapshot::Incoming::new(dir, self.next_rx.fetch_add(1, Ordering::Relaxed))
     }
-
-    pub(crate) fn snapshot_dir(&self) -> PathBuf {
-        self.config.snapshot_dir()
-    }
-
-    pub(crate) fn tables_dir(&self) -> PathBuf {
-        self.config.tables_dir()
-    }
-
-    pub(crate) fn store_config(&self) -> StoreConfig {
-        self.config.store
-    }
-
-    pub(crate) fn node_id(&self) -> NodeId {
-        self.member.node()
-    }
-
-    pub(crate) fn signer(&self) -> Option<RaftSigner> {
-        self.config.raft_key.signer()
-    }
-}
-
-/// Bring the log up to a snapshot file written before a crash kept the WAL from following.
-pub(crate) fn restore_snapshot(
-    persistent: &mut Persistent,
-    meta: SnapshotMeta,
-) -> Result<(), RuntimeError> {
-    let log = persistent.log.snapshot_index();
-    if meta.index < log {
-        return Err(RuntimeError::SnapshotBehindLog { snapshot: meta.index, log });
-    }
-    if meta.index > log {
-        persistent.log.install_snapshot(meta.index, meta.term, meta.configuration);
-    }
-    Ok(())
 }

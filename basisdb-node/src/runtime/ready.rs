@@ -14,12 +14,49 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use dedalus_raft::raft::{Effects, EntryPayload, Message, Persistent};
-use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
+use dedalus_raft::{Command, Configuration, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
 
+use super::RuntimeError;
 use super::inputs::{Input, Received, Refusal, Reply};
-use super::{RuntimeError, Status, TICK_INTERVAL};
 use crate::command::KvState;
 use crate::store::{Record, Staged};
+
+/// How often the loop ticks the Raft clock.
+const TICK_INTERVAL: Duration = Duration::from_millis(1);
+
+/// What the Ready loop publishes after every turn, for queries and waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Status {
+    pub(crate) leader: Option<NodeId>,
+    pub(crate) role: &'static str,
+    pub(crate) term: Term,
+    pub(crate) commit: LogIndex,
+    pub(crate) applied: LogIndex,
+    pub(crate) last_index: LogIndex,
+    pub(crate) configuration: Configuration,
+}
+
+impl Status {
+    pub(super) fn of(node: &RaftNode) -> Self {
+        let role = match (node.is_leader(), node.is_candidate(), node.is_precandidate()) {
+            (true, _, _) => "leader",
+            (_, true, _) => "candidate",
+            (_, _, true) => "precandidate",
+            _ => "follower",
+        };
+        let (leader, term, commit) = (node.leader(), node.term(), node.commit_index());
+        let (applied, last_index) = (node.last_applied(), node.persistent().log.last_index());
+        Self {
+            leader,
+            role,
+            term,
+            commit,
+            applied,
+            last_index,
+            configuration: node.configuration(),
+        }
+    }
+}
 
 /// What the Ready loop hands the applier, in log order.
 pub(crate) enum Applying {
@@ -170,7 +207,7 @@ impl<I: Io> Ready<I> {
         match input {
             Input::Propose(command, reply) => self.waiting.proposals.push((command, reply)),
             Input::Message(message) => self.step(message),
-            Input::Install(received, reply) => self.install(received, reply),
+            Input::Install(received) => self.install(received),
             Input::SnapshotReport(to, outcome) => self.node.report_snapshot(to, outcome),
             Input::ReadIndex(reply) => self.waiting.reads.push(reply),
             Input::Configure(change, reply) => self.configure(&change, reply),
@@ -216,14 +253,13 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    fn install(&mut self, received: Box<Received>, reply: Reply<()>) {
+    fn install(&mut self, received: Box<Received>) {
         let was_leader = self.node.is_leader();
         let mut effects = self.node.step(received.message.clone());
         if let Some(meta) = effects.install_snapshot.take() {
             self.install = Some((meta, received));
         }
         self.route(effects, was_leader);
-        let _ = reply.send(Ok(()));
     }
 
     fn configure(&mut self, change: &dedalus_raft::ConfigChange, reply: Reply<LogIndex>) {

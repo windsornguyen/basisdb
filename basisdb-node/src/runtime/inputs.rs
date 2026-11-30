@@ -21,7 +21,7 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub(crate) enum Input {
     Propose(Command, Reply<crate::command::KvApplyResult>),
     Message(Message),
-    Install(Box<Received>, Reply<()>),
+    Install(Box<Received>),
     SnapshotReport(NodeId, SnapshotOutcome),
     ReadIndex(Reply<()>),
     /// A membership change, answered once it commits.

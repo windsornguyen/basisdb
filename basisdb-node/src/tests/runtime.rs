@@ -5,18 +5,21 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use basisdb_core::SharedString;
 use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
 use basisdb_storage::StorageOptions;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 
-use crate::RaftKey;
-use crate::config::StoreConfig;
-use crate::incarnation::{Durability, Slot};
-use crate::range::Ranges;
+use dedalus_raft::raft::Message;
 
-use super::*;
+use crate::RaftKey;
+use crate::command::{KvApplyResult, KvCommand};
+use crate::config::{ConfigError, NodeConfig, StoreConfig};
+use crate::incarnation::{Durability, MemberId, Slot};
+use crate::range::Ranges;
+use crate::runtime::{Refusal, RuntimeError, answer};
 
 /// The invariant: a waiter completes only for the entry it proposed. The witness is a proposal
 /// made in term 1 whose index applied an entry from term 2, as after a new leader overwrote it,
@@ -24,19 +27,29 @@ use super::*;
 #[test]
 fn invariant_log_overwrite_cannot_complete_a_different_proposal() {
     let applied = Ok(KvApplyResult::RegisterSession(RegisterSessionResponse::default()));
-    assert!(matches!(apply::answer(1, 2, applied), Err(inputs::Refusal::Superseded)));
+    assert!(matches!(answer(1, 2, applied), Err(Refusal::Superseded)));
 }
 
-#[test]
-fn invariant_runtime_identity_is_unambiguous() {
+/// The invariant: a runtime has one identity and one Ready loop. The witness is a config whose
+/// peers miss this node's own Raft address, one that names an address twice, and a second start
+/// of a running runtime, each refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_runtime_identity_is_unambiguous() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = test_config(dir.path());
     config.raft_addr.set_port(19_092);
-    assert!(matches!(validate_config(&config), Err(RuntimeError::InvalidSelfPeer { .. })));
+    assert!(matches!(config.validate(), Err(ConfigError::InvalidSelfPeer { .. })));
 
     let mut config = test_config(dir.path());
     config.peers.insert(Slot(1), config.raft_addr);
-    assert!(matches!(validate_config(&config), Err(RuntimeError::DuplicatePeerAddress { .. })));
+    assert!(matches!(config.validate(), Err(ConfigError::DuplicatePeerAddress { .. })));
+
+    let (_, runtime, _) = Ranges::open_first(&test_config(dir.path())).await.unwrap();
+    let driver = tokio::spawn(runtime.clone().run());
+    runtime.status().wait_for(|status| status.role == "leader").await.unwrap();
+    assert!(matches!(runtime.clone().run().await, Err(RuntimeError::AlreadyRunning)));
+    runtime.stop();
+    driver.await.unwrap().unwrap();
 }
 
 /// The invariant: a proposal whose caller gives up still applies once. The witness holds the
@@ -87,7 +100,7 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     let driver = tokio::spawn(runtime.clone().run());
     let peer = MemberId::first(Slot(1)).node();
     let from_peer =
-        |term, payload| Message { from: peer, to: runtime.member.node(), term, payload };
+        |term, payload| Message { from: peer, to: runtime.member().node(), term, payload };
     let mut status = runtime.status();
 
     let term = status.wait_for(|status| status.role == "precandidate").await.unwrap().term;

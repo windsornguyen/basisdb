@@ -135,7 +135,7 @@ impl Ranges {
                 boot,
             )
             .await?;
-            let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
+            let tables = Arc::new(SegmentCache::new(runtime.config().tables_dir()));
             ranges.push(Range { id, span, runtime: Arc::new(runtime), state, tables });
         }
         Ok(Self { hosted: ranges, transport, metrics })

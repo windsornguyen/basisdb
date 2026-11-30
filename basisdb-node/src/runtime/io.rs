@@ -16,11 +16,12 @@ use dedalus_raft::{LogIndex, NodeId, SnapshotMeta, Term};
 use tokio::sync::oneshot;
 
 use super::apply::{Applier, write_images};
+use super::boot::Parked;
 use super::identity::lock_std;
 use super::inputs::Input;
 use super::ready::{Applying, Ended, Io, Ready};
 use super::snapshot::SnapshotFile;
-use super::{Parked, RaftRuntime, RuntimeError, Shared, Status};
+use super::{RaftRuntime, RuntimeError, Shared, Status};
 use crate::incarnation::MemberId;
 use crate::store::{RaftWal, Record};
 
@@ -67,8 +68,58 @@ impl Io for Disk {
     }
 }
 
+impl RaftRuntime {
+    /// Run the four threads, and any rejoin, until one fails or `stop` ends them.
+    pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let parked = lock_std(&self.parked).take().ok_or(RuntimeError::AlreadyRunning)?;
+        let threads = start(&self, parked)?;
+        // A driver dropped mid-run still stops the threads, after their writes land.
+        let _halt = Halt(self.clone());
+        let mut ended = self.shared.ended.subscribe();
+        let rejoin = async {
+            tokio::select! {
+                rejoined = self.clone().rejoin() => rejoined,
+                _ = ended.wait_for(|ended| *ended) => Ok(()),
+            }
+        };
+        let (finished, rejoined) = tokio::join!(threads.join(), rejoin);
+        finished?;
+        rejoined
+    }
+
+    /// Stop answering peers as a crashed process would. The Ready loop ends at its next wake
+    /// without persisting, and open peer streams outlive the runtime.
+    #[cfg(test)]
+    pub(crate) fn crash(&self) {
+        self.shared.failed.store(true, Ordering::Release);
+        self.shared.transport.stop();
+        let _ = self.inputs.send(Input::Applied(0));
+    }
+
+    /// Resolve once every runtime thread has let go of the WAL and the snapshot file, or at
+    /// once if the runtime never ran.
+    pub(crate) async fn ended(&self) {
+        if lock_std(&self.parked).is_some() {
+            return;
+        }
+        let mut ended = self.shared.ended.subscribe();
+        let _ = ended.wait_for(|ended| *ended).await;
+    }
+}
+
+/// Stops the threads when their driver is dropped before they end.
+struct Halt(Arc<RaftRuntime>);
+
+impl Drop for Halt {
+    fn drop(&mut self) {
+        if !*self.0.shared.ended.borrow() {
+            self.0.stop();
+        }
+    }
+}
+
 /// The running threads' results.
-pub(super) struct Threads {
+struct Threads {
     ready: oneshot::Receiver<Result<(), RuntimeError>>,
     apply: oneshot::Receiver<Result<(), RuntimeError>>,
     wal: oneshot::Receiver<Result<(), RuntimeError>>,
@@ -77,7 +128,7 @@ pub(super) struct Threads {
 
 impl Threads {
     /// Wait for every thread.
-    pub(super) async fn join(self) -> Result<(), RuntimeError> {
+    async fn join(self) -> Result<(), RuntimeError> {
         self.ready.await.map_err(|_| RuntimeError::WorkerPanicked)??;
         self.apply.await.map_err(|_| RuntimeError::WorkerPanicked)??;
         self.wal.await.map_err(|_| RuntimeError::WorkerPanicked)??;
@@ -86,7 +137,7 @@ impl Threads {
 }
 
 /// Start the Ready loop, the applier and the image writer on their own threads.
-pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError> {
+fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError> {
     let Parked { node, staged, wal, inputs } = parked;
     let (applies, applying) = mpsc::channel();
     let (images, imaged) = mpsc::channel();
@@ -99,7 +150,7 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         images,
         config: runtime.config.clone(),
         imaging: imaging.clone(),
-        imaged: runtime.snapshotted,
+        imaged: node.snapshot_meta().index,
         applied: node.last_applied(),
         meta: node.snapshot_meta_at(node.last_applied()),
         waiters: HashMap::new(),

@@ -11,16 +11,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
+use std::net::SocketAddr;
+
+use connectrpc::ConnectError;
 use dedalus_raft::{Command, LogIndex, SnapshotMeta, Term};
 use tokio::sync::RwLock;
 use tracing::warn;
 
+use super::calls::encode;
 use super::inputs::{Input, Refusal, Reply};
 use super::ready::{Applying, Batch};
 use super::snapshot::SnapshotFile;
-use super::{RuntimeError, Shared, apply_entry, encode};
-use crate::command::{KvApplyResult, KvCommand, KvState};
+use super::{RuntimeError, Shared};
+use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
+use crate::incarnation::Slot;
 use crate::snapshot::Image;
 
 pub(super) struct Applier {
@@ -184,4 +189,37 @@ pub(super) fn write_images(
         let _ = inputs.send(Input::Compacted(index));
     }
     Ok(())
+}
+
+impl Shared {
+    fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
+        match self.clients.write() {
+            Ok(mut clients) => clients.insert(slot, client_addr),
+            Err(_poisoned) => std::process::abort(),
+        };
+    }
+}
+
+/// What applying one entry changed, for the applier to act on.
+struct Applied {
+    before: LogIndex,
+    after: LogIndex,
+    route: Option<(Slot, SocketAddr, SocketAddr)>,
+    result: Result<KvApplyResult, ConnectError>,
+}
+
+fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
+    let before = state.store.applied();
+    let Ok(entry) = postcard::from_bytes::<KvEntry>(&command.0) else {
+        let result = Err(ConnectError::internal("invalid Raft command payload"));
+        return Applied { before, after: before, route: None, result };
+    };
+    let route = match &entry.command {
+        KvCommand::SetPeer { slot, raft_addr, client_addr, .. } => {
+            Some((*slot, *raft_addr, *client_addr))
+        }
+        _ => None,
+    };
+    let result = state.apply(index, entry);
+    Applied { before, after: state.store.applied(), route, result }
 }

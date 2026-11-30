@@ -5,7 +5,7 @@
 
 //! Node runtime configuration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use std::time::Duration;
 use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
 use dedalus_raft::ConsensusConfig;
+use thiserror::Error;
 
 use crate::RaftKey;
 use crate::incarnation::{Durability, MemberId, Slot};
@@ -84,7 +85,36 @@ impl Default for StoreConfig {
     }
 }
 
+/// A node configuration that cannot name one node unambiguously.
+#[derive(Debug, Error)]
+pub(crate) enum ConfigError {
+    #[error("cluster peers do not map slot {slot} to its Raft address {raft_addr}")]
+    InvalidSelfPeer { slot: Slot, raft_addr: SocketAddr },
+    #[error("cluster peers contain duplicate Raft address {address}")]
+    DuplicatePeerAddress { address: SocketAddr },
+    #[error("storage.snapshot_entries must be at least 1")]
+    ZeroSnapshotEntries,
+}
+
 impl NodeConfig {
+    /// Refuse a configuration whose peers miss this node's own address or name one twice.
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        if self.snapshot_entries == 0 {
+            return Err(ConfigError::ZeroSnapshotEntries);
+        }
+        if self.peers.get(&self.slot) != Some(&self.raft_addr) {
+            return Err(ConfigError::InvalidSelfPeer {
+                slot: self.slot,
+                raft_addr: self.raft_addr,
+            });
+        }
+        let mut addresses = HashSet::new();
+        match self.peers.values().find(|address| !addresses.insert(**address)) {
+            Some(address) => Err(ConfigError::DuplicatePeerAddress { address: *address }),
+            None => Ok(()),
+        }
+    }
+
     /// Where a listener serving on the port of the advertised `addr` binds.
     #[must_use]
     pub(crate) fn bind(&self, addr: SocketAddr) -> SocketAddr {

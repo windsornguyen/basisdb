@@ -412,11 +412,13 @@ pub(super) async fn wait_for_voters(
     expected: &[dedalus_raft::NodeId],
 ) -> Result<()> {
     until(&[runtime], || async {
-        let configuration = runtime.configuration();
+        let configuration = runtime.status().borrow().configuration.clone();
         Ok(!configuration.is_joint() && configuration.voters().eq(expected.iter().copied()))
     })
     .await
-    .with_context(|| format!("voters never became {expected:?}: {:?}", runtime.configuration()))
+    .with_context(|| {
+        format!("voters never became {expected:?}: {:?}", runtime.status().borrow().configuration)
+    })
 }
 
 async fn wait_for_body(member: &Running, body: &[u8]) -> Result<()> {

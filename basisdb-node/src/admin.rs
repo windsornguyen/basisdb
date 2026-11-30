@@ -6,14 +6,19 @@
 //! Membership administration for the Raft group.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
+use axum::http::Uri;
+use axum::http::header::AUTHORIZATION;
 use basisdb_proto::generated::basisdb::admin::v1::{
-    AdminService, ChangeMembershipRequest, ChangeMembershipResponse, DigestRequest, DigestResponse,
-    MembershipChange, MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse,
-    SetMembersRequest, TransferLeadershipRequest, TransferLeadershipResponse,
+    AdminService, AdminServiceClient, ChangeMembershipRequest, ChangeMembershipResponse,
+    DigestRequest, DigestResponse, MembershipChange, MembershipRequest, MembershipResponse,
+    RejoinRequest, RejoinResponse, SetMembersRequest, TransferLeadershipRequest,
+    TransferLeadershipResponse,
 };
+use connectrpc::client::{ClientConfig, HttpClient};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
-use dedalus_raft::{ConfigChange, NodeId};
+use dedalus_raft::{ConfigChange, LogIndex, NodeId};
 use sha2::{Digest, Sha256};
 
 use crate::auth::encode_hex;
@@ -21,6 +26,11 @@ use crate::command::{KvApplyResult, KvCommand, version_error};
 use crate::incarnation::{MemberId, Slot};
 use crate::runtime::RaftRuntime;
 use crate::service::KvApi;
+use crate::token::AdminToken;
+use crate::transport::PeerTransport;
+
+/// Long enough for the leader to add the learner, catch it up and swap it in.
+const REJOIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[allow(refining_impl_trait)]
 impl AdminService for KvApi {
@@ -33,7 +43,8 @@ impl AdminService for KvApi {
         _ctx: RequestContext,
         request: ServiceRequest<'_, MembershipRequest>,
     ) -> ServiceResult<MembershipResponse> {
-        let configuration = self.ranges.select(request.range_id)?.runtime.configuration();
+        let status = self.ranges.select(request.range_id)?.runtime.status();
+        let configuration = status.borrow().configuration.clone();
         Response::ok(MembershipResponse {
             voters: configuration.voters().map(|id| id.0).collect(),
             learners: configuration.learners().map(|id| id.0).collect(),
@@ -63,7 +74,9 @@ impl AdminService for KvApi {
         };
         let runtime = &self.ranges.select(request.range_id)?.runtime;
         if let ConfigChange::AddLearner(node) = change {
-            route_new_node(runtime, node, request.raft_addr, request.client_addr).await?;
+            let transport = self.ranges.transport();
+            route_new_node(runtime, transport, node, request.raft_addr, request.client_addr)
+                .await?;
         }
         let index = runtime.change_membership(change).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
@@ -77,7 +90,8 @@ impl AdminService for KvApi {
         let voters = request.voters.iter().copied().map(NodeId).collect::<Vec<_>>();
         let learners = request.learners.iter().copied().map(NodeId).collect::<Vec<_>>();
         let runtime = &self.ranges.select(request.range_id)?.runtime;
-        if let Some(node) = voters.iter().chain(&learners).find(|id| !runtime.knows_peer(**id)) {
+        let transport = self.ranges.transport();
+        if let Some(node) = voters.iter().chain(&learners).find(|id| !transport.contains(**id)) {
             return Err(ConnectError::invalid_argument(format!(
                 "node {} has no Raft address; add it with ADD_LEARNER and raft_addr first",
                 node.0
@@ -116,7 +130,7 @@ impl AdminService for KvApi {
         let raft_addr = parse_addr("raft_addr", request.raft_addr)?;
         let client_addr = parse_addr("client_addr", request.client_addr)?;
         let runtime = &self.ranges.select(request.range_id)?.runtime;
-        let index = runtime.admit(member, raft_addr, client_addr).await?;
+        let index = admit(runtime, member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
     }
 
@@ -155,12 +169,13 @@ fn parse_addr(field: &str, addr: &str) -> Result<SocketAddr, ConnectError> {
 /// it once it leads.
 async fn route_new_node(
     runtime: &RaftRuntime,
+    transport: &PeerTransport,
     node: NodeId,
     raft_addr: &str,
     client_addr: &str,
 ) -> Result<(), ConnectError> {
     if raft_addr.is_empty() && client_addr.is_empty() {
-        if runtime.knows_peer(node) {
+        if transport.contains(node) {
             return Ok(());
         }
         return Err(ConnectError::invalid_argument("unknown node needs raft_addr and client_addr"));
@@ -173,4 +188,64 @@ async fn route_new_node(
         KvApplyResult::SetPeer => Ok(()),
         _ => Err(ConnectError::internal("Raft peer command mismatch")),
     }
+}
+
+/// Replace the member serving `member`'s slot with `member` (§4.3), on the leader: route it,
+/// add it as a learner, wait until it holds everything committed, then swap it in as a voter.
+async fn admit(
+    runtime: &RaftRuntime,
+    member: MemberId,
+    raft_addr: SocketAddr,
+    client_addr: SocketAddr,
+) -> Result<LogIndex, ConnectError> {
+    let status = runtime.status().borrow().clone();
+    if status.role != "leader" {
+        return Err(runtime.not_leader(status.leader));
+    }
+    if status.configuration.is_voter(member.node()) {
+        return Ok(status.commit);
+    }
+    if !status.configuration.is_learner(member.node()) {
+        let configuration = &status.configuration;
+        let newest = configuration
+            .voters()
+            .chain(configuration.learners())
+            .map(MemberId::from)
+            .filter(|known| known.slot() == member.slot())
+            .map(MemberId::incarnation)
+            .max();
+        if let Some(newest) = newest.filter(|newest| *newest >= member.incarnation()) {
+            return Err(ConnectError::failed_precondition(format!(
+                "member {member} is not newer than incarnation {newest} of its slot"
+            )));
+        }
+        let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, client_addr, member };
+        let KvApplyResult::SetPeer = runtime.propose(route).await? else {
+            return Err(ConnectError::internal("Raft peer command mismatch"));
+        };
+        runtime.change_membership(ConfigChange::AddLearner(member.node())).await?;
+    }
+    runtime.wait_until_caught_up(member.node()).await?;
+    let configuration = runtime.status().borrow().configuration.clone();
+    let other_slots = |id: &NodeId| MemberId::from(*id).slot() != member.slot();
+    let voters = configuration.voters().filter(other_slots).chain([member.node()]).collect();
+    let learners = configuration.learners().filter(other_slots).collect();
+    runtime.set_members(voters, learners).await
+}
+
+/// Ask the node at `addr` to admit a rejoining member, as the member's own boot does.
+pub(crate) async fn call_rejoin(
+    addr: SocketAddr,
+    request: RejoinRequest,
+    admin_token: Option<&AdminToken>,
+) -> Result<(), ConnectError> {
+    let uri = format!("http://{addr}")
+        .parse::<Uri>()
+        .map_err(|_| ConnectError::invalid_argument(format!("{addr} is not a client address")))?;
+    let mut config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
+    if let Some(token) = admin_token {
+        config = config.with_default_header(AUTHORIZATION, token.header());
+    }
+    AdminServiceClient::new(HttpClient::plaintext(), config).rejoin(request).await?;
+    Ok(())
 }
