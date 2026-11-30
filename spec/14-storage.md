@@ -484,7 +484,7 @@ order. A separate intent keyspace costs a second lookup on every read.
 | Range tombstones | The range-delete model of 01-mvcc.md runs against the engine across flushes, overlapping deletes, fragmentation, whole-file drops and splits. A mutant that drops a whole file whose maximum timestamp equals the tombstone's must fail. | Delete large spans while writes, watches, compactions and snapshot installs run. `sometimes("a file dropped unread")` and `always("replica digests match at equal applied index")`. | Elle list-append with range deletes finds no anomaly. |
 | Tombstone elision | The elision model of 01-mvcc.md runs against the engine at apply, flush and compaction, with filters forced to answer maybe at random. Reads at every revision and pin match a store that keeps every tombstone. | `always("replica digests match at equal applied index")` while replicas elide different tombstones. | None. |
 | Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary revisions, including logical 2,047 and its carry into the next microsecond, sort as `(key, revision descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
-| Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
+| Provable currency | Boot from a consumed proof rejoins under a new incarnation. | The fault-injection harness restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
 ## References
 
