@@ -43,7 +43,7 @@ bdb 0.1.0-alpha.1
 
 ## Run one node
 
-A node reads a TOML file. [`examples/single-node.toml`](../examples/single-node.toml) runs one voter
+A node reads a TOML file. [`examples/single-node.toml`](https://github.com/dedalus-labs/basisdb/blob/main/examples/single-node.toml) runs one voter
 that elects itself:
 
 ```toml
@@ -95,7 +95,7 @@ sha256: 12f73c732fc1005034b58737baf0a416ecba76644876ddecd55b70874a566c85
 ```
 
 `mode = "none"` trusts every caller, and a node accepts it only when its addresses are loopback,
-as in [`basisdb.example.toml`](../basisdb.example.toml). Check the file, then start the node:
+as in [`basisdb.example.toml`](https://github.com/dedalus-labs/basisdb/blob/main/basisdb.example.toml). Check the file, then start the node:
 
 ```console
 $ bdb check-config --config examples/single-node.toml
@@ -127,7 +127,7 @@ Delete `data_dir` to start over.
 
 ## Run three nodes
 
-[`examples/three-node`](../examples/three-node) holds one file per node. All three list the same
+[`examples/three-node`](https://github.com/dedalus-labs/basisdb/blob/main/examples/three-node) holds one file per node. All three list the same
 peers with their client and Raft ports, the same `raft_key` and the same token digests, and each has
 its own ports and `data_dir`. A `nodeId` in the API is a member id, `(id << 32) | incarnation`.
 Start each node in its own terminal:
@@ -218,16 +218,25 @@ backslashes or tabs up to twofold, so such a body fails and must be split
 smaller. A table name matches
 `^[a-z][a-z0-9_]{0,62}$`.
 
-```bash
-curl -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}' \
-  http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession
-# {"clientId":"1"}
-curl -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson \
-  'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1'
-# {"index":42,"rows":1830}
-curl -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
-# {"rows":1830}
-PGPASSWORD=$CLIENT_TOKEN psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
+```console
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' -d '{}' \
+    http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession
+{"clientId":"1"}
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" --data-binary @events.ndjson \
+    'http://127.0.0.1:19090/v1/tables/events/ingest?client_id=1&sequence=1'
+{"index":42,"rows":1830}
+$ curl -sS -H "Authorization: Bearer $CLIENT_TOKEN" http://127.0.0.1:19090/v1/tables/events/count
+{"rows":1830}
+```
+
+`psql` logs in with the client token as its password, which it reads from `PGPASSWORD`:
+
+```sh
+export PGPASSWORD=$CLIENT_TOKEN
+```
+
+```sh
+psql -h 127.0.0.1 -p 5433 -c "select count(*) from events"
 ```
 
 Each table has one column, `data`, the document. Read fields with the Postgres
