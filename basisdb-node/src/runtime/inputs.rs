@@ -34,8 +34,8 @@ pub(crate) enum Input {
     Applied(LogIndex),
     /// A synced snapshot file covers this index. A level, so the highest seen wins.
     Compacted(LogIndex),
-    /// The WAL writer synced the record through this index.
-    Written(LogIndex),
+    /// The WAL writer synced every record through this sequence number, ending at this index.
+    Written(u64, LogIndex),
     /// Finish the turn, then end.
     Stop,
 }

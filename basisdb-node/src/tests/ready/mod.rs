@@ -54,7 +54,7 @@ impl Rng {
 /// One effect a replica's loop had, in the order it had it.
 #[derive(Debug, Clone)]
 enum Effect {
-    Writing(Box<Persistent>),
+    Writing(u64, Box<Persistent>),
     Sent(Message),
     SnapshotSent(NodeId, Term),
     Landed(LogIndex),
@@ -79,10 +79,10 @@ impl Io for SimIo {
         self.effects.borrow_mut().push(Effect::SnapshotSent(to, term));
     }
 
-    fn write(&mut self, _record: Record, durable: &Persistent) {
-        self.effects.borrow_mut().push(Effect::Writing(Box::new(durable.clone())));
+    fn write(&mut self, seq: u64, _record: Record, durable: &Persistent) {
+        self.effects.borrow_mut().push(Effect::Writing(seq, Box::new(durable.clone())));
         if let Some(written) = &self.instant {
-            let _ = written.send(Input::Written(durable.log.last_index()));
+            let _ = written.send(Input::Written(seq, durable.log.last_index()));
         }
     }
 
@@ -189,10 +189,8 @@ impl Cluster {
         let mut applied = None;
         for effect in &effects {
             check(slot, &mut replica.seen, effect, &mut self.log)?;
-            if replica.ready.io.instant.is_some()
-                && let Some(durable) = replica.seen.pending.take()
-            {
-                replica.seen.land(durable);
+            if replica.ready.io.instant.is_some() {
+                replica.seen.land_all();
             }
             match effect {
                 Effect::Sent(message) => self.network.push(message.clone()),
@@ -292,13 +290,22 @@ impl Cluster {
         self.turn(slot)
     }
 
-    /// Finish one replica's write: the record is durable, and the loop hears so.
+    /// Finish some of one replica's queued writes, oldest first, as one sync: those records are
+    /// durable, and the loop hears so.
     fn land(&mut self) -> Result<()> {
         let slot = self.rng.below(REPLICAS);
+        let queued = self.replicas[slot].as_ref().map_or(0, |replica| replica.seen.pending.len());
+        if queued == 0 {
+            return Ok(());
+        }
+        let synced = 1 + self.rng.below(queued);
         let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
-        let Some(durable) = replica.seen.pending.take() else { return Ok(()) };
-        replica.ready.input(Input::Written(durable.log.last_index()));
-        replica.seen.land(durable);
+        for _ in 0..synced {
+            replica.seen.land_next();
+        }
+        if let Some(durable) = &replica.seen.durable {
+            replica.ready.input(Input::Written(replica.seen.landed, durable.log.last_index()));
+        }
         self.turn(slot)
     }
 
@@ -368,9 +375,11 @@ impl Cluster {
             for message in messages {
                 inputs.send(Input::Message(message))?;
             }
-            if let Some(durable) = replica.seen.pending.take() {
-                inputs.send(Input::Written(durable.log.last_index()))?;
-                replica.seen.land(durable);
+            if !replica.seen.pending.is_empty() {
+                replica.seen.land_all();
+                let index =
+                    replica.seen.durable.as_ref().map_or(0, |durable| durable.log.last_index());
+                inputs.send(Input::Written(replica.seen.landed, index))?;
             }
             inputs.send(Input::Stop)?;
             replica.ready.io.instant = Some(inputs);
@@ -392,7 +401,7 @@ impl Cluster {
 
 /// The invariant: under any order of delivery, loss, duplication, late writes, ticks, stalls,
 /// proposals, reads, snapshots and crashes, a follower acks or votes only for what its WAL or
-/// snapshot file holds while the leader may send first, one record is written at a time, every
+/// snapshot file holds while the leader may send first, records are queued in order, every
 /// replica applies in log order, each index once and never past its WAL, all replicas apply the
 /// same term at each index, a waiter is registered before its entry applies and names that
 /// entry's own (index, term), a deposed leader fails its waiters in the turn it loses leadership,

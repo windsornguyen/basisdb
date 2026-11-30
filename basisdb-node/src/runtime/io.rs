@@ -26,7 +26,7 @@ use crate::store::{RaftWal, Record};
 
 /// The WAL writer, the snapshot file, the transport and the applier, as the Ready loop sees them.
 struct Disk {
-    records: Sender<(Record, LogIndex)>,
+    records: Sender<Queued>,
     shared: Arc<Shared>,
     member: MemberId,
     snapshot: Arc<SnapshotFile>,
@@ -44,9 +44,9 @@ impl Io for Disk {
         self.shared.transport.send_snapshot(self.shared.range, to, from, term, path);
     }
 
-    fn write(&mut self, record: Record, durable: &Persistent) {
+    fn write(&mut self, seq: u64, record: Record, durable: &Persistent) {
         // A writer that failed has set `failed`, and the loop ends at its next wake.
-        let _ = self.records.send((record, durable.log.last_index()));
+        let _ = self.records.send(Queued { seq, record, index: durable.log.last_index() });
     }
 
     fn land(&mut self, meta: &SnapshotMeta, file: &Path) -> Result<(), RuntimeError> {
@@ -135,6 +135,7 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
     let held = ending.clone();
     let apply = spawn(format!("apply-{range}"), move || {
         let _held = held;
+        yield_to_the_loop();
         applier.run(&applying).inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     let (failed, written, held) = (runtime.shared.clone(), runtime.inputs.clone(), ending.clone());
@@ -146,22 +147,49 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
     let (snapshot, inputs) = (runtime.snapshot.clone(), runtime.inputs.clone());
     let image = spawn(format!("image-{range}"), move || {
         let _held = ending;
+        yield_to_the_loop();
         write_images(&imaged, &snapshot, &imaging, &inputs)
     })?;
     Ok(Threads { ready, apply, wal, image })
 }
 
-/// Write and sync each record the Ready loop stages, in order, and report each one synced.
+/// A staged record, its sequence number and the last log index it holds.
+struct Queued {
+    seq: u64,
+    record: Record,
+    index: LogIndex,
+}
+
+/// Write every record the Ready loop has queued, in order, with one sync, and report the last
+/// one synced: group commit (§10.2.1).
 fn write_records(
     mut wal: RaftWal,
-    records: &Receiver<(Record, LogIndex)>,
+    queue: &Receiver<Queued>,
     written: &Sender<Input>,
 ) -> Result<(), RuntimeError> {
-    while let Ok((record, index)) = records.recv() {
-        wal.write(&record)?;
-        let _ = written.send(Input::Written(index));
+    while let Ok(first) = queue.recv() {
+        let (mut seq, mut index, mut records) = (first.seq, first.index, vec![first.record]);
+        for queued in queue.try_iter() {
+            (seq, index) = (queued.seq, queued.index);
+            records.push(queued.record);
+        }
+        wal.write_all(&records)?;
+        let _ = written.send(Input::Written(seq, index));
     }
     Ok(())
+}
+
+/// The nice value of the applier and image writer. Under load they run behind the Ready loop
+/// and the WAL writer, so a busy node still ticks and heartbeats inside an election timeout.
+const BACKGROUND_NICE: i32 = 5;
+
+/// Lower the calling thread's priority. Linux keeps a nice value per thread, so `None` names
+/// this thread alone. Other systems keep one per process, so they skip it.
+fn yield_to_the_loop() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = rustix::process::setpriority_process(None, BACKGROUND_NICE) {
+        tracing::warn!(%error, "could not lower a runtime thread's priority");
+    }
 }
 
 /// Marks the loop ended once the last of its threads, and the files they hold, let go of it.

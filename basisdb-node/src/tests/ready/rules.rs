@@ -5,7 +5,7 @@
 
 //! The rules every simulated effect is checked against, each the invariant a mutant breaks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use anyhow::{Result, bail, ensure};
 use dedalus_raft::raft::{Message, Payload, Persistent};
@@ -19,8 +19,11 @@ pub(super) struct Seen {
     pub(super) durable: Option<Persistent>,
     /// Every vote a landed record held, by term.
     pub(super) votes: BTreeMap<Term, NodeId>,
-    /// The record being written, durable once it lands.
-    pub(super) pending: Option<Persistent>,
+    /// Records queued for the WAL writer by sequence number, each durable once it lands.
+    pub(super) pending: VecDeque<(u64, Persistent)>,
+    /// The sequence numbers of the last record queued and the last one landed.
+    pub(super) queued: u64,
+    pub(super) landed: u64,
     /// The index the snapshot file covers.
     pub(super) file: LogIndex,
     pub(super) applied: LogIndex,
@@ -35,6 +38,20 @@ impl Seen {
         }
         self.durable = Some(durable);
     }
+
+    /// The oldest queued record lands.
+    pub(super) fn land_next(&mut self) {
+        if let Some((seq, durable)) = self.pending.pop_front() {
+            self.landed = seq;
+            self.land(durable);
+        }
+    }
+
+    pub(super) fn land_all(&mut self) {
+        while !self.pending.is_empty() {
+            self.land_next();
+        }
+    }
 }
 
 /// Check one effect of `slot` against what it has written, landed and applied so far.
@@ -45,13 +62,14 @@ pub(super) fn check(
     log: &mut BTreeMap<LogIndex, Term>,
 ) -> Result<()> {
     match effect {
-        Effect::Writing(durable) => {
+        Effect::Writing(seq, durable) => {
             ensure!(
                 durable.log.snapshot_index() <= seen.file,
                 "replica {slot} dropped log past its snapshot file"
             );
-            ensure!(seen.pending.is_none(), "replica {slot} wrote two records at once");
-            seen.pending = Some((**durable).clone());
+            ensure!(*seq == seen.queued + 1, "replica {slot} queued record {seq} out of order");
+            seen.queued = *seq;
+            seen.pending.push_back((*seq, (**durable).clone()));
         }
         Effect::Sent(message) => check_ack(slot, seen, message)?,
         Effect::Landed(index) => {

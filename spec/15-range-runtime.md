@@ -14,12 +14,12 @@ and closes each gap with an idempotent step:
 
 | Gap | Lower level | Upper level | Closed by |
 |---|---|---|---|
-| Persist | `durable`: the last index the WAL holds | the node's hard state and log | one WAL record and one `fdatasync`, one record at a time |
+| Persist | `durable`: the last index the WAL holds | the node's hard state and log | WAL records, and one `fdatasync` for every record queued while the last one synced |
 | Send | messages sent | the outbox | the transport |
 | Apply | `applied`, reported by the applier | `min(commit, durable)` | handing entries to the applier |
 | Snapshot | `snapshotted`, the newest synced snapshot file | `applied` | an image, then compacting the log |
 
-A wake only says "look again". `Applied(index)`, `Written(index)` and
+A wake only says "look again". `Applied(index)`, `Written(seq, index)` and
 `Compacted(index)` raise a level to the maximum seen, so a lost, repeated or reordered wake changes
 nothing a later turn would not do. The outbox, the log and the levels live in
 the loop's own state, never only in a channel. Repeated wakes collapse into
@@ -37,14 +37,11 @@ event that woke it.
 
 - **`inputs`**: `Propose`, `Message`, `Install` (a snapshot streamed to
   `snapshot/incoming`), `SnapshotReport`, `ReadIndex`, `Configure`,
-  `Transfer`, `CaughtUp`, `Applied(index)`, `Written(index)`,
+  `Transfer`, `CaughtUp`, `Applied(index)`, `Written(seq, index)`,
   `Compacted(index)` and `Stop`.
-- **`records`**: one staged record at a time, from the loop to the WAL writer,
-  which writes and syncs it and answers `Written(index)`.
-- **`applies`**: one ordered stream from the loop: `Wait(index, term, reply)`,
-  `Apply(entries)`, `Install(meta, state)`, `Fail(above)`, `Imaged` and
-  `Stop`. The applier skips any entry at or below its applied index, so a
-  repeated hand-off applies nothing twice.
+- **`records`**: staged records in order, from the loop to the WAL writer,
+  which writes every record queued with one sync and answers
+  `Written(seq, index)` for the last.
 - **`images`**: one image at a time, from the applier to the image writer.
 - **`status`** (watch): the leader, role, term, commit, applied and last log
   indexes, and the configuration, published after every turn that changes
@@ -61,11 +58,12 @@ or the leader's appends.
 2. Drain and step every queued input, then tick as many times as elapsed.
    Effects join the outbox and the waiters.
 3. If the node leads, send its outbox now.
-4. Close the persist gap: if no record is being written and the node's state
-   moved, stage one record and hand it to the WAL writer. Everything that
-   changed while a record syncs collects into the next one.
+4. Close the persist gap: if the node's state moved, stage one record and
+   queue it for the WAL writer. The writer syncs everything queued behind the
+   record it is writing together, so a slow sync turns into a larger group
+   commit.
 5. Send the rest of the outbox, votes, acks and snapshot transfers, once the
-   record holding what they promise is written. `Written(index)` releases them
+   record holding what they promise is written. `Written` releases them
    and tells a leading node its own copy is on disk.
 6. Close the apply gap: hand `Wait` for each new proposal, `Fail` if the node
    lost leadership, then the entries up to `min(commit, durable)`.
@@ -106,8 +104,8 @@ gap again, so the tail of the log is imaged without waiting for a new entry.
 Reads take the `KvState` read lock. The applier takes the write lock for one
 entry at a time, so a reader waits behind at most one entry, never a batch.
 
-`Stop` ends the loop once no record is being written and none is left to
-stage, so every queued input's record is synced. The loop leaves the durable `Persistent` for the clean-shutdown record
+`Stop` ends the loop once every staged record is written and none is left
+to stage, so every queued input's record is synced. The loop leaves the durable `Persistent` for the clean-shutdown record
 and sends `Stop` on `applies`, and the applier drains every handed entry. The
 runtime reports its end only once all four threads have dropped the WAL and
 the snapshot file, so the next boot never races them. Dropping the runtime's
@@ -122,8 +120,8 @@ delivery, loss, duplication, ticks, proposals, reads, compactions and crashes.
 After every turn it checks that:
 
 - a follower's ack, vote or snapshot ack follows the record or file it
-  acknowledges, writes may land late or be lost in a crash, and only one
-  record is written at a time,
+  acknowledges, records queue in order and land late, together or not at
+  all after a crash,
 - apply follows log order, applies each index once and never passes the WAL,
   and every replica applies the same term at each index,
 - a waiter names its own `(index, term)` and is registered before its entry

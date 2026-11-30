@@ -7,6 +7,7 @@
 //! queued input, then closes the persist, send and apply gaps in that order
 //! (`spec/15-range-runtime.md`).
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -45,9 +46,9 @@ pub(crate) struct Batch {
 pub(crate) trait Io {
     fn send(&mut self, message: Message);
     fn send_snapshot(&mut self, to: NodeId, term: Term);
-    /// Start writing and syncing one record. `durable` is the Raft state the WAL holds once it
-    /// lands, and `Input::Written` with its last index reports that it did.
-    fn write(&mut self, record: Record, durable: &Persistent);
+    /// Queue record `seq` to be written and synced. `durable` is the Raft state the WAL holds
+    /// once it lands, and `Input::Written` with `seq` reports that it did.
+    fn write(&mut self, seq: u64, record: Record, durable: &Persistent);
     /// Put the received, synced snapshot `file` in place and sync its directory.
     fn land(&mut self, meta: &SnapshotMeta, file: &std::path::Path) -> Result<(), RuntimeError>;
     fn hand(&mut self, applying: Applying);
@@ -76,14 +77,15 @@ pub(crate) struct Ready<I: Io> {
     pub(crate) staged: Staged,
     pub(crate) io: I,
     early: Outbox,
-    /// Messages that need the node's state from after the record being written.
+    /// Messages that need the node's state from after the last staged record.
     late: Outbox,
-    /// Messages that need the record being written, and no later state.
-    held: Outbox,
+    /// Messages that wait for a staged record, by its sequence number.
+    held: VecDeque<(u64, Outbox)>,
     /// The node's state is ahead of `staged`.
     dirty: bool,
-    /// The last index of the record being written, while one is.
-    writing: Option<LogIndex>,
+    /// The sequence numbers of the last record staged and the last one synced.
+    staged_seq: u64,
+    written_seq: u64,
     /// The last index the WAL holds.
     durable: LogIndex,
     /// The last index handed to the applier.
@@ -111,9 +113,10 @@ impl<I: Io> Ready<I> {
             io,
             early: Outbox::default(),
             late: Outbox::default(),
-            held: Outbox::default(),
+            held: VecDeque::new(),
             dirty: false,
-            writing: None,
+            staged_seq: 0,
+            written_seq: 0,
             durable,
             handed,
             install: None,
@@ -132,7 +135,7 @@ impl<I: Io> Ready<I> {
     ) -> Result<Ended, RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            let wait = if self.dirty && self.writing.is_none() {
+            let wait = if self.dirty {
                 Duration::ZERO
             } else {
                 next_tick.saturating_duration_since(Instant::now())
@@ -155,7 +158,7 @@ impl<I: Io> Ready<I> {
             }
             self.turn()?;
             // A stop waits for every record to land, so it drops nothing a peer was promised.
-            if self.stopping && !self.dirty && self.writing.is_none() {
+            if self.stopping && self.idle() {
                 self.io.hand(Applying::Stop);
                 return Ok(Ended::Stopped);
             }
@@ -178,7 +181,7 @@ impl<I: Io> Ready<I> {
             }
             Input::Applied(index) => self.node.advance(index),
             Input::Compacted(index) => self.compact(index),
-            Input::Written(index) => self.written(index),
+            Input::Written(seq, index) => self.written(seq, index),
             Input::Stop => self.stopping = true,
         }
     }
@@ -189,10 +192,9 @@ impl<I: Io> Ready<I> {
         self.route(effects, was_leader);
     }
 
-    /// Whether the WAL holds the node's state, with no record being written.
-    #[cfg(test)]
+    /// Whether the WAL holds the node's state, with every staged record synced.
     pub(crate) fn idle(&self) -> bool {
-        !self.dirty && self.writing.is_none()
+        !self.dirty && self.staged_seq == self.written_seq
     }
 
     pub(crate) fn step(&mut self, message: Message) {
@@ -263,13 +265,14 @@ impl<I: Io> Ready<I> {
         self.io.hand(Applying::Imaged);
     }
 
-    /// A record through `index` is synced: release what waited for it, and let a leader count its
-    /// own copy toward commit (§10.2.1).
-    fn written(&mut self, index: LogIndex) {
-        self.writing = None;
+    /// Records through `seq`, ending at `index`, are synced: release what waited for them, and
+    /// let a leader count its own copy toward commit (§10.2.1).
+    fn written(&mut self, seq: u64, index: LogIndex) {
+        self.written_seq = seq;
         self.durable = index;
-        let held = Outbox::take(&mut self.held);
-        self.send(held);
+        while let Some((_, held)) = self.held.pop_front_if(|(waits, _)| *waits <= seq) {
+            self.send(held);
+        }
         if self.node.is_leader() {
             let effects = self.node.disk_write_complete(index);
             self.route(effects, true);
@@ -321,32 +324,26 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    /// Close the persist gap with one record at a time, so records written while another syncs
-    /// collect into the next. A received snapshot lands before the record that drops the log
-    /// (Figure 5.3, step 5). Late messages leave once the record holding what they promise
-    /// lands (Figure 3.1, "Updated on stable storage before responding to RPCs").
+    /// Close the persist gap: stage a record and queue it for the WAL writer, which syncs every
+    /// record queued behind the one it is writing together. A received snapshot lands before the
+    /// record that drops the log (Figure 5.3, step 5). Late messages leave once the record holding
+    /// what they promise lands (Figure 3.1, "Updated on stable storage before responding to RPCs").
     fn persist(&mut self) -> Result<(), RuntimeError> {
         if let Some((meta, received)) = &self.install {
             self.io.land(meta, received.file.path())?;
         }
-        if self.writing.is_some() {
-            if !self.dirty {
-                let late = Outbox::take(&mut self.late);
-                self.held.extend(late);
-            }
-            return Ok(());
+        if self.dirty {
+            self.dirty = false;
+            let record = self.staged.stage(self.node.persistent())?;
+            self.staged_seq += 1;
+            self.io.write(self.staged_seq, record, self.staged.persistent());
         }
-        if !self.dirty {
-            let late = Outbox::take(&mut self.late);
-            self.send(late);
-            return Ok(());
-        }
-        self.dirty = false;
-        let record = self.staged.stage(self.node.persistent())?;
-        self.writing = Some(self.staged.persistent().log.last_index());
-        self.io.write(record, self.staged.persistent());
         let late = Outbox::take(&mut self.late);
-        self.held.extend(late);
+        if self.staged_seq == self.written_seq {
+            self.send(late);
+        } else {
+            self.held.push_back((self.staged_seq, late));
+        }
         Ok(())
     }
 
@@ -453,10 +450,5 @@ fn closed<T>() -> Reply<T> {
 impl Outbox {
     fn take(outbox: &mut Self) -> Self {
         std::mem::take(outbox)
-    }
-
-    fn extend(&mut self, other: Self) {
-        self.messages.extend(other.messages);
-        self.snapshots.extend(other.snapshots);
     }
 }
