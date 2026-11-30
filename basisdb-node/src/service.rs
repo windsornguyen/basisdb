@@ -126,8 +126,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
             },
         )
     };
-    // Boxed, so shutdown can drop it: its log writer holds the job queue's
-    // lock while it waits for work, and shutdown drains that queue.
+    // Boxed, so the selects below can poll it in place and shutdown can await it to the end.
     let mut driving = Box::pin(async {
         let runs = ranges.iter().map(|range| range.runtime.clone().run());
         futures_util::future::try_join_all(runs).await.context("driving Raft runtime")
@@ -141,12 +140,18 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     info!("stopping: draining RPCs");
     let _ = stop.send(());
     ranges.transport().stop();
-    // The drivers keep stepping while in-flight RPCs finish, then stop with the select.
-    tokio::select! {
-        served = &mut serving => served.map(|_| ())?,
-        driven = &mut driving => drop(driven?),
+    // The drivers keep stepping while in-flight RPCs finish. Then each loop is told to stop and
+    // returns once it holds no work, so no WAL group is dropped half written.
+    let driven = tokio::select! {
+        served = &mut serving => served.map(|_| false)?,
+        driven = &mut driving => driven.map(|_| true)?,
+    };
+    if !driven {
+        for range in ranges.iter() {
+            range.runtime.stop();
+        }
+        driving.await?;
     }
-    drop(driving);
     ranges.shutdown(&config).await.context("recording a clean shutdown")?;
     Ok(())
 }
