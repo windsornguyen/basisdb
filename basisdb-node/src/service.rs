@@ -120,11 +120,13 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
             },
         )
     };
-    let driving = async {
+    // Boxed, so shutdown can drop it: its log writer holds the job queue's
+    // lock while it waits for work, and shutdown drains that queue.
+    let mut driving = Box::pin(async {
         let runs = ranges.iter().map(|range| range.runtime.clone().run());
         futures_util::future::try_join_all(runs).await.context("driving Raft runtime")
-    };
-    tokio::pin!(serving, driving);
+    });
+    tokio::pin!(serving);
     tokio::select! {
         served = &mut serving => served.map(|_| ())?,
         driven = &mut driving => drop(driven?),
@@ -138,6 +140,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         served = &mut serving => served.map(|_| ())?,
         driven = &mut driving => drop(driven?),
     }
+    drop(driving);
     for range in ranges.iter() {
         range.runtime.shutdown().await.context("recording a clean shutdown")?;
     }

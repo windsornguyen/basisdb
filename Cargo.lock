@@ -368,6 +368,7 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "dedalus-raft",
+ "fs-err",
  "miette",
  "serde",
  "tempfile",
