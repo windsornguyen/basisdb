@@ -22,7 +22,7 @@ use super::{
     outcome_unknown, put_command, registered_session, test_config, wait_for_cluster_leader,
     wait_for_replicated_key, wait_for_runtime_leader,
 };
-use crate::command::{KvCommand, KvState};
+use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
 use crate::range::{RangeId, Ranges};
@@ -112,9 +112,8 @@ async fn invariant_rolled_back_member_is_replaced() -> Result<()> {
         nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    let client_id = write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
-    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
 
@@ -154,11 +153,11 @@ async fn propose_on_leader(
     runtimes: &[Arc<RaftRuntime>],
     nodes: &[usize],
     command: KvCommand,
-) -> Result<()> {
+) -> Result<KvApplyResult> {
     for _ in 0..20 {
         let leader = wait_for_cluster_leader(runtimes, nodes).await?;
         match runtimes[leader].propose(command.clone()).await {
-            Ok(_) => return Ok(()),
+            Ok(applied) => return Ok(applied),
             Err(error)
                 if outcome_unknown(&error)
                     || error
@@ -183,9 +182,8 @@ async fn invariant_member_recreated_with_an_empty_disk_rejoins() -> Result<()> {
         nodes.push(Some(Running::boot(config.clone(), sockets).await?));
     }
     let runtimes = nodes.iter().flatten().map(|node| node.runtime.clone()).collect::<Vec<_>>();
+    write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
     let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
-    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
     let states = nodes.iter().flatten().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
 
@@ -222,9 +220,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
         nodes.push(Running::boot(config.clone(), sockets).await?);
     }
     let runtimes = nodes.iter().map(|node| node.runtime.clone()).collect::<Vec<_>>();
-    let leader = wait_for_cluster_leader(&runtimes, &[0, 1, 2]).await?;
-    let client_id = registered_session(&runtimes[leader]).await?;
-    runtimes[leader].propose(put_command(client_id, 1, false)).await?;
+    write_key_on_leader(&runtimes, &[0, 1, 2]).await?;
     let states = nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>();
     wait_for_replicated_key(&states).await?;
     drop((runtimes, states));
@@ -259,6 +255,18 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
         drop(node.stop().await?);
     }
     Ok(())
+}
+
+/// Register a session and write the test key through whichever of `nodes`
+/// leads, again after leadership moves, as a client following the leader would.
+async fn write_key_on_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize]) -> Result<u64> {
+    let KvApplyResult::RegisterSession(session) =
+        propose_on_leader(runtimes, nodes, KvCommand::RegisterSession).await?
+    else {
+        anyhow::bail!("session proposal returned the wrong result");
+    };
+    propose_on_leader(runtimes, nodes, put_command(session.client_id, 1, false)).await?;
+    Ok(session.client_id)
 }
 
 /// One node's driver and servers, aborted together to simulate a crash.
