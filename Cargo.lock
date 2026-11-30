@@ -357,7 +357,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "basisdb"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "antithesis-instrumentation",
  "basisdb-core",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-columnar"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "ahash",
  "arrow-arith",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "arcstr",
  "fs-err",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-mvcc"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "crossbeam-skiplist",
  "hegeltest",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-node"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-proto"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "basisdb-core",
  "buffa",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-sql"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
  "basisdb-columnar",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-storage"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "basisdb-core",
  "serde",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "basisdb-wal"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "crc32fast",
  "fs-err",

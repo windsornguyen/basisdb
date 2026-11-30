@@ -5,6 +5,29 @@ All notable changes to BasisDB will be documented in this file (or folder, in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.2](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-11-30)
+
+
+### Features
+
+* **go:** add a Go client that routes each call to its range's leader ([381d9e3](https://github.com/dedalus-labs/basisdb/commit/381d9e316f196880d106789f98c73f2e2ef14f23))
+* **node:** bind a listen address apart from the advertised host ([08945aa](https://github.com/dedalus-labs/basisdb/commit/08945aa3d7b0294f590e2556089302a3c8968228))
+* **node:** run rollback durability across every range ([8f6661e](https://github.com/dedalus-labs/basisdb/commit/8f6661edb7651f163022fe815f757994c5c4c50a))
+* **node:** serve each range of the keyspace as its own Raft group ([0375856](https://github.com/dedalus-labs/basisdb/commit/0375856641a8ddd06ddb636c8236c0b29e4226ee))
+* **node:** serve readiness and Prometheus metrics ([39249c1](https://github.com/dedalus-labs/basisdb/commit/39249c18078ab13f81218fd23dee9c654317a56d))
+* **node:** write a new cluster's configs with bdb init ([25aaa81](https://github.com/dedalus-labs/basisdb/commit/25aaa810740f715deb43035a77a0cfd67dcdf619))
+
+
+### Bug Fixes
+
+* **node:** exit on SIGTERM instead of waiting on the log writer ([a177046](https://github.com/dedalus-labs/basisdb/commit/a177046eba433fc3a46c86572d46b6a06348c677))
+* **node:** send heartbeats on a path that never waits behind appends ([0edea30](https://github.com/dedalus-labs/basisdb/commit/0edea30ff8e96aff92d3fd6751073095788be9c4))
+
+
+### Performance
+
+* **node:** write the log and apply outside the machine lock ([9b6574e](https://github.com/dedalus-labs/basisdb/commit/9b6574ec5c85a8d0ec1707482fb68719ca01c37f))
+
 ## [0.1.0-alpha.1](https://github.com/dedalus-labs/basisdb/compare/v0.0.1...v0.1.0-alpha.1) (2026-11-29)
 
 
