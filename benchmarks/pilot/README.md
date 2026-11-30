@@ -1,22 +1,19 @@
 # Pilot on a shared host
 
-These are the raw results of a first, partial run of W1 and W3 on a shared
-64-core lab workstation with a consumer NVMe SSD, holding one root
-filesystem that about 50 other users read and wrote while the pilot ran.
+This directory holds the raw results of a partial pilot run of W1 and W3
+on a shared 64-core lab workstation with a consumer NVMe SSD, whose one
+root filesystem about 50 other users read and wrote during the run.
 `noise.log` records the host's load around every cell.
 
-They are not results. The disk's fsync latency moved between 2.3 ms and
-4.5 ms within 15 minutes with other users' load, the load average moved
-between 7 and 25, and the same W3 cell ran about four times faster on a
-quiet machine. They were kept because they found two things the EC2 run
-then measured properly:
+These are not results. The disk's fsync latency ranges from 2.3 ms to
+4.5 ms within 15 minutes with other users' load, the load average from 7
+to 25, and the same W3 cell runs about four times faster on a quiet
+machine. Two observations from the pilot carry over to the EC2 method:
 
-- BasisDB built before group commit (PR #30) synced every WAL record on
-  its own, so its W3 throughput fell as connections grew, with the node
-  at 5% CPU waiting on fsync.
-- A 3-node BasisDB cluster under W3 at 16 connections lost its leader two
-  seconds into a run with no fault injected, which ended that first
-  attempt. kvload has resolved such writes, and counted them, since.
-
-BasisDB here is built from commit 7e9000d, before PR #30. The results that
-count are in the directory above.
+- BasisDB at commit 7e9000d, which syncs every WAL record on its own,
+  loses W3 throughput as connections grow, with the node at 5% CPU waiting
+  on fsync. Group commit (PR #30) is in every build the EC2 results use.
+- A 3-node BasisDB cluster under W3 at 16 connections loses its leader two
+  seconds into a run with no fault injected. kvload resolves a write whose
+  outcome is unknown with a linearizable read and counts it, so such a run
+  completes and reports the failed writes.

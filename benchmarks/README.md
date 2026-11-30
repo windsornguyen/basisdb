@@ -14,8 +14,8 @@ Each workload has a script that reproduces it and a page with its table:
 
 Raw CSVs are in `results/`, with `results/host.txt` (the host and every
 version, as `host.sh` recorded them) and `results/noise.log` (the load
-average before and after every cell). `pilot/` holds an earlier, partial
-run on a shared workstation, kept for what it found and not as results.
+average before and after every cell). `pilot/` holds a partial pilot run on a shared lab workstation, which
+is not a result.
 
 ## Host
 
@@ -41,9 +41,9 @@ run on a shared workstation, kept for what it found and not as results.
 | SQLite | 3.50.2, bundled by rusqlite 0.37.0, the copy Turso's harness links | In process: `journal_mode = WAL`, `BEGIN IMMEDIATE`, 60 s busy timeout | `synchronous = FULL` |
 | Postgres | 18.7, built from `postgresql-18.7.tar.bz2` sha256 `441dfae4…411bfd` | Server on a Unix socket; sqlbench through the `postgres` crate, statements prepared once per connection, `SERIALIZABLE` | `fsync = on`, `synchronous_commit = on`, `wal_sync_method = fdatasync`, `full_page_writes = on` |
 
-BasisDB moved while the run went on, and each workload ran one build:
+Each workload runs one BasisDB build:
 
-| Workloads | BasisDB commit | What it adds |
+| Workloads | BasisDB commit | What it includes |
 |---|---|---|
 | W3 | `887acfc53a4f42c1f7b11ed5fca74fdec21008bd` | Group commit: every queued WAL record synced with one fsync (PR #30) |
 | W1, W2, W4, W5 | `8e2719d8a9cbdd85aeb68be61456c046531d7446` | Atomic mutations in transactions (PR #33), used by W1's atomic cell, and a cap on client connections below the descriptor limit (PR #36) |
