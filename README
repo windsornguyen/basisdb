@@ -28,6 +28,7 @@ Requires Rust 1.100+ and protoc.
 
 Notes
 -----
+Use: docs/README.md
 Design: spec/
 Contributing: CONTRIBUTING.md
 Tests: tests/README.md
