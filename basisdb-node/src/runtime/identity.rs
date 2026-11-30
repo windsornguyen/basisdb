@@ -65,7 +65,7 @@ impl RaftRuntime {
     pub(crate) async fn flush(&self) -> Result<Persistent, RuntimeError> {
         self.ensure_healthy()?;
         let mut machine = self.machine.lock().await;
-        self.write_queued(&mut machine).await?;
+        self.write_queued(&mut machine)?;
         Ok(machine.staged.persistent().clone())
     }
 
@@ -252,7 +252,7 @@ fn remove_stale(config: &NodeConfig) -> io::Result<()> {
     sync_dir(data_dir)
 }
 
-pub(super) fn lock_std<T>(mutex: &StdMutex<T>) -> StdMutexGuard<'_, T> {
+pub(crate) fn lock_std<T>(mutex: &StdMutex<T>) -> StdMutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(_poisoned) => std::process::abort(),

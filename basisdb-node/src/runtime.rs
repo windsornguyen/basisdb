@@ -14,7 +14,7 @@ mod propose;
 mod read;
 mod snapshot;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,7 +41,8 @@ use crate::snapshot::{Image, SnapshotError};
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
 use crate::watch::Changes;
-use identity::{lock_std, retire};
+pub(crate) use identity::lock_std;
+use identity::retire;
 use jobs::{Applying, Job};
 use propose::PendingProposal;
 pub(crate) use snapshot::restore_snapshot;
@@ -81,6 +82,8 @@ pub(crate) enum RuntimeError {
     Failed,
     #[error("a blocking Raft runtime task panicked")]
     WorkerPanicked,
+    #[error("this range's runtime is already running")]
+    AlreadyRunning,
 }
 
 #[derive(Debug, Error)]
@@ -110,14 +113,16 @@ pub(crate) struct RaftRuntime {
     machine: Mutex<RaftMachine>,
     /// Written only by the job task, so records reach the disk in the order steps staged them.
     wal: Arc<StdMutex<RaftWal>>,
-    jobs: UnboundedSender<Job>,
-    pending_jobs: Mutex<UnboundedReceiver<Job>>,
+    /// Steps whose records wait for the log writer. Shutdown drains what the writer left.
+    jobs: StdMutex<VecDeque<Job>>,
+    job_wake: Notify,
     applies: UnboundedSender<Applying>,
-    pending_applies: Mutex<UnboundedReceiver<Applying>>,
-    /// Held while a snapshot file is written, so an older one never replaces a newer one.
-    snapshot_file: Mutex<()>,
+    pending_applies: StdMutex<Option<UnboundedReceiver<Applying>>>,
+    /// The index of the snapshot on disk. Each write holds it on its blocking thread, so an older
+    /// snapshot never replaces a newer one, even when the task that started the write is cancelled.
+    snapshot_file: Arc<StdMutex<LogIndex>>,
     images: UnboundedSender<Image>,
-    pending_images: Mutex<UnboundedReceiver<Image>>,
+    pending_images: StdMutex<Option<UnboundedReceiver<Image>>>,
     /// Set from handing the writer an image until its file lands, so one is written at a time.
     imaging: AtomicBool,
     state: Arc<RwLock<KvState>>,
@@ -132,10 +137,10 @@ pub(crate) struct RaftRuntime {
     /// How long each proposal takes to return its result.
     proposals: Histogram,
     failed: AtomicBool,
-    /// Held while a received snapshot streams into `snapshot/incoming`.
-    incoming: Mutex<()>,
+    /// Set while a snapshot streams into `snapshot/incoming`.
+    rx_busy: AtomicBool,
     /// Outcomes of snapshot transfers, which only Raft's report moves a follower past.
-    snapshot_reports: Mutex<UnboundedReceiver<SnapshotReport>>,
+    snapshot_reports: StdMutex<Option<UnboundedReceiver<SnapshotReport>>>,
     /// Woken after every step, so reads and membership changes waiting on
     /// commit or a read-index round re-check without polling.
     progress: Notify,
@@ -182,8 +187,8 @@ impl RaftRuntime {
         }
         let node = RaftNode::restore(consensus, persistent);
         let applying = node.last_applied();
+        let on_disk = node.snapshot_meta().index;
         let (staged, wal) = store.split();
-        let (jobs, pending_jobs) = unbounded_channel();
         let (applies, pending_applies) = unbounded_channel();
         let (images, pending_images) = unbounded_channel();
         let snapshot_reports = transport.register(range);
@@ -201,13 +206,13 @@ impl RaftRuntime {
             quorum_lost: StdMutex::new(None),
             machine: Mutex::new(RaftMachine { node, staged, applying }),
             wal: Arc::new(StdMutex::new(wal)),
-            jobs,
-            pending_jobs: Mutex::new(pending_jobs),
+            jobs: StdMutex::new(VecDeque::new()),
+            job_wake: Notify::new(),
             applies,
-            pending_applies: Mutex::new(pending_applies),
-            snapshot_file: Mutex::new(()),
+            pending_applies: StdMutex::new(Some(pending_applies)),
+            snapshot_file: Arc::new(StdMutex::new(on_disk)),
             images,
-            pending_images: Mutex::new(pending_images),
+            pending_images: StdMutex::new(Some(pending_images)),
             imaging: AtomicBool::new(false),
             state,
             clients: StdRwLock::new(clients),
@@ -218,8 +223,8 @@ impl RaftRuntime {
             transport,
             proposals,
             failed: AtomicBool::new(false),
-            incoming: Mutex::new(()),
-            snapshot_reports: Mutex::new(snapshot_reports),
+            rx_busy: AtomicBool::new(false),
+            snapshot_reports: StdMutex::new(Some(snapshot_reports)),
             progress: Notify::new(),
         })
     }
@@ -240,7 +245,7 @@ impl RaftRuntime {
     }
 
     async fn report_snapshots(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut reports = self.snapshot_reports.lock().await;
+        let mut reports = take_rx(&self.snapshot_reports)?;
         while let Some((to, outcome)) = reports.recv().await {
             self.ensure_healthy()?;
             self.machine.lock().await.node.report_snapshot(to, outcome);
@@ -486,3 +491,8 @@ fn runtime_connect_error(error: &RuntimeError) -> ConnectError {
 
 #[cfg(test)]
 mod tests;
+
+/// Hand a loop its rx end for life. A second taker gets an error, never a wait.
+fn take_rx<T>(slot: &StdMutex<Option<T>>) -> Result<T, RuntimeError> {
+    lock_std(slot).take().ok_or(RuntimeError::AlreadyRunning)
+}

@@ -92,7 +92,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
         bail!("the follower took no snapshot");
     };
     assert_eq!(Some(ROWS), restored.tables.get("docs").map(Vec::len));
-    let restored = RwLock::new(restored);
+    let restored = std::sync::Arc::new(RwLock::new(restored));
     let reopened = SegmentCache::new(cluster.configs[follower].for_range(RangeId(1)).tables_dir());
     let segments = reopened.scan("docs", &restored).await?;
     assert_eq!(ROWS, segments.iter().map(Segment::rows).sum::<usize>());

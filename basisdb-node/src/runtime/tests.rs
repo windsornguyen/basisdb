@@ -47,6 +47,10 @@ fn invariant_runtime_identity_is_unambiguous() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "the test holds the state lock to stall the applier"
+)]
 async fn invariant_cancelled_delivery_does_not_reapply_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());

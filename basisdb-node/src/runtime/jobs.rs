@@ -122,8 +122,8 @@ impl RaftRuntime {
             self.fail_waiters(through);
         }
         if !job.is_idle(node.last_applied()) {
-            // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
-            let _ = self.jobs.send(job);
+            lock_std(&self.jobs).push_back(job);
+            self.job_wake.notify_one();
         }
         self.progress.notify_waiters();
         Ok(())
@@ -132,16 +132,16 @@ impl RaftRuntime {
     /// Sync queued records in step order and release what waited for each, until a write fails.
     /// Every job queued behind the first shares its sync, so concurrent proposals cost one fsync.
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut jobs = self.pending_jobs.lock().await;
-        while let Some(first) = jobs.recv().await {
-            self.ensure_healthy()?;
-            let mut group = vec![first];
-            while let Ok(job) = jobs.try_recv() {
-                group.push(job);
+        loop {
+            let group: Vec<Job> = lock_std(&self.jobs).drain(..).collect();
+            if group.is_empty() {
+                // A job queued since the drain left a permit, so this wait cannot miss it.
+                self.job_wake.notified().await;
+                continue;
             }
+            self.ensure_healthy()?;
             self.write_group(group).await.map_err(|error| self.fail(error))?;
         }
-        Ok(())
     }
 
     async fn write_group(&self, mut group: Vec<Job>) -> Result<(), RuntimeError> {
@@ -166,10 +166,14 @@ impl RaftRuntime {
         let Some(install) = applying.install.take() else {
             return Ok(());
         };
-        let _file = self.snapshot_file.lock().await;
-        let dir = self.config.snapshot_dir();
+        let (file, dir) = (self.snapshot_file.clone(), self.config.snapshot_dir());
         let (written, install) = tokio::task::spawn_blocking(move || {
-            (crate::snapshot::write(&dir, &install.0, &install.1), install)
+            let mut on_disk = lock_std(&file);
+            let written = crate::snapshot::write(&dir, &install.0, &install.1);
+            if written.is_ok() {
+                *on_disk = install.0.index;
+            }
+            (written, install)
         })
         .await
         .map_err(|_| RuntimeError::WorkerPanicked)?;
@@ -202,7 +206,7 @@ impl RaftRuntime {
 
     /// Apply synced entries in log order, until applying fails.
     pub(super) async fn apply_log(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut applies = self.pending_applies.lock().await;
+        let mut applies = super::take_rx(&self.pending_applies)?;
         while let Some(applying) = applies.recv().await {
             self.ensure_healthy()?;
             self.apply_job(applying).await.map_err(|error| self.fail(error))?;
@@ -254,7 +258,7 @@ impl RaftRuntime {
     /// Write each image, then compact the log through it, until writing fails. The file lands
     /// first, so on restart it never trails the WAL.
     pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
-        let mut images = self.pending_images.lock().await;
+        let mut images = super::take_rx(&self.pending_images)?;
         while let Some(image) = images.recv().await {
             self.ensure_healthy()?;
             self.write_image(image).await.map_err(|error| self.fail(error))?;
@@ -264,17 +268,22 @@ impl RaftRuntime {
     }
 
     async fn write_image(&self, image: Image) -> Result<(), RuntimeError> {
-        let _file = self.snapshot_file.lock().await;
-        // A snapshot installed since the image was taken is newer, and its file must stay.
-        if self.machine.lock().await.node.snapshot_meta().index >= image.meta.index {
-            return Ok(());
-        }
-        let dir = self.config.snapshot_dir();
-        let meta = tokio::task::spawn_blocking(move || {
-            crate::snapshot::write_image(&dir, &image).map(|()| image.meta)
+        let (file, dir) = (self.snapshot_file.clone(), self.config.snapshot_dir());
+        let written = tokio::task::spawn_blocking(move || {
+            let mut on_disk = lock_std(&file);
+            // A snapshot installed since the image was taken is newer, and its file must stay.
+            if *on_disk >= image.meta.index {
+                return Ok(None);
+            }
+            crate::snapshot::write_image(&dir, &image)?;
+            *on_disk = image.meta.index;
+            Ok::<_, RuntimeError>(Some(image.meta))
         })
         .await
         .map_err(|_| RuntimeError::WorkerPanicked)??;
+        let Some(meta) = written else {
+            return Ok(());
+        };
         let mut machine = self.machine.lock().await;
         let was_leader = machine.node.is_leader();
         let effects = match machine.node.compact(meta.index) {
@@ -287,12 +296,14 @@ impl RaftRuntime {
     }
 
     /// Write every queued record, then the node's own state, for a shutdown whose driver stopped.
-    pub(super) async fn write_queued(&self, machine: &mut RaftMachine) -> Result<(), RuntimeError> {
-        let mut jobs = self.pending_jobs.lock().await;
+    pub(super) fn write_queued(&self, machine: &mut RaftMachine) -> Result<(), RuntimeError> {
+        let jobs: Vec<Job> = lock_std(&self.jobs).drain(..).collect();
         let mut wal = lock_std(&self.wal);
-        while let Ok(job) = jobs.try_recv() {
+        for job in jobs {
             if let Some((meta, state)) = &job.applying.install {
+                let mut on_disk = lock_std(&self.snapshot_file);
                 crate::snapshot::write(&self.config.snapshot_dir(), meta, state)?;
+                *on_disk = meta.index;
             }
             if let Some(record) = job.record {
                 wal.write(&record)?;

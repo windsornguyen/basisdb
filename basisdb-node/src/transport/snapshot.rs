@@ -69,6 +69,8 @@ enum IncomingError {
     InvalidEnvelope(#[source] serde_json::Error),
     #[error("snapshot is for range {range}, which this node does not host")]
     UnknownRange { range: RangeId },
+    #[error("range {range} is already receiving a snapshot")]
+    Busy { range: RangeId },
     #[error("snapshot stream carries a chunk after its signature or a second header")]
     Misordered,
     #[error("invalid Raft signature")]
@@ -89,6 +91,7 @@ impl From<IncomingError> for ConnectError {
             | IncomingError::InvalidEnvelope(_)
             | IncomingError::Misordered => ErrorCode::InvalidArgument,
             IncomingError::UnknownRange { .. } => ErrorCode::NotFound,
+            IncomingError::Busy { .. } => ErrorCode::Unavailable,
         };
         Self::new(code, format!("{:#}", anyhow::Error::new(error)))
     }
@@ -185,7 +188,7 @@ pub(super) async fn receive(
     let first = first.map_err(IncomingError::Stream)?;
     let range = parse_envelope(first.view().header)?.range;
     let runtime = &ranges.get(range).ok_or(IncomingError::UnknownRange { range })?.runtime;
-    let _incoming = runtime.lock_incoming().await;
+    let _rx = runtime.claim_rx().ok_or(IncomingError::Busy { range })?;
     let dir = snapshot::create_dir(&runtime.snapshot_dir()).map_err(internal)?;
     let path = snapshot::incoming_path(&dir);
     let signer = runtime.signer().ok_or(IncomingError::Signer)?;

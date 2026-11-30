@@ -6,10 +6,10 @@
 //! Taking and installing state-machine snapshots (dissertation chapter 5).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dedalus_raft::raft::{Message, Persistent};
 use dedalus_raft::{NodeId, SnapshotMeta};
-use tokio::sync::MutexGuard;
 use tracing::info;
 
 use super::{RaftRuntime, RuntimeError};
@@ -50,9 +50,12 @@ impl RaftRuntime {
         installed().map_err(|error| self.fail(error))
     }
 
-    /// Serialize receivers, which all stream into the same `incoming` file.
-    pub(crate) async fn lock_incoming(&self) -> MutexGuard<'_, ()> {
-        self.incoming.lock().await
+    /// Claim `snapshot/incoming`, or `None` while another rx streams into it. The sender retries
+    /// after Raft's report, so rx never blocks.
+    pub(crate) fn claim_rx(&self) -> Option<RxClaim<'_>> {
+        let claimed =
+            self.rx_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire);
+        claimed.ok().map(|_| RxClaim(&self.rx_busy))
     }
 
     pub(crate) fn snapshot_dir(&self) -> PathBuf {
@@ -89,4 +92,13 @@ pub(crate) fn restore_snapshot(
         persistent.log.install_snapshot(meta.index, meta.term, meta.configuration);
     }
     Ok(())
+}
+
+/// Exclusive rx on `snapshot/incoming`, dropped when the stream ends or is cancelled.
+pub(crate) struct RxClaim<'a>(&'a AtomicBool);
+
+impl Drop for RxClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }

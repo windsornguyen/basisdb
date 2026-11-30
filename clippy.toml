@@ -65,3 +65,12 @@ disallowed-methods = [
   { path = "tokio::fs::symlink_file", allow-invalid = true },
   "std::thread::sleep",
 ]
+
+# A tokio guard held across an await leaves its state half-changed when the
+# future is cancelled, and blocks every other waiter until it is polled again.
+await-holding-invalid-types = [
+  "tokio::sync::MutexGuard",
+  "tokio::sync::OwnedMutexGuard",
+  "tokio::sync::RwLockWriteGuard",
+  "tokio::sync::OwnedRwLockWriteGuard",
+]
