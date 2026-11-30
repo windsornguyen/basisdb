@@ -24,6 +24,30 @@ use crate::key;
 use crate::read::Merged;
 use crate::run::Run;
 
+/// A window merges once it spans this many runs.
+const MERGE_WIDTH: usize = 4;
+/// Past this many runs, the newest ones merge whatever their sizes.
+const MAX_RUNS: usize = 12;
+/// A run joins the window while it is at most this many times the bytes of
+/// the newer runs already in it.
+const SIZE_RATIO: u64 = 2;
+
+/// The window a size-tiered policy merges next, from the runs' sizes newest
+/// first: the newest runs while each is at most `SIZE_RATIO` times their
+/// sum so far, so every byte is rewritten a logarithmic number of times.
+pub(crate) fn tiered(sizes: &[u64]) -> Option<std::ops::Range<usize>> {
+    let mut total = *sizes.first()?;
+    let mut end = 1;
+    while end < sizes.len() && sizes[end] <= total.saturating_mul(SIZE_RATIO) {
+        total += sizes[end];
+        end += 1;
+    }
+    if end >= MERGE_WIDTH {
+        return Some(0..end);
+    }
+    (sizes.len() > MAX_RUNS).then_some(0..end.max(2))
+}
+
 /// What the window's runs say about one key.
 struct KeyContext<'a> {
     /// Revisions of the window's range tombstones covering the key, newest first.

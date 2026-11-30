@@ -145,6 +145,14 @@ impl Engine {
         self.sweep().await
     }
 
+    /// Run the size-tiered policy once. True when it merged a window.
+    pub async fn compact_tiered(&self) -> Result<bool, Error> {
+        let sizes: Vec<u64> = self.inner.view().runs.iter().map(|run| run.file.bytes).collect();
+        let Some(window) = compact::tiered(&sizes) else { return Ok(false) };
+        self.compact_runs(window).await?;
+        Ok(true)
+    }
+
     async fn merge_window(
         &self,
         inputs: &[Arc<Run>],
