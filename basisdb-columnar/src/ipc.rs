@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
@@ -23,7 +23,6 @@ use arrow_ipc::convert::try_fb_to_schema;
 use arrow_ipc::reader::{FileDecoder, read_footer_length};
 use arrow_ipc::{Block, Footer, Message, root_as_footer, root_as_message};
 use arrow_schema::{ArrowError, DataType, Field, Schema};
-use rayon::prelude::*;
 
 use crate::store::StoreError;
 
@@ -33,38 +32,58 @@ const FOOTER_TAIL: usize = 10;
 /// Marks an encapsulated message whose length follows in the next 4 bytes.
 const CONTINUATION_MARKER: [u8; 4] = [0xff; 4];
 
-/// Reads every record batch of `path`, with only the columns `choose`
-/// accepts, in file order. Batches decode in parallel.
-pub(crate) fn read_projected(
-    path: &Path,
-    mut choose: impl FnMut(&Field) -> bool,
-) -> Result<Vec<RecordBatch>, StoreError> {
-    let corrupt = |reason: String| StoreError::Ipc { file: path.to_owned(), reason };
-    let file = fs_err::File::open(path)?;
-    let footer_bytes = read_footer(&file).map_err(|error| error.into_store(path))?;
-    let footer = root_as_footer(&footer_bytes).map_err(|error| corrupt(error.to_string()))?;
-    let fb_schema = footer.schema().ok_or_else(|| corrupt("its footer has no schema".into()))?;
-    let schema = Arc::new(try_fb_to_schema(fb_schema)?);
-    let projection: Vec<usize> =
-        (0..schema.fields().len()).filter(|&index| choose(&schema.fields()[index])).collect();
-    let decoder = decoder(&file, &footer, &schema, &projection).map_err(|error| match error {
-        Decode::Read(error) => error.into_store(path),
-        Decode::Arrow(error) => StoreError::Arrow(error),
-    })?;
-    let blocks: Vec<Block> = footer.recordBatches().into_iter().flatten().copied().collect();
-    if blocks.is_empty() {
-        return Err(StoreError::NoBatches { file: path.to_owned() });
+/// The projected columns of one IPC file's record batches, each decoded on
+/// demand.
+pub(crate) struct BatchReader {
+    path: PathBuf,
+    file: fs_err::File,
+    schema: Arc<Schema>,
+    projection: Vec<usize>,
+    decoder: FileDecoder,
+    blocks: Vec<Block>,
+}
+
+impl BatchReader {
+    /// Reads the footer of `path` and the dictionaries of the columns
+    /// `choose` accepts. The file holds at least one record batch.
+    pub(crate) fn open(
+        path: &Path,
+        mut choose: impl FnMut(&Field) -> bool,
+    ) -> Result<Self, StoreError> {
+        let corrupt = |reason: String| StoreError::Ipc { file: path.to_owned(), reason };
+        let file = fs_err::File::open(path)?;
+        let footer_bytes = read_footer(&file).map_err(|error| error.into_store(path))?;
+        let footer = root_as_footer(&footer_bytes).map_err(|error| corrupt(error.to_string()))?;
+        let fb_schema =
+            footer.schema().ok_or_else(|| corrupt("its footer has no schema".into()))?;
+        let schema = Arc::new(try_fb_to_schema(fb_schema)?);
+        let projection: Vec<usize> =
+            (0..schema.fields().len()).filter(|&index| choose(&schema.fields()[index])).collect();
+        let decoder =
+            decoder(&file, &footer, &schema, &projection).map_err(|error| match error {
+                Decode::Read(error) => error.into_store(path),
+                Decode::Arrow(error) => StoreError::Arrow(error),
+            })?;
+        let blocks: Vec<Block> = footer.recordBatches().into_iter().flatten().copied().collect();
+        if blocks.is_empty() {
+            return Err(StoreError::NoBatches { file: path.to_owned() });
+        }
+        Ok(Self { path: path.to_owned(), file, schema, projection, decoder, blocks })
     }
-    blocks
-        .par_iter()
-        .map(|block| {
-            let body = read_columns(&file, block, &schema, &projection)
-                .map_err(|error| error.into_store(path))?;
-            decoder
-                .read_record_batch(block, &body)?
-                .ok_or(StoreError::NoBatches { file: path.to_owned() })
-        })
-        .collect()
+
+    pub(crate) fn batches(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Reads and decodes batch `index`, with only the projected columns.
+    pub(crate) fn read(&self, index: usize) -> Result<RecordBatch, StoreError> {
+        let block = &self.blocks[index];
+        let body = read_columns(&self.file, block, &self.schema, &self.projection)
+            .map_err(|error| error.into_store(&self.path))?;
+        self.decoder
+            .read_record_batch(block, &body)?
+            .ok_or(StoreError::NoBatches { file: self.path.clone() })
+    }
 }
 
 /// The footer's bytes.

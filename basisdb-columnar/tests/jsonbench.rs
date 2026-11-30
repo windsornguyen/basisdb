@@ -8,7 +8,9 @@
 //!
 //! The corpus is shredded into segment files of 70,000 rows and read back
 //! with each plan's projection, so a file holds two record batches that
-//! share its dictionaries, and the files have different dictionaries. Besides the five
+//! share its dictionaries, and the files have different dictionaries. Each
+//! plan runs on the segments `read_table` returns and as `execute_table`
+//! scans the files. Besides the five
 //! `JSONBench` plans, the cases cover what those plans do not reach: a path
 //! with values of four types read untyped, typed and cast; comparisons with
 //! integer, float and boolean literals; `In` with mixed items; grouping by a
@@ -144,7 +146,9 @@ fn matches_reference() {
         let segments = read_table(dir.path(), plan.paths().as_deref()).expect("reads the table");
         let expected = reference::execute(&plan, &lines).expect("the reference runs");
         let actual = exec::execute(&plan, &segments).expect("the executor runs");
+        let scanned = exec::execute_table(&plan, dir.path()).expect("the executor scans");
         assert!(extra.contains(&index) || !expected.rows.is_empty(), "plan {index} returns rows");
         assert_eq!(actual, expected, "plan {index}");
+        assert_eq!(scanned, expected, "plan {index} scanned from files");
     }
 }
