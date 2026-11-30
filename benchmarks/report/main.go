@@ -106,7 +106,30 @@ func med(values []float64, format string) string {
 	return fmt.Sprintf(format, median(values))
 }
 
+// embedded names the systems that run in the benchmark's own process, with
+// no network hop and no request decoding. Every other system is a server
+// reached over a local connection.
+var embedded = map[string]bool{"turso": true, "turso-wal": true, "sqlite": true}
+
+// class is "embedded" or "server" for system.
+func class(system string) string {
+	if embedded[system] {
+		return "embedded"
+	}
+	return "server"
+}
+
+// table prints lines under header with a class column first, embedded rows
+// before server rows and each class in the order the lines came. Every
+// line's first field is the row's system.
 func table(header []string, lines [][]string) {
+	slices.SortStableFunc(lines, func(a, b []string) int {
+		return strings.Compare(class(strings.Fields(a[0])[0]), class(strings.Fields(b[0])[0]))
+	})
+	for i, line := range lines {
+		lines[i] = append([]string{class(strings.Fields(line[0])[0])}, line...)
+	}
+	header = append([]string{"class"}, header...)
 	fmt.Println("| " + strings.Join(header, " | ") + " |")
 	fmt.Println("|" + strings.Repeat("---|", len(header)))
 	for _, line := range lines {
@@ -146,14 +169,14 @@ func w1(dir string) {
 	var lines [][]string
 	for _, k := range c.order {
 		rows := c.rows[k]
-		lines = append(lines, []string{rows[0]["dist"], label(rows[0]), rows[0]["clients"],
+		lines = append(lines, []string{label(rows[0]), rows[0]["dist"], rows[0]["clients"],
 			spread(column(rows, func(r row) float64 { return r.float("ops_per_s") }), "%.0f"),
 			med(column(rows, func(r row) float64 { return ms(r.float("p50_us")) }), "%.2f"),
 			med(column(rows, func(r row) float64 { return ms(r.float("p99_us")) }), "%.2f"),
 			med(column(rows, func(r row) float64 { return r.float("retries_per_op") }), "%.2f"),
 			checks(rows)})
 	}
-	table([]string{"keys", "system", "clients", "commits/s", "p50 ms", "p99 ms", "retries/op", "sum check"}, lines)
+	table([]string{"system", "keys", "clients", "commits/s", "p50 ms", "p99 ms", "retries/op", "sum check"}, lines)
 }
 
 // checks is "ok" when every run's correctness check passed.
@@ -208,6 +231,21 @@ func w3(dir string) {
 			med(column(rows, func(r row) float64 { return r.float("retries_per_op") }), "%.2f")})
 	}
 	table([]string{"system", "connections", "txn/s", "p50 ms", "p99 ms", "retries/op"}, lines)
+	floor(dir)
+}
+
+// floor prints the client-server floor under W3's server rows.
+func floor(dir string) {
+	c := group(readCSV(filepath.Join(dir, "w3-floor.csv")), func(r row) string { return label(r) + "|" + r["op"] })
+	var lines [][]string
+	for _, k := range c.order {
+		rows := c.rows[k]
+		lines = append(lines, []string{label(rows[0]), rows[0]["op"],
+			med(column(rows, func(r row) float64 { return ms(r.float("p50_us")) }), "%.3f"),
+			med(column(rows, func(r row) float64 { return ms(r.float("p99_us")) }), "%.3f"),
+			spread(column(rows, func(r row) float64 { return r.float("ops_per_s") }), "%.0f")})
+	}
+	table([]string{"system", "call", "p50 ms", "p99 ms", "calls/s, 1 client"}, lines)
 }
 
 func us(milliseconds string) string {

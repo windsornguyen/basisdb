@@ -69,6 +69,13 @@ settings that differ from a system's defaults:
 
 ## Method
 
+**Classes.** Turso (both modes) and SQLite are embedded: they run in the
+benchmark's own process, with no network hop and no request decoding.
+BasisDB, Postgres and etcd are servers reached over a local connection.
+Every table carries a class column and groups its rows by class, and each
+page compares systems within a class before it states the gap between
+classes. BasisDB's embedded mode is not part of these runs.
+
 **Cores.** Every system under test runs on the same 4 physical cores,
 vCPUs 0-3 and 8-11. A 3-node cluster puts all three nodes on those same
 cores, so one node and three nodes get the same CPU and the 3-node runs
