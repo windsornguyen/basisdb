@@ -15,12 +15,13 @@ import time
 from collections.abc import Callable
 from itertools import count
 from threading import Lock, Thread
+from typing import NamedTuple
 
 import hegel
 import properties
 from checks import agree, check_agreement
 from hegel import generators
-from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot
+from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot, spans
 from probes import FULL, empty_request
 from versioned import Progress, b64, progress, run, txn, watch
 
@@ -58,12 +59,40 @@ def described(at: Progress | None) -> dict[str, object] | None:
     return at._asdict() if at else None
 
 
-def members() -> tuple[list[int], list[int]]:
-    """The voters and learners the leader follows."""
-    response = run(0, lambda url: rpc(url, "Membership", {}, service=ADMIN))
-    return [slot(node) for node in response.get("voters", [])], [
-        slot(node) for node in response.get("learners", [])
+class Members(NamedTuple):
+    """One range's voters and learners as its leader follows them, and the
+    index its leader applied. Each range has its own members and log."""
+
+    range_id: int
+    voters: list[int]
+    learners: list[int]
+    leader: int
+
+
+def members(range_id: int, start: bytes) -> Members:
+    """The members of the range that starts at start, asked of its leader."""
+    request = {"rangeId": str(range_id)}
+    response = run(0, lambda url: rpc(url, "Membership", request, service=ADMIN), start)
+    return Members(
+        range_id,
+        [slot(node) for node in response.get("voters", [])],
+        [slot(node) for node in response.get("learners", [])],
+        run(0, lambda url: progress(url, start), start).applied,
+    )
+
+
+def lagging(group: Members, start: bytes) -> dict[str, object]:
+    """The group's members that campaign and that apply less than its leader."""
+    nodes = {node: answers(url, start) for node, url in enumerate(replicas(), 1)}
+    serving = group.voters + group.learners
+    campaigning = [
+        node
+        for node in serving
+        if nodes[node] is None or nodes[node].mode not in ("leader", "follower")
     ]
+    behind = [node for node in serving if nodes[node] is None or nodes[node].applied < group.leader]
+    described_nodes = {node: described(at) for node, at in nodes.items()}
+    return {"campaigning": campaigning, "behind": behind, "nodes": described_nodes}
 
 
 class Delivery:
@@ -130,7 +159,7 @@ class LivenessRules:
         revision = self.write_within_bound(key)
         if revision is None:
             return
-        self.check_members(revision, deliveries)
+        self.check_members(key, revision, deliveries)
 
     def write_within_bound(self, key: bytes) -> int | None:
         """The revision of a put that commits within the bound, freeing the
@@ -168,31 +197,24 @@ class LivenessRules:
             return
 
     @staticmethod
-    def check_members(revision: int, deliveries: dict[int, Delivery]) -> None:
+    def check_members(key: bytes, revision: int, deliveries: dict[int, Delivery]) -> None:
+        """Check every range's members, then the watches on the members of
+        the range holding key, which revision wrote."""
         state: dict[str, object] = {}
+        groups: dict[bytes, Members] = {}
 
         def settled() -> bool:
             try:
-                voters, learners = members()
-                leader_at = run(0, progress)
+                ranges = run(0, spans)
+                groups.update({start: members(range_id, start) for range_id, start, _ in ranges})
             except Unavailable:
                 return False
-            nodes = {node: answers(url) for node, url in enumerate(replicas(), 1)}
-            described_nodes = {node: described(at) for node, at in nodes.items()}
-            state.update(
-                voters=voters, learners=learners, leader=leader_at.applied, nodes=described_nodes
-            )
-            serving = voters + learners
-            state["campaigning"] = [
-                node
-                for node in serving
-                if nodes[node] is None or nodes[node].mode not in ("leader", "follower")
-            ]
-            state["behind"] = [
-                node
-                for node in serving
-                if nodes[node] is None or nodes[node].applied < leader_at.applied
-            ]
+            views = {g.range_id: g._asdict() | lagging(g, start) for start, g in groups.items()}
+            state["ranges"] = views
+            state["campaigning"] = {
+                r: v["campaigning"] for r, v in views.items() if v["campaigning"]
+            }
+            state["behind"] = {r: v["behind"] for r, v in views.items() if v["behind"]}
             return not state["campaigning"] and not state["behind"]
 
         caught_up = until(BOUND_SECONDS, settled)
@@ -204,35 +226,44 @@ class LivenessRules:
         properties.always(
             caught_up, "Every member applies through the leader's applied index", state
         )
-        member_nodes = state.get("voters", []) + state.get("learners", [])
         for delivery in deliveries.values():
             delivery.expected = revision
             delivery.thread.join(BOUND_SECONDS)
+        if not groups:
+            return
+        # Ranges are contiguous from the empty key, so the one holding key
+        # starts at the greatest start not past it.
+        holding = groups[max(start for start in groups if start <= key)]
+        member_nodes = holding.voters + holding.learners
         missing = [node for node in member_nodes if revision not in deliveries[node].revisions]
         properties.always(
             not missing,
             "A fresh watch on every member receives a committed write",
-            {"revision": revision, "missing": missing},
+            {"range": holding.range_id, "revision": revision, "missing": missing},
         )
-        if JOINING_NODE in member_nodes:
-            LivenessRules.check_joining_node(state)
-        digests = agree(state.get("leader", revision))
-        check_agreement(
-            state.get("leader", revision), digests, "Replicas are compared after faults stop"
-        )
+        for group in groups.values():
+            if JOINING_NODE in group.voters + group.learners:
+                LivenessRules.check_joining_node(group)
+            digests = agree(group.leader, group.range_id)
+            check_agreement(group.leader, digests, "Replicas are compared after faults stop")
 
     @staticmethod
-    def check_joining_node(state: dict[str, object]) -> None:
-        """Node 4 follows the configuration the leader committed for it."""
+    def check_joining_node(group: Members) -> None:
+        """Node 4 follows the configuration the range's leader committed for it."""
         url = replicas()[JOINING_NODE - 1]
         try:
-            response = rpc(url, "Membership", {}, service=ADMIN)
+            response = rpc(url, "Membership", {"rangeId": str(group.range_id)}, service=ADMIN)
         except Unavailable:
             response = None
         own = response and (
             sorted(slot(node) for node in response.get("voters", [])),
             sorted(slot(node) for node in response.get("learners", [])),
         )
-        agrees = own == (sorted(state["voters"]), sorted(state["learners"]))
-        details = {"own": own, "voters": state["voters"], "learners": state["learners"]}
+        agrees = own == (sorted(group.voters), sorted(group.learners))
+        details = {
+            "range": group.range_id,
+            "own": own,
+            "voters": group.voters,
+            "learners": group.learners,
+        }
         properties.always(agrees, "Node 4 agrees with the leader on its membership", details)
