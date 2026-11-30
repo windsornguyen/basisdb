@@ -11,9 +11,8 @@
 use std::sync::Arc;
 
 use dedalus_raft::raft::{Effects, EntryPayload, Message};
-use dedalus_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
+use dedalus_raft::{Command, CompactError, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
 
-use super::identity::lock_std;
 use super::propose::lock_waiters;
 use super::{RaftMachine, RaftRuntime, RuntimeError};
 use crate::command::KvState;
@@ -77,23 +76,13 @@ impl RaftRuntime {
         was_leader: bool,
         install: Option<(SnapshotMeta, KvState)>,
     ) -> Result<(), RuntimeError> {
+        let record = self.record(machine, effects.persist)?;
         let node = &machine.node;
         let leading = node.is_leader();
-        let record =
-            if effects.persist { Some(machine.staged.stage(node.persistent())?) } else { None };
         let through = node.commit_index();
         // A received snapshot already holds every entry through the index it moved last_applied to.
         let from = machine.applying.max(node.last_applied());
-        let entries = node
-            .persistent()
-            .log
-            .slice(from + 1, through)
-            .iter()
-            .filter_map(|entry| match &entry.payload {
-                EntryPayload::Command(command) => Some((entry.index, command.clone())),
-                EntryPayload::Config(_) | EntryPayload::Noop => None,
-            })
-            .collect();
+        let entries = commands(node, from, through);
         machine.applying = from.max(through);
         let mut job = Job {
             record,
@@ -127,6 +116,19 @@ impl RaftRuntime {
         Ok(())
     }
 
+    /// What a step leaves for the WAL: a full base when the WAL asked for one, else its changes.
+    fn record(
+        &self,
+        machine: &mut RaftMachine,
+        persist: bool,
+    ) -> Result<Option<Record>, RuntimeError> {
+        let current = machine.node.persistent();
+        if self.wal.take_rebase() {
+            return Ok(Some(machine.staged.rebase(current)));
+        }
+        Ok(if persist { Some(machine.staged.stage(current)?) } else { None })
+    }
+
     /// Sync queued records in step order and release what waited for each, until a write fails.
     /// Every job queued behind the first shares its sync, so concurrent proposals cost one fsync.
     pub(super) async fn write_log(self: Arc<Self>) -> Result<(), RuntimeError> {
@@ -148,8 +150,8 @@ impl RaftRuntime {
         }
         let records: Vec<Record> = group.iter_mut().filter_map(|job| job.record.take()).collect();
         if !records.is_empty() {
-            let wal = self.wal.clone();
-            tokio::task::spawn_blocking(move || lock_std(&wal).write_all(&records))
+            let (wal, turn) = (self.wal.clone(), self.wal.turn().await);
+            tokio::task::spawn_blocking(move || wal.write(&turn, &records))
                 .await
                 .map_err(|_| RuntimeError::WorkerPanicked)??;
         }
@@ -259,17 +261,15 @@ impl RaftRuntime {
     /// Write every queued record, then the node's own state, for a shutdown whose driver stopped.
     pub(super) async fn write_queued(&self, machine: &mut RaftMachine) -> Result<(), RuntimeError> {
         let mut jobs = self.pending_jobs.lock().await;
-        let mut wal = lock_std(&self.wal);
+        let mut records = Vec::new();
         while let Ok(job) = jobs.try_recv() {
             if let Some((meta, state)) = &job.applying.install {
                 crate::snapshot::write(&self.config.snapshot_dir(), meta, state)?;
             }
-            if let Some(record) = job.record {
-                wal.write(&record)?;
-            }
+            records.extend(job.record);
         }
-        let record = machine.staged.stage(machine.node.persistent())?;
-        wal.write(&record)?;
+        records.push(machine.staged.stage(machine.node.persistent())?);
+        self.wal.write(&self.wal.turn().await, &records)?;
         Ok(())
     }
 
@@ -277,4 +277,15 @@ impl RaftRuntime {
         let path = crate::snapshot::current_path(&self.config.snapshot_dir());
         self.transport.send_snapshot(self.range, to, self.member.node(), term, path);
     }
+}
+
+/// The commands of the entries after `from` through `through`, which config and no-op entries lack.
+fn commands(node: &RaftNode, from: LogIndex, through: LogIndex) -> Vec<(LogIndex, Command)> {
+    let entries = node.persistent().log.slice(from + 1, through).iter();
+    entries
+        .filter_map(|entry| match &entry.payload {
+            EntryPayload::Command(command) => Some((entry.index, command.clone())),
+            EntryPayload::Config(_) | EntryPayload::Noop => None,
+        })
+        .collect()
 }

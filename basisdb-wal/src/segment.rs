@@ -113,8 +113,8 @@ pub(crate) fn segment_ids(dir: &Path) -> Result<Vec<u64>> {
         }
     }
     ids.sort_unstable();
-    for (expected, found) in ids.iter().copied().enumerate() {
-        let expected = u64::try_from(expected).map_err(|_| WalError::SegmentIdExhausted)?;
+    // Reclaimed segments leave the sequence starting past zero, never with a gap.
+    for (found, expected) in ids.iter().copied().zip(ids.first().copied().unwrap_or(0)..) {
         if found != expected {
             return Err(WalError::MissingSegment { expected, found });
         }
@@ -243,9 +243,16 @@ fn segment_id(path: &Path) -> Result<u64> {
     stem.parse::<u64>().map_err(|_| WalError::BadSegmentName { path: path.to_path_buf() })
 }
 
-fn segment_len(dir: &Path, segment_id: u64) -> Result<u64> {
+pub(crate) fn segment_len(dir: &Path, segment_id: u64) -> Result<u64> {
     let path = segment_path(dir, segment_id);
     fs::metadata(&path).map_err(|source| WalError::io(path, source)).map(|meta| meta.len())
+}
+
+pub(crate) fn remove_segment(dir: &Path, segment_id: u64) -> Result<()> {
+    let path = segment_path(dir, segment_id);
+    fs::remove_file(&path).map_err(|source| WalError::io(path, source))?;
+    // A later removal must never land before this one, or recovery would find a gap.
+    sync_dir(dir)
 }
 
 pub(crate) fn total_len(dir: &Path) -> Result<u64> {

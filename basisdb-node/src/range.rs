@@ -5,11 +5,12 @@
 
 //! Ranges: the keyspace cut at split keys, each span its own Raft group.
 //!
-//! A node hosts one runtime per range, each with its own log, snapshot and
-//! store under `ranges/<id>/` in the data directory. Every range shares the
-//! node's identity and peer transport. A call is served by the one range
-//! holding all of its keys.
+//! A node hosts one runtime per range, each with its own Raft log, snapshot
+//! and store under `ranges/<id>/` in the data directory. Every range shares
+//! the node's identity, its WAL under `wal/` and its peer transport. A call is
+//! served by the one range holding all of its keys.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Bound;
 use std::path::Path;
@@ -17,7 +18,10 @@ use std::sync::Arc;
 
 use basisdb_mvcc::KeyRange;
 use basisdb_proto::generated::basisdb::kv::v1::CrossRange;
+use basisdb_wal::WalOptions;
 use connectrpc::{ConnectError, ErrorDetail};
+use dedalus_raft::RaftNode;
+use dedalus_raft::raft::Persistent;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -25,9 +29,14 @@ use tracing::info;
 
 use crate::command::KvState;
 use crate::config::{NodeConfig, RAFT_DIR, RANGES_DIR};
-use crate::incarnation::digest;
+use crate::incarnation::{Boot, digest};
+use crate::legacy;
 use crate::metrics::Metrics;
-use crate::runtime::{RaftRuntime, RuntimeError};
+use crate::node_wal::NodeWal;
+use crate::runtime::{
+    RaftRuntime, RangeBoot, RuntimeError, initial_state, retire, validate_config,
+};
+use crate::store::StoreError;
 use crate::tables::SegmentCache;
 use crate::transport::PeerTransport;
 
@@ -83,6 +92,12 @@ pub(crate) enum RangeError {
     Runtime(#[from] RuntimeError),
 }
 
+impl From<StoreError> for RangeError {
+    fn from(error: StoreError) -> Self {
+        Self::Runtime(error.into())
+    }
+}
+
 /// One range's runtime and the state it applies to.
 pub(crate) struct Range {
     pub(crate) id: RangeId,
@@ -110,34 +125,31 @@ impl Ranges {
         if data_dir.join(RAFT_DIR).exists() {
             return Err(RangeError::LegacyLayout { data_dir: data_dir.to_path_buf() });
         }
+        let ids: Vec<RangeId> = spans.iter().map(|(id, _)| *id).collect();
+        let (boot, mut booted) = boot_ranges(config, &ids).await?;
         let transport = Arc::new(PeerTransport::new(
             config.raft_key.clone(),
             config.raft_addr,
             config.snapshot_chunk_delay,
         ));
         let metrics = Arc::new(Metrics::new());
-        let states = spans
-            .iter()
-            .map(|(id, _)| RaftRuntime::stored_state(&config.for_range(*id)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let boot =
-            config.durability.boot(config.slot, &states).await.map_err(RuntimeError::from)?;
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
-            let range_config = config.for_range(id);
             let state = Arc::new(RwLock::new(KvState::new()));
+            let range_boot = booted.remove(&id).ok_or(StoreError::UnknownRange { range: id })?;
             let runtime = RaftRuntime::open(
-                range_config,
+                config.for_range(id),
                 state.clone(),
                 id,
                 transport.clone(),
                 metrics.proposals(id),
-                boot,
+                range_boot,
             )
             .await?;
             let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
             ranges.push(Range { id, span, runtime: Arc::new(runtime), state, tables });
         }
+        info!(member = %boot.member(), ?boot, ranges = ranges.len(), "decided Raft member");
         Ok(Self { hosted: ranges, transport, metrics })
     }
 
@@ -221,6 +233,39 @@ impl Ranges {
         }
         Ok(held.unwrap_or_else(|| self.first()))
     }
+}
+
+/// Read every range's state from the node WAL, converting per-range WALs first, and decide one
+/// boot for all of them; a rejoin retires that state and starts every range empty.
+async fn boot_ranges(
+    config: &NodeConfig,
+    ids: &[RangeId],
+) -> Result<(Boot, BTreeMap<RangeId, RangeBoot>), RangeError> {
+    validate_config(config)?;
+    let initial = initial_state(config);
+    legacy::convert(config, ids, &initial).map_err(RuntimeError::from)?;
+    let open = |initial: &Persistent| {
+        let states = ids.iter().map(|id| (*id, initial.clone())).collect();
+        NodeWal::open(&config.wal_dir(), WalOptions::default(), states).map_err(RuntimeError::from)
+    };
+    let (mut wal, mut states) = open(&initial)?;
+    let ordered: Vec<Persistent> = states.values().cloned().collect();
+    let boot = config.durability.boot(config.slot, &ordered).await.map_err(RuntimeError::from)?;
+    let mut retired = None;
+    if let Boot::Rejoin { member, stale } = boot {
+        drop(wal);
+        retired = Some(retire(config, ids, stale)?);
+        let mut consensus = config.consensus.clone();
+        consensus.id = member.node();
+        (wal, states) = open(RaftNode::new(consensus, &[]).persistent())?;
+    }
+    let mut booted = BTreeMap::new();
+    for (id, persistent) in states {
+        let wal = wal.range(id).map_err(RuntimeError::from)?;
+        let retired = retired.clone();
+        booted.insert(id, RangeBoot { member: boot.member(), persistent, wal, retired });
+    }
+    Ok((boot, booted))
 }
 
 /// Cut the keyspace at `split_keys`, numbering the spans from 1.
