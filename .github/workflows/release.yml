@@ -187,6 +187,15 @@ jobs:
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071
         with:
           token: ${{ steps.cind-token.outputs.token }}
+      - name: Go module tag
+        if: ${{ steps.release-please.outputs.release_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.cind-token.outputs.token }}
+          HOLLYWOOD_COMMAND_ARG_2: ${{ format('repos/{0}/git/refs', github.repository) }}
+          HOLLYWOOD_COMMAND_ARG_3: ${{ format('--raw-field=ref=refs/tags/go/{0}', steps.release-please.outputs.tag_name) }}
+          HOLLYWOOD_COMMAND_ARG_4: ${{ format('--raw-field=sha={0}', github.sha) }}
+        run: gh api --method=POST "$HOLLYWOOD_COMMAND_ARG_2" "$HOLLYWOOD_COMMAND_ARG_3" "$HOLLYWOOD_COMMAND_ARG_4"
+        shell: bash
   binaries:
     name: ${{ format('Binaries ({0})', matrix.target) }}
     runs-on: ${{ matrix.runner }}
