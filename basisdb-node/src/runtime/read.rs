@@ -5,6 +5,9 @@
 
 //! Linearizable reads and membership changes, which wait on runtime progress.
 
+use std::sync::Arc;
+
+use basisdb_mvcc::Store;
 use connectrpc::ConnectError;
 use dedalus_raft::{
     ConfigChange, ConfigChangeError, LogIndex, Members, NodeId, ReadIndexError, TransferError,
@@ -14,6 +17,21 @@ use tokio::time::{Instant, timeout_at};
 use super::{PROPOSAL_TIMEOUT, RaftRuntime, runtime_connect_error};
 
 impl RaftRuntime {
+    /// Key and value bytes the store holds, without waiting on the applier.
+    pub(crate) fn store_bytes(&self) -> u64 {
+        match self.store.read() {
+            Ok(store) => store.bytes(),
+            Err(_poisoned) => std::process::abort(),
+        }
+    }
+
+    pub(super) fn replace_store(&self, store: Arc<Store>) {
+        match self.store.write() {
+            Ok(mut current) => *current = store,
+            Err(_poisoned) => std::process::abort(),
+        }
+    }
+
     /// Wait until a read on this leader is linearizable (§6.4): a quorum has
     /// confirmed leadership after the read began (step 3), and the state machine
     /// has applied everything committed at that point (step 4). The caller then

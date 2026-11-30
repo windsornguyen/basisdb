@@ -21,15 +21,16 @@ use crate::range::Ranges;
 use super::propose::lock_waiters;
 use super::*;
 
+/// The invariant: a waiter completes only for the entry it proposed. The
+/// witness is a proposal made in term 1 whose index applied an entry from
+/// term 2, as after a new leader overwrote it, which reports the proposal as
+/// superseded instead of handing it the other entry's result.
 #[tokio::test]
 async fn invariant_log_overwrite_cannot_complete_a_different_proposal() {
     let (sender, receiver) = oneshot::channel();
-    let pending = PendingProposal { id: 1, command: b"original".to_vec(), sender };
+    let pending = PendingProposal { id: 1, term: 1, sender };
 
-    pending.complete(
-        &Command(b"replacement".to_vec()),
-        Ok(KvApplyResult::RegisterSession(RegisterSessionResponse::default())),
-    );
+    pending.complete(2, Ok(KvApplyResult::RegisterSession(RegisterSessionResponse::default())));
 
     assert!(receiver.await.unwrap().is_err());
 }

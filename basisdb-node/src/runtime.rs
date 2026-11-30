@@ -17,7 +17,7 @@ mod snapshot;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
@@ -43,7 +43,7 @@ use crate::transport::{PeerTransport, SnapshotReport};
 use crate::watch::Changes;
 use identity::{lock_std, retire};
 use jobs::{Applying, Job};
-use propose::PendingProposal;
+use propose::{PendingProposal, Queued};
 pub(crate) use snapshot::restore_snapshot;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(1);
@@ -111,6 +111,8 @@ pub(crate) struct RaftRuntime {
     /// Written only by the job task, so records reach the disk in the order steps staged them.
     wal: Arc<StdMutex<RaftWal>>,
     jobs: UnboundedSender<Job>,
+    /// Jobs queued for the writer whose applying moves the applied index.
+    held_by_writer: AtomicUsize,
     pending_jobs: Mutex<UnboundedReceiver<Job>>,
     applies: UnboundedSender<Applying>,
     pending_applies: Mutex<UnboundedReceiver<Applying>>,
@@ -121,10 +123,12 @@ pub(crate) struct RaftRuntime {
     /// Set from handing the writer an image until its file lands, so one is written at a time.
     imaging: AtomicBool,
     state: Arc<RwLock<KvState>>,
+    /// The store `state` holds, read without its lock to admit writes.
+    store: StdRwLock<Arc<basisdb_mvcc::Store>>,
     /// The client API of each slot, so a refusal can name the leader's.
     clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
     waiters: Arc<StdMutex<HashMap<LogIndex, PendingProposal>>>,
-    queue: StdMutex<Vec<PendingProposal>>,
+    queue: StdMutex<Vec<Queued>>,
     flush: Notify,
     next_proposal_id: AtomicU64,
     /// Shared by every range on this node.
@@ -193,6 +197,7 @@ impl RaftRuntime {
         }
         let mut clients = config.client_peers.clone();
         clients.extend(&state.read().await.clients);
+        let store = StdRwLock::new(state.read().await.store.clone());
         Ok(Self {
             range,
             config,
@@ -202,6 +207,7 @@ impl RaftRuntime {
             machine: Mutex::new(RaftMachine { node, staged, applying }),
             wal: Arc::new(StdMutex::new(wal)),
             jobs,
+            held_by_writer: AtomicUsize::new(0),
             pending_jobs: Mutex::new(pending_jobs),
             applies,
             pending_applies: Mutex::new(pending_applies),
@@ -210,6 +216,7 @@ impl RaftRuntime {
             pending_images: Mutex::new(pending_images),
             imaging: AtomicBool::new(false),
             state,
+            store,
             clients: StdRwLock::new(clients),
             waiters: Arc::new(StdMutex::new(HashMap::new())),
             queue: StdMutex::new(Vec::new()),
@@ -348,12 +355,11 @@ impl RaftRuntime {
         index: LogIndex,
         command: Command,
         leading: bool,
-    ) -> Result<(Command, Result<KvApplyResult, ConnectError>), RuntimeError> {
+    ) -> Result<Result<KvApplyResult, ConnectError>, RuntimeError> {
         let state = self.state.clone();
         // Decoding and applying a large entry takes tens of milliseconds, too long for an async worker.
-        let (command, applied) = tokio::task::spawn_blocking(move || {
-            let applied = apply_entry(&mut state.blocking_write(), index, &command);
-            (command, applied)
+        let applied = tokio::task::spawn_blocking(move || {
+            apply_entry(&mut state.blocking_write(), index, &command)
         })
         .await
         .map_err(|_| RuntimeError::WorkerPanicked)?;
@@ -365,7 +371,7 @@ impl RaftRuntime {
             self.transport.add(slot, raft_addr);
             self.route_client(slot, client_addr);
         }
-        Ok((command, result))
+        Ok(result)
     }
 
     pub(crate) fn route_client(&self, slot: Slot, client_addr: SocketAddr) {
