@@ -49,6 +49,9 @@ type store interface {
 	keys(ctx context.Context, key, end []byte, limit int64) ([][]byte, bool, error)
 	// leader returns the number, from 1, of the node that leads the keys.
 	leader(ctx context.Context) (uint64, error)
+	// status asks the first node for its status, a call no node orders
+	// against any other.
+	status(ctx context.Context) error
 	// refused reports whether err is a refusal the same request would get
 	// again, such as a full store, rather than a fault a failover cures.
 	refused(err error) bool
@@ -65,6 +68,8 @@ type basisdbStore struct {
 	client *basisdb.Client
 	urls   []string
 	token  string
+	// kv calls Status on the first node, which the Go client does not expose.
+	kv kvv1connect.KvServiceClient
 }
 
 // newBasisDB returns a store for the nodes at urls. The default transport
@@ -80,7 +85,8 @@ func newBasisDB(urls []string) store {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	return &basisdbStore{client: client, urls: urls, token: token}
+	status := &http.Client{Transport: bearer{token: token}}
+	return &basisdbStore{client: client, urls: urls, token: token, kv: kvv1connect.NewKvServiceClient(status, urls[0])}
 }
 
 func (s *basisdbStore) name() string { return "basisdb" }
@@ -167,6 +173,11 @@ func (s *basisdbStore) leader(ctx context.Context) (uint64, error) {
 		}
 	}
 	return 0, fmt.Errorf("no node names a leader of range 1")
+}
+
+func (s *basisdbStore) status(ctx context.Context) error {
+	_, err := s.kv.Status(ctx, connect.NewRequest(&kvv1.StatusRequest{}))
+	return err
 }
 
 func (s *basisdbStore) refused(err error) bool {

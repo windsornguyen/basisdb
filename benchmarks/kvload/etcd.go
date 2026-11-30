@@ -112,6 +112,11 @@ func (s *etcdStore) leader(ctx context.Context) (uint64, error) {
 	return 0, fmt.Errorf("no endpoint names its leader")
 }
 
+func (s *etcdStore) status(ctx context.Context) error {
+	_, err := s.client.Status(ctx, s.endpoints[0])
+	return err
+}
+
 func (s *etcdStore) refused(err error) bool {
 	if errors.Is(err, rpctypes.ErrTooManyOps) || errors.Is(err, rpctypes.ErrRequestTooLarge) ||
 		errors.Is(err, rpctypes.ErrNoSpace) {

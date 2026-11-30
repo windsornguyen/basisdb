@@ -11,6 +11,7 @@
 //	kvload counter -system basisdb -nodes URLS -clients N -keys 1000 -theta 0.99 -out w1.csv
 //	kvload skew    -system etcd -nodes URLS -rounds N -out w2.csv
 //	kvload insert  -system basisdb -nodes URLS -clients 64 -out w3.csv [-rate 200] [-timeline t.csv] [-kill-after 10s]
+//	kvload ping    -system basisdb -nodes URLS -op status -out floor.csv
 //
 // BASISDB_TOKEN holds BasisDB's client token.
 package main
@@ -60,12 +61,13 @@ func (c *common) store() store {
 
 func main() {
 	if len(os.Args) < 2 {
-		fatalf("name a workload: counter, skew or insert")
+		fatalf("name a workload: counter, skew, insert or ping")
 	}
 	workloads := map[string]func([]string){
 		"counter": runCounter,
 		"skew":    runSkew,
 		"insert":  runInsert,
+		"ping":    runPing,
 	}
 	run, ok := workloads[os.Args[1]]
 	if !ok {
