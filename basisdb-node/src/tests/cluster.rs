@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
 
+use super::group::Group;
 use crate::RaftKey;
 use crate::command::KvState;
 use crate::config::{NodeConfig, StoreConfig};
@@ -142,6 +143,11 @@ impl Cluster {
         );
         self.tasks[node] = tasks;
         Ok(())
+    }
+
+    /// `nodes` as one Raft group, reached through whichever of them leads.
+    pub(super) fn group(&self, nodes: &[usize]) -> Group {
+        Group::new(&self.runtimes, nodes)
     }
 
     pub(super) fn kill(&self, node: usize) {

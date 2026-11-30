@@ -12,7 +12,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 
 use super::cluster::Cluster;
 use super::streams::{records, take};
-use super::versioned::{ALL, append_all, on_leader, put, txn};
+use super::versioned::{ALL, append_all, put, txn};
 use super::wait_for_cluster_leader;
 use crate::config::StoreConfig;
 
@@ -76,10 +76,13 @@ async fn invariant_compaction_ends_a_lagging_watch() -> Result<()> {
 
     burst(&cluster, 0).await?;
     let second = write(&cluster, "a/1".to_owned()).await?;
-    on_leader(&cluster, &ALL, |node| {
-        cluster.apis[node].compact_below(CompactRequest { revision: second, ..Default::default() })
-    })
-    .await??;
+    cluster
+        .group(&ALL)
+        .call(|node| {
+            cluster.apis[node]
+                .compact_below(CompactRequest { revision: second, ..Default::default() })
+        })
+        .await??;
     let ended = watch.next().await.expect("the watch ends with an error");
     let error = ended.expect_err("the watch is refused past the watermark");
     assert_eq!(ErrorCode::OutOfRange, error.code, "{error:?}");

@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -17,13 +16,13 @@ use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 
-use super::{not_leader, outcome_unknown, put_command, wait_for_cluster_leader};
+use super::group::Group;
+use super::put_command;
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::range::Ranges;
-use crate::runtime::RaftRuntime;
 use crate::transport::raft_app;
 use crate::v1::KvName;
 
@@ -101,8 +100,8 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         }
     }
 
-    let KvApplyResult::RegisterSession(session) =
-        propose_on_leader(&runtimes, KvCommand::RegisterSession).await?
+    let group = Group::new(&runtimes, &[0, 1]);
+    let KvApplyResult::RegisterSession(session) = group.propose(KvCommand::RegisterSession).await?
     else {
         bail!("the session proposal returned the wrong result");
     };
@@ -110,7 +109,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     let mut last = None;
     for sequence in 1..=PUTS {
         let put = put_command(client_id, sequence, false);
-        last = Some(propose_on_leader(&runtimes, put).await?);
+        last = Some(group.propose(put).await?);
     }
     let Some(KvApplyResult::Put(last)) = last else { bail!("the last put returned no response") };
     let (listener, app) = late.ok_or_else(|| anyhow::anyhow!("node 2 has no listener"))?;
@@ -140,21 +139,4 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         bail!("late node never caught up within {INSTALL_DEADLINE:?}; it is {late_mode}");
     }
     Ok(())
-}
-
-/// Propose `command` on the leader of nodes 0 and 1, again on each new leader
-/// while the outcome is unknown. A put resent with its sequence applies once (§6.3).
-async fn propose_on_leader(
-    runtimes: &[Arc<RaftRuntime>],
-    command: KvCommand,
-) -> Result<KvApplyResult> {
-    for _ in 0..20 {
-        let leader = wait_for_cluster_leader(runtimes, &[0, 1]).await?;
-        match runtimes[leader].propose(command.clone()).await {
-            Ok(result) => return Ok(result),
-            Err(error) if not_leader(&error) || outcome_unknown(&error) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    bail!("the leader kept moving")
 }

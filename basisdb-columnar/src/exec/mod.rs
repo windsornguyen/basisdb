@@ -143,7 +143,7 @@ fn merge_partition(morsels: &[Partitioned], partition: usize, aggs: usize) -> Ve
         for index in morsel.bounds[partition]..morsel.bounds[partition + 1] {
             let key = morsel.keys[index];
             let incoming = &morsel.states[index * aggs..(index + 1) * aggs];
-            let (group, created) = table.find_or_insert(key.bytes(&morsel.arena), key.hash);
+            let (group, created) = table.entry(key.bytes(&morsel.arena), key.hash);
             if created {
                 states.extend_from_slice(incoming);
             } else {
@@ -269,7 +269,7 @@ impl<'a> SegmentPlan<'a> {
             for reader in &keys {
                 encode(reader.part(row), &mut key);
             }
-            let (group, created) = table.find_or_insert(&key, key_hasher.hash_one(key.as_slice()));
+            let (group, created) = table.entry(&key, key_hasher.hash_one(key.as_slice()));
             if created {
                 states.extend_from_slice(&empty);
             }

@@ -50,7 +50,7 @@ pub(crate) fn read_one(
     physical_len: u64,
 ) -> Result<ReadOne> {
     let mut header = [0_u8; HEADER_LEN];
-    match read_exact_or_tail(path, reader, &mut header)? {
+    match fill(path, reader, &mut header)? {
         ReadExact::Eof => return Ok(ReadOne::Eof),
         ReadExact::Incomplete => return Ok(ReadOne::Incomplete),
         ReadExact::Complete => {}
@@ -87,10 +87,7 @@ pub(crate) fn read_one(
     })?;
 
     let mut payload = vec![0; payload_len];
-    if matches!(
-        read_exact_or_tail(path, reader, &mut payload)?,
-        ReadExact::Incomplete | ReadExact::Eof
-    ) {
+    if matches!(fill(path, reader, &mut payload)?, ReadExact::Incomplete | ReadExact::Eof) {
         return Ok(ReadOne::Incomplete);
     }
     if crc32(&payload) != read_u32(&header, 12) {
@@ -110,7 +107,7 @@ enum ReadExact {
     Incomplete,
 }
 
-fn read_exact_or_tail(path: &Path, reader: &mut impl Read, buf: &mut [u8]) -> Result<ReadExact> {
+fn fill(path: &Path, reader: &mut impl Read, buf: &mut [u8]) -> Result<ReadExact> {
     let mut filled = 0;
     while filled < buf.len() {
         match reader.read(&mut buf[filled..]) {

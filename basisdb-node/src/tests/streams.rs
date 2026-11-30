@@ -13,7 +13,7 @@ use connectrpc::ServiceStream;
 use futures_util::StreamExt;
 
 use super::cluster::Cluster;
-use super::versioned::{ALL, append_all, on_leader, range, wait_until};
+use super::versioned::{ALL, append_all, range, wait_until};
 use super::wait_for_cluster_leader;
 use crate::config::StoreConfig;
 
@@ -68,10 +68,10 @@ async fn invariant_watch_resumes_after_a_leader_dies() -> Result<()> {
     seen.extend(take(&mut resumed, appended.len() - seen.len()).await?);
     assert_eq!(appended, seen, "the watch skipped, repeated or reordered an append");
 
-    let before = on_leader(&cluster, &survivors, |node| {
-        cluster.apis[node].range_at(range(b"s/r/", b"s/r0", last))
-    })
-    .await??;
+    let before = cluster
+        .group(&survivors)
+        .call(|node| cluster.apis[node].range_at(range(b"s/r/", b"s/r0", last)))
+        .await??;
     let ranged: Vec<u64> = before.kvs.iter().map(|kv| kv.mod_revision).collect();
     assert_eq!(&seen[..3], ranged.as_slice(), "the range at the resume revision disagrees");
     Ok(())
@@ -89,9 +89,10 @@ async fn invariant_snapshot_carries_history_to_a_late_node() -> Result<()> {
     let mut cluster = Cluster::start_with(dir.path(), 8, StoreConfig::default(), &[2]).await?;
     let appended = append_all(&cluster, &[0, 1], 1..=40, 0).await?;
     let old = appended[4];
-    let expected =
-        on_leader(&cluster, &[0, 1], |node| cluster.apis[node].range_at(range(b"s/", b"s0", old)))
-            .await??;
+    let expected = cluster
+        .group(&[0, 1])
+        .call(|node| cluster.apis[node].range_at(range(b"s/", b"s0", old)))
+        .await??;
     assert_eq!(6, expected.kvs.len(), "the head and five records");
 
     cluster.launch(2)?;
