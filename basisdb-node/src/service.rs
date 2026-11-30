@@ -160,14 +160,16 @@ pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
     let auth = Arc::new(api.ranges.first().runtime.client_auth().clone());
-    // Routes added after the layer, only the health probe, need no token.
+    // Routes added after the layer, the health and readiness probes, need no token.
     AxumRouter::new()
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
         .route("/v1/tables/{name}/count", get(crate::ingest::count))
-        .with_state(api)
+        .route("/metrics", get(crate::metrics::metrics))
         .fallback_service(connect.into_axum_service())
         .layer(from_fn_with_state(auth, crate::token::require_token))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(crate::metrics::readyz))
+        .with_state(api)
 }
 
 #[allow(refining_impl_trait)]

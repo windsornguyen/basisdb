@@ -24,6 +24,7 @@ use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
 use connectrpc::{ConnectError, ErrorDetail};
 use dedalus_raft::raft::{Effects, Message};
 use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
+use prometheus_client::metrics::histogram::Histogram;
 use thiserror::Error;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -33,6 +34,7 @@ use tracing::info;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
+use crate::metrics::Progress;
 use crate::range::RangeId;
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
@@ -121,6 +123,8 @@ pub(crate) struct RaftRuntime {
     next_proposal_id: AtomicU64,
     /// Shared by every range on this node.
     transport: Arc<PeerTransport>,
+    /// How long each proposal takes to return its result.
+    proposals: Histogram,
     failed: AtomicBool,
     /// Held while a received snapshot streams into `snapshot/incoming`.
     incoming: Mutex<()>,
@@ -139,6 +143,7 @@ impl RaftRuntime {
         state: Arc<RwLock<KvState>>,
         range: RangeId,
         transport: Arc<PeerTransport>,
+        proposals: Histogram,
     ) -> Result<Self, RuntimeError> {
         validate_config(&config)?;
         // A joining node starts with no voters and learns its configuration from the leader's log.
@@ -201,6 +206,7 @@ impl RaftRuntime {
             flush: Notify::new(),
             next_proposal_id: AtomicU64::new(1),
             transport,
+            proposals,
             failed: AtomicBool::new(false),
             incoming: Mutex::new(()),
             snapshot_reports: Mutex::new(snapshot_reports),
@@ -272,6 +278,18 @@ impl RaftRuntime {
 
     pub(crate) async fn configuration(&self) -> Configuration {
         self.machine.lock().await.node.configuration()
+    }
+
+    /// This range's leader, commit and applied indexes, read together.
+    pub(crate) async fn progress(&self) -> Progress {
+        let machine = self.machine.lock().await;
+        let leader = machine.node.leader();
+        Progress {
+            leader_slot: leader.map(|leader| u64::from(MemberId::from(leader).slot().0)),
+            is_leader: machine.node.is_leader(),
+            commit: machine.node.commit_index(),
+            applied: machine.node.last_applied(),
+        }
     }
 
     /// The configured node id of this range's leader, or 0 when none is known.

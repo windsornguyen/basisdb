@@ -147,6 +147,32 @@ $ curl -sS http://127.0.0.1:19090/healthz
 ok
 ```
 
+`GET /readyz` returns `ready` once every range knows its leader and this node has applied every
+entry it knows committed. Otherwise it returns 503 and names each range that is not ready, so a
+supervisor can hold traffic until the node catches up. Neither probe needs a token.
+
+```console
+$ curl -sS http://127.0.0.1:19090/readyz
+ready
+```
+
+On a node of a three-node cluster whose peers are not up yet:
+
+```text
+range 1: no leader is known
+```
+
+`GET /metrics` reports each range's progress in Prometheus text format, and needs the client
+token. Every series carries a `range` label:
+
+| Metric | Meaning |
+|---|---|
+| `basisdb_range_applied_index` | The last log index this node applied. |
+| `basisdb_range_commit_index` | The last log index this node knows committed. |
+| `basisdb_range_leader_slot` | The leader's node id, or 0 when none is known. |
+| `basisdb_range_is_leader` | 1 while this node leads the range. |
+| `basisdb_range_proposal_duration_seconds` | A histogram of the time from proposing a write to its result. |
+
 ## KvService
 
 Keys live in namespaces. A namespace is 1 to 255 bytes, a key is 1 to 1024 bytes, and a value is at
