@@ -52,8 +52,9 @@ Lease {
 Timeout measurement uses a monotonic clock. A bounded UTC interval is used only
 when a lease protocol needs a real-time proof.
 
-A stale owner cannot commit after a newer fence is durable. Reads require a
-ReadIndex, a valid lease proof, or an applied safe-time proof.
+A stale owner cannot commit after a newer fence is durable. A read at a
+timestamp requires the replica to have resolved that timestamp
+([01-mvcc.md](01-mvcc.md#resolved-timestamps)).
 
 ## Splits and Merges
 
@@ -109,14 +110,16 @@ transaction uses the distributed protocol in
 
 Range movement and splitting preserve transaction identity. A request routed
 across a generation change either reaches the authoritative range or returns a
-typed retry result.
+typed retry result. Children inherit the parent's closed timestamp, watermark
+and pending transactions
+([08-transactions.md](08-transactions.md#failure-cases)).
 
 ## Follower Reads
 
 A follower serves a snapshot only when:
 
-1. it has applied through the required log index;
-2. its safe timestamp covers the snapshot;
+1. it has applied an entry that closes the snapshot's timestamp;
+2. no pending transaction below that timestamp writes the keys it reads;
 3. the requested schema and projections are available;
 4. placement policy permits serving from that replica.
 
@@ -145,6 +148,6 @@ Placement tests cover:
 - leader and replica movement;
 - directory loss and recovery;
 - hard locality and residency constraints;
-- follower safe-time enforcement;
+- follower closed-timestamp enforcement;
 - cross-range transactions during topology changes;
 - local one-replica recovery.

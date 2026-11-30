@@ -94,17 +94,17 @@ Deliver:
 
 - range metadata and routing;
 - split, merge, and replica movement;
-- distributed transaction records;
-- two-phase commit across ranges;
-- durable recovery of coordinator failure;
-- safe-time tracking for follower reads.
+- closed timestamps and pending transactions in each range's log;
+- single-round timestamp commit across ranges;
+- participant-driven recovery of coordinator failure;
+- follower reads at closed timestamps.
 
 Exit tests:
 
 - split and merge under load;
 - participant and coordinator failure;
 - ambiguous client outcomes;
-- leader change during prepare and commit-wait;
+- leader change during admission and commit-wait;
 - cross-range Jepsen transactions;
 - locality and residency policy enforcement.
 

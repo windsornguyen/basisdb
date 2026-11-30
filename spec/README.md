@@ -84,20 +84,20 @@ correctness contract.
 | File | Decision |
 |------|----------|
 | [00-vision.md](00-vision.md) | Product and consistency contract |
-| [01-mvcc.md](01-mvcc.md) | Version visibility and retention |
-| [02-timestamps.md](02-timestamps.md) | Bounded-time provider interface |
+| [01-mvcc.md](01-mvcc.md) | Timestamped versions, resolved reads and retention |
+| [02-timestamps.md](02-timestamps.md) | Bounded time, timestamp assignment and closed timestamps |
 | [03-external-consistency.md](03-external-consistency.md) | Commit timestamp and commit-wait protocol |
 | [04-truetime-analysis.md](04-truetime-analysis.md) | Proof obligations and uncertainty cost |
 | [05-aws-time-infrastructure.md](05-aws-time-infrastructure.md) | ClockBound deployment requirements |
 | [06-sharding-partitioning.md](06-sharding-partitioning.md) | Ranges, replicas, and locality |
 | [07-sql-kv-unification.md](07-sql-kv-unification.md) | Database dialects and lowering pipeline |
-| [08-transactions.md](08-transactions.md) | Single-range and distributed transactions |
+| [08-transactions.md](08-transactions.md) | Single-round timestamp commit and interactive validation |
 | [09-market-analysis.md](09-market-analysis.md) | Product thesis and validation |
 | [10-consensus.md](10-consensus.md) | Raft persistence and replication |
 | [11-indexes-schema.md](11-indexes-schema.md) | Catalog, schema, index, and projection lifecycle |
 | [12-implementation-roadmap.md](12-implementation-roadmap.md) | Dependency-ordered delivery plan |
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
-| [14-storage.md](14-storage.md) | Log-as-database durability, snapshots in object storage, and epoch fencing |
+| [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 
 ## Status Language
 

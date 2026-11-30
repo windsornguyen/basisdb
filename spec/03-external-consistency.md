@@ -32,9 +32,12 @@ For a single-range transaction:
 6. Wait until a new `earliest` is greater than the commit timestamp.
 7. Return success.
 
-For a cross-range transaction, two-phase commit adds prepare records and one
-durable transaction decision. Every participant commits at the same timestamp.
-The coordinator performs commit-wait before returning success.
+For a cross-range transaction, the coordinator picks one timestamp ahead of
+its clock, and every participant durably admits the transaction at it or
+refuses it as late. The transaction commits exactly when every participant
+admitted it, and every participant applies it at that timestamp. The
+coordinator performs commit-wait before returning success. The protocol is in
+[08-transactions.md](08-transactions.md#cross-range-transactions).
 
 Retries use the same transaction identity. A retry cannot create a second
 logical commit.
@@ -55,12 +58,14 @@ The serialization order now respects the observed real-time order.
 A read-write transaction reads from its chosen MVCC snapshot and validates
 conflicts before commit.
 
-A read-only transaction may use an explicit timestamp after BasisDB proves that
-all participating ranges have applied through that timestamp. A current read
-must also account for bounded-time uncertainty.
+A read-only transaction reads every range at one timestamp, once each range
+has resolved it: closed it, with no pending transaction below it on the keys
+read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). A current read takes
+`now().latest` as its timestamp and returns only after `now().earliest`
+passes it.
 
-Follower reads require an applied-index or safe-time proof. Replica proximity
-alone is insufficient.
+Any replica that has resolved the timestamp may serve the read. Replica
+proximity alone is insufficient.
 
 ## Provider Failure
 
@@ -92,11 +97,11 @@ Correctness tests must cover:
 
 - overlapping and non-overlapping transactions;
 - single-range and cross-range commits;
-- coordinator failure before and after the durable decision;
+- coordinator failure before and after every participant admits;
 - leader changes during commit-wait;
 - bounded-time loss and excessive uncertainty;
 - retry idempotency;
-- follower reads and safe-time advancement;
+- follower reads and closed-timestamp advancement;
 - Jepsen strict-serializability histories.
 
 The history must record invocation and completion times. Serializability alone
