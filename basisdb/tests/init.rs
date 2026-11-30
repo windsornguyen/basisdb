@@ -95,18 +95,47 @@ async fn invariant_init_writes_a_cluster_that_starts() -> Result<()> {
         );
     }
 
-    let leader = (wait_for_leader(client_port, &client).await?, client_port);
+    let cluster = Cluster { port: client_port, client: &client };
     let put = r#"{"success":[{"requestPut":{"key":"aW5pdA==","value":"b2s="}}]}"#;
-    let committed = post(leader, "basisdb.kv.v1.KvService/Txn", &client, put)?;
+    let committed = cluster.send("basisdb.kv.v1.KvService/Txn", &client, put).await?;
     assert!(committed.contains(r#""succeeded":true"#), "{committed}");
-    let read = post(leader, "basisdb.kv.v1.KvService/Range", &client, r#"{"key":"aW5pdA=="}"#)?;
+    let read =
+        cluster.send("basisdb.kv.v1.KvService/Range", &client, r#"{"key":"aW5pdA=="}"#).await?;
     assert!(read.contains(r#""value":"b2s=""#), "{read}");
-    let members = post(leader, "basisdb.admin.v1.AdminService/Membership", &admin, "{}")?;
+    let members = cluster.send("basisdb.admin.v1.AdminService/Membership", &admin, "{}").await?;
     for slot in 1..=3u64 {
         let voter = format!("\"{}\"", (slot << 32) | 1);
         assert!(members.contains(&voter), "voter {slot} missing from {members}");
     }
     Ok(())
+}
+
+/// The started cluster as a client sees it: the client port every node
+/// serves, and the client token that finds the leader.
+struct Cluster<'a> {
+    port: u16,
+    client: &'a str,
+}
+
+impl Cluster<'_> {
+    /// Send one call to the leader, again to the next leader while leadership
+    /// settles, and return the body of the reply that answered.
+    async fn send(&self, path: &str, token: &str, body: &str) -> Result<String> {
+        for _ in 0..WAITS {
+            let leader = (wait_for_leader(self.port, self.client).await?, self.port);
+            match post(leader, path, token, body) {
+                Ok(reply) => return Ok(reply),
+                Err(error) if moved(&error.to_string()) => sleep(WAIT).await,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(format!("leadership never settled for {path}").into())
+    }
+}
+
+/// Leadership moved between finding the leader and its answer.
+fn moved(reply: &str) -> bool {
+    reply.contains("leadership changed") || reply.contains("not leader")
 }
 
 /// The host whose node reports itself the leader.
