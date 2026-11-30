@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use dedalus_raft::raft::{InstallSnapshotRequest, Message, Payload, Persistent};
 use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, SnapshotOutcome, Term};
 
@@ -22,6 +22,10 @@ use crate::config::raft_config;
 use crate::incarnation::{MemberId, Slot};
 use crate::runtime::{Applying, Input, Io, Ready, Received, Refusal, RuntimeError};
 use crate::store::{RaftStore, Record};
+
+mod rules;
+
+use rules::{Seen, check, check_turn};
 
 const REPLICAS: usize = 3;
 const STEPS: usize = 4_000;
@@ -104,30 +108,6 @@ impl Io for SimIo {
     fn publish(&mut self, _status: crate::runtime::Status) {}
 }
 
-/// What the checks know of one replica.
-#[derive(Default)]
-struct Seen {
-    durable: Option<Persistent>,
-    /// Every vote a landed record held, by term.
-    votes: BTreeMap<Term, NodeId>,
-    /// The record being written, durable once it lands.
-    pending: Option<Persistent>,
-    /// The index the snapshot file covers.
-    file: LogIndex,
-    applied: LogIndex,
-    waits: Vec<LogIndex>,
-}
-
-impl Seen {
-    /// A record is on disk: it is what a restart reads, and its vote stays cast.
-    fn land(&mut self, durable: Persistent) {
-        if let Some(voted) = durable.voted_for {
-            self.votes.insert(durable.term, voted);
-        }
-        self.durable = Some(durable);
-    }
-}
-
 struct Replica {
     ready: Ready<SimIo>,
     effects: Rc<RefCell<Vec<Effect>>>,
@@ -168,134 +148,6 @@ fn boot(slot: usize, durable: Option<Persistent>, file: LogIndex) -> Result<Repl
         seen.land(durable);
     }
     Ok(Replica { ready, effects, seen, led: false, reads: Vec::new(), dir })
-}
-
-/// Check one effect of `slot` against what it has written, landed and applied so far.
-fn check(
-    slot: usize,
-    seen: &mut Seen,
-    effect: &Effect,
-    log: &mut BTreeMap<LogIndex, Term>,
-) -> Result<()> {
-    match effect {
-        Effect::Writing(durable) => {
-            ensure!(
-                durable.log.snapshot_index() <= seen.file,
-                "replica {slot} dropped log past its snapshot file"
-            );
-            ensure!(seen.pending.is_none(), "replica {slot} wrote two records at once");
-            seen.pending = Some((**durable).clone());
-        }
-        Effect::Sent(message) => check_ack(slot, seen, message)?,
-        Effect::Landed(index) => {
-            ensure!(
-                *index >= seen.file,
-                "replica {slot} landed snapshot {index} over a newer file"
-            );
-            seen.file = *index;
-        }
-        Effect::Failed | Effect::SnapshotSent(..) => {}
-        Effect::Waited(index, _) => {
-            ensure!(
-                *index > seen.applied,
-                "replica {slot} registered a waiter for applied index {index}"
-            );
-            seen.waits.push(*index);
-        }
-        Effect::Applied(entries, through) => {
-            let durable = seen.durable.as_ref().map_or(0, |durable| durable.log.last_index());
-            ensure!(
-                *through <= durable,
-                "replica {slot} applied {through} past its WAL's {durable}"
-            );
-            for (index, term) in entries {
-                ensure!(
-                    *index > seen.applied,
-                    "replica {slot} applied index {index} twice or out of order"
-                );
-                seen.applied = *index;
-                seen.waits.retain(|waited| waited != index);
-                if let Some(other) = log.insert(*index, *term).filter(|other| other != term) {
-                    bail!("replicas applied terms {other} and {term} at index {index}");
-                }
-            }
-            seen.applied = seen.applied.max(*through);
-        }
-        Effect::Installed(index) => {
-            ensure!(seen.file >= *index, "replica {slot} installed {index} before its file landed");
-            seen.applied = seen.applied.max(*index);
-        }
-    }
-    Ok(())
-}
-
-/// A follower's ack or vote leaves only once its WAL or snapshot file holds what it acknowledges.
-fn check_ack(slot: usize, seen: &Seen, message: &Message) -> Result<()> {
-    let durable = seen.durable.as_ref();
-    match &message.payload {
-        Payload::AppendResponse(response) if response.success => {
-            let written = durable.map_or(0, |durable| durable.log.last_index());
-            ensure!(
-                written >= response.last_log_index,
-                "replica {slot} acked index {} with {written} written",
-                response.last_log_index
-            );
-        }
-        Payload::VoteResponse(response) if response.granted => {
-            // A later term on disk also keeps the vote: the node can never vote again in this one.
-            let later = durable.is_some_and(|durable| durable.term > message.term);
-            let voted = later || seen.votes.get(&message.term) == Some(&message.to);
-            ensure!(
-                voted,
-                "replica {slot} granted a vote in term {} before writing it",
-                message.term
-            );
-        }
-        Payload::InstallSnapshotResponse(response) if response.success => {
-            let index = response.last_included_index;
-            let written = durable.map_or(0, |durable| durable.log.last_index());
-            ensure!(
-                seen.file.max(written) >= index,
-                "replica {slot} acked snapshot {index} before its file or WAL held it"
-            );
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// Check what a whole turn did against the replica's state once it ended.
-fn check_turn(slot: usize, replica: &mut Replica, effects: &[Effect]) -> Result<()> {
-    let node = &replica.ready.node;
-    for effect in effects {
-        if let Effect::Waited(index, term) = effect {
-            let logged = node.persistent().log.term_at(*index);
-            ensure!(
-                logged == *term,
-                "replica {slot} waits on ({index}, {term}) for an entry of term {logged}"
-            );
-        }
-    }
-    let deposed = replica.led && !node.is_leader();
-    let failed = effects.iter().any(|effect| matches!(effect, Effect::Failed));
-    ensure!(!deposed || failed, "replica {slot} lost leadership and kept its proposals waiting");
-    replica.led = node.is_leader();
-    let committed_now = node.persistent().log.term_at(node.commit_index()) == node.term();
-    let mut kept = Vec::new();
-    for mut read in replica.reads.drain(..) {
-        match read.try_recv() {
-            Ok(Ok(())) => ensure!(
-                node.is_leader() && committed_now,
-                "replica {slot} served a read before committing an entry of its term"
-            ),
-            Ok(Err(_)) => {
-                ensure!(!node.is_leader(), "replica {slot} refused a read while it leads");
-            }
-            Err(_) => kept.push(read),
-        }
-    }
-    replica.reads = kept;
-    Ok(())
 }
 
 struct Cluster {
@@ -540,14 +392,15 @@ impl Cluster {
 
 /// The invariant: under any order of delivery, loss, duplication, late writes, ticks, stalls,
 /// proposals, reads, snapshots and crashes, a follower acks or votes only for what its WAL or
-/// snapshot file holds while the leader may send first, one record is written at a time, every replica applies in log order, each index once and never past its WAL,
-/// all replicas apply the same term at each index, a waiter is registered before its entry
-/// applies and names that entry's own (index, term), a deposed leader fails its waiters in the
-/// turn it loses leadership, a read is served only once the leader commits an entry of its term
-/// and is refused only by a non-leader, the WAL never drops entries the snapshot file lacks, a
-/// snapshot file never goes backwards, and a stop through the loop leaves nothing unwritten.
-/// The witness is 24 seeds of 4,000 scheduled steps on three replicas, each effect checked as it
-/// happens, with entries committing in every seed and snapshots installed in some.
+/// snapshot file holds while the leader may send first, one record is written at a time, every
+/// replica applies in log order, each index once and never past its WAL, all replicas apply the
+/// same term at each index, a waiter is registered before its entry applies and names that
+/// entry's own (index, term), a deposed leader fails its waiters in the turn it loses leadership,
+/// a read is served only once the leader commits an entry of its term and is refused only by a
+/// non-leader, the WAL never drops entries the snapshot file lacks, a snapshot file never goes
+/// backwards, and a stop through the loop leaves nothing unwritten. The witness is 24 seeds of
+/// 4,000 scheduled steps on three replicas, each effect checked as it happens, with entries
+/// committing in every seed and snapshots installed in some.
 #[test]
 fn invariant_ready_loop_keeps_persist_send_apply_order() -> Result<()> {
     let mut installs = 0;
