@@ -10,14 +10,14 @@
 //! with each plan's projection, so a file holds two record batches that
 //! share its dictionaries, and the files have different dictionaries. Each
 //! plan runs on the segments `read_table` returns and as `execute_table`
-//! scans the files. Besides the five
-//! `JSONBench` plans, the cases cover what those plans do not reach: a path
-//! with values of four types read untyped, typed and cast; comparisons with
-//! integer, float and boolean literals; `In` with mixed items; grouping by a
-//! computed boolean; and projections, which return rows: fields under a
-//! filter in document order, a mixed-type field ordered with ties across
-//! morsels and segments, and whole and partial documents rebuilt from their
-//! columns.
+//! scans the files. Besides the five `JSONBench` plans, the cases cover what
+//! those plans do not reach: a path with values of four types read untyped,
+//! typed and cast; comparisons with integer, float and boolean literals; `In`
+//! with mixed items; grouping by a computed boolean; the first groups by a
+//! `min` or `max`, over an input with nulls among the selected rows and
+//! without; and projections, which return rows: fields under a filter in
+//! document order, a mixed-type field ordered with ties across morsels and
+//! segments, and whole and partial documents rebuilt from their columns.
 
 #![allow(clippy::expect_used, reason = "a failed expectation is a failed test")]
 
@@ -52,9 +52,22 @@ fn grouped(group_by: Vec<Expr>, aggs: Vec<Agg>, filter: Option<Expr>) -> Plan {
     Plan { filter, group_by, aggs, output, order_by: vec![(0, false)], limit: None }
 }
 
+/// The first `limit` groups by their one aggregate, the shape whose batches
+/// a threshold may skip.
+fn top(group_by: Expr, agg: Agg, descending: bool, limit: usize) -> Plan {
+    Plan {
+        order_by: vec![(1, descending)],
+        limit: Some(limit),
+        ..grouped(vec![group_by], vec![agg], None)
+    }
+}
+
 fn extra_plans() -> Vec<Plan> {
     let casted = Expr::CastInt(Box::new(path(&["time_us"])));
     vec![
+        top(path(&["did"]), Agg::Max(casted.clone()), true, 3),
+        top(path(&["kind"]), Agg::Min(casted.clone()), false, 2),
+        top(path(&["did"]), Agg::Min(value()), false, 4),
         grouped(vec![value()], vec![Agg::CountStar, Agg::CountDistinct(path(&["did"]))], None),
         grouped(
             vec![path(&["kind"])],
