@@ -63,6 +63,36 @@ enum Command {
         #[arg(long, default_value = "basisdb.toml")]
         config: PathBuf,
     },
+    /// Write a new cluster's node configs and its client and admin tokens.
+    #[command(
+        after_help = "Example:\n  bdb init --cluster logs --host 100.96.0.1 --host 100.96.0.2 \\\n    --host 100.96.0.3 --listen 0.0.0.0 --out ./logs"
+    )]
+    Init {
+        /// Names the cluster; rollback mode keys its incarnation counters by it.
+        #[arg(long)]
+        cluster: String,
+        /// The address of one node, repeated once per node. One host makes a single voter.
+        #[arg(long = "host", required = true)]
+        hosts: Vec<std::net::IpAddr>,
+        /// The address every node binds, such as 0.0.0.0, when it is not the node's host.
+        #[arg(long)]
+        listen: Option<std::net::IpAddr>,
+        /// Each node's data directory.
+        #[arg(long, default_value = "/var/lib/basisdb")]
+        data_dir: String,
+        /// The port every node serves clients on.
+        #[arg(long, default_value_t = 19090)]
+        client_port: u16,
+        /// The port every node serves its peers on.
+        #[arg(long, default_value_t = 19091)]
+        raft_port: u16,
+        /// An s3:// prefix for rollback durability, as on Dedalus Machines; stable when absent.
+        #[arg(long)]
+        incarnation_store: Option<String>,
+        /// Directory to write into, which must not exist yet.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Make bearer tokens for the `[auth]` section.
     #[command(subcommand)]
     Token(Token),
@@ -116,6 +146,27 @@ async fn main() -> Result<()> {
             tracing::info!(path = %config.display(), "configuration OK");
         }
         Command::Recover { config, .. } => recover(&config).await?,
+        Command::Init {
+            cluster,
+            hosts,
+            listen,
+            data_dir,
+            client_port,
+            raft_port,
+            incarnation_store,
+            out,
+        } => {
+            let cluster = config::NewCluster {
+                name: cluster,
+                hosts,
+                listen,
+                data_dir,
+                client_port,
+                raft_port,
+                incarnation_store,
+            };
+            print_written(&config::write_cluster(&cluster, &out)?);
+        }
         Command::Token(Token::New) => print_new_token()?,
         Command::Generate(generate) => write_generated(&generate)?,
     }
@@ -146,6 +197,13 @@ fn warn_recovered(recovered: &basisdb_node::Recovered) {
         recovered.last_term,
         recovered.last_index,
     );
+}
+
+#[allow(clippy::print_stdout)]
+fn print_written(paths: &[PathBuf]) {
+    for path in paths {
+        println!("{}", path.display());
+    }
 }
 
 #[allow(clippy::print_stdout)]

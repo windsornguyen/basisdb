@@ -5,6 +5,10 @@
 
 //! The node's TOML configuration file.
 
+mod init;
+
+pub(crate) use init::{NewCluster, write_cluster};
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
@@ -18,9 +22,9 @@ use basisdb_node::{
 use basisdb_storage::StorageOptions;
 use dedalus_raft::ReadOnly;
 use miette::{Context, IntoDiagnostic, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ConfigFile {
     node: NodeSection,
     storage: StorageSection,
@@ -34,7 +38,7 @@ struct ConfigFile {
 }
 
 /// Who may call the client API and the SQL listener.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 enum AuthSection {
     /// Bearer tokens, kept as SHA-256 digests.
@@ -49,7 +53,7 @@ enum AuthSection {
     Open {},
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct DurabilitySection {
     // Optional only so a missing key can name both choices; there is no default.
     disk: Option<Disk>,
@@ -57,7 +61,7 @@ struct DurabilitySection {
 }
 
 /// Whether the node's disk keeps every write it acknowledged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Disk {
     /// Acknowledged writes survive every restart.
@@ -66,14 +70,14 @@ enum Disk {
     Rollback,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct ConsensusSection {
     #[serde(default)]
     read: ReadMode,
 }
 
 /// How a leader confirms it still leads before serving a read.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum ReadMode {
     /// A quorum confirms each read (§6.4).
@@ -92,7 +96,7 @@ impl From<ReadMode> for ReadOnly {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct NodeSection {
     id: u64,
     /// The address peers and clients reach this node at.
@@ -105,7 +109,7 @@ struct NodeSection {
     sql_port: Option<u16>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct StorageSection {
     data_dir: String,
     #[serde(default = "default_snapshot_entries")]
@@ -132,7 +136,7 @@ fn default_snapshot_entries() -> u64 {
     DEFAULT_SNAPSHOT_ENTRIES
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ClusterSection {
     /// Names the cluster's incarnation counters; required in rollback mode.
     name: Option<String>,
@@ -145,7 +149,7 @@ struct ClusterSection {
     split_keys: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct PeerSection {
     id: u64,
     host: String,
