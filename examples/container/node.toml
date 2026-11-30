@@ -1,6 +1,7 @@
 [node]
 id = 1
-host = "0.0.0.0"
+host = "127.0.0.1"
+listen = "0.0.0.0"
 client_port = 19090
 raft_port = 19091
 
@@ -13,7 +14,7 @@ disk = "stable"
 [cluster]
 raft_key = "RAFT_KEY"
 peers = [
-  { id = 1, host = "0.0.0.0", client_port = 19090, raft_port = 19091 },
+  { id = 1, host = "127.0.0.1", client_port = 19090, raft_port = 19091 },
 ]
 
 [auth]

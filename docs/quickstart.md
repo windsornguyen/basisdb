@@ -73,7 +73,9 @@ admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3a
 
 Nodes sign Raft messages with `raft_key`. Replace the example key with a fresh one from
 `openssl rand -hex 32` for anything but a local trial. `client_port` serves the API and
-`raft_port` serves other nodes.
+`raft_port` serves other nodes. `host` is the address other nodes and clients reach this node
+at. The node binds it too, unless `listen` names another address to bind, such as `0.0.0.0` on a
+machine that serves every interface but is reached at one.
 
 Callers send a bearer token. The client token grants the KV, table and SQL calls, and the admin
 token grants `AdminService`. The node stores only their SHA-256 digests. The example digests
