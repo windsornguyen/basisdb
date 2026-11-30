@@ -37,7 +37,7 @@ use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
 use crate::metrics::Progress;
 use crate::range::RangeId;
-use crate::snapshot::SnapshotError;
+use crate::snapshot::{Image, SnapshotError};
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
 use crate::watch::Changes;
@@ -65,6 +65,8 @@ pub(crate) enum RuntimeError {
     Snapshot(#[from] SnapshotError),
     #[error(transparent)]
     Compact(#[from] CompactError),
+    #[error("the store cannot pin its watermark for a snapshot")]
+    Pin(#[from] basisdb_mvcc::VersionError),
     #[error(transparent)]
     Incarnation(#[from] IncarnationError),
     #[error("moving unproven Raft state to {dir} failed")]
@@ -114,6 +116,10 @@ pub(crate) struct RaftRuntime {
     pending_applies: Mutex<UnboundedReceiver<Applying>>,
     /// Held while a snapshot file is written, so an older one never replaces a newer one.
     snapshot_file: Mutex<()>,
+    images: UnboundedSender<Image>,
+    pending_images: Mutex<UnboundedReceiver<Image>>,
+    /// Set from handing the writer an image until its file lands, so one is written at a time.
+    imaging: AtomicBool,
     state: Arc<RwLock<KvState>>,
     /// The client API of each slot, so a refusal can name the leader's.
     clients: StdRwLock<BTreeMap<Slot, SocketAddr>>,
@@ -179,6 +185,7 @@ impl RaftRuntime {
         let (staged, wal) = store.split();
         let (jobs, pending_jobs) = unbounded_channel();
         let (applies, pending_applies) = unbounded_channel();
+        let (images, pending_images) = unbounded_channel();
         let snapshot_reports = transport.register(range);
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
@@ -199,6 +206,9 @@ impl RaftRuntime {
             applies,
             pending_applies: Mutex::new(pending_applies),
             snapshot_file: Mutex::new(()),
+            images,
+            pending_images: Mutex::new(pending_images),
+            imaging: AtomicBool::new(false),
             state,
             clients: StdRwLock::new(clients),
             waiters: Arc::new(StdMutex::new(HashMap::new())),
@@ -214,13 +224,14 @@ impl RaftRuntime {
         })
     }
 
-    /// Drive the clock, the proposal flusher, the log writer and applier, snapshot reports and any
-    /// rejoin until one fails.
+    /// Drive the clock, the proposal flusher, the log writer, applier and snapshot writer, snapshot
+    /// reports and any rejoin until one fails.
     pub(crate) async fn run(self: Arc<Self>) -> Result<(), RuntimeError> {
         tokio::try_join!(
             self.clone().tick_forever(),
             Box::pin(self.clone().write_log()),
             Box::pin(self.clone().apply_log()),
+            Box::pin(self.clone().write_images()),
             self.clone().flush_proposals(),
             self.clone().report_snapshots(),
             self.rejoin()

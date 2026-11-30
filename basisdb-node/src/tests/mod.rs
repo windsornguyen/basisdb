@@ -31,6 +31,7 @@ mod auth;
 mod cluster;
 mod compaction;
 mod group;
+mod image;
 mod incarnation;
 mod leader;
 mod listener;

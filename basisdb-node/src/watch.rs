@@ -45,6 +45,7 @@ type Changed = Arc<Vec<Event>>;
 
 /// The applier's feed of writes. Installing a snapshot replaces the state
 /// and this sender with it.
+#[derive(Clone)]
 pub(crate) struct Changes(broadcast::Sender<Changed>);
 
 impl Default for Changes {

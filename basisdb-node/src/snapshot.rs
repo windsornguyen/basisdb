@@ -13,8 +13,10 @@
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use basisdb_mvcc::{SharedPin, Version, VersionError};
 use dedalus_raft::SnapshotMeta;
 use fs_err::{self as fs, File};
+use serde::{Serialize, Serializer};
 use thiserror::Error;
 
 use crate::command::KvState;
@@ -42,7 +44,11 @@ pub(crate) enum SnapshotError {
 
 /// Durably replace `dir/current` with this snapshot (§5.1.3: write a temporary
 /// file, flush it, then rename it, so no server loads a partial snapshot).
-pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
+pub(crate) fn write(
+    dir: &Path,
+    meta: &SnapshotMeta,
+    state: &impl Serialize,
+) -> Result<(), SnapshotError> {
     let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);
     let mut writer = BufWriter::new(File::create(&temp)?);
@@ -54,6 +60,29 @@ pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<
     fs::rename(&temp, dir.join(CURRENT_FILE))?;
     sync_dir(&dir)?;
     Ok(())
+}
+
+/// The state as one applied entry left it, which the snapshot writer
+/// serializes while later entries apply.
+pub(crate) struct Image {
+    pub(crate) meta: SnapshotMeta,
+    state: KvState,
+    /// Holds the store's history at the watermark until the image is written.
+    pin: SharedPin,
+    through: Version,
+}
+
+impl Image {
+    pub(crate) fn new(meta: SnapshotMeta, state: &KvState) -> Result<Self, VersionError> {
+        let pin = state.store.pin_shared(state.store.watermark())?;
+        Ok(Self { meta, state: state.clone(), pin, through: state.store.applied() })
+    }
+}
+
+impl Serialize for Image {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.state.serialize_with(&store::StoreAt::new(&self.pin, self.through), serializer)
+    }
 }
 
 /// Create the snapshot directory, durably, and return its absolute path.
@@ -115,8 +144,10 @@ fn read_header(reader: &mut BufReader<File>, path: &Path) -> Result<SnapshotMeta
 /// The store travels as its watermark, its version and every version a
 /// read at or above the watermark can see, so equal histories give equal bytes.
 pub(crate) mod store {
-    use basisdb_mvcc::{Exported, Pin, Store, Version};
-    use serde::ser::{Error as _, SerializeStruct};
+    use std::sync::Arc;
+
+    use basisdb_mvcc::{Exported, SharedPin, Store, Version};
+    use serde::ser::SerializeStruct;
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
     #[derive(Deserialize)]
@@ -126,32 +157,41 @@ pub(crate) mod store {
         versions: Vec<Exported>,
     }
 
-    struct Versions<'a>(&'a Pin<'a>, Version);
+    /// A store as of version `through`, with its history from the pin.
+    pub(crate) struct StoreAt<'a> {
+        pin: &'a SharedPin,
+        through: Version,
+    }
 
-    impl Serialize for Versions<'_> {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.collect_seq(self.0.export(self.1))
+    impl<'a> StoreAt<'a> {
+        pub(crate) fn new(pin: &'a SharedPin, through: Version) -> Self {
+            Self { pin, through }
         }
     }
 
-    pub(crate) fn serialize<S: Serializer>(
-        store: &Store,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let pin = store.pin(store.watermark()).map_err(S::Error::custom)?;
-        let applied = store.applied();
-        let mut stored = serializer.serialize_struct("Stored", 3)?;
-        stored.serialize_field("watermark", &pin.version())?;
-        stored.serialize_field("applied", &applied)?;
-        stored.serialize_field("versions", &Versions(&pin, applied))?;
-        stored.end()
+    struct Versions<'a>(&'a StoreAt<'a>);
+
+    impl Serialize for Versions<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.pin.export(self.0.through))
+        }
+    }
+
+    impl Serialize for StoreAt<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut stored = serializer.serialize_struct("Stored", 3)?;
+            stored.serialize_field("watermark", &self.pin.version())?;
+            stored.serialize_field("applied", &self.through)?;
+            stored.serialize_field("versions", &Versions(self))?;
+            stored.end()
+        }
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Store, D::Error> {
+    ) -> Result<Arc<Store>, D::Error> {
         let Stored { watermark, applied, versions } = Stored::deserialize(deserializer)?;
-        Store::import(watermark, applied, versions).map_err(D::Error::custom)
+        Store::import(watermark, applied, versions).map(Arc::new).map_err(D::Error::custom)
     }
 }
 

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use basisdb_mvcc::{Conflict, Store, VersionError};
 use basisdb_proto::generated::basisdb::kv::v1::{
@@ -14,10 +15,12 @@ use basisdb_proto::generated::basisdb::kv::v1::{
 };
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
-use serde::{Deserialize, Serialize};
+use serde::ser::{Error as _, SerializeStruct};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::incarnation::{MemberId, Slot};
 use crate::session::SessionState;
+use crate::snapshot::store::StoreAt;
 use crate::txn::TxnCommand;
 use crate::watch::Changes;
 
@@ -88,12 +91,13 @@ pub(crate) enum KvApplyResult {
     Compact(CompactResponse),
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// A clone shares the store, which a snapshot image reads while the applier goes on.
+#[derive(Clone, Default, Deserialize)]
 pub(crate) struct KvState {
     next_client_id: u64,
     /// Every version of every key, at the index of the entry that wrote it.
-    #[serde(with = "crate::snapshot::store")]
-    pub(crate) store: Store,
+    #[serde(deserialize_with = "crate::snapshot::store::deserialize")]
+    pub(crate) store: Arc<Store>,
     /// The index of the last applied entry. Entries that write no key leave
     /// the store's version behind it.
     pub(crate) applied: LogIndex,
@@ -116,6 +120,13 @@ pub(crate) struct KvState {
     pub(crate) snapshots_installed: u64,
 }
 
+impl Serialize for KvState {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let pin = self.store.pin_shared(self.store.watermark()).map_err(S::Error::custom)?;
+        self.serialize_with(&StoreAt::new(&pin, self.store.applied()), serializer)
+    }
+}
+
 impl KvState {
     pub(crate) fn new() -> Self {
         Self { next_client_id: 1, ..Self::default() }
@@ -124,6 +135,26 @@ impl KvState {
     /// An empty state whose watch feed holds `watch_buffer` entries.
     pub(crate) fn with_feed(watch_buffer: usize) -> Self {
         Self { changes: Changes::new(watch_buffer), ..Self::new() }
+    }
+
+    /// Every field but `changes`, with `store` written as given.
+    pub(crate) fn serialize_with<S: Serializer>(
+        &self,
+        store: &StoreAt<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("KvState", 10)?;
+        state.serialize_field("next_client_id", &self.next_client_id)?;
+        state.serialize_field("store", store)?;
+        state.serialize_field("applied", &self.applied)?;
+        state.serialize_field("sessions", &self.sessions)?;
+        state.serialize_field("clock_ms", &self.clock_ms)?;
+        state.serialize_field("last_sweep_ms", &self.last_sweep_ms)?;
+        state.serialize_field("peers", &self.peers)?;
+        state.serialize_field("clients", &self.clients)?;
+        state.serialize_field("incarnations", &self.incarnations)?;
+        state.serialize_field("tables", &self.tables)?;
+        state.end()
     }
 
     /// Apply the entry at `index`, which every key it writes takes as its revision.

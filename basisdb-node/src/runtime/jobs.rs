@@ -9,6 +9,7 @@
 //! stepping while a `Ready` is persisted and applied.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use dedalus_raft::raft::{Effects, EntryPayload, Message};
 use dedalus_raft::{Command, CompactError, LogIndex, NodeId, SnapshotMeta, Term};
@@ -17,6 +18,7 @@ use super::identity::lock_std;
 use super::propose::lock_waiters;
 use super::{RaftMachine, RaftRuntime, RuntimeError};
 use crate::command::KvState;
+use crate::snapshot::Image;
 use crate::store::Record;
 
 /// What one step leaves for the writer, in this order.
@@ -227,11 +229,12 @@ impl RaftRuntime {
         self.snapshot().await
     }
 
-    /// Write a snapshot of the applied state, then compact the log through it, once enough entries
-    /// apply (§5.1.2). The file lands first, so on restart it never trails the WAL.
+    /// Once enough entries apply and no snapshot is being written, hand the writer an image of the
+    /// applied state (§5.1.2). The image shares the store, so later entries apply while it is written.
     async fn snapshot(&self) -> Result<(), RuntimeError> {
-        // A snapshot the writer installs meanwhile must not be overwritten by this older one.
-        let _file = self.snapshot_file.lock().await;
+        if self.imaging.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let meta = {
             let machine = self.machine.lock().await;
             let applied = machine.node.last_applied();
@@ -241,9 +244,34 @@ impl RaftRuntime {
             }
             machine.node.snapshot_meta_at(applied)
         };
-        let (dir, state) = (self.config.snapshot_dir(), self.state.clone());
+        let image = Image::new(meta, &*self.state.read().await)?;
+        self.imaging.store(true, Ordering::Release);
+        // The receiver lives as long as the runtime, and a stopped runtime has nothing left to do.
+        let _ = self.images.send(image);
+        Ok(())
+    }
+
+    /// Write each image, then compact the log through it, until writing fails. The file lands
+    /// first, so on restart it never trails the WAL.
+    pub(super) async fn write_images(self: Arc<Self>) -> Result<(), RuntimeError> {
+        let mut images = self.pending_images.lock().await;
+        while let Some(image) = images.recv().await {
+            self.ensure_healthy()?;
+            self.write_image(image).await.map_err(|error| self.fail(error))?;
+            self.imaging.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    async fn write_image(&self, image: Image) -> Result<(), RuntimeError> {
+        let _file = self.snapshot_file.lock().await;
+        // A snapshot installed since the image was taken is newer, and its file must stay.
+        if self.machine.lock().await.node.snapshot_meta().index >= image.meta.index {
+            return Ok(());
+        }
+        let dir = self.config.snapshot_dir();
         let meta = tokio::task::spawn_blocking(move || {
-            crate::snapshot::write(&dir, &meta, &state.blocking_read()).map(|()| meta)
+            crate::snapshot::write(&dir, &image.meta, &image).map(|()| image.meta)
         })
         .await
         .map_err(|_| RuntimeError::WorkerPanicked)??;
