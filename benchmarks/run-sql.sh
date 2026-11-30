@@ -24,6 +24,10 @@ set -euo pipefail
 : "${BENCH_SUT_CORES:?set BENCH_SUT_CORES by sourcing env.sh}"
 : "${BENCH_LOAD_CORES:?set BENCH_LOAD_CORES by sourcing env.sh}"
 
+# The postgres crate gives every connection its own runtime, so 256
+# connections need more descriptors than the default soft limit of 1,024.
+ulimit -n "$(ulimit -Hn)"
+
 readonly ENGINE=$1
 readonly WORKLOAD=$2
 shift 2
