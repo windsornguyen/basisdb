@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use fs_err::{self as fs, File, OpenOptions};
@@ -13,6 +14,9 @@ use crate::record::{Lsn, StoredRecord};
 
 const SEGMENT_SUFFIX: &str = "wal";
 const LOCK_FILE: &str = "LOCK";
+/// The unit a disk writes whole.
+const SECTOR: u64 = 512;
+const SECTOR_USIZE: usize = 512;
 
 pub(crate) fn recover(dir: &Path, segment_size: u64) -> Result<(u64, u64)> {
     let mut ids = segment_ids(dir)?;
@@ -23,28 +27,41 @@ pub(crate) fn recover(dir: &Path, segment_size: u64) -> Result<(u64, u64)> {
         sync_dir(dir)?;
         ids.push(segment_id);
     }
+    let (last, sealed) = ids.split_last().ok_or(WalError::SegmentIdExhausted)?;
+    for segment_id in sealed {
+        check_sealed(dir, *segment_id, segment_size)?;
+    }
+    Ok((*last, recover_last(dir, *last, segment_size)?))
+}
 
-    for (position, segment_id) in ids.iter().copied().enumerate() {
-        match valid_len(dir, segment_id, segment_size)? {
-            SegmentScan::Clean(len) => {
-                if position + 1 == ids.len() {
-                    return Ok((segment_id, len));
-                }
-            }
-            SegmentScan::IncompleteTail(len) => {
-                if position + 1 != ids.len() {
-                    return Err(WalError::CorruptRecord {
-                        lsn: Lsn { segment_id, offset: len },
-                        reason: Corruption::IncompleteRecord,
-                    });
-                }
-                truncate_segment(dir, segment_id, len)?;
-                return Ok((segment_id, len));
-            }
+/// A sealed segment was synced before the next one began, so any damage in it is corruption.
+fn check_sealed(dir: &Path, segment_id: u64, segment_size: u64) -> Result<()> {
+    let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
+    match scan {
+        Scan::End(offset) => ensure_zero(dir, segment_id, offset, physical_len),
+        Scan::Damaged(offset, reason) => {
+            Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason })
         }
     }
-    let last = ids.last().copied().ok_or(WalError::SegmentIdExhausted)?;
-    Ok((last, segment_len(dir, last)?))
+}
+
+/// The active segment's valid length, after cutting off its preallocated space and any record a
+/// crash left half written. A damaged record with no unwritten sector is corruption, not a crash.
+fn recover_last(dir: &Path, segment_id: u64, segment_size: u64) -> Result<u64> {
+    let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
+    let len = match scan {
+        Scan::End(offset) | Scan::Damaged(offset, Corruption::IncompleteRecord) => offset,
+        Scan::Damaged(offset, reason) => {
+            if !is_torn(dir, segment_id, offset, physical_len)? {
+                return Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason });
+            }
+            offset
+        }
+    };
+    if len != physical_len {
+        truncate_segment(dir, segment_id, len)?;
+    }
+    Ok(len)
 }
 
 pub(crate) struct SegmentReader {
@@ -78,7 +95,7 @@ impl SegmentReader {
                 self.offset = next_offset;
                 Ok(Some(StoredRecord { lsn, record }))
             }
-            ReadOne::Eof => Ok(None),
+            ReadOne::Eof | ReadOne::Zero => Ok(None),
             ReadOne::Incomplete => {
                 Err(WalError::CorruptRecord { lsn, reason: Corruption::IncompleteRecord })
             }
@@ -113,8 +130,9 @@ pub(crate) fn open_segment(dir: &Path, segment_id: u64) -> Result<File> {
     let path = segment_path(dir, segment_id);
     OpenOptions::new()
         .read(true)
-        .append(true)
+        .write(true)
         .create(true)
+        .truncate(false)
         .open(&path)
         .map_err(|source| WalError::io(path, source))
 }
@@ -155,29 +173,67 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
         .map_err(|source| WalError::io(dir.to_path_buf(), source))
 }
 
-enum SegmentScan {
-    Clean(u64),
-    IncompleteTail(u64),
+/// Where a segment's records stop: at its end or an all-zero header, or at a damaged record.
+enum Scan {
+    End(u64),
+    Damaged(u64, Corruption),
 }
 
-fn valid_len(dir: &Path, segment_id: u64, segment_size: u64) -> Result<SegmentScan> {
+fn scan(dir: &Path, segment_id: u64, segment_size: u64) -> Result<(Scan, u64)> {
     let path = segment_path(dir, segment_id);
     let mut file = File::open(&path).map_err(|source| WalError::io(path.clone(), source))?;
     let physical_len = file.metadata().map_err(|source| WalError::io(path.clone(), source))?.len();
     let mut offset = 0;
     loop {
-        match format::read_one(
-            &path,
-            &mut file,
-            Lsn { segment_id, offset },
-            segment_size,
-            physical_len,
-        )? {
-            ReadOne::Record { next_offset, .. } => offset = next_offset,
-            ReadOne::Eof => return Ok(SegmentScan::Clean(offset)),
-            ReadOne::Incomplete => return Ok(SegmentScan::IncompleteTail(offset)),
-        }
+        let lsn = Lsn { segment_id, offset };
+        let scan = match format::read_one(&path, &mut file, lsn, segment_size, physical_len) {
+            Ok(ReadOne::Record { next_offset, .. }) => {
+                offset = next_offset;
+                continue;
+            }
+            Ok(ReadOne::Eof | ReadOne::Zero) => Scan::End(offset),
+            Ok(ReadOne::Incomplete) => Scan::Damaged(offset, Corruption::IncompleteRecord),
+            Err(WalError::CorruptRecord { lsn, reason }) if reason.is_damage() => {
+                Scan::Damaged(lsn.offset, reason)
+            }
+            Err(error) => return Err(error),
+        };
+        return Ok((scan, physical_len));
     }
+}
+
+/// Whether the record at `offset` has a sector no write reached: sectors land whole, so a record
+/// the crash cut short keeps the zeros preallocation left, where corruption leaves none.
+fn is_torn(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<bool> {
+    let mut header = [0; format::HEADER_LEN];
+    read_at(dir, segment_id, offset, &mut header)?;
+    let extent = format::record_extent(&header).min(physical_len - offset);
+    let mut record = vec![0; usize::try_from(extent).map_err(|_| WalError::SegmentIdExhausted)?];
+    read_at(dir, segment_id, offset, &mut record)?;
+    let first = usize::try_from(SECTOR - offset % SECTOR).unwrap_or(record.len()).min(record.len());
+    let (head, rest) = record.split_at(first);
+    let mut sectors = std::iter::once(head).chain(rest.chunks(SECTOR_USIZE));
+    Ok(sectors.any(format::is_zero))
+}
+
+/// A sealed segment ends in preallocated zeros, so anything else after its last record is damage.
+fn ensure_zero(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<()> {
+    let tail = usize::try_from(physical_len - offset).map_err(|_| WalError::SegmentIdExhausted)?;
+    let mut bytes = vec![0; tail];
+    read_at(dir, segment_id, offset, &mut bytes)?;
+    if !format::is_zero(&bytes) {
+        return Err(WalError::CorruptRecord {
+            lsn: Lsn { segment_id, offset },
+            reason: Corruption::DataAfterEnd,
+        });
+    }
+    Ok(())
+}
+
+fn read_at(dir: &Path, segment_id: u64, offset: u64, buf: &mut [u8]) -> Result<()> {
+    let path = segment_path(dir, segment_id);
+    let file = File::open(&path).map_err(|source| WalError::io(path.clone(), source))?;
+    file.file().read_exact_at(buf, offset).map_err(|source| WalError::io(path, source))
 }
 
 fn segment_id(path: &Path) -> Result<u64> {

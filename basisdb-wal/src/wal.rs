@@ -7,6 +7,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use fs_err::File;
+use std::os::unix::fs::FileExt;
 
 use crate::error::{Result, WalError};
 use crate::format;
@@ -15,6 +16,8 @@ use crate::segment::{self, SegmentReader};
 
 const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// Zeros written ahead of the records, so a sync of records that land in them changes no metadata.
+const PREALLOCATION: u64 = 1024 * 1024;
 
 /// WAL configuration.
 #[derive(Debug, Clone)]
@@ -45,6 +48,9 @@ pub struct Wal {
     _lock: File,
     active_id: u64,
     active_len: u64,
+    /// Bytes of the active segment on disk, zeros past `active_len`.
+    allocated: u64,
+    /// Bytes of every segment on disk, preallocated zeros included, as recovery counts them.
     total_len: u64,
     active: File,
     poisoned: bool,
@@ -111,6 +117,7 @@ impl Wal {
             _lock: lock,
             active_id,
             active_len,
+            allocated: active_len,
             total_len,
             active,
             poisoned: false,
@@ -126,7 +133,9 @@ impl Wal {
         self.ensure_healthy()?;
         let payload = payload.as_ref();
         let record_len = format::encoded_len(payload.len())?;
-        let next_total = checked_add_len(self.total_len, record_len)?;
+        let record_bytes = u64::try_from(record_len)
+            .map_err(|_| WalError::PayloadTooLarge { len: payload.len() })?;
+        let next_total = self.total_len.saturating_add(self.growth(record_bytes));
         if next_total > self.options.max_size {
             return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
         }
@@ -134,11 +143,11 @@ impl Wal {
         let encoded = format::encode_record(kind, payload)?;
         let lsn = Lsn { segment_id: self.active_id, offset: self.active_len };
         let next_len = checked_add_len(self.active_len, encoded.len())?;
+        self.allocate(next_len)?;
         write_record(&mut self.active, &encoded, &mut self.poisoned).map_err(|source| {
             WalError::io(segment::segment_path(&self.dir, self.active_id), source)
         })?;
         self.active_len = next_len;
-        self.total_len = next_total;
         if self.options.sync_on_append {
             self.sync()?;
         }
@@ -190,7 +199,38 @@ impl Wal {
             self.active_id = active_id;
             self.active = active;
             self.active_len = 0;
+            self.allocated = 0;
         }
+        Ok(())
+    }
+
+    /// Bytes a record of `record_len` adds on disk past the active segment's allocated zeros.
+    fn growth(&self, record_len: u64) -> u64 {
+        let end = self.active_len.saturating_add(record_len);
+        if self.active_len != 0 && end > self.options.segment_size {
+            record_len
+        } else {
+            end.saturating_sub(self.allocated)
+        }
+    }
+
+    /// Zero-fill the active segment past `len`, a chunk at a time, up to the segment size.
+    fn allocate(&mut self, len: u64) -> Result<()> {
+        if len <= self.allocated {
+            return Ok(());
+        }
+        let room = self.options.max_size.saturating_sub(self.total_len);
+        let target = self.allocated.saturating_add(PREALLOCATION.min(room));
+        let target = target.min(self.options.segment_size).max(len);
+        let segment_size = self.options.segment_size;
+        let zeros = usize::try_from(target - self.allocated)
+            .map_err(|_| WalError::RecordTooLarge { len: target, segment_size })?;
+        let zeros = vec![0; zeros];
+        self.active.file().write_all_at(&zeros, self.allocated).map_err(|source| {
+            WalError::io(segment::segment_path(&self.dir, self.active_id), source)
+        })?;
+        self.total_len += target - self.allocated;
+        self.allocated = target;
         Ok(())
     }
 
