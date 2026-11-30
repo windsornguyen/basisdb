@@ -334,14 +334,15 @@ the last entry the node applied (`appliedIndex`), the revision below which reads
 compacted (`compactionWatermark`), how many snapshots the node installed from a leader since it
 started (`snapshotsInstalled`), and the milliseconds since it started (`uptimeMs`). `ranges` lists
 each range this node hosts with its span (`startKey` up to `endKey`, which the last range leaves
-empty), its role here, its leader's node id, and its own key count and bytes. The top-level fields
+empty), its role here, its leader's node id, and its own key count, bytes, applied index, compaction
+watermark and snapshot installs. Each range numbers its own revisions. The top-level fields
 other than `uptimeMs` describe range 1. Every node answers from local state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
-STATUS_EXAMPLE_PENDING
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19","appliedIndex":"3"}],"appliedIndex":"3","uptimeMs":"1754"}
 ```
 
 `Status` has no error cases of its own.
