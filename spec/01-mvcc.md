@@ -37,13 +37,17 @@ timestamp garbage collection are targets.
 7. **Monotonic watermark.** A range's garbage-collection watermark is
    replicated and never decreases. A read below it fails with a typed
    `Compacted` error, never an older answer.
+8. **Folding is invisible.** Folding blind deltas, in any grouping, changes
+   no read at or above the watermark.
 
 ## Versions
 
-A version is one of three kinds:
+A version is one of four kinds:
 
 - A **value** holds the key's data and its record metadata.
 - A **tombstone** hides every older version of the key.
+- A **delta** is a blind mutation of the key's value, written without
+  reading it ([Blind Deltas](#blind-deltas)).
 - An **intent** is a provisional write of an unfinished transaction. Intents
   exist only in the opt-in intent mode
   ([08-transactions.md](08-transactions.md#intents)). One-shot and
@@ -70,7 +74,61 @@ visible(key, s) =
 
 Within a range a timestamp names at most one transaction, so at most one
 version of a key exists at any timestamp
-([02-timestamps.md](02-timestamps.md#uniqueness)).
+([02-timestamps.md](02-timestamps.md#uniqueness)). When the newest version at
+or below `s` is a delta, the visible value is the fold of the key's deltas
+onto its newest full value or tombstone below them.
+
+## Blind Deltas
+
+The log applies every entry exactly once and in order. A mutation can
+therefore be written without reading the key's current value exactly when it
+is associative: for the mutation's combine operation `⊕`,
+`apply(apply(v, a), b) = apply(v, a ⊕ b)` for every base `v`, so its deltas
+form a monoid acting on the value. The applier then writes a delta version
+and performs no lookup.
+
+**Which mutations qualify.** Deltas fold only when they share one mutation
+and one width:
+
+| Mutation | `a ⊕ b` | Identity | Blind |
+|---|---|---|---|
+| Add, wrapping at the width | `a + b` modulo `2^width` | 0 | Yes |
+| Max | `max(a, b)` | 0 | Yes |
+| Min | `min(a, b)` | `2^width - 1` | Yes |
+| Append if it fits | none | none | No |
+
+An absent base reads as the identity for add and as absent for max and min,
+whose first delta then sets the value, and both rules agree with sequential
+application. Deltas of different mutations or widths still apply in order. A
+fold stops at the first one that does not match.
+
+**Why append-if-fits is not blind.** Its size check depends on the base. Let
+the limit be `L`, with `|base| + |x| <= L < |base| + |x| + |y|`. Appending
+`x`, then `y`, gives `base·x`, because `y` no longer fits. Appending `x·y`
+once gives `base`, because `x·y` does not fit. No `⊕` exists, so
+append-if-fits reads the base when it applies, as today.
+
+**Which writes are blind.** A blind write is a qualifying mutation, or a put,
+in a branch with no compare and no read on that key, on a key whose value
+type the schema fixes as bytes. Today the applier reads a key before mutating
+it to refuse a mutation on a document. A key whose type is not fixed keeps
+that read.
+
+**Metadata folds too.** A delta and a blind put carry relative metadata: one
+more write, and the create timestamp of whatever they fold onto. A tombstone
+resets both. Folding down the key's versions to the nearest full value with
+exact metadata, or to a tombstone, or to the key's first version, gives the
+exact version count and create timestamp with no read on the applier. The
+first version after a tombstone or after nothing is the creating write.
+
+**Where folding happens.** Reads fold at read time
+([14-storage.md](14-storage.md#blind-deltas)). Compaction folds a run of
+adjacent versions only when all of them lie at or below the watermark, where
+no read can fall between them, so every read at or above the watermark sees
+the run whole. Associativity makes the folded result independent of how
+compactions grouped the run across files and levels. Above the watermark,
+compaction may replace a delta with the full value it folds to, at the same
+timestamp, which changes no read and shortens later ones.
 
 ## Resolved Timestamps
 
@@ -144,6 +202,13 @@ consumer resumes from the last timestamp it received, exclusive.
 
 A stream whose next timestamp falls below the watermark ends with
 `Compacted`.
+
+An event for a blind delta carries the delta and the folded value. The change
+stream computes the folded value, not the applier: when a stream starts it
+reads the folded value of each key it emits at its start timestamp, keeps
+the last folded value of every key it has emitted, and folds each delta onto
+it in timestamp order. The applier stays free of reads, and only keys that a
+stream watches pay for folding.
 
 ## Snapshots Across Ranges and Engines
 
@@ -222,6 +287,15 @@ cross-range transactions applied after later local writes, that rule either
 rejects valid entries or exposes a snapshot that is still missing a write.
 Publishing by resolved timestamp is the smallest correct rule.
 
+**Folding in the applier for events.** The applier could read each
+mutated key, with a cache for hot keys, and emit folded values itself. That
+puts a read back on the one serial path every write crosses, for every write
+whether or not anything watches the key, and a cache miss stalls the range.
+
+**Blind writes for every mutation.** Treating append-if-fits as blind would
+make a folded read differ from sequential application, as the counterexample
+above shows.
+
 **Blocking every read behind any pending transaction.** Simpler than condition
 2 of the resolved timestamp, but one slow participant would stall every read
 of the range. Blocking only overlapping keys confines the cost to the keys
@@ -249,6 +323,7 @@ registrations that remain are in the log.
 | Timestamp order | Admissions arrive out of timestamp order on 3 replicas, and digests at equal applied index match a serial reference in timestamp order. A mutant that applies deferred entries early must fail. | Kill and restart replicas between admission and outcome. `always("digests match at equal applied index")`. | Elle finds no G2 cycle. |
 | Whole transactions | Multi-range reads at random `s` see each cross-range transaction on all its ranges or none. | Crash a coordinator after admission. `always("applied anywhere implies admitted everywhere")`. | Elle finds no read skew across ranges. |
 | No resurrection | Compaction at random watermarks keeps every read at or above the watermark equal to the model. Mutants that drop the anchor, or keep a tombstone anchor and drop its key's older value, must fail. | Advance the watermark while reads and change streams run. `always("no read at or above w changed")`. | None. |
+| Folding is invisible | A Hegel model draws random sequences of puts, tombstones and deltas of mixed mutations and widths, splits them at random points, folds the pieces in random compaction groupings at random watermarks, and checks every read at or above the watermark, including version counts and create timestamps, against sequential application. A planted mutation that is not associative, such as append-if-fits marked blind, must fail it. | Compact under load while change streams run. `always("a stream's folded value equals a read at its timestamp")`. | Elle list-append with atomic adds finds no lost update. |
 | Monotonic watermark | A read below the watermark fails with `Compacted` and never returns data. | Restart replicas and change leaders while the watermark advances. `always("watermark never decreases")`. | None. |
 
 ## References
