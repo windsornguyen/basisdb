@@ -41,14 +41,19 @@ func readCSV(path string) []row {
 		fatalf("%v", err)
 	}
 	defer file.Close()
-	records, err := csv.NewReader(file).ReadAll()
+	// sqlbench and kvload append to the same w3.csv, and kvload's rows
+	// carry two more columns, failed_writes and resolved_txns, before the
+	// load averages. Every column the tables read comes before them.
+	reader := csv.NewReader(file)
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
 	if err != nil {
 		fatalf("read %s: %v", path, err)
 	}
 	var rows []row
 	for _, record := range records[1:] {
 		r := row{}
-		for i, name := range records[0] {
+		for i, name := range records[0][:min(len(records[0]), len(record))] {
 			r[name] = record[i]
 		}
 		rows = append(rows, r)
