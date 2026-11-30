@@ -31,6 +31,7 @@ mod cluster;
 mod group;
 mod incarnation;
 mod leader;
+mod listener;
 mod ranges;
 mod recover;
 mod rollback_ranges;
