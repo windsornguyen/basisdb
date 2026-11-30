@@ -220,7 +220,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     let group = Group::new(&runtimes, &[0, 1, 2]);
     let read = |node: usize| {
         let runtime = runtimes[node].clone();
-        async move { runtime.read_index().await.map(|_| node) }
+        async move { runtime.read_index().await.map(|()| node) }
     };
     let leader = group.call(read).await??;
     let state = resumed[leader].state.read().await;
