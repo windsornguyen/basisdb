@@ -61,14 +61,10 @@ struct StoreHead {
     applied: Version,
 }
 
-/// Durably replace `dir/current` with `state` at `meta`.
-pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
-    write_image(dir, &Image::new(meta.clone(), state)?)
-}
-
-/// Durably replace `dir/current` with this image (§5.1.3: write a temporary
-/// file, flush it, then rename it, so no server loads a partial snapshot).
-pub(crate) fn write_image(dir: &Path, image: &Image) -> Result<(), SnapshotError> {
+/// Write this image to the temporary file and sync it, for `place` to rename into place
+/// (§5.1.3: write a temporary file, flush it, then rename it, so no server loads a partial
+/// snapshot). Only the image writer writes the temporary file.
+pub(crate) fn write_temp(dir: &Path, image: &Image) -> Result<PathBuf, SnapshotError> {
     let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);
     let mut writer = BufWriter::new(File::create(&temp)?);
@@ -92,9 +88,12 @@ pub(crate) fn write_image(dir: &Path, image: &Image) -> Result<(), SnapshotError
     writer.write_all(&[END_TAG])?;
     let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
-    fs::rename(&temp, dir.join(CURRENT_FILE))?;
-    sync_dir(&dir)?;
-    Ok(())
+    Ok(temp)
+}
+
+/// Make a synced snapshot file `dir/current`. The caller syncs `dir` to make it durable.
+pub(crate) fn place(dir: &Path, file: &Path) -> Result<(), SnapshotError> {
+    Ok(fs::rename(file, dir.join(CURRENT_FILE))?)
 }
 
 /// The state as one applied entry left it, which the snapshot writer

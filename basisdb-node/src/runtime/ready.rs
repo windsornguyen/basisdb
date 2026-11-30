@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The Ready loop: the one thread that owns a range's Raft state machine and its WAL. Each turn
-//! steps every queued input, then closes the persist, send and apply gaps in that order
+//! The Ready loop: the one thread that owns a range's Raft state machine. Each turn steps every
+//! queued input, then closes the persist, send and apply gaps in that order
 //! (`spec/15-range-runtime.md`).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use dedalus_raft::raft::{Effects, EntryPayload, Message, Persistent};
 use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
 
-use super::inputs::{Input, Refusal, Reply};
+use super::inputs::{Input, Received, Refusal, Reply};
 use super::{RuntimeError, Status, TICK_INTERVAL};
 use crate::command::KvState;
 use crate::store::{Record, Staged};
@@ -45,10 +45,11 @@ pub(crate) struct Batch {
 pub(crate) trait Io {
     fn send(&mut self, message: Message);
     fn send_snapshot(&mut self, to: NodeId, term: Term);
-    /// Write one record and sync it. `durable` is the Raft state the WAL holds once it lands.
-    fn write(&mut self, record: &Record, durable: &Persistent) -> Result<(), RuntimeError>;
-    /// Make `state` the snapshot file and sync it.
-    fn land(&mut self, meta: &SnapshotMeta, state: &KvState) -> Result<(), RuntimeError>;
+    /// Start writing and syncing one record. `durable` is the Raft state the WAL holds once it
+    /// lands, and `Input::Written` with its last index reports that it did.
+    fn write(&mut self, record: Record, durable: &Persistent);
+    /// Put the received, synced snapshot `file` in place and sync its directory.
+    fn land(&mut self, meta: &SnapshotMeta, file: &std::path::Path) -> Result<(), RuntimeError>;
     fn hand(&mut self, applying: Applying);
     fn publish(&mut self, status: Status);
 }
@@ -75,12 +76,19 @@ pub(crate) struct Ready<I: Io> {
     pub(crate) staged: Staged,
     pub(crate) io: I,
     early: Outbox,
+    /// Messages that need the node's state from after the record being written.
     late: Outbox,
+    /// Messages that need the record being written, and no later state.
+    held: Outbox,
     /// The node's state is ahead of `staged`.
     dirty: bool,
+    /// The last index of the record being written, while one is.
+    writing: Option<LogIndex>,
+    /// The last index the WAL holds.
+    durable: LogIndex,
     /// The last index handed to the applier.
     handed: LogIndex,
-    install: Option<(SnapshotMeta, KvState)>,
+    install: Option<(SnapshotMeta, Box<Received>)>,
     waits: Vec<(LogIndex, Term, Reply<crate::command::KvApplyResult>)>,
     lost: Option<LogIndex>,
     waiting: Waiting,
@@ -96,13 +104,17 @@ pub(crate) enum Ended {
 impl<I: Io> Ready<I> {
     pub(crate) fn new(node: RaftNode, staged: Staged, io: I) -> Self {
         let handed = node.last_applied();
+        let durable = staged.persistent().log.last_index();
         Self {
             node,
             staged,
             io,
             early: Outbox::default(),
             late: Outbox::default(),
+            held: Outbox::default(),
             dirty: false,
+            writing: None,
+            durable,
             handed,
             install: None,
             waits: Vec::new(),
@@ -120,7 +132,7 @@ impl<I: Io> Ready<I> {
     ) -> Result<Ended, RuntimeError> {
         let mut next_tick = Instant::now() + TICK_INTERVAL;
         loop {
-            let wait = if self.dirty {
+            let wait = if self.dirty && self.writing.is_none() {
                 Duration::ZERO
             } else {
                 next_tick.saturating_duration_since(Instant::now())
@@ -142,7 +154,8 @@ impl<I: Io> Ready<I> {
                 self.tick();
             }
             self.turn()?;
-            if self.stopping {
+            // A stop waits for every record to land, so it drops nothing a peer was promised.
+            if self.stopping && !self.dirty && self.writing.is_none() {
                 self.io.hand(Applying::Stop);
                 return Ok(Ended::Stopped);
             }
@@ -154,7 +167,7 @@ impl<I: Io> Ready<I> {
         match input {
             Input::Propose(command, reply) => self.waiting.proposals.push((command, reply)),
             Input::Message(message) => self.step(message),
-            Input::Install(message, state, reply) => self.install(message, *state, reply),
+            Input::Install(received, reply) => self.install(received, reply),
             Input::SnapshotReport(to, outcome) => self.node.report_snapshot(to, outcome),
             Input::ReadIndex(reply) => self.waiting.reads.push(reply),
             Input::Configure(change, reply) => self.configure(&change, reply),
@@ -165,6 +178,7 @@ impl<I: Io> Ready<I> {
             }
             Input::Applied(index) => self.node.advance(index),
             Input::Compacted(index) => self.compact(index),
+            Input::Written(index) => self.written(index),
             Input::Stop => self.stopping = true,
         }
     }
@@ -175,10 +189,10 @@ impl<I: Io> Ready<I> {
         self.route(effects, was_leader);
     }
 
-    /// Whether the node's state is ahead of what the WAL holds.
+    /// Whether the WAL holds the node's state, with no record being written.
     #[cfg(test)]
-    pub(crate) fn dirty(&self) -> bool {
-        self.dirty
+    pub(crate) fn idle(&self) -> bool {
+        !self.dirty && self.writing.is_none()
     }
 
     pub(crate) fn step(&mut self, message: Message) {
@@ -200,11 +214,11 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    fn install(&mut self, message: Message, state: KvState, reply: Reply<()>) {
+    fn install(&mut self, received: Box<Received>, reply: Reply<()>) {
         let was_leader = self.node.is_leader();
-        let mut effects = self.node.step(message);
+        let mut effects = self.node.step(received.message.clone());
         if let Some(meta) = effects.install_snapshot.take() {
-            self.install = Some((meta, state));
+            self.install = Some((meta, received));
         }
         self.route(effects, was_leader);
         let _ = reply.send(Ok(()));
@@ -249,6 +263,19 @@ impl<I: Io> Ready<I> {
         self.io.hand(Applying::Imaged);
     }
 
+    /// A record through `index` is synced: release what waited for it, and let a leader count its
+    /// own copy toward commit (§10.2.1).
+    fn written(&mut self, index: LogIndex) {
+        self.writing = None;
+        self.durable = index;
+        let held = Outbox::take(&mut self.held);
+        self.send(held);
+        if self.node.is_leader() {
+            let effects = self.node.disk_write_complete(index);
+            self.route(effects, true);
+        }
+    }
+
     /// Close every gap once: propose, send early, persist, send late, hand, answer, publish.
     pub(crate) fn turn(&mut self) -> Result<(), RuntimeError> {
         self.propose();
@@ -256,8 +283,6 @@ impl<I: Io> Ready<I> {
         let early = Outbox::take(&mut self.early);
         self.send(early);
         self.persist()?;
-        let late = Outbox::take(&mut self.late);
-        self.send(late);
         self.hand();
         self.answer();
         self.io.publish(Status::of(&self.node));
@@ -296,25 +321,32 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    /// Close the persist gap. A received snapshot lands before the record that drops the log
-    /// (Figure 5.3, step 5), and the leader counts its own copy only once it is written.
+    /// Close the persist gap with one record at a time, so records written while another syncs
+    /// collect into the next. A received snapshot lands before the record that drops the log
+    /// (Figure 5.3, step 5). Late messages leave once the record holding what they promise
+    /// lands (Figure 3.1, "Updated on stable storage before responding to RPCs").
     fn persist(&mut self) -> Result<(), RuntimeError> {
-        if let Some((meta, state)) = &self.install {
-            self.io.land(meta, state)?;
+        if let Some((meta, received)) = &self.install {
+            self.io.land(meta, received.file.path())?;
+        }
+        if self.writing.is_some() {
+            if !self.dirty {
+                let late = Outbox::take(&mut self.late);
+                self.held.extend(late);
+            }
+            return Ok(());
         }
         if !self.dirty {
+            let late = Outbox::take(&mut self.late);
+            self.send(late);
             return Ok(());
         }
         self.dirty = false;
         let record = self.staged.stage(self.node.persistent())?;
-        self.io.write(&record, self.staged.persistent())?;
-        if self.node.is_leader() {
-            let written = self.node.persistent().log.last_index();
-            let effects = self.node.disk_write_complete(written);
-            self.route(effects, true);
-            let early = Outbox::take(&mut self.early);
-            self.send(early);
-        }
+        self.writing = Some(self.staged.persistent().log.last_index());
+        self.io.write(record, self.staged.persistent());
+        let late = Outbox::take(&mut self.late);
+        self.held.extend(late);
         Ok(())
     }
 
@@ -326,11 +358,11 @@ impl<I: Io> Ready<I> {
         if let Some(above) = self.lost.take() {
             self.io.hand(Applying::Fail(above));
         }
-        if let Some((meta, state)) = self.install.take() {
+        if let Some((meta, received)) = self.install.take() {
             self.handed = self.handed.max(meta.index);
-            self.io.hand(Applying::Install(meta, Box::new(state)));
+            self.io.hand(Applying::Install(meta, Box::new(received.state)));
         }
-        let through = self.node.commit_index();
+        let through = self.node.commit_index().min(self.durable);
         if through <= self.handed {
             return;
         }
@@ -421,5 +453,10 @@ fn closed<T>() -> Reply<T> {
 impl Outbox {
     fn take(outbox: &mut Self) -> Self {
         std::mem::take(outbox)
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.messages.extend(other.messages);
+        self.snapshots.extend(other.snapshots);
     }
 }

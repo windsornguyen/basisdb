@@ -13,6 +13,7 @@ use dedalus_raft::{
 use tokio::sync::oneshot;
 
 use crate::command::KvState;
+use crate::snapshot::Incoming;
 
 /// A caller waiting for the loop's answer.
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
@@ -20,8 +21,7 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub(crate) enum Input {
     Propose(Command, Reply<crate::command::KvApplyResult>),
     Message(Message),
-    /// An `InstallSnapshot` request and the state its file holds.
-    Install(Message, Box<KvState>, Reply<()>),
+    Install(Box<Received>, Reply<()>),
     SnapshotReport(NodeId, SnapshotOutcome),
     ReadIndex(Reply<()>),
     /// A membership change, answered once it commits.
@@ -34,8 +34,18 @@ pub(crate) enum Input {
     Applied(LogIndex),
     /// A synced snapshot file covers this index. A level, so the highest seen wins.
     Compacted(LogIndex),
+    /// The WAL writer synced the record through this index.
+    Written(LogIndex),
     /// Finish the turn, then end.
     Stop,
+}
+
+/// A snapshot a peer streamed into `file`, the `InstallSnapshot` request that announced it and
+/// the state it holds.
+pub(crate) struct Received {
+    pub(crate) message: Message,
+    pub(crate) state: KvState,
+    pub(crate) file: Incoming,
 }
 
 /// Why the loop refused a request, turned into a client error by the caller.

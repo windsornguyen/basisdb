@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The runtime's three threads, and the disk and network the Ready loop drives.
+//! The runtime's four threads, and the disk and network the Ready loop drives.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use dedalus_raft::raft::{Message, Persistent};
 use dedalus_raft::{LogIndex, NodeId, SnapshotMeta, Term};
@@ -17,19 +17,19 @@ use tokio::sync::oneshot;
 
 use super::apply::{Applier, write_images};
 use super::identity::lock_std;
+use super::inputs::Input;
 use super::ready::{Applying, Ended, Io, Ready};
+use super::snapshot::SnapshotFile;
 use super::{Parked, RaftRuntime, RuntimeError, Shared, Status};
-use crate::command::KvState;
 use crate::incarnation::MemberId;
 use crate::store::{RaftWal, Record};
 
-/// The WAL, the snapshot file, the transport and the applier, as the Ready loop sees them.
+/// The WAL writer, the snapshot file, the transport and the applier, as the Ready loop sees them.
 struct Disk {
-    wal: RaftWal,
+    records: Sender<(Record, LogIndex)>,
     shared: Arc<Shared>,
     member: MemberId,
-    snapshot_dir: PathBuf,
-    snapshot_index: Arc<StdMutex<LogIndex>>,
+    snapshot: Arc<SnapshotFile>,
     applies: Sender<Applying>,
 }
 
@@ -39,20 +39,18 @@ impl Io for Disk {
     }
 
     fn send_snapshot(&mut self, to: NodeId, term: Term) {
-        let path = crate::snapshot::current_path(&self.snapshot_dir);
+        let path = crate::snapshot::current_path(&self.snapshot.dir);
         let from = self.member.node();
         self.shared.transport.send_snapshot(self.shared.range, to, from, term, path);
     }
 
-    fn write(&mut self, record: &Record, _durable: &Persistent) -> Result<(), RuntimeError> {
-        Ok(self.wal.write(record)?)
+    fn write(&mut self, record: Record, durable: &Persistent) {
+        // A writer that failed has set `failed`, and the loop ends at its next wake.
+        let _ = self.records.send((record, durable.log.last_index()));
     }
 
-    fn land(&mut self, meta: &SnapshotMeta, state: &KvState) -> Result<(), RuntimeError> {
-        let mut current = lock_std(&self.snapshot_index);
-        crate::snapshot::write(&self.snapshot_dir, meta, state)?;
-        *current = meta.index;
-        Ok(())
+    fn land(&mut self, meta: &SnapshotMeta, file: &Path) -> Result<(), RuntimeError> {
+        self.snapshot.place(file, meta.index)
     }
 
     fn hand(&mut self, applying: Applying) {
@@ -73,6 +71,7 @@ impl Io for Disk {
 pub(super) struct Threads {
     ready: oneshot::Receiver<Result<(), RuntimeError>>,
     apply: oneshot::Receiver<Result<(), RuntimeError>>,
+    wal: oneshot::Receiver<Result<(), RuntimeError>>,
     image: oneshot::Receiver<Result<(), RuntimeError>>,
 }
 
@@ -81,6 +80,7 @@ impl Threads {
     pub(super) async fn join(self) -> Result<(), RuntimeError> {
         self.ready.await.map_err(|_| RuntimeError::WorkerPanicked)??;
         self.apply.await.map_err(|_| RuntimeError::WorkerPanicked)??;
+        self.wal.await.map_err(|_| RuntimeError::WorkerPanicked)??;
         self.image.await.map_err(|_| RuntimeError::WorkerPanicked)?
     }
 }
@@ -104,12 +104,12 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         meta: node.snapshot_meta_at(node.last_applied()),
         waiters: HashMap::new(),
     };
+    let (records, writes) = mpsc::channel();
     let disk = Disk {
-        wal,
+        records,
         shared: shared.clone(),
         member: runtime.member,
-        snapshot_dir: runtime.config.snapshot_dir(),
-        snapshot_index: runtime.on_disk.clone(),
+        snapshot: runtime.snapshot.clone(),
         applies,
     };
     let range = shared.range;
@@ -137,13 +137,31 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         let _held = held;
         applier.run(&applying).inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
-    let (on_disk, config, inputs) =
-        (runtime.on_disk.clone(), runtime.config.clone(), runtime.inputs.clone());
+    let (failed, written, held) = (runtime.shared.clone(), runtime.inputs.clone(), ending.clone());
+    let wal = spawn(format!("wal-{range}"), move || {
+        let _held = held;
+        write_records(wal, &writes, &written)
+            .inspect_err(|_| failed.failed.store(true, Ordering::Release))
+    })?;
+    let (snapshot, inputs) = (runtime.snapshot.clone(), runtime.inputs.clone());
     let image = spawn(format!("image-{range}"), move || {
         let _held = ending;
-        write_images(&imaged, &on_disk, &config, &imaging, &inputs)
+        write_images(&imaged, &snapshot, &imaging, &inputs)
     })?;
-    Ok(Threads { ready, apply, image })
+    Ok(Threads { ready, apply, wal, image })
+}
+
+/// Write and sync each record the Ready loop stages, in order, and report each one synced.
+fn write_records(
+    mut wal: RaftWal,
+    records: &Receiver<(Record, LogIndex)>,
+    written: &Sender<Input>,
+) -> Result<(), RuntimeError> {
+    while let Ok((record, index)) = records.recv() {
+        wal.write(&record)?;
+        let _ = written.send(Input::Written(index));
+    }
+    Ok(())
 }
 
 /// Marks the loop ended once the last of its threads, and the files they hold, let go of it.

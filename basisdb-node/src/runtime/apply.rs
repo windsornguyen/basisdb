@@ -7,17 +7,17 @@
 //! snapshot file.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex as StdMutex};
 
 use dedalus_raft::{Command, LogIndex, SnapshotMeta, Term};
 use tokio::sync::RwLock;
 use tracing::warn;
 
-use super::identity::lock_std;
 use super::inputs::{Input, Refusal, Reply};
 use super::ready::{Applying, Batch};
+use super::snapshot::SnapshotFile;
 use super::{RuntimeError, Shared, apply_entry, encode};
 use crate::command::{KvApplyResult, KvCommand, KvState};
 use crate::config::NodeConfig;
@@ -168,24 +168,18 @@ pub(crate) fn answer(
     if waited == term { result.map_err(Refusal::Applied) } else { Err(Refusal::Superseded) }
 }
 
-/// Write each image unless a newer snapshot is already on disk, then let the log drop what it
-/// covers. The file lands first, so on restart it never trails the WAL.
+/// Write each image and put it in place unless a newer snapshot is there, then let the log drop
+/// what it covers. The file lands first, so on restart it never trails the WAL.
 pub(super) fn write_images(
     images: &Receiver<Image>,
-    on_disk: &StdMutex<LogIndex>,
-    config: &NodeConfig,
+    snapshot: &SnapshotFile,
     imaging: &AtomicBool,
     inputs: &Sender<Input>,
 ) -> Result<(), RuntimeError> {
     while let Ok(image) = images.recv() {
         let index = image.meta.index;
-        {
-            let mut current = lock_std(on_disk);
-            if *current < index {
-                crate::snapshot::write_image(&config.snapshot_dir(), &image)?;
-                *current = index;
-            }
-        }
+        let temp = crate::snapshot::write_temp(&snapshot.dir, &image)?;
+        snapshot.place(&temp, index)?;
         imaging.store(false, Ordering::Release);
         let _ = inputs.send(Input::Compacted(index));
     }

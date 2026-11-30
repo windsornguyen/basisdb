@@ -1,9 +1,9 @@
 # Range Runtime
 
-A range replica runs three OS threads, and each owns its state outright: a
-Ready loop owns the Raft state machine and the WAL, an applier owns the
-key-value state, and an image writer owns the snapshot file. They talk only
-through channels. No lock guards the Raft state, and no runtime work blocks a
+A range replica runs four OS threads, and each owns its state outright: a
+Ready loop owns the Raft state machine, a WAL writer owns the WAL, an applier
+owns the key-value state, and an image writer writes the snapshot file. They
+talk only through channels. No lock guards the Raft state, and no runtime work blocks a
 thread of the async runtime. Async code (the client API, peer RPCs, shutdown)
 sends an input and awaits a reply on a oneshot channel.
 
@@ -14,13 +14,13 @@ and closes each gap with an idempotent step:
 
 | Gap | Lower level | Upper level | Closed by |
 |---|---|---|---|
-| Persist | `durable`: the Raft state the WAL holds | the node's hard state and log | one WAL record and one `fdatasync` |
+| Persist | `durable`: the last index the WAL holds | the node's hard state and log | one WAL record and one `fdatasync`, one record at a time |
 | Send | messages sent | the outbox | the transport |
-| Apply | `applied`, reported by the applier | `commit`, which the turn reaches only after the persist gap closes | handing entries to the applier |
+| Apply | `applied`, reported by the applier | `min(commit, durable)` | handing entries to the applier |
 | Snapshot | `snapshotted`, the newest synced snapshot file | `applied` | an image, then compacting the log |
 
-A wake only says "look again". `Applied(index)` and `Compacted(index)` raise a
-level to the maximum seen, so a lost, repeated or reordered wake changes
+A wake only says "look again". `Applied(index)`, `Written(index)` and
+`Compacted(index)` raise a level to the maximum seen, so a lost, repeated or reordered wake changes
 nothing a later turn would not do. The outbox, the log and the levels live in
 the loop's own state, never only in a channel. Repeated wakes collapse into
 one turn, and the turn converges the current state instead of acting on the
@@ -30,13 +30,17 @@ event that woke it.
 
 | Thread | Owns | Reads | Writes |
 |---|---|---|---|
-| `raft-<range>` | `RaftNode`, `durable`, `RaftWal`, the outbox, read-index and membership waiters | `inputs` | the WAL, the transport, `applies`, `status` |
+| `raft-<range>` | `RaftNode`, the staged Raft state, `durable`, the outbox, read-index and membership waiters | `inputs` | `records`, the transport, `applies`, `status` |
+| `wal-<range>` | `RaftWal` | `records` | the WAL, `inputs` |
 | `apply-<range>` | writes to `KvState` and its `Store`, proposal waiters | `applies` | `inputs`, `images` |
 | `image-<range>` | `snapshot/current` and its temporary file | `images` | `inputs` |
 
 - **`inputs`**: `Propose`, `Message`, `Install` (a snapshot streamed to
   `snapshot/incoming`), `SnapshotReport`, `ReadIndex`, `Configure`,
-  `Transfer`, `CaughtUp`, `Applied(index)`, `Compacted(index)` and `Stop`.
+  `Transfer`, `CaughtUp`, `Applied(index)`, `Written(index)`,
+  `Compacted(index)` and `Stop`.
+- **`records`**: one staged record at a time, from the loop to the WAL writer,
+  which writes and syncs it and answers `Written(index)`.
 - **`applies`**: one ordered stream from the loop: `Wait(index, term, reply)`,
   `Apply(entries)`, `Install(meta, state)`, `Fail(above)`, `Imaged` and
   `Stop`. The applier skips any entry at or below its applied index, so a
@@ -49,17 +53,22 @@ event that woke it.
 ## One turn
 
 A turn persists, sends, applies and advances, in that order, except that the
-leader sends its appends before it persists (Raft thesis §10.2.1).
+leader sends its appends before it persists (Raft thesis §10.2.1). The sync
+runs on the WAL writer, so a slow `fdatasync` never holds up ticks, heartbeats
+or the leader's appends.
 
 1. Block on `inputs` until one arrives or the next tick is due.
 2. Drain and step every queued input, then tick as many times as elapsed.
    Effects join the outbox and the waiters.
 3. If the node leads, send its outbox now.
-4. Close the persist gap: stage one record from `durable` to the node's state,
-   write it, `fdatasync` once, and tell the node the write completed.
-5. Send the rest of the outbox: votes, acks and snapshot transfers.
+4. Close the persist gap: if no record is being written and the node's state
+   moved, stage one record and hand it to the WAL writer. Everything that
+   changed while a record syncs collects into the next one.
+5. Send the rest of the outbox, votes, acks and snapshot transfers, once the
+   record holding what they promise is written. `Written(index)` releases them
+   and tells a leading node its own copy is on disk.
 6. Close the apply gap: hand `Wait` for each new proposal, `Fail` if the node
-   lost leadership, then the entries up to `commit`.
+   lost leadership, then the entries up to `min(commit, durable)`.
 7. Answer the read-index and membership waiters whose condition holds now,
    and publish `status`.
 
@@ -71,21 +80,21 @@ gap again, so the tail of the log is imaged without waiting for a new entry.
 
 ## Why the order is safe
 
-- **A follower acks only durable state.** Step 5 follows step 4's sync
-  (Figure 3.1, "Updated on stable storage before responding to RPCs").
+- **A follower acks only durable state.** A message that a step produced waits
+  for the record that holds the state it was produced from (Figure 3.1,
+  "Updated on stable storage before responding to RPCs").
 - **The leader's early send is safe.** Its own copy counts toward commit only
-  after step 4 reports the write (§10.2.1).
-- **Apply never outruns the WAL, and follows log order.** Step 6 follows step
-  4, so `commit` never passes what `durable` holds, and one thread writes
-  `applies` in index order.
+  after `Written` reports the record (§10.2.1).
+- **Apply never outruns the WAL, and follows log order.** Step 6 hands nothing
+  past `durable`, and one thread writes `applies` in index order.
 - **A waiter meets only its own entry.** Its `Wait` precedes the entry on the
   same channel, and it completes only if the entry at its index carries its
   term. Election Safety, Leader Append-Only and Log Matching make
   `(index, term)` unique. `Fail(above)` follows a lost leadership in the same
   turn, so a deposed leader's callers learn at once.
 - **The snapshot file is never behind the WAL.** An installed snapshot is
-  renamed into place and synced in step 4 before the record that drops the log
-  (Figure 5.3, step 5). A local compaction waits for `Compacted(index)` from the
+  renamed into place and its directory synced in step 4 before the record that
+  drops the log is staged (Figure 5.3, step 5). A local compaction waits for `Compacted(index)` from the
   image writer, which reports only a synced file.
 - **A linearizable read sees its read index.** A new leader's read waits until
   an entry of its term commits (§6.4 step 1), the loop answers `ReadIndex` once
@@ -97,10 +106,10 @@ gap again, so the tail of the log is imaged without waiting for a new entry.
 Reads take the `KvState` read lock. The applier takes the write lock for one
 entry at a time, so a reader waits behind at most one entry, never a batch.
 
-`Stop` ends the loop after its turn, so step 4 has synced every queued input's
-record. The loop leaves the durable `Persistent` for the clean-shutdown record
+`Stop` ends the loop once no record is being written and none is left to
+stage, so every queued input's record is synced. The loop leaves the durable `Persistent` for the clean-shutdown record
 and sends `Stop` on `applies`, and the applier drains every handed entry. The
-runtime reports its end only once all three threads have dropped the WAL and
+runtime reports its end only once all four threads have dropped the WAL and
 the snapshot file, so the next boot never races them. Dropping the runtime's
 driver sends `Stop` the same way.
 
@@ -113,7 +122,8 @@ delivery, loss, duplication, ticks, proposals, reads, compactions and crashes.
 After every turn it checks that:
 
 - a follower's ack, vote or snapshot ack follows the record or file it
-  acknowledges,
+  acknowledges, writes may land late or be lost in a crash, and only one
+  record is written at a time,
 - apply follows log order, applies each index once and never passes the WAL,
   and every replica applies the same term at each index,
 - a waiter names its own `(index, term)` and is registered before its entry
@@ -123,6 +133,7 @@ After every turn it checks that:
   refused only by a node that does not lead,
 - the WAL never drops entries the snapshot file lacks, and a snapshot file
   never goes backwards,
-- `Stop` through the loop leaves no queued input unwritten.
+- `Stop` through the loop waits for every record and leaves no queued input
+  unwritten.
 
 A mutant that breaks each rule fails the simulator.

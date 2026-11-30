@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The Ready loop of three replicas over a simulated disk, network and applier. A seeded
-//! scheduler delivers, drops, duplicates and reorders messages, ticks, proposes, compacts and
-//! crashes replicas, and every effect a loop has on the world is checked as it happens.
+//! The Ready loop of three replicas over a simulated disk, network, snapshot transfer and applier.
+//! A seeded scheduler delivers, drops, duplicates and reorders messages, lands writes late, ticks,
+//! stalls clocks, proposes, reads, compacts and crashes replicas, losing their unwritten records,
+//! and every effect a loop has on the world is checked as it happens.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -19,12 +20,14 @@ use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, SnapshotOu
 use crate::command::KvState;
 use crate::config::raft_config;
 use crate::incarnation::{MemberId, Slot};
-use crate::runtime::{Applying, Input, Io, Ready, Refusal, RuntimeError};
+use crate::runtime::{Applying, Input, Io, Ready, Received, Refusal, RuntimeError};
 use crate::store::{RaftStore, Record};
 
 const REPLICAS: usize = 3;
 const STEPS: usize = 4_000;
 const SEEDS: u64 = 24;
+/// Ticks in one stall, past the simulated election timeout.
+const STALL_TICKS: usize = 25;
 /// Entries applied past the last snapshot before a replica snapshots.
 const SNAPSHOT_EVERY: LogIndex = 20;
 
@@ -47,7 +50,7 @@ impl Rng {
 /// One effect a replica's loop had, in the order it had it.
 #[derive(Debug, Clone)]
 enum Effect {
-    Wrote(Box<Persistent>),
+    Writing(Box<Persistent>),
     Sent(Message),
     SnapshotSent(NodeId, Term),
     Landed(LogIndex),
@@ -59,6 +62,8 @@ enum Effect {
 
 struct SimIo {
     effects: Rc<RefCell<Vec<Effect>>>,
+    /// Where each write reports itself synced at once, while the loop runs on its own.
+    instant: Option<mpsc::Sender<Input>>,
 }
 
 impl Io for SimIo {
@@ -70,12 +75,14 @@ impl Io for SimIo {
         self.effects.borrow_mut().push(Effect::SnapshotSent(to, term));
     }
 
-    fn write(&mut self, _record: &Record, durable: &Persistent) -> Result<(), RuntimeError> {
-        self.effects.borrow_mut().push(Effect::Wrote(Box::new(durable.clone())));
-        Ok(())
+    fn write(&mut self, _record: Record, durable: &Persistent) {
+        self.effects.borrow_mut().push(Effect::Writing(Box::new(durable.clone())));
+        if let Some(written) = &self.instant {
+            let _ = written.send(Input::Written(durable.log.last_index()));
+        }
     }
 
-    fn land(&mut self, meta: &SnapshotMeta, _state: &KvState) -> Result<(), RuntimeError> {
+    fn land(&mut self, meta: &SnapshotMeta, _file: &std::path::Path) -> Result<(), RuntimeError> {
         self.effects.borrow_mut().push(Effect::Landed(meta.index));
         Ok(())
     }
@@ -101,10 +108,24 @@ impl Io for SimIo {
 #[derive(Default)]
 struct Seen {
     durable: Option<Persistent>,
+    /// Every vote a landed record held, by term.
+    votes: BTreeMap<Term, NodeId>,
+    /// The record being written, durable once it lands.
+    pending: Option<Persistent>,
     /// The index the snapshot file covers.
     file: LogIndex,
     applied: LogIndex,
     waits: Vec<LogIndex>,
+}
+
+impl Seen {
+    /// A record is on disk: it is what a restart reads, and its vote stays cast.
+    fn land(&mut self, durable: Persistent) {
+        if let Some(voted) = durable.voted_for {
+            self.votes.insert(durable.term, voted);
+        }
+        self.durable = Some(durable);
+    }
 }
 
 struct Replica {
@@ -115,7 +136,7 @@ struct Replica {
     led: bool,
     /// Reads asked of this replica, with the term it was asked in.
     reads: Vec<Read>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 type Read = tokio::sync::oneshot::Receiver<Result<(), Refusal>>;
@@ -141,9 +162,12 @@ fn boot(slot: usize, durable: Option<Persistent>, file: LogIndex) -> Result<Repl
     let mut node = RaftNode::restore(config, initial);
     node.advance(file);
     let effects = Rc::new(RefCell::new(Vec::new()));
-    let ready = Ready::new(node, staged, SimIo { effects: effects.clone() });
-    let seen = Seen { durable, file, applied: file, waits: Vec::new() };
-    Ok(Replica { ready, effects, seen, led: false, reads: Vec::new(), _dir: dir })
+    let ready = Ready::new(node, staged, SimIo { effects: effects.clone(), instant: None });
+    let mut seen = Seen { votes: BTreeMap::new(), file, applied: file, ..Seen::default() };
+    if let Some(durable) = durable {
+        seen.land(durable);
+    }
+    Ok(Replica { ready, effects, seen, led: false, reads: Vec::new(), dir })
 }
 
 /// Check one effect of `slot` against what it has written, landed and applied so far.
@@ -154,12 +178,13 @@ fn check(
     log: &mut BTreeMap<LogIndex, Term>,
 ) -> Result<()> {
     match effect {
-        Effect::Wrote(durable) => {
+        Effect::Writing(durable) => {
             ensure!(
                 durable.log.snapshot_index() <= seen.file,
                 "replica {slot} dropped log past its snapshot file"
             );
-            seen.durable = Some((**durable).clone());
+            ensure!(seen.pending.is_none(), "replica {slot} wrote two records at once");
+            seen.pending = Some((**durable).clone());
         }
         Effect::Sent(message) => check_ack(slot, seen, message)?,
         Effect::Landed(index) => {
@@ -217,9 +242,9 @@ fn check_ack(slot: usize, seen: &Seen, message: &Message) -> Result<()> {
             );
         }
         Payload::VoteResponse(response) if response.granted => {
-            let voted = durable.is_some_and(|durable| {
-                durable.term == message.term && durable.voted_for == Some(message.to)
-            });
+            // A later term on disk also keeps the vote: the node can never vote again in this one.
+            let later = durable.is_some_and(|durable| durable.term > message.term);
+            let voted = later || seen.votes.get(&message.term) == Some(&message.to);
             ensure!(
                 voted,
                 "replica {slot} granted a vote in term {} before writing it",
@@ -312,6 +337,11 @@ impl Cluster {
         let mut applied = None;
         for effect in &effects {
             check(slot, &mut replica.seen, effect, &mut self.log)?;
+            if replica.ready.io.instant.is_some()
+                && let Some(durable) = replica.seen.pending.take()
+            {
+                replica.seen.land(durable);
+            }
             match effect {
                 Effect::Sent(message) => self.network.push(message.clone()),
                 Effect::SnapshotSent(to, term) => {
@@ -336,19 +366,21 @@ impl Cluster {
     }
 
     fn step(&mut self) -> Result<()> {
-        match self.rng.below(100) {
-            0..=44 => self.deliver(),
-            45..=69 => {
+        // Per mille: a crash every few hundred steps leaves room for elections to finish.
+        match self.rng.below(1000) {
+            0..=349 => self.deliver(),
+            350..=499 => self.land(),
+            500..=699 => {
                 let slot = self.rng.below(REPLICAS);
                 if let Some(replica) = self.replicas[slot].as_mut() {
                     replica.ready.tick();
                 }
                 self.turn(slot)
             }
-            70..=79 => self.propose(),
-            80..=84 => self.read(),
-            85..=89 => self.compact(),
-            90..=94 => {
+            700..=799 => self.propose(),
+            800..=849 => self.read(),
+            850..=899 => self.compact(),
+            900..=949 => {
                 let at = self.rng.below(self.network.len().max(1));
                 if at >= self.network.len() {
                     return Ok(());
@@ -356,12 +388,13 @@ impl Cluster {
                 let lost = self.network.swap_remove(at);
                 self.report(&lost, SnapshotOutcome::Failed)
             }
-            95..=97 => {
+            950..=989 => {
                 if let Some(message) = self.network.last().cloned() {
                     self.network.push(message);
                 }
                 Ok(())
             }
+            990..=994 => self.stall(),
             _ => self.crash(),
         }
     }
@@ -378,7 +411,9 @@ impl Cluster {
             return self.turn(slot);
         }
         let (reply, _answer) = tokio::sync::oneshot::channel();
-        replica.ready.input(Input::Install(message.clone(), Box::new(KvState::new()), reply));
+        let file = crate::snapshot::Incoming::new(replica.dir.path(), self.proposals);
+        let received = Received { message: message.clone(), state: KvState::new(), file };
+        replica.ready.input(Input::Install(Box::new(received), reply));
         self.turn(slot)?;
         self.report(&message, SnapshotOutcome::Delivered)
     }
@@ -391,6 +426,27 @@ impl Cluster {
         let slot = slot_of(message.from);
         let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
         replica.ready.input(Input::SnapshotReport(message.to, outcome));
+        self.turn(slot)
+    }
+
+    /// Tick a replica through a whole election timeout at once, as a clock that stalled and
+    /// resumed does, so leaders lose leadership without crashing.
+    fn stall(&mut self) -> Result<()> {
+        let slot = self.rng.below(REPLICAS);
+        let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
+        for _ in 0..STALL_TICKS {
+            replica.ready.tick();
+        }
+        self.turn(slot)
+    }
+
+    /// Finish one replica's write: the record is durable, and the loop hears so.
+    fn land(&mut self) -> Result<()> {
+        let slot = self.rng.below(REPLICAS);
+        let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
+        let Some(durable) = replica.seen.pending.take() else { return Ok(()) };
+        replica.ready.input(Input::Written(durable.log.last_index()));
+        replica.seen.land(durable);
         self.turn(slot)
     }
 
@@ -453,14 +509,23 @@ impl Cluster {
                 .into_iter()
                 .partition(|message| slot_of(message.to) == slot);
             self.network = kept;
-            for message in pending {
+            // A snapshot transfer arrives only through `Install`, never as a plain message.
+            let messages = pending
+                .into_iter()
+                .filter(|message| !matches!(message.payload, Payload::InstallSnapshotRequest(_)));
+            for message in messages {
                 inputs.send(Input::Message(message))?;
             }
+            if let Some(durable) = replica.seen.pending.take() {
+                inputs.send(Input::Written(durable.log.last_index()))?;
+                replica.seen.land(durable);
+            }
             inputs.send(Input::Stop)?;
+            replica.ready.io.instant = Some(inputs);
             replica.ready.run(&stop, &|| false)?;
             self.observe(slot)?;
             let Some(replica) = self.replicas[slot].as_ref() else { continue };
-            ensure!(!replica.ready.dirty(), "replica {slot} stopped with state it never wrote");
+            ensure!(replica.ready.idle(), "replica {slot} stopped with state it never wrote");
             let durable =
                 replica.seen.durable.as_ref().map_or(0, |durable| durable.log.last_index());
             let staged = replica.ready.node.persistent().log.last_index();
@@ -473,16 +538,16 @@ impl Cluster {
     }
 }
 
-/// The invariant: under any order of delivery, loss, duplication, ticks, proposals, reads,
-/// snapshots and crashes, a follower acks or votes only for what its WAL holds while the leader
-/// may send first, every replica applies in log order, each index once and never past its WAL,
+/// The invariant: under any order of delivery, loss, duplication, late writes, ticks, stalls,
+/// proposals, reads, snapshots and crashes, a follower acks or votes only for what its WAL or
+/// snapshot file holds while the leader may send first, one record is written at a time, every replica applies in log order, each index once and never past its WAL,
 /// all replicas apply the same term at each index, a waiter is registered before its entry
 /// applies and names that entry's own (index, term), a deposed leader fails its waiters in the
 /// turn it loses leadership, a read is served only once the leader commits an entry of its term
 /// and is refused only by a non-leader, the WAL never drops entries the snapshot file lacks, a
 /// snapshot file never goes backwards, and a stop through the loop leaves nothing unwritten.
 /// The witness is 24 seeds of 4,000 scheduled steps on three replicas, each effect checked as it
-/// happens, with entries committing in every seed.
+/// happens, with entries committing in every seed and snapshots installed in some.
 #[test]
 fn invariant_ready_loop_keeps_persist_send_apply_order() -> Result<()> {
     let mut installs = 0;

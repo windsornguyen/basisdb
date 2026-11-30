@@ -185,8 +185,8 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
         bail!("put proposal returned the wrong result")
     };
 
-    driver.abort();
-    let _ = driver.await;
+    runtime.stop();
+    driver.await??;
     drop(runtime);
     drop(state);
 

@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! A range replica's runtime: a Ready loop that owns the Raft state machine and the WAL, an
-//! applier that owns the key-value state and an image writer that owns the snapshot file, each on
-//! its own thread and joined only by channels (`spec/15-range-runtime.md`).
+//! A range replica's runtime: a Ready loop that owns the Raft state machine, a WAL writer, an
+//! applier that owns the key-value state and an image writer, each on its own thread and joined
+//! only by channels (`spec/15-range-runtime.md`).
 
 mod apply;
 mod identity;
@@ -170,8 +170,7 @@ pub(crate) struct RaftRuntime {
     state: Arc<RwLock<KvState>>,
     inputs: Sender<Input>,
     parked: StdMutex<Option<Parked>>,
-    /// The index of the snapshot on disk, held while a snapshot file is written.
-    on_disk: Arc<StdMutex<LogIndex>>,
+    snapshot: Arc<snapshot::SnapshotFile>,
     /// The newest snapshot taken or installed when the runtime opened.
     snapshotted: LogIndex,
     /// How long each proposal takes to return its result.
@@ -236,6 +235,7 @@ impl RaftRuntime {
             ended: watch::Sender::new(false),
             stopped: StdMutex::new(None),
         });
+        let snapshot = Arc::new(snapshot::SnapshotFile::new(config.snapshot_dir(), snapshotted));
         Ok(Self {
             config,
             member,
@@ -245,7 +245,7 @@ impl RaftRuntime {
             state,
             inputs,
             parked: StdMutex::new(Some(Parked { node, staged, wal, inputs: receiver })),
-            on_disk: Arc::new(StdMutex::new(snapshotted)),
+            snapshot,
             snapshotted,
             proposals,
             next_rx: AtomicU64::new(0),
@@ -475,6 +475,6 @@ type Answer<T> = oneshot::Receiver<Result<T, inputs::Refusal>>;
 mod tests;
 
 #[cfg(test)]
-pub(crate) use inputs::Refusal;
+pub(crate) use inputs::{Received, Refusal};
 #[cfg(test)]
 pub(crate) use ready::{Applying, Io, Ready};
