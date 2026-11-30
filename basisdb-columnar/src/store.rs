@@ -6,7 +6,8 @@
 //! Segment files and the catalog that lists them.
 //!
 //! A segment is one Arrow IPC file with zstd, `segment-NNNNNN.arrow`, holding
-//! one record batch. `catalog.json` lists the segments and their row counts.
+//! record batches of `BATCH_ROWS` rows that share the segment's dictionaries.
+//! `catalog.json` lists the segments and their row counts.
 
 use std::collections::BTreeSet;
 use std::io::{BufReader, BufWriter, Read};
@@ -18,15 +19,22 @@ use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_ipc::CompressionType;
 use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
 use arrow_schema::{ArrowError, Field, Schema};
+use arrow_select::concat::concat_batches;
 use flate2::read::MultiGzDecoder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ipc::read_projected;
 use crate::plan::Path;
-use crate::segment::{Column, InvalidLines, SEGMENT_ROWS, Segment, ShredError, parse_column_name};
+use crate::segment::{
+    Column, InvalidLines, SEGMENT_ROWS, ScalarType, Segment, ShredError, parse_column_name,
+};
 
 const CATALOG: &str = "catalog.json";
+
+/// Rows per record batch of a segment file: a query decodes the batches in
+/// parallel, so each is one morsel.
+pub const BATCH_ROWS: usize = crate::exec::MORSEL_ROWS;
 
 /// The segments of one table.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -72,8 +80,8 @@ pub enum StoreError {
     ColumnName { file: PathBuf, name: String },
     #[error("{file} is not a readable Arrow IPC file: {reason}.")]
     Ipc { file: PathBuf, reason: String },
-    #[error("{file} holds {batches} record batches, and a segment file holds exactly one.")]
-    Batches { file: PathBuf, batches: usize },
+    #[error("{file} holds no record batch, and a segment file holds at least one.")]
+    NoBatches { file: PathBuf },
 }
 
 /// Writes one segment file and returns its size in bytes.
@@ -90,17 +98,44 @@ pub fn write_segment(segment: &Segment, file: &FsPath) -> Result<u64, StoreError
     let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
     let out = BufWriter::new(fs_err::File::create(file)?);
     let mut writer = FileWriter::try_new_with_options(out, &schema, options)?;
-    writer.write(&batch)?;
+    // Slices share their dictionaries' values, so each is written once.
+    for start in (0..segment.rows().max(1)).step_by(BATCH_ROWS) {
+        writer.write(&batch.slice(start, BATCH_ROWS.min(segment.rows() - start)))?;
+    }
     writer.finish()?;
     Ok(fs_err::metadata(file)?.len())
 }
 
-/// Reads one segment file. With `paths`, reads only the columns at those
-/// paths, of every type, and leaves the other columns' bytes unread.
+/// Reads one segment file whole. With `paths`, reads only the columns at
+/// those paths, of every type, and leaves the other columns' bytes unread.
 pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, StoreError> {
+    let Projected { keys, batches } = read_batches(file, paths)?;
+    let batch = match batches.as_slice() {
+        [batch] => batch.clone(),
+        _ => concat_batches(&batches[0].schema(), &batches)?,
+    };
+    Ok(segment(&keys, &batch))
+}
+
+/// Reads one segment file as one segment per record batch, as
+/// `read_segment` reads it whole.
+pub fn read_morsels(file: &FsPath, paths: Option<&[Path]>) -> Result<Vec<Segment>, StoreError> {
+    let Projected { keys, batches } = read_batches(file, paths)?;
+    Ok(batches.iter().map(|batch| segment(&keys, batch)).collect())
+}
+
+/// The projected columns of a segment file.
+struct Projected {
+    /// Each column's path and type, in batch column order.
+    keys: Vec<(Path, ScalarType)>,
+    /// Every record batch, at least one.
+    batches: Vec<RecordBatch>,
+}
+
+fn read_batches(file: &FsPath, paths: Option<&[Path]>) -> Result<Projected, StoreError> {
     let mut keys = Vec::new();
     let mut bad_name = None;
-    let batch = read_projected(file, |field| {
+    let batches = read_projected(file, |field| {
         let Some((path, ty)) = parse_column_name(field.name()) else {
             bad_name.get_or_insert_with(|| field.name().clone());
             return false;
@@ -114,12 +149,16 @@ pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, St
     if let Some(name) = bad_name {
         return Err(StoreError::ColumnName { file: file.to_owned(), name });
     }
+    Ok(Projected { keys, batches })
+}
+
+fn segment(keys: &[(Path, ScalarType)], batch: &RecordBatch) -> Segment {
     let columns = keys
-        .into_iter()
+        .iter()
         .zip(batch.columns())
-        .map(|((path, ty), array)| Column { path, ty, array: Arc::clone(array) })
+        .map(|((path, ty), array)| Column { path: path.clone(), ty: *ty, array: Arc::clone(array) })
         .collect();
-    Ok(Segment::from_columns(batch.num_rows(), columns))
+    Segment::from_columns(batch.num_rows(), columns)
 }
 
 pub fn read_catalog(dir: &FsPath) -> Result<Catalog, StoreError> {
@@ -135,13 +174,15 @@ pub fn write_catalog(dir: &FsPath, catalog: &Catalog) -> Result<(), StoreError> 
     Ok(())
 }
 
-/// Reads every segment of the table in `dir`, in parallel.
+/// Reads every segment of the table in `dir` in parallel, as one segment
+/// per record batch.
 pub fn read_table(dir: &FsPath, paths: Option<&[Path]>) -> Result<Vec<Segment>, StoreError> {
-    read_catalog(dir)?
+    let files: Vec<Vec<Segment>> = read_catalog(dir)?
         .segments
         .par_iter()
-        .map(|entry| read_segment(&dir.join(&entry.file), paths))
-        .collect()
+        .map(|entry| read_morsels(&dir.join(&entry.file), paths))
+        .collect::<Result<_, _>>()?;
+    Ok(files.into_iter().flatten().collect())
 }
 
 /// Loads gzipped NDJSON files into a new table in `dir`. Files load in

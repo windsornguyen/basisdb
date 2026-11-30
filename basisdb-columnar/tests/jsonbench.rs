@@ -6,8 +6,9 @@
 //! The columnar executor returns exactly what the reference interpreter
 //! returns, value for value with no float tolerance.
 //!
-//! The corpus is shredded into segments of 70,000 rows, so the first spans
-//! two morsels and the segments have different dictionaries. Besides the five
+//! The corpus is shredded into segment files of 70,000 rows and read back
+//! with each plan's projection, so a file holds two record batches that
+//! share its dictionaries, and the files have different dictionaries. Besides the five
 //! `JSONBench` plans, the cases cover what those plans do not reach: a path
 //! with values of four types read untyped, typed and cast; comparisons with
 //! integer, float and boolean literals; `In` with mixed items; grouping by a
@@ -25,6 +26,7 @@ use basisdb_columnar::jsonbench::jsonbench_plans;
 use basisdb_columnar::plan::{Agg, Expr, Out, Plan, Scalar};
 use basisdb_columnar::reference;
 use basisdb_columnar::segment::{InvalidLines, Segment};
+use basisdb_columnar::store::{Catalog, SegmentEntry, read_table, write_catalog, write_segment};
 
 const SEGMENT_LINES: usize = 70_000;
 
@@ -119,20 +121,27 @@ fn projections() -> Vec<Plan> {
     vec![fields, ordered, documents, late]
 }
 
+/// Writes the corpus as a table of segment files.
+fn write_table(lines: &[String], dir: &std::path::Path) {
+    let mut catalog = Catalog::default();
+    for (index, chunk) in lines.chunks(SEGMENT_LINES).enumerate() {
+        let built = Segment::build(chunk, index * SEGMENT_LINES + 1, InvalidLines::Reject);
+        let file = format!("segment-{index:06}.arrow");
+        write_segment(&built.expect("shreds").segment, &dir.join(&file)).expect("writes");
+        catalog.segments.push(SegmentEntry { file, rows: chunk.len() });
+    }
+    write_catalog(dir, &catalog).expect("writes the catalog");
+}
+
 #[test]
 fn matches_reference() {
     let lines = common::corpus();
-    let segments: Vec<Segment> = lines
-        .chunks(SEGMENT_LINES)
-        .enumerate()
-        .map(|(index, chunk)| {
-            let built = Segment::build(chunk, index * SEGMENT_LINES + 1, InvalidLines::Reject);
-            built.expect("shreds").segment
-        })
-        .collect();
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    write_table(&lines, dir.path());
     let plans = jsonbench_plans();
     let extra = plans.len()..plans.len() + extra_plans().len();
     for (index, plan) in plans.into_iter().chain(extra_plans()).chain(projections()).enumerate() {
+        let segments = read_table(dir.path(), plan.paths().as_deref()).expect("reads the table");
         let expected = reference::execute(&plan, &lines).expect("the reference runs");
         let actual = exec::execute(&plan, &segments).expect("the executor runs");
         assert!(extra.contains(&index) || !expected.rows.is_empty(), "plan {index} returns rows");
