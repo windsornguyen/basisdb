@@ -34,15 +34,16 @@ pub(crate) fn recover(dir: &Path, segment_size: u64) -> Result<(u64, u64)> {
     Ok((*last, recover_last(dir, *last, segment_size)?))
 }
 
-/// A sealed segment was synced before the next one began, so any damage in it is corruption.
+/// A sealed segment was cut to its records and synced before the next one began, so its records
+/// end at its length, and anything that stops them sooner is damage a sync covered.
 fn check_sealed(dir: &Path, segment_id: u64, segment_size: u64) -> Result<()> {
     let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
-    match scan {
-        Scan::End(offset) => ensure_zero(dir, segment_id, offset, physical_len),
-        Scan::Damaged(offset, reason) => {
-            Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason })
-        }
-    }
+    let (offset, reason) = match scan {
+        Scan::End(offset) if offset == physical_len => return Ok(()),
+        Scan::End(offset) => (offset, Corruption::SyncedDamage { synced: physical_len }),
+        Scan::Damaged(offset, reason) => (offset, reason),
+    };
+    Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason })
 }
 
 /// The active segment's valid length, after cutting off its preallocated space and any record a
@@ -232,20 +233,6 @@ fn is_torn(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Resul
     let (head, rest) = record.split_at(first);
     let mut sectors = std::iter::once(head).chain(rest.chunks(SECTOR_USIZE));
     Ok(sectors.any(format::is_zero))
-}
-
-/// A sealed segment ends in preallocated zeros, so anything else after its last record is damage.
-fn ensure_zero(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<()> {
-    let tail = usize::try_from(physical_len - offset).map_err(|_| WalError::SegmentIdExhausted)?;
-    let mut bytes = vec![0; tail];
-    read_at(dir, segment_id, offset, &mut bytes)?;
-    if !format::is_zero(&bytes) {
-        return Err(WalError::CorruptRecord {
-            lsn: Lsn { segment_id, offset },
-            reason: Corruption::DataAfterEnd,
-        });
-    }
-    Ok(())
 }
 
 fn read_at(dir: &Path, segment_id: u64, offset: u64, buf: &mut [u8]) -> Result<()> {

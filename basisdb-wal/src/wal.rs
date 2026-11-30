@@ -198,7 +198,7 @@ impl Wal {
             segment_size: self.options.segment_size,
         })?;
         if self.active_len != 0 && next_len > self.options.segment_size {
-            self.sync()?;
+            self.seal()?;
             let active_id = self.active_id.checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
             let active = segment::open_segment(&self.dir, active_id)?;
             segment::sync_dir(&self.dir)?;
@@ -209,6 +209,17 @@ impl Wal {
             self.allocated = 0;
         }
         Ok(())
+    }
+
+    /// Cut the active segment to its records and sync it, so its length marks where they end and
+    /// recovery reads anything that stops them sooner as damage.
+    fn seal(&mut self) -> Result<()> {
+        self.active.set_len(self.active_len).map_err(|source| {
+            WalError::io(segment::segment_path(&self.dir, self.active_id), source)
+        })?;
+        self.total_len -= self.allocated - self.active_len;
+        self.allocated = self.active_len;
+        self.sync()
     }
 
     /// Bytes a record of `record_len` adds on disk past the active segment's allocated zeros.

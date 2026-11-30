@@ -140,9 +140,6 @@ pub enum Corruption {
     /// The final record ends before its declared length.
     #[error("incomplete record")]
     IncompleteRecord,
-    /// A sealed segment holds bytes past its last record's end.
-    #[error("data after the last record")]
-    DataAfterEnd,
 }
 
 impl Corruption {
