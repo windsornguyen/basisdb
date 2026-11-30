@@ -13,7 +13,6 @@ use crate::record::{Lsn, Record, RecordKind};
 
 /// Marks the start of a record, whatever the crate is named.
 pub(crate) const MAGIC: u32 = 0x4339_574c;
-pub(crate) const VERSION: u16 = 2;
 pub(crate) const HEADER_LEN: usize = 32;
 pub(crate) const HEADER_LEN_U64: u64 = 32;
 const HEADER_CRC_END: usize = 28;
@@ -37,7 +36,7 @@ pub(crate) fn encode_record(kind: RecordKind, payload: &[u8], synced: u64) -> Re
         .map_err(|_| WalError::PayloadTooLarge { len: payload.len() })?;
     let mut header = [0_u8; HEADER_LEN];
     header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-    header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    // Bytes 4 and 5 stay zero, room for a format version if one is ever needed.
     header[6..8].copy_from_slice(&kind.get().to_le_bytes());
     header[8..12].copy_from_slice(&payload_len.to_le_bytes());
     header[12..16].copy_from_slice(&crc32(payload).to_le_bytes());
@@ -130,9 +129,8 @@ pub(crate) fn record_extent(header: &[u8; HEADER_LEN]) -> u64 {
 /// bytes are not one.
 pub(crate) fn header_synced(bytes: &[u8]) -> Option<u64> {
     let header: &[u8; HEADER_LEN] = bytes.get(..HEADER_LEN)?.try_into().ok()?;
-    let checked = read_u32(header, 0) == MAGIC
-        && u16::from_le_bytes([header[4], header[5]]) == VERSION
-        && crc32(&header[..HEADER_CRC_END]) == read_u32(header, 28);
+    let checked =
+        read_u32(header, 0) == MAGIC && crc32(&header[..HEADER_CRC_END]) == read_u32(header, 28);
     checked.then(|| u64::from_le_bytes(header[16..24].try_into().unwrap_or_default()))
 }
 
@@ -170,13 +168,6 @@ fn decode_header(header: &[u8; HEADER_LEN], lsn: Lsn) -> Result<RecordKind> {
     let magic = read_u32(header, 0);
     if magic != MAGIC {
         return Err(WalError::CorruptRecord { lsn, reason: Corruption::BadMagic { found: magic } });
-    }
-    let version = read_u16(header, 4);
-    if version != VERSION {
-        return Err(WalError::CorruptRecord {
-            lsn,
-            reason: Corruption::UnsupportedVersion { found: version },
-        });
     }
     if crc32(&header[..HEADER_CRC_END]) != read_u32(header, 28) {
         return Err(WalError::CorruptRecord { lsn, reason: Corruption::HeaderChecksum });

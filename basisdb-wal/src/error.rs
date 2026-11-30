@@ -106,12 +106,6 @@ pub enum Corruption {
         /// Unexpected magic number.
         found: u32,
     },
-    /// The record uses an unsupported format version.
-    #[error("unsupported version {found}")]
-    UnsupportedVersion {
-        /// Unsupported on-disk version.
-        found: u16,
-    },
     /// The record uses kind zero.
     #[error("reserved record kind")]
     ReservedRecordKind,
