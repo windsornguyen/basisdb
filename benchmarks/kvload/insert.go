@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +23,9 @@ import (
 // batch keys with no compares, on ids no other transaction uses, so
 // transactions contend only for the write path. Keys and values have the
 // shape of Turso's rows: an id and the text run1_<id>.
+
+// How often the run checks that some node process is still alive.
+const nodeCheckInterval = 200 * time.Millisecond
 
 func insertKey(id uint64) []byte { return fmt.Appendf(nil, "t/%016d", id) }
 
@@ -54,6 +58,7 @@ func runInsert(args []string) {
 	s := c.store()
 	ctx := context.Background()
 	pids := parsePids(c.pids)
+	go exitWhenNodesExit(pids)
 	clock := newClock(c.warmup, c.duration)
 	var kill *failover
 	if *killAfter > 0 {
@@ -184,6 +189,27 @@ func (p *schedule) wait() time.Time {
 	due := p.due
 	p.due = p.due.Add(p.period)
 	return due
+}
+
+// exitWhenNodesExit ends the run once every node process is gone, so a
+// crashed cluster fails the cell instead of leaving the workers retrying
+// forever.
+func exitWhenNodesExit(pids map[uint64]int) {
+	if len(pids) == 0 {
+		return
+	}
+	for {
+		time.Sleep(nodeCheckInterval)
+		alive := 0
+		for _, pid := range pids {
+			if syscall.Kill(pid, 0) == nil {
+				alive++
+			}
+		}
+		if alive == 0 {
+			fatalf("every node process exited, so the run stops")
+		}
+	}
 }
 
 // parsePids reads "1=PID,2=PID" into node number to pid.
