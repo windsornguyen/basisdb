@@ -144,11 +144,11 @@ replicas whose configuration differs never diverge.
 DSQL checks its protocols in TLA+ and P, runs deterministic simulation with
 turmoil, injects faults in production, and differentially tests SQL against
 Aurora PostgreSQL (§6). MemoryDB checks linearizability with Porcupine
-(§7.2.2.2). BasisDB keeps its Raft simulator and Antithesis runs, and adds:
+(§7.2.2.2). BasisDB keeps its Raft simulator and fault-injection runs, and adds:
 
 - An epoch-rollback rule in the simulator, with a mutation that disables the
   incarnation check and must produce two leaders in one term.
-- An Antithesis fault that restores a node's data directory from an older copy.
+- A harness fault that restores a node's data directory from an older copy.
 - Snapshot verification by log-prefix checksum and rehearsal restore.
 - Differential SQL tests against PostgreSQL for the SQL dialect.
 

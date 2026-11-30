@@ -376,16 +376,20 @@ Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `pre
 live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
 `[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
 take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
-`Compact` are always admitted, so a full database can free space. `ranges` lists each range this
-node hosts with its span (`startKey` up to `endKey`, which the last range leaves empty), its role
-here, its leader's node id, and its own key count and bytes. The top-level fields describe range 1.
-Every node answers from local state, without a read index.
+`Compact` are always admitted, so a full database can free space. It also reports the log index of
+the last entry the node applied (`appliedIndex`), the revision below which reads are refused as
+compacted (`compactionWatermark`), how many snapshots the node installed from a leader since it
+started (`snapshotsInstalled`), and the milliseconds since it started (`uptimeMs`). `ranges` lists
+each range this node hosts with its span (`startKey` up to `endKey`, which the last range leaves
+empty), its role here, its leader's node id, and its own key count, bytes, applied index, compaction
+watermark and snapshot installs. Each range numbers its own revisions. The top-level fields
+other than `uptimeMs` describe range 1. Every node answers from local state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
-{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19"}]}
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19","appliedIndex":"3"}],"appliedIndex":"3","uptimeMs":"1754"}
 ```
 
 `Status` has no error cases of its own.
@@ -525,6 +529,31 @@ admin_token = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 | `failed_precondition` | The node is not the leader, or the slot already has this incarnation or a newer one. |
 | `aborted` | Another configuration change or a leadership transfer is in progress. |
 | `unavailable` | The new member did not catch up in time. |
+
+### Digest
+
+Returns the SHA-256 of every live key a read at `revision` sees on this node, its value and its
+create and mod revisions and version, in key order, with the log index the node has applied. Any
+node answers from its own state, so two replicas that report the same `digest` at one revision hold
+the same keys there. `revision` 0 reads at the latest revision the node applied.
+
+With the one key above at revision 3:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"3"}'
+{"digest":"1e810ec086ccaa437c85cb4f79c65eae7c45b701af390e86f62a5b9fb6fb2ebd","applied":"3"}
+
+$ curl -sS http://127.0.0.1:19090/basisdb.admin.v1.AdminService/Digest \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"revision":"9"}'
+{"code":"out_of_range","message":"revision 9 is ahead of applied 3"}
+```
+
+| Code | When |
+|---|---|
+| `out_of_range` | `revision` is ahead of what the node applied, or below the compaction watermark. |
 
 ## Versioned KV
 
@@ -693,7 +722,9 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 
 A watcher that falls behind, because it reads slowly or the node writes other ranges faster than it
 reads, or because the node replaces its state from a snapshot, catches up from the stored history
-and then follows new writes again. It never skips or repeats a write. A watch ends only when
+and then follows new writes again. A watcher falls behind once it trails the node's feed by
+`[testing] watch_buffer` entries, 4,096 by default; tests set it as low as 4 so catch-up runs often.
+It never skips or repeats a write. A watch ends only when
 compaction passes the next revision it needs, when the connection drops, or when the node shuts
 down. To resume, watch again from the revision after the last one received.
 

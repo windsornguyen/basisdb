@@ -17,7 +17,7 @@ from threading import Lock
 from typing import NamedTuple
 from urllib.parse import urlencode
 
-from antithesis import assertions
+import properties
 from kv import MissingKey, Refused, Replica, Unavailable, call, leader, rpc
 
 TABLE = "docs"
@@ -56,7 +56,7 @@ class Tables:
         self.expired = False
         self.acknowledged = 0
 
-    def ingest_and_count(self, writer: int, reader: int, documents: list[dict[str, object]]) -> None:
+    def check_rows(self, writer: int, reader: int, documents: list[dict[str, object]]) -> None:
         """Resend the pending ingest, else send `documents`, then count the
         table. Each finds the leader from the replica index it is given."""
         with self.lock:
@@ -68,10 +68,10 @@ class Tables:
             if self.pending is not None:
                 self.settle_expired(self.pending, rows, details)
                 return
-            assertions.always(
+            properties.always(
                 rows == self.acknowledged, "Ingested rows are never lost or duplicated", details
             )
-            assertions.reachable("A table is queried after ingest", details)
+            properties.reachable("A table is queried after ingest", details)
 
     def send(self, replica: Replica, documents: list[dict[str, object]]) -> None:
         if self.client_id is None:
@@ -95,11 +95,11 @@ class Tables:
             self.expired = True
             raise Unavailable("the ingest session expired") from None
         details = {"pending": pending.details(), "reply": reply}
-        assertions.always(
+        properties.always(
             int(reply["rows"]) == pending.rows, "An ingest acknowledges every row it sent", details
         )
         if resent:
-            assertions.reachable("An ingest of unknown outcome is resent with its sequence", details)
+            properties.reachable("An ingest of unknown outcome is resent with its sequence", details)
         self.acknowledged += pending.rows
         self.pending = None
 
@@ -110,12 +110,12 @@ class Tables:
         No copy of it can land after the refusal, which applied after expiry."""
         details = {**details, "pending": pending.details()}
         landed = rows == self.acknowledged + pending.rows
-        assertions.always(
+        properties.always(
             landed or rows == self.acknowledged,
             "An ingest whose session expired added all of its rows or none",
             details,
         )
-        assertions.reachable("An ingest session expires with an ingest pending", details)
+        properties.reachable("An ingest session expires with an ingest pending", details)
         if landed:
             self.acknowledged += pending.rows
         self.pending = None

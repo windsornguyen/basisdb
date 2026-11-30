@@ -8,7 +8,8 @@ workload and checks every history with Knossos. It runs in one of two modes:
   `start-daemon!`.
 - **Existing cluster.** `--existing-cluster --no-ssh` skips OS and DB setup
   and talks to running nodes over HTTP only. The Compose cluster in
-  `tests/cluster` runs it this way, and Antithesis injects the faults.
+  `tests/cluster` runs it this way, and the fault-injection harness injects
+  the faults.
 
 Each node requires the same 256-bit `cluster.raft_key`; peer RPC bodies are
 authenticated with HMAC-SHA256 before deserialization. The checked-in example
@@ -27,6 +28,15 @@ the workload moves to the next, so the linearizability search stays small as
 runs get longer, and `--concurrency` must be a multiple of 3. The target
 architecture lowers this request through the shared transaction IR into a
 point-operation physical dialect.
+
+`--workload append` runs Elle's list-append workload instead, checked strict
+serializable. Each list is the key `append/<k>` holding a JSON array. A
+transaction reads every key it touches in one read-only `Txn`, runs its reads
+and appends against that snapshot, and commits the new lists in a second
+`Txn` whose compares require every key it read to keep the mod revision it
+read. A failed compare is a definite failure; a commit that never answered is
+indeterminate, and its retry with the same session sequence returns the first
+result.
 
 ## Build
 

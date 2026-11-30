@@ -32,6 +32,10 @@ service AdminService {
   // slot's old member with it. It refuses a member no newer than one the slot
   // already had.
   rpc Rejoin(RejoinRequest) returns (RejoinResponse);
+
+  // Digest hashes the keys a read at a revision sees on this node, so
+  // replicas can be compared without sending their data.
+  rpc Digest(DigestRequest) returns (DigestResponse);
 }
 
 enum MembershipChange {
@@ -108,4 +112,19 @@ message MembershipResponse {
   repeated uint64 learners = 2;
   // True while the cluster is between two configurations (§4.3).
   bool joint = 3;
+}
+
+message DigestRequest {
+  // The revision to read at, as for Range; 0 is the latest.
+  uint64 revision = 1;
+  // The range to digest, or 0 for the first. Each range numbers its own
+  // revisions.
+  uint64 range_id = 2;
+}
+
+message DigestResponse {
+  // The hex SHA-256 of every live key's version at the revision, in key order.
+  string digest = 1;
+  // The log index of the last entry this node applied.
+  uint64 applied = 2;
 }

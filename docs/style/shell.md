@@ -33,13 +33,13 @@ Every script opens the same way:
 
 ```bash
 #!/usr/bin/env bash
-# Launch the cluster workload on Antithesis under the bdb source. Run it by
-# hand from any directory after building the cluster images.
+# Run Jepsen against the Compose cluster while killing and restarting a
+# random voter. Run it by hand from any directory, one instance per Docker
+# engine: the cluster's fixed subnet admits only one.
 #
-#   $1   Compute hours for the run. Setup comes out of the same budget, and
-#        the standard tier refuses less than 12.
-#   $2   The test name, e.g. bdb-kv-durability-v2. Reports compare runs that
-#        share a name.
+#   $1         Seconds of workload, default 60.
+#   WORKLOAD   register (default), checked linearizable by Knossos, or
+#              append, checked strict serializable by Elle.
 set -euo pipefail
 ```
 
