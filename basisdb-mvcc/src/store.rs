@@ -23,8 +23,7 @@ use thiserror::Error;
 use crate::txn::{self, Compare, Conflict, Op, Response, Txn, TxnOutcome};
 use crate::value::Value;
 
-/// On one Raft range this is the applying log index; interval-time timestamps
-/// come later.
+/// On one Raft range this is the applying log index.
 pub type Version = u64;
 
 pub(crate) type Versioned = (Vec<u8>, Reverse<Version>);
