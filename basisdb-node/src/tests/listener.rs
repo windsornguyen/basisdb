@@ -32,7 +32,9 @@ async fn invariant_connections_past_the_cap_are_refused_not_fatal() -> Result<()
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let app = Router::new().route("/", get(|| async { "ok" }));
-    tokio::spawn(async move { axum::serve(Capped::new(listener, SLOTS), app).await });
+    let capped = Capped::new(listener, SLOTS);
+    let slots = capped.slots();
+    tokio::spawn(async move { axum::serve(capped, app).await });
 
     let mut held = Vec::new();
     for _ in 0..SLOTS {
@@ -48,14 +50,8 @@ async fn invariant_connections_past_the_cap_are_refused_not_fatal() -> Result<()
     assert!(matches!(read, Ok(0) | Err(_)), "a connection past the cap was served: {read:?}");
 
     drop(held.pop());
-    let mut served = String::new();
-    for _ in 0..100 {
-        served = answers(addr).await.unwrap_or_default();
-        if served.ends_with("ok") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    drop(tokio::time::timeout(Duration::from_secs(5), slots.acquire()).await??);
+    let served = answers(addr).await?;
     assert!(served.ends_with("ok"), "a freed slot was not reused: {served:?}");
     Ok(())
 }

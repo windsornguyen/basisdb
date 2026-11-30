@@ -28,6 +28,8 @@ pub(crate) enum Applying {
     Install(SnapshotMeta, Box<KvState>),
     /// Leadership was lost with the commit index here, so waiters past it fail now.
     Fail(LogIndex),
+    /// The image writer finished, so the applier may image the state again.
+    Imaged,
     Stop,
 }
 
@@ -238,11 +240,13 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    /// The image writer synced a snapshot through `index`, so the log may drop what it covers.
+    /// The image writer synced a snapshot through `index`, so the log may drop what it covers
+    /// and the applier may image again.
     fn compact(&mut self, index: LogIndex) {
         if let Ok(effects) = self.node.compact(index) {
             self.route(effects, self.node.is_leader());
         }
+        self.io.hand(Applying::Imaged);
     }
 
     /// Close every gap once: propose, send early, persist, send late, hand, answer, publish.
@@ -326,7 +330,7 @@ impl<I: Io> Ready<I> {
             self.handed = self.handed.max(meta.index);
             self.io.hand(Applying::Install(meta, Box::new(state)));
         }
-        let through = self.node.commit_index().min(self.staged.persistent().log.last_index());
+        let through = self.node.commit_index();
         if through <= self.handed {
             return;
         }

@@ -13,8 +13,8 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail, ensure};
-use dedalus_raft::raft::{Message, Payload, Persistent};
-use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
+use dedalus_raft::raft::{InstallSnapshotRequest, Message, Payload, Persistent};
+use dedalus_raft::{Command, LogIndex, NodeId, RaftNode, SnapshotMeta, SnapshotOutcome, Term};
 
 use crate::command::KvState;
 use crate::config::raft_config;
@@ -49,6 +49,7 @@ impl Rng {
 enum Effect {
     Wrote(Box<Persistent>),
     Sent(Message),
+    SnapshotSent(NodeId, Term),
     Landed(LogIndex),
     Waited(LogIndex, Term),
     Failed,
@@ -65,7 +66,9 @@ impl Io for SimIo {
         self.effects.borrow_mut().push(Effect::Sent(message));
     }
 
-    fn send_snapshot(&mut self, _to: NodeId, _term: Term) {}
+    fn send_snapshot(&mut self, to: NodeId, term: Term) {
+        self.effects.borrow_mut().push(Effect::SnapshotSent(to, term));
+    }
 
     fn write(&mut self, _record: &Record, durable: &Persistent) -> Result<(), RuntimeError> {
         self.effects.borrow_mut().push(Effect::Wrote(Box::new(durable.clone())));
@@ -86,7 +89,7 @@ impl Io for SimIo {
                 batch.through,
             ),
             Applying::Install(meta, _) => Effect::Installed(meta.index),
-            Applying::Stop => return,
+            Applying::Imaged | Applying::Stop => return,
         };
         self.effects.borrow_mut().push(effect);
     }
@@ -158,7 +161,7 @@ fn check(
             );
             seen.durable = Some((**durable).clone());
         }
-        Effect::Sent(message) => check_ack(slot, seen.durable.as_ref(), message)?,
+        Effect::Sent(message) => check_ack(slot, seen, message)?,
         Effect::Landed(index) => {
             ensure!(
                 *index >= seen.file,
@@ -166,7 +169,7 @@ fn check(
             );
             seen.file = *index;
         }
-        Effect::Failed => {}
+        Effect::Failed | Effect::SnapshotSent(..) => {}
         Effect::Waited(index, _) => {
             ensure!(
                 *index > seen.applied,
@@ -201,8 +204,9 @@ fn check(
     Ok(())
 }
 
-/// A follower's ack or vote leaves only once its WAL holds what it acknowledges.
-fn check_ack(slot: usize, durable: Option<&Persistent>, message: &Message) -> Result<()> {
+/// A follower's ack or vote leaves only once its WAL or snapshot file holds what it acknowledges.
+fn check_ack(slot: usize, seen: &Seen, message: &Message) -> Result<()> {
+    let durable = seen.durable.as_ref();
     match &message.payload {
         Payload::AppendResponse(response) if response.success => {
             let written = durable.map_or(0, |durable| durable.log.last_index());
@@ -220,6 +224,14 @@ fn check_ack(slot: usize, durable: Option<&Persistent>, message: &Message) -> Re
                 voted,
                 "replica {slot} granted a vote in term {} before writing it",
                 message.term
+            );
+        }
+        Payload::InstallSnapshotResponse(response) if response.success => {
+            let index = response.last_included_index;
+            let written = durable.map_or(0, |durable| durable.log.last_index());
+            ensure!(
+                seen.file.max(written) >= index,
+                "replica {slot} acked snapshot {index} before its file or WAL held it"
             );
         }
         _ => {}
@@ -268,6 +280,7 @@ struct Cluster {
     log: BTreeMap<LogIndex, Term>,
     rng: Rng,
     proposals: u64,
+    installs: usize,
 }
 
 impl Cluster {
@@ -280,6 +293,7 @@ impl Cluster {
             log: BTreeMap::new(),
             rng: Rng(seed | 1),
             proposals: 0,
+            installs: 0,
         })
     }
 
@@ -300,6 +314,17 @@ impl Cluster {
             check(slot, &mut replica.seen, effect, &mut self.log)?;
             match effect {
                 Effect::Sent(message) => self.network.push(message.clone()),
+                Effect::SnapshotSent(to, term) => {
+                    let meta = replica.ready.node.snapshot_meta_at(replica.seen.file);
+                    let payload = Payload::InstallSnapshotRequest(InstallSnapshotRequest { meta });
+                    self.network.push(Message {
+                        from: node_id(slot),
+                        to: *to,
+                        term: *term,
+                        payload,
+                    });
+                }
+                Effect::Installed(_) => self.installs += 1,
                 Effect::Applied(_, through) => applied = Some(*through),
                 _ => {}
             }
@@ -325,10 +350,11 @@ impl Cluster {
             85..=89 => self.compact(),
             90..=94 => {
                 let at = self.rng.below(self.network.len().max(1));
-                if at < self.network.len() {
-                    self.network.swap_remove(at);
+                if at >= self.network.len() {
+                    return Ok(());
                 }
-                Ok(())
+                let lost = self.network.swap_remove(at);
+                self.report(&lost, SnapshotOutcome::Failed)
             }
             95..=97 => {
                 if let Some(message) = self.network.last().cloned() {
@@ -347,7 +373,24 @@ impl Cluster {
         let message = self.network.swap_remove(self.rng.below(self.network.len()));
         let slot = slot_of(message.to);
         let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
-        replica.ready.input(Input::Message(message));
+        if !matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
+            replica.ready.input(Input::Message(message));
+            return self.turn(slot);
+        }
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        replica.ready.input(Input::Install(message.clone(), Box::new(KvState::new()), reply));
+        self.turn(slot)?;
+        self.report(&message, SnapshotOutcome::Delivered)
+    }
+
+    /// Tell a snapshot's sender how its transfer ended, as the transport does.
+    fn report(&mut self, message: &Message, outcome: SnapshotOutcome) -> Result<()> {
+        if !matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
+            return Ok(());
+        }
+        let slot = slot_of(message.from);
+        let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
+        replica.ready.input(Input::SnapshotReport(message.to, outcome));
         self.turn(slot)
     }
 
@@ -393,9 +436,12 @@ impl Cluster {
         let Some(replica) = self.replicas[slot].take() else { return Ok(()) };
         let file = replica.seen.file;
         let durable = replica.seen.durable;
-        self.network.retain(|message| slot_of(message.to) != slot);
+        let (lost, kept) = std::mem::take(&mut self.network)
+            .into_iter()
+            .partition(|message| slot_of(message.to) == slot);
+        self.network = kept;
         self.replicas[slot] = Some(boot(slot, durable, file)?);
-        Ok(())
+        lost.iter().try_for_each(|message: &Message| self.report(message, SnapshotOutcome::Failed))
     }
 
     /// Stop every replica through its loop: the turn finishes, so nothing staged is left unwritten.
@@ -439,6 +485,7 @@ impl Cluster {
 /// happens, with entries committing in every seed.
 #[test]
 fn invariant_ready_loop_keeps_persist_send_apply_order() -> Result<()> {
+    let mut installs = 0;
     for seed in 1..=SEEDS {
         let mut cluster = Cluster::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))?;
         for step in 0..STEPS {
@@ -446,6 +493,8 @@ fn invariant_ready_loop_keeps_persist_send_apply_order() -> Result<()> {
         }
         cluster.stop()?;
         ensure!(!cluster.log.is_empty(), "seed {seed} committed no entry");
+        installs += cluster.installs;
     }
+    ensure!(installs > 0, "no seed installed a snapshot");
     Ok(())
 }

@@ -17,7 +17,7 @@ use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 
 use super::group::Group;
-use super::put_command;
+use super::{put_command, until};
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, StoreConfig};
@@ -117,17 +117,12 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
     drivers.push(tokio::spawn(runtimes[2].clone().run()));
 
     let name = KvName::new("test", "key")?;
-    let started = tokio::time::Instant::now();
-    let installed = loop {
+    let installed = until(&[&runtimes[2]], || async {
         let generation = states[2].read().await.record(&name)?.map(|record| record.generation);
-        if generation == Some(last.generation) {
-            break true;
-        }
-        if started.elapsed() > INSTALL_DEADLINE {
-            break false;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+        Ok(generation == Some(last.generation))
+    })
+    .await
+    .is_ok();
     let late_mode = runtimes[2].mode();
     for task in drivers {
         task.abort();

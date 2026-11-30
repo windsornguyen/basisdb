@@ -69,8 +69,7 @@ impl RaftRuntime {
             parked.wal.write(&record)?;
             return Ok(parked.staged.persistent().clone());
         }
-        let mut ended = self.shared.ended.subscribe();
-        let _ = ended.wait_for(|ended| *ended).await;
+        self.ended().await;
         lock_std(&self.shared.stopped).clone().ok_or(RuntimeError::Failed)
     }
 
@@ -89,14 +88,20 @@ impl RaftRuntime {
         let stale = self.config.stale_dir(stale);
         while let Err(lost) = self.request_rejoin(rollback, &stale).await {
             error!(error = %lost, "rejoin failed");
-            *lock_std(&self.quorum_lost) = Some(lost.to_string());
+            self.lose_quorum(Some(lost.to_string()));
             sleep(REJOIN_INTERVAL).await;
         }
         self.wait_until_voting().await;
-        *lock_std(&self.quorum_lost) = None;
         remove_stale(&self.config).map_err(|source| RuntimeError::Retire { dir: stale, source })?;
+        self.lose_quorum(None);
         info!(member = %self.member, "rejoined as a voter and removed stale state");
         Ok(())
+    }
+
+    /// Record why this member cannot serve, and wake status watchers to read the new mode.
+    fn lose_quorum(&self, lost: Option<String>) {
+        *lock_std(&self.quorum_lost) = lost;
+        self.shared.status.send_modify(|_| {});
     }
 
     async fn request_rejoin(&self, rollback: &Rollback, stale: &Path) -> Result<(), QuorumLost> {
@@ -180,7 +185,7 @@ impl RaftRuntime {
 
     /// Wait until a learner holds everything committed when the wait began (§4.2.1:
     /// catch a new server up as a non-voting member before it votes).
-    async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
+    pub(crate) async fn wait_until_caught_up(&self, learner: NodeId) -> Result<(), ConnectError> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         self.ask(Input::CaughtUp(learner, reply))?;
         self.await_answer(answer, CATCH_UP_TIMEOUT, CAUGHT_UP).await

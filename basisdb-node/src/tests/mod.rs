@@ -376,6 +376,30 @@ async fn wait_for_cluster_leader(runtimes: &[Arc<RaftRuntime>], nodes: &[usize])
         .ok_or_else(|| anyhow::anyhow!("Raft cluster did not elect exactly one leader"))
 }
 
+/// Wait until `check` holds, checking again whenever any of `runtimes` publishes a status.
+pub(super) async fn until<Fut>(
+    runtimes: &[&RaftRuntime],
+    mut check: impl FnMut() -> Fut,
+) -> Result<()>
+where
+    Fut: Future<Output = Result<bool>>,
+{
+    let mut statuses: Vec<_> = runtimes.iter().map(|runtime| runtime.status()).collect();
+    let held = async {
+        loop {
+            for status in &mut statuses {
+                status.borrow_and_update();
+            }
+            if check().await? {
+                return Ok::<(), anyhow::Error>(());
+            }
+            let changes = statuses.iter_mut().map(|status| Box::pin(status.changed()));
+            futures_util::future::select_all(changes).await.0?;
+        }
+    };
+    tokio::time::timeout(WAIT_LIMIT, held).await?
+}
+
 /// Evaluate `check` after every turn any of `nodes` publishes, until it yields a value.
 async fn until_status<T>(
     runtimes: &[Arc<RaftRuntime>],

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use object_store::memory::InMemory;
 
 use super::incarnation::{Running, data_dir, rollback_configs, wait_for_mode, wait_for_voters};
@@ -95,14 +95,8 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
 /// WAL lock the next boot or the recover then takes.
 async fn crash(node: Running) -> Result<()> {
     node.runtime.crash();
-    let runtime = node.stop().await?;
-    for _ in 0..500 {
-        if Arc::strong_count(&runtime) == 1 {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    bail!("a peer stream still holds the crashed runtime")
+    drop(node.stop().await?);
+    Ok(())
 }
 
 fn take(nodes: &mut [Option<Running>], node: usize) -> Result<Running> {

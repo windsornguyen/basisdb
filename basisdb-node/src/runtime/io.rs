@@ -101,6 +101,7 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         imaging: imaging.clone(),
         imaged: runtime.snapshotted,
         applied: node.last_applied(),
+        meta: node.snapshot_meta_at(node.last_applied()),
         waiters: HashMap::new(),
     };
     let disk = Disk {
@@ -112,10 +113,13 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
         applies,
     };
     let range = shared.range;
+    let ending = Arc::new(Ending(shared.clone()));
+    let held = ending.clone();
     let ready = spawn(format!("raft-{range}"), move || {
+        let _held = held;
         let mut ready = Ready::new(node, staged, disk);
         let ended = ready.run(&inputs, &|| shared.failed.load(Ordering::Acquire));
-        let result = match ended {
+        match ended {
             Ok(Ended::Stopped) => {
                 *lock_std(&shared.stopped) = Some(ready.staged.persistent().clone());
                 Ok(())
@@ -125,20 +129,30 @@ pub(super) fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, Ru
                 shared.failed.store(true, Ordering::Release);
                 Err(error)
             }
-        };
-        shared.ended.send_replace(true);
-        result
+        }
     })?;
     let failed = runtime.shared.clone();
+    let held = ending.clone();
     let apply = spawn(format!("apply-{range}"), move || {
+        let _held = held;
         applier.run(&applying).inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     let (on_disk, config, inputs) =
         (runtime.on_disk.clone(), runtime.config.clone(), runtime.inputs.clone());
     let image = spawn(format!("image-{range}"), move || {
+        let _held = ending;
         write_images(&imaged, &on_disk, &config, &imaging, &inputs)
     })?;
     Ok(Threads { ready, apply, image })
+}
+
+/// Marks the loop ended once the last of its threads, and the files they hold, let go of it.
+struct Ending(Arc<Shared>);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.ended.send_replace(true);
+    }
 }
 
 /// Run `work` on a named thread with the async runtime entered, and return its result later.

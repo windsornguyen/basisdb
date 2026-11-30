@@ -9,14 +9,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use dedalus_raft::ConfigChange;
+use dedalus_raft::{ConfigChange, NodeId};
 
 use super::group::Group;
 use super::incarnation::{Running, Sockets, copy_dir};
-use super::{test_config, wait_for_cluster_leader};
+use super::{test_config, until, wait_for_cluster_leader};
 use crate::command::KvCommand;
 use crate::config::NodeConfig;
 use crate::incarnation::{MemberId, Slot};
@@ -27,9 +26,6 @@ const VOTERS: u32 = 3;
 const JOINING: usize = 3;
 /// The voter that is down while it joins.
 const MISSED: usize = 2;
-/// How long the restarted voter may take to follow the leader and catch up.
-const CATCH_UP: Duration = Duration::from_secs(10);
-const POLL: Duration = Duration::from_millis(10);
 
 /// A voter that was down while node 3 joined at a new address, became a voter
 /// and took leadership, restarts knowing only its configured peers. Its first
@@ -66,10 +62,7 @@ async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> R
     let route =
         KvCommand::SetPeer { slot: joining.slot(), raft_addr, client_addr, member: joining };
     survivors.propose(route).await?;
-    for change in [ConfigChange::AddLearner(joining.node()), ConfigChange::AddVoter(joining.node())]
-    {
-        change_until_committed(&survivors, &change).await?;
-    }
+    add_voter(&survivors, joining.node()).await?;
     survivors
         .call(|leader| survivors.runtime(leader).transfer_leadership(joining.node()))
         .await??;
@@ -78,17 +71,11 @@ async fn invariant_member_follows_a_leader_whose_address_it_never_applied() -> R
     let target = leader_state.read().await.applied;
 
     let restarted = Running::boot(rebooted, &sockets[MISSED]).await?;
-    let caught_up = async {
-        loop {
-            let mode = restarted.runtime.mode();
-            let applied = restarted.state.read().await.applied;
-            if mode == "follower" && applied >= target {
-                return;
-            }
-            tokio::time::sleep(POLL).await;
-        }
-    };
-    if tokio::time::timeout(CATCH_UP, caught_up).await.is_err() {
+    let caught_up = until(&[&restarted.runtime], || async {
+        Ok(restarted.runtime.mode() == "follower" && restarted.state.read().await.applied >= target)
+    })
+    .await;
+    if caught_up.is_err() {
         bail!(
             "the restarted voter is {} at applied index {}, the leader applied {target}",
             restarted.runtime.mode(),
@@ -129,18 +116,17 @@ fn configs(dir: &std::path::Path, sockets: &[Arc<Sockets>]) -> Result<Vec<NodeCo
     Ok(configs)
 }
 
-/// Propose `change` on the leader until it commits. A learner that has not
-/// caught up yet is refused as a voter, and the refusal clears once it has.
-async fn change_until_committed(group: &Group, change: &ConfigChange) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + CATCH_UP;
-    loop {
-        match group.call(|leader| group.runtime(leader).change_membership(change.clone())).await? {
-            Ok(_) => return Ok(()),
-            Err(error) if tokio::time::Instant::now() < deadline => {
-                tracing::debug!(%error, "membership change refused, retrying");
-                tokio::time::sleep(POLL).await;
-            }
-            Err(error) => bail!("{change:?} never committed: {error}"),
-        }
-    }
+/// Add `joining` as a learner, then make it a voter once the leader reports it
+/// holds everything committed (§4.2.1), so the voter change is never refused.
+async fn add_voter(group: &Group, joining: NodeId) -> Result<()> {
+    let learner = ConfigChange::AddLearner(joining);
+    group.call(|leader| group.runtime(leader).change_membership(learner.clone())).await??;
+    group
+        .call(|leader| async move {
+            let runtime = group.runtime(leader);
+            runtime.wait_until_caught_up(joining).await?;
+            runtime.change_membership(ConfigChange::AddVoter(joining)).await
+        })
+        .await??;
+    Ok(())
 }

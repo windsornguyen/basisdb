@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use dedalus_raft::{Command, LogIndex, Term};
+use dedalus_raft::{Command, LogIndex, SnapshotMeta, Term};
 use tokio::sync::RwLock;
 use tracing::warn;
 
@@ -34,6 +34,8 @@ pub(super) struct Applier {
     /// The index of the newest image taken or snapshot installed.
     pub(super) imaged: LogIndex,
     pub(super) applied: LogIndex,
+    /// What a snapshot of the state at `applied` covers.
+    pub(super) meta: SnapshotMeta,
     pub(super) waiters: HashMap<LogIndex, (Term, Reply<KvApplyResult>)>,
 }
 
@@ -46,8 +48,9 @@ impl Applier {
                     self.waiters.insert(index, (term, reply));
                 }
                 Applying::Fail(above) => self.fail(above),
-                Applying::Install(meta, state) => self.install(meta.index, *state),
+                Applying::Install(meta, state) => self.install(meta, *state),
                 Applying::Apply(batch) => self.apply(batch)?,
+                Applying::Imaged => self.image()?,
                 Applying::Stop => break,
             }
         }
@@ -60,7 +63,8 @@ impl Applier {
         }
     }
 
-    fn install(&mut self, index: LogIndex, mut restored: KvState) {
+    fn install(&mut self, meta: SnapshotMeta, mut restored: KvState) {
+        let index = meta.index;
         for (slot, addr) in &restored.peers {
             self.shared.transport.add(*slot, *addr);
         }
@@ -72,7 +76,10 @@ impl Applier {
         restored.snapshots_installed = state.snapshots_installed + 1;
         *state = restored;
         drop(state);
-        self.applied = self.applied.max(index);
+        if index > self.applied {
+            self.applied = index;
+            self.meta = meta;
+        }
         self.imaged = self.imaged.max(index);
         let _ = self.inputs.send(Input::Applied(index));
     }
@@ -89,15 +96,25 @@ impl Applier {
                 let _ = reply.send(answer(waited, term, result));
             }
         }
-        self.applied = self.applied.max(through);
-        let _ = self.inputs.send(Input::Applied(self.applied));
-        if self.applied.saturating_sub(self.imaged) >= self.config.snapshot_entries
-            && !self.imaging.swap(true, Ordering::AcqRel)
-        {
-            let image = Image::new(meta, &self.state.blocking_read())?;
-            self.imaged = self.applied;
-            let _ = self.images.send(image);
+        if through > self.applied {
+            self.applied = through;
+            self.meta = meta;
         }
+        let _ = self.inputs.send(Input::Applied(self.applied));
+        self.image()
+    }
+
+    /// Image the state once enough entries applied past the last image and no write is in
+    /// flight. A write finishing wakes this again, so the tail is imaged without a new entry.
+    fn image(&mut self) -> Result<(), RuntimeError> {
+        if self.applied.saturating_sub(self.imaged) < self.config.snapshot_entries
+            || self.imaging.swap(true, Ordering::AcqRel)
+        {
+            return Ok(());
+        }
+        let image = Image::new(self.meta.clone(), &self.state.blocking_read())?;
+        self.imaged = self.applied;
+        let _ = self.images.send(image);
         Ok(())
     }
 
@@ -162,19 +179,15 @@ pub(super) fn write_images(
 ) -> Result<(), RuntimeError> {
     while let Ok(image) = images.recv() {
         let index = image.meta.index;
-        let written = {
+        {
             let mut current = lock_std(on_disk);
-            let newer = *current >= index;
-            if !newer {
+            if *current < index {
                 crate::snapshot::write_image(&config.snapshot_dir(), &image)?;
                 *current = index;
             }
-            !newer
-        };
-        imaging.store(false, Ordering::Release);
-        if written {
-            let _ = inputs.send(Input::Compacted(index));
         }
+        imaging.store(false, Ordering::Release);
+        let _ = inputs.send(Input::Compacted(index));
     }
     Ok(())
 }
