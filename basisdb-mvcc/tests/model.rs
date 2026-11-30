@@ -22,8 +22,8 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_mvcc::{
-    Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation, Op,
-    OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
+    Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation,
+    Op, OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
     VersionError,
 };
 
