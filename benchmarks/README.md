@@ -34,12 +34,22 @@ run on a shared workstation, kept for what it found and not as results.
 
 | System | Version | How it runs | Durability |
 |---|---|---|---|
-| BasisDB | `bdb 0.1.0-alpha.2`, commit `887acfc53a4f42c1f7b11ed5fca74fdec21008bd` (main, with group commit from PR #30) | 1 node, or 3 nodes on 127.0.0.1-3; kvload over loopback HTTP through the Go client in `go/` | `disk = "stable"`: each node fsyncs its Raft log before acknowledging; the leader answers after a majority |
+| BasisDB | `bdb 0.1.0-alpha.2`, built from main; the commit for each workload is below | 1 node, or 3 nodes on 127.0.0.1-3; kvload over loopback HTTP through the Go client in `go/` | `disk = "stable"`: each node fsyncs its Raft log before acknowledging; the leader answers after a majority |
 | etcd | 3.6.17, `etcd-v3.6.17-linux-amd64.tar.gz` sha256 `5c6365e0…0909c` | 1 node, or 3 nodes on 127.0.0.1-3; kvload over loopback gRPC through `go.etcd.io/etcd/client/v3` v3.6.17 | default: every Raft entry is fsynced to the WAL before it is acknowledged |
 | Turso (MVCC) | commit `8cdb22087ac55d5c66d9e622d53f94f2344733e8`, release 0.8.0 | In process: `journal_mode = mvcc`, `BEGIN CONCURRENT`, io_uring, group commit on | `synchronous = FULL`, the default |
 | Turso (WAL) | the same commit | In process: Turso's default WAL journal, `BEGIN IMMEDIATE`, io_uring | `synchronous = FULL` |
 | SQLite | 3.50.2, bundled by rusqlite 0.37.0, the copy Turso's harness links | In process: `journal_mode = WAL`, `BEGIN IMMEDIATE`, 60 s busy timeout | `synchronous = FULL` |
 | Postgres | 18.7, built from `postgresql-18.7.tar.bz2` sha256 `441dfae4…411bfd` | Server on a Unix socket; sqlbench through the `postgres` crate, statements prepared once per connection, `SERIALIZABLE` | `fsync = on`, `synchronous_commit = on`, `wal_sync_method = fdatasync`, `full_page_writes = on` |
+
+BasisDB moved while the run went on, and each workload ran one build:
+
+| Workloads | BasisDB commit | What it adds |
+|---|---|---|
+| W3 | `887acfc53a4f42c1f7b11ed5fca74fdec21008bd` | Group commit: every queued WAL record synced with one fsync (PR #30) |
+| W1, W2, W4, W5 | `8e2719d8a9cbdd85aeb68be61456c046531d7446` | Atomic mutations in transactions (PR #33), used by W1's atomic cell, and a cap on client connections below the descriptor limit (PR #36) |
+
+`results/host.txt` records the host and versions for W3, and
+`results/host-8e2719d.txt` for the rest.
 
 Every system acknowledges a commit only after it is on stable storage. The
 settings that differ from a system's defaults:
@@ -110,13 +120,14 @@ rsync -a --exclude target --exclude .git ./ ubuntu@<address>:basisdb/
 ```
 
 On the instance, prepare the NVMe and the pinned tools, build, and run the
-workloads. `setup.sh` checks every download against its sha256.
+workloads. `setup.sh` checks every download against its sha256, and
+`<commit>` is what `git rev-parse HEAD` printed in the checkout you copied.
 
 ```console
 ~/basisdb/benchmarks/setup.sh /mnt/bench
 ~/basisdb/benchmarks/build.sh /mnt/bench
 export BENCH_WORK=/mnt/bench
-~/basisdb/benchmarks/host.sh /mnt/bench/results/host.txt 887acfc53a4f42c1f7b11ed5fca74fdec21008bd
+~/basisdb/benchmarks/host.sh /mnt/bench/results/host.txt <commit>
 ~/basisdb/benchmarks/w3.sh /mnt/bench/results
 ~/basisdb/benchmarks/w5.sh /mnt/bench/results
 ~/basisdb/benchmarks/w2.sh /mnt/bench/results
