@@ -4,14 +4,11 @@ host = "10.237.0.14"
 client_port = 19090
 raft_port = 19091
 
-[storage]
-data_dir = "/data"
-snapshot_entries = 64
-
 [durability]
 disk = "stable"
 
 [cluster]
+split_keys = ["cycle/", "fault-test", "fill/", "s/"]
 join = true
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
@@ -26,3 +23,8 @@ mode = "token"
 # Digests of the fixed test tokens in driver/workload.py.
 client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
 admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"
+
+# Last, so start-node appends the [storage] limits the driver draws for
+# each timeline.
+[storage]
+data_dir = "/data"

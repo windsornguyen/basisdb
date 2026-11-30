@@ -10,7 +10,8 @@
 # fixed subnet and container names admit only one. Its exit status is
 # Jepsen's verdict.
 #
-#   $1   Seconds of workload, default 60.
+#   $1         Seconds of workload, default 60.
+#   WORKLOAD   register (default) or append, as singleton_driver_jepsen takes.
 set -euo pipefail
 
 # The directory that holds this script, build.sh and the Compose config.
@@ -56,14 +57,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build the images and start the cluster and the Jepsen container.
+# Build the images, draw the nodes' storage limits, and start the cluster and
+# the Jepsen container.
 "$HERE/build.sh"
+"${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python driver knobs.py
 "${COMPOSE[@]}" up -d --no-build "${REPLICAS[@]}" jepsen
 
 # Disrupt the cluster in the background while Jepsen runs.
 kill_replicas &
 KILLER=$!
 
-# Run the same command Antithesis runs.
-"${COMPOSE[@]}" exec -T -e JEPSEN_TIME_LIMIT="$SECONDS_OF_WORKLOAD" jepsen \
-  /opt/antithesis/test/v1/jepsen/singleton_driver_jepsen
+# Run the same command the fault-injection harness runs.
+"${COMPOSE[@]}" exec -T -e JEPSEN_TIME_LIMIT="$SECONDS_OF_WORKLOAD" \
+  -e WORKLOAD="${WORKLOAD:-register}" jepsen \
+  /opt/harness/test/v1/jepsen/singleton_driver_jepsen

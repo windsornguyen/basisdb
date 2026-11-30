@@ -13,7 +13,7 @@ from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from antithesis import assertions
+import properties
 
 SERVICE = "basisdb.kv.v1.KvService"
 ADMIN = "basisdb.admin.v1.AdminService"
@@ -33,7 +33,12 @@ class Replica(NamedTuple):
 
 
 class Unavailable(Exception):
-    """The request never obtained a definitive response."""
+    """The request never obtained a definitive response; `code` is the
+    Connect code of a transient refusal, empty for any other cause."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class NotLeader(Unavailable):
@@ -101,10 +106,10 @@ def call(
             raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
         code = details.get("code", "")
         if code in transient:
-            raise Unavailable(str(details)) from error
+            raise Unavailable(str(details), code) from error
         refusal = not_leader(details)
         if code == "failed_precondition" and refusal is not None:
-            assertions.reachable(
+            properties.reachable(
                 "A follower names the leader's client URL",
                 {"slot": refusal.slot, "client_url": refusal.client_url},
             )
@@ -114,7 +119,7 @@ def call(
         message = details.get("message", "")
         if any(text in message for text in refused):
             raise Refused(code, message) from error
-        assertions.unreachable(
+        properties.unreachable(
             "KV API returns only expected error codes",
             {"target": target, "method": method, "details": details},
         )
@@ -172,13 +177,46 @@ def slot(member: int | str) -> int:
     return int(member) >> 32
 
 
-def leader(start: int = 0) -> Replica:
+def range_status(status: dict[str, object], key: bytes) -> dict[str, str]:
+    """The entry of a Status response for the range holding key. Each range
+    spans [startKey, endKey), and the last range's empty endKey is unbounded."""
+    for entry in status["ranges"]:
+        start = base64.b64decode(entry.get("startKey", ""))
+        end = base64.b64decode(entry.get("endKey", ""))
+        if start <= key and (not end or key < end):
+            return entry
+    raise ValueError(f"no range holds key {key!r}")
+
+
+def span(url: str, key: bytes) -> tuple[bytes, bytes]:
+    """The [start, end) of the range holding key on the node at url; an empty
+    end is unbounded."""
+    for _, start, end in spans(url):
+        if start <= key and (not end or key < end):
+            return start, end
+    raise ValueError(f"no range holds key {key!r}")
+
+
+def spans(url: str) -> list[tuple[int, bytes, bytes]]:
+    """Each range's id and [start, end) on the node at url, in key order."""
+    return [
+        (
+            int(entry["rangeId"]),
+            base64.b64decode(entry.get("startKey", "")),
+            base64.b64decode(entry.get("endKey", "")),
+        )
+        for entry in rpc(url, "Status", {})["ranges"]
+    ]
+
+
+def leader(start: int = 0, key: bytes = b"") -> Replica:
+    """The replica that leads the range holding key, trying nodes from start."""
     urls = replicas()
     for url in urls[start:] + urls[:start]:
         try:
             status = rpc(url, "Status", {})
         except Unavailable:
             continue
-        if status["mode"] == "leader":
+        if range_status(status, key).get("mode") == "leader":
             return Replica(url, slot(status["nodeId"]))
-    raise Unavailable("no replica reports leadership")
+    raise Unavailable(f"no replica leads the range holding {key!r}")

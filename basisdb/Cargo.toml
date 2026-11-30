@@ -17,12 +17,6 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
-[features]
-antithesis = ["dep:antithesis-instrumentation"]
-
-[target.'cfg(target_os = "linux")'.dependencies]
-antithesis-instrumentation = { version = "0.1.1", optional = true }
-
 [dependencies]
 basisdb-core = { workspace = true }
 basisdb-node = { workspace = true }

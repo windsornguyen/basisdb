@@ -6,9 +6,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-#[cfg(all(target_os = "linux", feature = "antithesis"))]
-use antithesis_instrumentation as _;
-
 mod config;
 
 use std::path::PathBuf;
@@ -137,7 +134,8 @@ async fn main() -> Result<()> {
         Command::Start { config } => {
             let node_config = config::load_node_config(&config)?;
             tracing::info!(path = %config.display(), "booting node");
-            basisdb_node::launch(node_config)
+            // The node's future holds its whole state machine; keep it off main's stack.
+            Box::pin(basisdb_node::launch(node_config))
                 .await
                 .map_err(|error| miette::miette!("{error:#}"))?;
         }
