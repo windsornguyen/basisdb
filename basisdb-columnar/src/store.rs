@@ -121,14 +121,14 @@ pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, St
 }
 
 /// One segment file's projected columns, read a record batch at a time.
-struct SegmentFile {
+pub(crate) struct SegmentFile {
     reader: BatchReader,
     /// Each projected column's path and type, in batch column order.
     keys: Vec<(Path, ScalarType)>,
 }
 
 impl SegmentFile {
-    fn open(file: &FsPath, paths: Option<&[Path]>) -> Result<Self, StoreError> {
+    pub(crate) fn open(file: &FsPath, paths: Option<&[Path]>) -> Result<Self, StoreError> {
         let mut keys = Vec::new();
         let mut bad_name = None;
         let reader = BatchReader::open(file, |field| {
@@ -148,6 +148,15 @@ impl SegmentFile {
         Ok(Self { reader, keys })
     }
 
+    pub(crate) fn batches(&self) -> usize {
+        self.reader.batches()
+    }
+
+    /// Reads and decodes batch `index` as a segment.
+    pub(crate) fn read(&self, index: usize) -> Result<Segment, StoreError> {
+        Ok(self.segment(&self.reader.read(index)?))
+    }
+
     fn segment(&self, batch: &RecordBatch) -> Segment {
         let columns = self
             .keys
@@ -161,6 +170,11 @@ impl SegmentFile {
             .collect();
         Segment::from_columns(batch.num_rows(), columns)
     }
+}
+
+/// The segment files of the table in `dir`, in table order.
+pub(crate) fn segment_files(dir: &FsPath) -> Result<Vec<PathBuf>, StoreError> {
+    Ok(read_catalog(dir)?.segments.iter().map(|entry| dir.join(&entry.file)).collect())
 }
 
 pub fn read_catalog(dir: &FsPath) -> Result<Catalog, StoreError> {
@@ -197,14 +211,9 @@ pub fn scan_table<T: Send, E: From<StoreError> + Send>(
         .par_iter()
         .map(|entry| SegmentFile::open(&dir.join(&entry.file), paths))
         .collect::<Result<_, _>>()?;
-    let batches: Vec<(&SegmentFile, usize)> = files
-        .iter()
-        .flat_map(|file| (0..file.reader.batches()).map(move |index| (file, index)))
-        .collect();
-    batches
-        .into_par_iter()
-        .map(|(file, index)| visit(file.segment(&file.reader.read(index)?)))
-        .collect()
+    let batches: Vec<(&SegmentFile, usize)> =
+        files.iter().flat_map(|file| (0..file.batches()).map(move |index| (file, index))).collect();
+    batches.into_par_iter().map(|(file, index)| visit(file.read(index)?)).collect()
 }
 
 /// Loads gzipped NDJSON files into a new table in `dir`. Files load in

@@ -19,6 +19,7 @@ mod bind;
 mod group;
 mod project;
 mod table;
+mod topk;
 
 use std::hash::BuildHasher;
 use std::ops::Range;
@@ -98,6 +99,11 @@ pub fn execute_table(plan: &Plan, dir: &FsPath) -> Result<Table, ExecError> {
         return project::execute(plan, &store::read_table(dir, paths.as_deref())?);
     }
     let hasher = fixed_hasher();
+    if let Some(bound) = topk::Bound::of(plan)
+        && let Some(partitioned) = topk::aggregate(plan, dir, &bound, &hasher)?
+    {
+        return Ok(merge(plan, &partitioned));
+    }
     let partitioned: Vec<Vec<Partitioned>> = store::scan_table(dir, paths.as_deref(), |segment| {
         let bound = SegmentPlan::bind(plan, &segment);
         morsels(std::slice::from_ref(&bound), |segment| segment.rows)
