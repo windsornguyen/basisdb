@@ -12,13 +12,15 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::{Compare, CompareResult, KeyRange, Op, Response, Target, Txn, Value};
+use basisdb_mvcc::{
+    Compare, CompareResult, KeyRange, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn, Value,
+};
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op::Request;
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op_result::Response as WireResponse;
 use basisdb_proto::generated::basisdb::kv::v1::{
-    Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult, PutOpResult, TxnRequest,
-    TxnResponse, compare,
+    AtomicOp, AtomicOpResult, Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult,
+    PutOpResult, TxnRequest, TxnResponse, atomic_op, compare,
 };
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
@@ -50,7 +52,9 @@ impl TxnCommand {
     /// Every key the transaction compares, reads or writes, as ranges.
     fn key_ranges(&self) -> Vec<KeyRange> {
         let ops = self.txn.success.iter().chain(&self.txn.failure).map(|op| match op {
-            Op::Put { key, .. } => (Bound::Included(key.clone()), Bound::Included(key.clone())),
+            Op::Put { key, .. } | Op::Atomic { key, .. } => {
+                (Bound::Included(key.clone()), Bound::Included(key.clone()))
+            }
             Op::DeleteRange { keys } | Op::Range { keys, .. } => keys.clone(),
         });
         self.txn.compares.iter().map(|compare| compare.keys.clone()).chain(ops).collect()
@@ -97,6 +101,9 @@ pub(crate) fn admit(request: &TxnRequest) -> Result<(TxnCommand, usize), Connect
         .flatten()
         .map(|op| match op {
             Op::Put { key, value } => key.len() + value.payload_bytes(),
+            // The value an append grows is unknown until apply, so it counts as the largest.
+            Op::Atomic { key, mutation: Mutation::AppendIfFits, .. } => key.len() + MAX_VALUE_BYTES,
+            Op::Atomic { key, param, .. } => key.len() + param.len(),
             Op::DeleteRange { .. } | Op::Range { .. } => 0,
         })
         .sum();
@@ -159,6 +166,12 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
             let op = Op::Put { key: put.key.clone(), value: Value::Bytes(put.value.clone()) };
             Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
         }
+        Some(Request::RequestAtomic(atomic)) => {
+            validate_key(&atomic.key)?;
+            validate_value(&atomic.param)?;
+            *bytes += atomic.key.len() + atomic.param.len();
+            Ok((atomic_of(atomic)?, Report::default()))
+        }
         Some(Request::RequestDeleteRange(delete)) => {
             *bytes += delete.key.len() + delete.range_end.len();
             let keys = key_range(&delete.key, &delete.range_end)?;
@@ -181,6 +194,19 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
         }
         None => Err(ConnectError::invalid_argument("an op has no request")),
     }
+}
+
+fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
+    let mutation = match wire.mutation.as_known() {
+        Some(atomic_op::Mutation::MUTATION_ADD) => Mutation::Add,
+        Some(atomic_op::Mutation::MUTATION_MAX) => Mutation::Max,
+        Some(atomic_op::Mutation::MUTATION_MIN) => Mutation::Min,
+        Some(atomic_op::Mutation::MUTATION_APPEND_IF_FITS) => Mutation::AppendIfFits,
+        Some(atomic_op::Mutation::MUTATION_UNSPECIFIED) | None => {
+            return Err(ConnectError::invalid_argument("an atomic op names no known mutation"));
+        }
+    };
+    Ok(Op::Atomic { key: wire.key.clone(), mutation, param: wire.param.clone() })
 }
 
 impl KvApi {
@@ -263,7 +289,7 @@ fn previous_keys(ops: &[Op], reports: &[Report]) -> Vec<Option<KeyRange>> {
                 Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
             }
             Op::DeleteRange { keys } if report.prev_kv => Some(keys.clone()),
-            Op::Put { .. } | Op::DeleteRange { .. } | Op::Range { .. } => None,
+            Op::Put { .. } | Op::Atomic { .. } | Op::DeleteRange { .. } | Op::Range { .. } => None,
         })
         .collect()
 }
@@ -280,6 +306,7 @@ fn op_result(
         Response::Put => {
             WireResponse::from(PutOpResult { prev_kv: previous.pop().into(), ..Default::default() })
         }
+        Response::Atomic => WireResponse::from(AtomicOpResult::default()),
         Response::DeleteRange { deleted } => WireResponse::from(DeleteRangeOpResult {
             deleted,
             prev_kvs: previous,
