@@ -96,8 +96,15 @@ gap again, so the tail of the log is imaged without waiting for a new entry.
   turn, so a deposed leader's callers learn at once.
 - **The snapshot file is never behind the WAL.** An installed snapshot is
   renamed into place and its directory synced in step 4 before the record that
-  drops the log is staged (Figure 5.3, step 5). A local compaction waits for `Compacted(index)` from the
-  image writer, which reports only a synced file.
+  drops the log is staged (Figure 5.3, step 5). A local compaction waits for
+  `Compacted(index)` from the image writer, which reports only a synced file.
+- **Compacting the log never rewrites it.** The record that drops the log is a
+  small compaction record: the hard state and the snapshot's index, term and
+  configuration, with no entries. Recovery finds the last one, starts the log
+  after its snapshot, and replays every record over it, skipping the entries
+  the snapshot covers. Once a compaction is synced, the WAL deletes its oldest
+  sealed segments while every entry they hold is at or below the snapshot, so
+  the records behind a compaction wait for one small append, never a copy.
 - **A linearizable read sees its read index.** A new leader's read waits until
   an entry of its term commits (§6.4 step 1), the loop answers `ReadIndex` once
   a quorum confirms the term, and the reader waits on `status` until the
@@ -135,6 +142,8 @@ After every turn it checks that:
   refused only by a node that does not lead,
 - the WAL never drops entries the snapshot file lacks, and a snapshot file
   never goes backwards,
+- a restarted replica's WAL recovers exactly the state its last landed record
+  left, after compactions deleted segments, including restarts right after one,
 - `Stop` through the loop waits for every record and leaves no queued input
   unwritten.
 

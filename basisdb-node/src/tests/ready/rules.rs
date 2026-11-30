@@ -80,6 +80,7 @@ pub(super) fn check(
             seen.file = *index;
         }
         Effect::Failed | Effect::SnapshotSent(..) => {}
+        Effect::Broken(error) => bail!("replica {slot}'s WAL refused a write: {error}"),
         Effect::Waited(index, _) => {
             ensure!(
                 *index > seen.applied,
@@ -180,5 +181,31 @@ pub(super) fn check_turn(slot: usize, replica: &mut Replica, effects: &[Effect])
         }
     }
     replica.reads = kept;
+    Ok(())
+}
+
+/// What a restarted replica's WAL recovers is what its last landed record left: the same hard
+/// state, the same snapshot and the same entries after it, however many segments compactions
+/// deleted.
+pub(super) fn check_recovery(
+    slot: usize,
+    recovered: &Persistent,
+    landed: &Persistent,
+) -> Result<()> {
+    let shape = |state: &Persistent| {
+        let (log, after) = (&state.log, state.log.snapshot_index() + 1);
+        let entries: Vec<(LogIndex, Term)> = log
+            .slice(after, log.last_index())
+            .iter()
+            .map(|entry| (entry.index, entry.term))
+            .collect();
+        (state.term, state.voted_for, log.snapshot_index(), log.snapshot_term(), entries)
+    };
+    ensure!(
+        shape(recovered) == shape(landed),
+        "replica {slot} recovered {:?} from a WAL whose last record left {:?}",
+        shape(recovered),
+        shape(landed)
+    );
     Ok(())
 }

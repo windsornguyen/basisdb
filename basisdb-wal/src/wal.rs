@@ -174,6 +174,25 @@ impl Wal {
         Ok(())
     }
 
+    /// Delete every sealed segment before `segment_id`, oldest first, so a crash midway leaves
+    /// the ids contiguous. The active segment is never deleted. Returns how many were deleted.
+    pub fn drop_before(&mut self, segment_id: u64) -> Result<usize> {
+        let doomed: Vec<u64> = segment::segment_ids(&self.dir)?
+            .into_iter()
+            .take_while(|id| *id < segment_id.min(self.active_id))
+            .collect();
+        for id in &doomed {
+            let len = segment::segment_len(&self.dir, *id)?;
+            let path = segment::segment_path(&self.dir, *id);
+            fs_err::remove_file(&path).map_err(|source| WalError::io(path, source))?;
+            self.total_len = self.total_len.saturating_sub(len);
+        }
+        if !doomed.is_empty() {
+            segment::sync_dir(&self.dir)?;
+        }
+        Ok(doomed.len())
+    }
+
     /// Stream every valid record in LSN order.
     pub fn records(&self) -> Result<Records<'_>> {
         if self.poisoned {

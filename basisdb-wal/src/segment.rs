@@ -133,10 +133,11 @@ pub(crate) fn segment_ids(dir: &Path) -> Result<Vec<u64>> {
         }
     }
     ids.sort_unstable();
-    for (expected, found) in ids.iter().copied().enumerate() {
-        let expected = u64::try_from(expected).map_err(|_| WalError::SegmentIdExhausted)?;
-        if found != expected {
-            return Err(WalError::MissingSegment { expected, found });
+    // Dropping segments starts at the oldest, so the ids left are contiguous from the first.
+    for pair in ids.windows(2) {
+        let expected = pair[0].checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
+        if pair[1] != expected {
+            return Err(WalError::MissingSegment { expected, found: pair[1] });
         }
     }
     Ok(ids)
@@ -249,7 +250,7 @@ fn segment_id(path: &Path) -> Result<u64> {
     stem.parse::<u64>().map_err(|_| WalError::BadSegmentName { path: path.to_path_buf() })
 }
 
-fn segment_len(dir: &Path, segment_id: u64) -> Result<u64> {
+pub(crate) fn segment_len(dir: &Path, segment_id: u64) -> Result<u64> {
     let path = segment_path(dir, segment_id);
     fs::metadata(&path).map_err(|source| WalError::io(path, source)).map(|meta| meta.len())
 }

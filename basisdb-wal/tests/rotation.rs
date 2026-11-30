@@ -101,3 +101,30 @@ fn power_loss_after_rotation_keeps_the_sealed_segment() -> anyhow::Result<()> {
     assert_eq!(stored(dir.path())?, appended[..3]);
     Ok(())
 }
+
+/// Invariant: dropping sealed segments keeps every record after them and the active segment,
+/// and the log reopens and appends after them. Witness: eight records two to a segment, a drop
+/// before segment 2, a drop that asks for every segment and keeps the active one, and a reopen.
+#[test]
+fn dropping_sealed_segments_keeps_the_rest() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut wal = Wal::open(dir.path(), options())?;
+    let mut appended = Vec::new();
+    for _ in 0..8 {
+        appended.push(wal.append(kind()?, vec![7; 1500])?);
+    }
+    wal.sync()?;
+    assert_eq!(
+        vec![0, 0, 1, 1, 2, 2, 3, 3],
+        appended.iter().map(|lsn| lsn.segment_id).collect::<Vec<_>>()
+    );
+    assert_eq!(2, wal.drop_before(2)?);
+    assert_eq!(1, wal.drop_before(u64::MAX)?);
+    drop(wal);
+
+    let kept: Vec<Lsn> = stored(dir.path())?.into_iter().map(|(lsn, _)| lsn).collect();
+    assert_eq!(appended[6..].to_vec(), kept);
+    let mut wal = Wal::open(dir.path(), options())?;
+    assert!(wal.append(kind()?, vec![7; 1500])? > appended[7]);
+    Ok(())
+}
