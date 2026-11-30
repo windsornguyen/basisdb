@@ -43,9 +43,7 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     wait_for_runtime_leader(&node.runtime).await?;
     let client_id = registered_session(&node.runtime).await?;
     node.runtime.propose(put_command(client_id, 1, false)).await?;
-    let runtime = node.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    node.shutdown().await?;
     let epoch = dir.path().join("epoch");
     copy_dir(&data_dir(&config), &epoch)?;
 
@@ -80,9 +78,7 @@ async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result
     wait_for_runtime_leader(&node.runtime).await?;
     let client_id = registered_session(&node.runtime).await?;
     node.runtime.propose(put_command(client_id, 1, false)).await?;
-    let runtime = node.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    node.shutdown().await?;
     let epoch = dir.path().join("epoch");
     copy_dir(&data_dir(&config), &epoch)?;
 
@@ -90,9 +86,7 @@ async fn invariant_proof_of_later_state_does_not_resume_earlier_copy() -> Result
     assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
     wait_for_runtime_leader(&resumed.runtime).await?;
     resumed.runtime.propose(put_command(client_id, 2, false)).await?;
-    let runtime = resumed.stop().await?;
-    runtime.shutdown().await?;
-    drop(runtime);
+    resumed.shutdown().await?;
 
     fs::remove_dir_all(data_dir(&config))?;
     copy_dir(&epoch, &data_dir(&config))?;
@@ -207,8 +201,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     // one process and keep its files open, where a real exit closes them.
     let mut rebooted = Vec::new();
     for (node, config) in nodes.into_iter().zip(&configs) {
-        let runtime = node.stop().await?;
-        runtime.shutdown().await?;
+        node.shutdown().await?;
         let disk = PathBuf::from(format!("{}-rebooted", config.storage.data_dir.as_str()));
         copy_dir(&PathBuf::from(config.storage.data_dir.as_str()), &disk)?;
         let mut config = config.clone();
@@ -248,6 +241,8 @@ async fn write_key(group: &Group) -> Result<u64> {
 pub(super) struct Running {
     pub(super) runtime: Arc<RaftRuntime>,
     pub(super) state: Arc<RwLock<KvState>>,
+    pub(super) ranges: Arc<Ranges>,
+    config: NodeConfig,
     tasks: Vec<JoinHandle<()>>,
     sockets: Arc<Sockets>,
 }
@@ -258,17 +253,27 @@ impl Running {
         let (ranges, runtime, state) = Ranges::open_first(&config).await?;
         let api = Arc::new(KvApi::new(ranges.clone()));
         let raft_app = raft_app(ranges.clone());
-        let driver = runtime.clone();
-        let tasks = vec![
+        let mut tasks = vec![
             tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
             tokio::spawn(async move { drop(axum::serve(client, kv_app(api)).await) }),
-            tokio::spawn(async move { drop(driver.run().await) }),
         ];
-        Ok(Self { runtime, state, tasks, sockets: sockets.clone() })
+        for range in ranges.iter() {
+            let driver = range.runtime.clone();
+            tasks.push(tokio::spawn(async move { drop(driver.run().await) }));
+        }
+        Ok(Self { runtime, state, ranges, config, tasks, sockets: sockets.clone() })
     }
 
     /// Abort every task, refuse connections until the next boot, and return
     /// the runtime, which no task holds any more.
+    /// Stop the node and record its clean shutdown, as SIGTERM does.
+    pub(super) async fn shutdown(self) -> Result<()> {
+        let (ranges, config) = (self.ranges.clone(), self.config.clone());
+        drop(self.stop().await?);
+        ranges.shutdown(&config).await?;
+        Ok(())
+    }
+
     pub(super) async fn stop(self) -> Result<Arc<RaftRuntime>> {
         for task in &self.tasks {
             task.abort();
@@ -378,7 +383,7 @@ pub(super) fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
     std::path::PathBuf::from(config.for_range(RangeId(1)).storage.data_dir.as_str())
 }
 
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;

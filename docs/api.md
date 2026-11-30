@@ -480,6 +480,11 @@ with `durability.disk = "rollback"` calls it on its peers when it boots without 
 is current. The leader adds the new member as a learner, waits until it catches up, then swaps it in
 for the slot's old member. `memberId` is `(slot << 32) | incarnation`.
 
+A node decides one incarnation for every range it hosts. A clean shutdown vouches for all of
+them at once, so a node resumes every range as itself or rejoins every range as a new member. A
+rejoining node calls `Rejoin` once per range, naming it in `rangeId` (0 is range 1), and each
+range's leader swaps it in.
+
 The caller presents the admin token, so a rollback-mode node whose peers require tokens needs the
 plaintext token in its own config. Only rollback-mode nodes take this key, and its digest must equal
 `admin_token_sha256`:

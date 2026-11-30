@@ -33,6 +33,7 @@ mod incarnation;
 mod leader;
 mod ranges;
 mod recover;
+mod rollback_ranges;
 mod snapshot;
 mod streams;
 mod tables;

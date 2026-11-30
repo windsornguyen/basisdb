@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
 use connectrpc::{ConnectError, ErrorDetail};
+use dedalus_raft::raft::Persistent;
 use dedalus_raft::raft::{Effects, Message};
 use dedalus_raft::{Command, CompactError, Configuration, LogIndex, NodeId, RaftNode};
 use prometheus_client::metrics::histogram::Histogram;
@@ -138,25 +139,24 @@ pub(crate) struct RaftRuntime {
 impl RaftRuntime {
     /// Decide which member this boot is, open the WAL and the snapshot file,
     /// and load the snapshot into `state`. Nothing votes or acks before this returns.
+    /// The Raft state stored for this range, which the node reads from every
+    /// range to decide one boot for all of them.
+    pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
+        validate_config(config)?;
+        Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
+    }
+
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
         range: RangeId,
         transport: Arc<PeerTransport>,
         proposals: Histogram,
+        boot: Boot,
     ) -> Result<Self, RuntimeError> {
-        validate_config(&config)?;
-        // A joining node starts with no voters and learns its configuration from the leader's log.
-        let voters = if config.join {
-            Vec::new()
-        } else {
-            config.peers.keys().map(|slot| MemberId::first(*slot).node()).collect()
-        };
-        let initial = RaftNode::new(config.consensus.clone(), &voters);
-        let mut store = RaftStore::open(&config.raft_dir(), initial.persistent().clone())?;
-        let boot = config.durability.boot(config.slot, store.persistent()).await?;
+        let mut store = RaftStore::open(&config.raft_dir(), initial_state(&config))?;
         let member = boot.member();
-        info!(%member, ?boot, "decided Raft member");
+        info!(%member, %range, ?boot, "decided Raft member");
         let mut consensus = config.consensus.clone();
         consensus.id = member.node();
         let stale = match boot {
@@ -433,6 +433,17 @@ fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Appli
     };
     let result = state.apply(index, entry);
     Applied { before, after: state.store.applied(), route, result }
+}
+
+/// A range's Raft state before its first write. A joining node starts with
+/// no voters and learns its configuration from the leader's log.
+fn initial_state(config: &NodeConfig) -> Persistent {
+    let voters = if config.join {
+        Vec::new()
+    } else {
+        config.peers.keys().map(|slot| MemberId::first(*slot).node()).collect()
+    };
+    RaftNode::new(config.consensus.clone(), &voters).persistent().clone()
 }
 
 fn validate_config(config: &NodeConfig) -> Result<(), RuntimeError> {

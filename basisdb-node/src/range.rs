@@ -21,10 +21,11 @@ use connectrpc::{ConnectError, ErrorDetail};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::RwLock;
+use tracing::info;
 
 use crate::command::KvState;
 use crate::config::{NodeConfig, RAFT_DIR, RANGES_DIR};
-use crate::incarnation::Durability;
+use crate::incarnation::digest;
 use crate::metrics::Metrics;
 use crate::runtime::{RaftRuntime, RuntimeError};
 use crate::tables::SegmentCache;
@@ -72,8 +73,6 @@ impl Span {
 pub(crate) enum RangeError {
     #[error("cluster.split_keys must be non-empty and strictly increasing; {key:?} is not")]
     UnorderedSplit { key: String },
-    #[error("durability \"rollback\" serves one range, and cluster.split_keys asks for {ranges}")]
-    RollbackRanges { ranges: usize },
     #[error(
         "{} holds Raft state from before ranges; move raft/, snapshot/ and tables/ into {}",
         data_dir.display(),
@@ -102,12 +101,11 @@ pub(crate) struct Ranges {
 }
 
 impl Ranges {
-    /// Open one runtime per span of `config.split_keys`. Nothing votes or acks before this returns.
+    /// Open one runtime per span of `config.split_keys`, every one as the
+    /// member that one boot decision names from all their stored states.
+    /// Nothing votes or acks before this returns.
     pub(crate) async fn open(config: &NodeConfig) -> Result<Self, RangeError> {
         let spans = spans(&config.split_keys)?;
-        if spans.len() > 1 && matches!(config.durability, Durability::Rollback(_)) {
-            return Err(RangeError::RollbackRanges { ranges: spans.len() });
-        }
         let data_dir = Path::new(config.storage.data_dir.as_str());
         if data_dir.join(RAFT_DIR).exists() {
             return Err(RangeError::LegacyLayout { data_dir: data_dir.to_path_buf() });
@@ -115,6 +113,12 @@ impl Ranges {
         let transport =
             Arc::new(PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay));
         let metrics = Arc::new(Metrics::new());
+        let states = spans
+            .iter()
+            .map(|(id, _)| RaftRuntime::stored_state(&config.for_range(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let boot =
+            config.durability.boot(config.slot, &states).await.map_err(RuntimeError::from)?;
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
             let range_config = config.for_range(id);
@@ -125,12 +129,26 @@ impl Ranges {
                 id,
                 transport.clone(),
                 metrics.proposals(id),
+                boot,
             )
             .await?;
             let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
             ranges.push(Range { id, span, runtime: Arc::new(runtime), state, tables });
         }
         Ok(Self { hosted: ranges, transport, metrics })
+    }
+
+    /// Persist every range's Raft state and vouch for all of it at once in the
+    /// incarnation counter, so the next boot resumes every range or none.
+    pub(crate) async fn shutdown(&self, config: &NodeConfig) -> Result<(), RuntimeError> {
+        let mut states = Vec::with_capacity(self.hosted.len());
+        for range in &self.hosted {
+            states.push(range.runtime.flush().await?);
+        }
+        let member = self.first().runtime.member();
+        config.durability.release(member, &digest(&states)?).await?;
+        info!(%member, ranges = states.len(), "recorded a clean shutdown");
+        Ok(())
     }
 
     pub(crate) fn metrics(&self) -> &Metrics {
