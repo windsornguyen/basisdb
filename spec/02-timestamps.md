@@ -255,6 +255,12 @@ The order of a write is:
 Replication overlaps the wait. A single-range write waits about twice the
 provider's uncertainty from step 1. A cross-range write waits about the
 admission lead plus twice the uncertainty, which overlaps its admission round.
+Write latency therefore depends on the host's clock. A hardware clock with a
+published error bound gives an interval tens of microseconds wide. A host whose
+only source is NTP gets the root distance of its NTP path, which ranges from
+under a millisecond to tens of milliseconds over the internet, and every write
+on it waits that long. Operators measure their interval width before choosing
+a platform.
 
 **Why writes wait.** Suppose `T1` is acknowledged before `T2` starts. At the
 acknowledgment real time is past `t1`, because `earliest > t1`. `T2` takes a
