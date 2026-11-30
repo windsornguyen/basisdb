@@ -182,12 +182,16 @@ class LivenessRules:
             state.update(
                 voters=voters, learners=learners, leader=leader_at.applied, nodes=described_nodes
             )
-            serving = [nodes[node] for node in voters + learners]
+            serving = voters + learners
             state["campaigning"] = [
-                p.node for p in serving if p is None or p.mode not in ("leader", "follower")
+                node
+                for node in serving
+                if nodes[node] is None or nodes[node].mode not in ("leader", "follower")
             ]
             state["behind"] = [
-                p.node for p in serving if p is None or p.applied < leader_at.applied
+                node
+                for node in serving
+                if nodes[node] is None or nodes[node].applied < leader_at.applied
             ]
             return not state["campaigning"] and not state["behind"]
 
