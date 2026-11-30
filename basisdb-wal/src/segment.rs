@@ -59,9 +59,27 @@ fn recover_last(dir: &Path, segment_id: u64, segment_size: u64) -> Result<u64> {
         }
     };
     if len != physical_len {
+        ensure_unsynced(dir, segment_id, len, physical_len)?;
         truncate_segment(dir, segment_id, len)?;
     }
     Ok(len)
+}
+
+/// Refuse to cut the log at `cut` when a record past it says a sync had already covered `cut`:
+/// the break is then damage to acknowledged records, not a write the crash cut short.
+fn ensure_unsynced(dir: &Path, segment_id: u64, cut: u64, physical_len: u64) -> Result<()> {
+    let tail = usize::try_from(physical_len - cut).map_err(|_| WalError::SegmentIdExhausted)?;
+    let mut bytes = vec![0; tail];
+    read_at(dir, segment_id, cut, &mut bytes)?;
+    let magic = format::MAGIC.to_le_bytes();
+    let starts = memchr::memmem::find_iter(&bytes, &magic);
+    match starts.filter_map(|start| format::header_synced(&bytes[start..])).max() {
+        Some(synced) if synced > cut => Err(WalError::CorruptRecord {
+            lsn: Lsn { segment_id, offset: cut },
+            reason: Corruption::SyncedDamage { synced },
+        }),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) struct SegmentReader {

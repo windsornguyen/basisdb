@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 crc32fast = { workspace = true }
+memchr = "2"
 fs-err = { version = "3", default-features = false }
 thiserror = { workspace = true }
 

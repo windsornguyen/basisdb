@@ -11,8 +11,8 @@ use crc32fast::Hasher;
 use crate::error::{Corruption, Result, WalError};
 use crate::record::{Lsn, Record, RecordKind};
 
-pub(crate) const MAGIC: u32 = 0x4339_574c; // Version 1 signature; independent of the crate name.
-pub(crate) const VERSION: u16 = 1;
+/// Marks the start of a record, whatever the crate is named.
+pub(crate) const MAGIC: u32 = 0x4339_574c;
 pub(crate) const HEADER_LEN: usize = 32;
 pub(crate) const HEADER_LEN_U64: u64 = 32;
 const HEADER_CRC_END: usize = 28;
@@ -28,16 +28,19 @@ pub(crate) enum ReadOne {
     Incomplete,
 }
 
-pub(crate) fn encode_record(kind: RecordKind, payload: &[u8]) -> Result<Vec<u8>> {
+/// `synced` is how far into its segment the last completed sync reached when this record was
+/// written, so recovery can tell damage to synced bytes from a write a crash cut short.
+pub(crate) fn encode_record(kind: RecordKind, payload: &[u8], synced: u64) -> Result<Vec<u8>> {
     let encoded_len = encoded_len(payload.len())?;
     let payload_len = u32::try_from(payload.len())
         .map_err(|_| WalError::PayloadTooLarge { len: payload.len() })?;
     let mut header = [0_u8; HEADER_LEN];
     header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-    header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    // Bytes 4 and 5 stay zero, room for a format version if one is ever needed.
     header[6..8].copy_from_slice(&kind.get().to_le_bytes());
     header[8..12].copy_from_slice(&payload_len.to_le_bytes());
     header[12..16].copy_from_slice(&crc32(payload).to_le_bytes());
+    header[16..24].copy_from_slice(&synced.to_le_bytes());
     let header_crc = crc32(&header[..HEADER_CRC_END]);
     header[28..32].copy_from_slice(&header_crc.to_le_bytes());
 
@@ -122,6 +125,15 @@ pub(crate) fn record_extent(header: &[u8; HEADER_LEN]) -> u64 {
     }
 }
 
+/// The synced offset a well-formed header at `bytes[..HEADER_LEN]` carries, or `None` when the
+/// bytes are not one.
+pub(crate) fn header_synced(bytes: &[u8]) -> Option<u64> {
+    let header: &[u8; HEADER_LEN] = bytes.get(..HEADER_LEN)?.try_into().ok()?;
+    let checked =
+        read_u32(header, 0) == MAGIC && crc32(&header[..HEADER_CRC_END]) == read_u32(header, 28);
+    checked.then(|| u64::from_le_bytes(header[16..24].try_into().unwrap_or_default()))
+}
+
 pub(crate) fn encoded_len(payload_len: usize) -> Result<usize> {
     u32::try_from(payload_len).map_err(|_| WalError::PayloadTooLarge { len: payload_len })?;
     HEADER_LEN.checked_add(payload_len).ok_or(WalError::PayloadTooLarge { len: payload_len })
@@ -156,13 +168,6 @@ fn decode_header(header: &[u8; HEADER_LEN], lsn: Lsn) -> Result<RecordKind> {
     let magic = read_u32(header, 0);
     if magic != MAGIC {
         return Err(WalError::CorruptRecord { lsn, reason: Corruption::BadMagic { found: magic } });
-    }
-    let version = read_u16(header, 4);
-    if version != VERSION {
-        return Err(WalError::CorruptRecord {
-            lsn,
-            reason: Corruption::UnsupportedVersion { found: version },
-        });
     }
     if crc32(&header[..HEADER_CRC_END]) != read_u32(header, 28) {
         return Err(WalError::CorruptRecord { lsn, reason: Corruption::HeaderChecksum });
