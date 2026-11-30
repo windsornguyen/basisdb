@@ -133,9 +133,21 @@ func put(key, value string) *kvv1.Op {
 	return &kvv1.Op{Request: &kvv1.Op_RequestPut{RequestPut: &kvv1.PutOp{Key: []byte(key), Value: []byte(value)}}}
 }
 
-// followerOf returns a node that does not lead range id.
+// followerOf returns a node that follows range id and already knows its
+// leader, so its NotLeader refusal names where to go.
 func (c *cluster) followerOf(t *testing.T, id uint64) string {
 	t.Helper()
+	for range 500 {
+		if url := c.informedFollower(id); url != "" {
+			return url
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no node follows range %d with a known leader", id)
+	return ""
+}
+
+func (c *cluster) informedFollower(id uint64) string {
 	for _, url := range c.urls {
 		client, _ := New([]string{url}, "")
 		status, err := client.at(url).Status(context.Background(), connect.NewRequest(&kvv1.StatusRequest{}))
@@ -143,12 +155,11 @@ func (c *cluster) followerOf(t *testing.T, id uint64) string {
 			continue
 		}
 		for _, r := range status.Msg.GetRanges() {
-			if r.GetRangeId() == id && r.GetMode() != "leader" {
+			if r.GetRangeId() == id && r.GetMode() != "leader" && r.GetLeaderSlot() != 0 {
 				return url
 			}
 		}
 	}
-	t.Fatalf("no node follows range %d", id)
 	return ""
 }
 
