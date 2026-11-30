@@ -287,6 +287,20 @@ export const release = workflow({
           uses: releasePleaseV4,
           with: {token: stepOutput('cind-token', 'token')},
         },
+        // Go resolves a module in go/ only from tags prefixed with its directory.
+        {
+          name: 'Go module tag',
+          if: eq(stepOutput('release-please', 'release_created'), 'true'),
+          env: {GH_TOKEN: stepOutput('cind-token', 'token')},
+          run: run(
+            'gh',
+            'api',
+            '--method=POST',
+            format('repos/{0}/git/refs', github.repository),
+            format('--raw-field=ref=refs/tags/go/{0}', stepOutput('release-please', 'tag_name')),
+            format('--raw-field=sha={0}', github.sha),
+          ),
+        },
       ],
     }),
     binaries,

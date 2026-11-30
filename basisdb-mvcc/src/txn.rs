@@ -12,6 +12,7 @@ use std::ops::{Bound, RangeBounds};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::mutation::Mutation;
 use crate::store::{Event, Page, Record, Version};
 use crate::value::Value;
 
@@ -61,6 +62,12 @@ pub enum Op {
     DeleteRange {
         keys: KeyRange,
     },
+    /// Write `mutation` of the key's value at this entry and `param`.
+    Atomic {
+        key: Vec<u8>,
+        mutation: Mutation,
+        param: Vec<u8>,
+    },
     /// Read the live keys in `keys`, at most `limit` of them, seeing the
     /// earlier operations of the same transaction.
     Range {
@@ -74,6 +81,7 @@ pub enum Op {
 pub enum Response {
     Put,
     DeleteRange { deleted: u64 },
+    Atomic,
     Range(Page),
 }
 
@@ -91,6 +99,8 @@ pub enum Conflict {
     VersionNotIncreasing { version: Version, last: Version },
     #[error("Key {} is written twice in one branch of the transaction.", .key.escape_ascii())]
     DuplicateKey { key: Vec<u8> },
+    #[error("Key {} holds a document, and an atomic mutation needs bytes.", .key.escape_ascii())]
+    NotBytes { key: Vec<u8> },
 }
 
 impl Compare {
@@ -125,7 +135,7 @@ impl Compare {
 pub(crate) fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
     let mut puts = BTreeSet::new();
     for op in ops {
-        let Op::Put { key, .. } = op else { continue };
+        let (Op::Put { key, .. } | Op::Atomic { key, .. }) = op else { continue };
         let deleted =
             ops.iter().any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
         if deleted || !puts.insert(key) {

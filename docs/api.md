@@ -551,8 +551,8 @@ the `failure` ops otherwise, in one Raft entry. A compare names a `target` (`TAR
 `TARGET_CREATE`, `TARGET_MOD` or `TARGET_VALUE`), a `result` (`RESULT_EQUAL` by default,
 `RESULT_NOT_EQUAL`, `RESULT_GREATER` or `RESULT_LESS`) and the value to compare in `version`,
 `createRevision`, `modRevision` or `value`. A key that does not exist compares as version, create
-and mod revision 0, and fails every value compare. An op is a `requestPut`, a `requestDeleteRange` or
-a `requestRange`, and a branch writes each key at most once. Failed compares are not an error: the
+and mod revision 0, and fails every value compare. An op is a `requestPut`, a `requestDeleteRange`, a
+`requestAtomic` or a `requestRange`, and a branch writes each key at most once. Failed compares are not an error: the
 response has no `succeeded` and carries the failure ops' results.
 
 An append compares the head's `modRevision` with the one the writer last read, which is 0 for a
@@ -584,6 +584,40 @@ at the transaction's revision, so its `revision` must be 0, and its `count` is t
 returned. With a `clientId` from `RegisterSession` and a `sequence`, a retried transaction returns
 its first result instead of applying twice, as `Put` does.
 
+#### Atomic mutations
+
+A `requestAtomic` combines a key's value with `param` when the transaction's entry applies, so
+writers of one key never lose a compare and never retry. A counter that many clients raise at once
+costs one entry per add.
+
+| `mutation` | Value afterwards |
+|---|---|
+| `MUTATION_ADD` | The sum, wrapping at `param`'s width. An absent key counts as 0. |
+| `MUTATION_MAX` | The larger, or `param` when the key is absent. |
+| `MUTATION_MIN` | The smaller, or `param` when the key is absent. |
+| `MUTATION_APPEND_IF_FITS` | The value followed by `param`, unless that passes 65,536 bytes, which leaves the value as it was. |
+
+The integer mutations read the value and `param` as little-endian unsigned integers as long as
+`param`, padding the value with zero bytes or truncating it to that length. Adding 1 as eight bytes,
+then reading the counter in the same entry:
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Txn \
+    -H "Authorization: Bearer $CLIENT_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"success":[{"requestAtomic":{"key":"Yy9ob3Q=","mutation":"MUTATION_ADD","param":"AQAAAAAAAAA="}},{"requestRange":{"key":"Yy9ob3Q="}}]}'
+{"revision":"2","succeeded":true,"responses":[{"responseAtomic":{}},{"responseRange":{"revision":"2","kvs":[{"key":"Yy9ob3Q=","value":"AQAAAAAAAAA=","createRevision":"2","modRevision":"2","version":"1"}],"count":"1"}}]}
+```
+
+An atomic mutation is not idempotent. A resent add whose first copy committed adds twice, where a
+resent compare-and-put finds its compare failing and changes nothing. Send atomic mutations with a
+`clientId` and `sequence` whenever the client may resend one whose outcome is unknown, so the node
+applies it once.
+
+A mutation on a key holding a document is refused with `failed_precondition`, before anything is
+written.
+
+#### Limits and errors
+
 The leader checks a transaction before it proposes it: at most 1,024 ops across both branches, at
 most 1,024 compares, and at most 262,144 bytes of keys, range ends and values across the compares
 and both branches. A transaction that fits those limits but whose log entry would not fit one Raft
@@ -591,8 +625,8 @@ message, such as a thousand compares on long single keys, is refused too.
 
 | Code | When |
 |---|---|
-| `invalid_argument` | A key is empty or too long, a compare or op is malformed, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
-| `failed_precondition` | The node is not the leader. |
+| `invalid_argument` | A key is empty or too long, a compare or op is malformed, an atomic op names no mutation, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
+| `failed_precondition` | The node is not the leader, or an atomic op's key holds a document. |
 | `aborted` | `sequence` is stale or reused for a different request. |
 | `resource_exhausted` | A value is larger than 65,536 bytes, or its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
 | `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |

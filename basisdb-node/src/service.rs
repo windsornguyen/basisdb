@@ -32,6 +32,7 @@ use tracing::{info, instrument};
 use crate::command::{KvApplyResult, KvCommand, version_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
+use crate::listener::{Capped, client_connections};
 use crate::range::{Range, Ranges};
 use crate::transport::raft_app;
 use crate::v1::{
@@ -63,6 +64,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let api = Arc::new(KvApi::new(ranges.clone()));
     let client_app = kv_app(api.clone());
     let raft_app = raft_app(ranges.clone());
+    let client_connections = client_connections()?;
     let client_listener = TcpListener::bind(config.bind(config.client_addr))
         .await
         .with_context(|| format!("binding BasisDB KV API to {}", config.client_addr))?;
@@ -82,6 +84,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         member = %ranges.first().runtime.member(),
         ranges = ranges.iter().count(),
         client_addr = %config.client_addr,
+        client_connections,
         raft_addr = %config.raft_addr,
         sql_addr = ?config.sql_addr,
         peer_count = config.peers.len(),
@@ -96,7 +99,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let serving = async {
         tokio::try_join!(
             async {
-                axum::serve(client_listener, client_app)
+                axum::serve(Capped::new(client_listener, client_connections), client_app)
                     .with_graceful_shutdown(drained(stopping.clone()))
                     .await
                     .context("serving KV API")

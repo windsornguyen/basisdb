@@ -22,8 +22,9 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_mvcc::{
-    Compare, CompareResult, Conflict, Event, KeyRange, KeyValue, Op, OrderedF64, Page, Pin, Record,
-    Response, Store, Target, Txn, TxnOutcome, Value, Version, VersionError,
+    Compare, CompareResult, Conflict, Event, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation, Op,
+    OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
+    VersionError,
 };
 
 // Few keys, so transactions collide on keys and compares often hold.
@@ -57,7 +58,7 @@ fn run(
     for branch in [&txn.success, &txn.failure] {
         let mut puts = BTreeSet::new();
         for op in branch {
-            let Op::Put { key, .. } = op else { continue };
+            let (Op::Put { key, .. } | Op::Atomic { key, .. }) = op else { continue };
             let deleted = branch
                 .iter()
                 .any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
@@ -68,27 +69,29 @@ fn run(
     }
     let succeeded = txn.compares.iter().all(|compare| holds(state, compare));
     let ops = if succeeded { &txn.success } else { &txn.failure };
+    for op in ops {
+        let Op::Atomic { key, .. } = op else { continue };
+        if state.get(key).is_some_and(|kv| !matches!(kv.record.value, Value::Bytes(_))) {
+            return Err(Conflict::NotBytes { key: key.clone() });
+        }
+    }
     let mut next = state.clone();
     let mut events = Vec::new();
     let mut responses = Vec::new();
     for op in ops.iter().cloned() {
         let response = match op {
-            Op::Put { key, value } => {
-                let record = match next.get(&key) {
-                    Some(old) => Record {
-                        value,
-                        create_revision: old.record.create_revision,
-                        version: old.record.version + 1,
-                    },
-                    None => Record { value, create_revision: version, version: 1 },
-                };
-                let kv = KeyValue { key: key.clone(), mod_revision: version, record };
-                events.push(Event {
-                    key: key.clone(),
-                    revision: version,
-                    record: Some(kv.record.clone()),
+            Op::Atomic { key, mutation, param } => {
+                // The check above leaves only bytes or an absent key.
+                let current = next.get(&key).and_then(|kv| match &kv.record.value {
+                    Value::Bytes(bytes) => Some(bytes.clone()),
+                    _ => None,
                 });
-                next.insert(key, kv);
+                let value = Value::Bytes(mutated(mutation, current.as_deref(), &param));
+                put(&mut next, &mut events, key, value, version);
+                Response::Atomic
+            }
+            Op::Put { key, value } => {
+                put(&mut next, &mut events, key, value, version);
                 Response::Put
             }
             Op::DeleteRange { keys } => {
@@ -212,10 +215,59 @@ fn draw_limit(tc: &TestCase) -> usize {
 }
 
 fn draw_op(tc: &TestCase) -> Op {
-    match draw_index(tc, 7) {
+    match draw_index(tc, 9) {
         0..=3 => Op::Put { key: draw_key(tc), value: draw_value(tc) },
+        8 | 9 => draw_atomic(tc),
         4 | 5 => Op::DeleteRange { keys: draw_range(tc) },
         _ => Op::Range { keys: draw_range(tc), limit: draw_limit(tc) },
+    }
+}
+
+fn put(next: &mut State, events: &mut Vec<Event>, key: Vec<u8>, value: Value, version: Version) {
+    let record = match next.get(&key) {
+        Some(old) => Record {
+            value,
+            create_revision: old.record.create_revision,
+            version: old.record.version + 1,
+        },
+        None => Record { value, create_revision: version, version: 1 },
+    };
+    let kv = KeyValue { key: key.clone(), mod_revision: version, record };
+    events.push(Event { key: key.clone(), revision: version, record: Some(kv.record.clone()) });
+    next.insert(key, kv);
+}
+
+/// Parameters up to 8 bytes, so the model computes each mutation as plain integer arithmetic.
+fn draw_atomic(tc: &TestCase) -> Op {
+    let mutation = [Mutation::Add, Mutation::Max, Mutation::Min, Mutation::AppendIfFits]
+        [usize::from(draw_index(tc, 3))];
+    let len = usize::from(draw_index(tc, 8));
+    let param = (0..len).map(|_| tc.draw(gs::integers::<u8>())).collect();
+    Op::Atomic { key: draw_key(tc), mutation, param }
+}
+
+/// The value a mutation leaves, computed independently of the store's bytewise code.
+fn mutated(mutation: Mutation, current: Option<&[u8]>, param: &[u8]) -> Vec<u8> {
+    let width = param.len();
+    let as_int = |bytes: &[u8]| -> u128 {
+        bytes.iter().take(width).enumerate().map(|(i, byte)| u128::from(*byte) << (8 * i)).sum()
+    };
+    let to_bytes = |number: u128| -> Vec<u8> { number.to_le_bytes()[..width].to_vec() };
+    let modulus = 1_u128 << (8 * width);
+    match (mutation, current) {
+        (Mutation::Max | Mutation::Min, None) => param.to_vec(),
+        (Mutation::Add, current) => {
+            to_bytes((as_int(current.unwrap_or_default()) + as_int(param)) % modulus)
+        }
+        (Mutation::Max, Some(current)) => to_bytes(as_int(current).max(as_int(param))),
+        (Mutation::Min, Some(current)) => to_bytes(as_int(current).min(as_int(param))),
+        (Mutation::AppendIfFits, current) => {
+            let current = current.unwrap_or_default();
+            if current.len() + param.len() > MAX_VALUE_BYTES {
+                return current.to_vec();
+            }
+            [current, param].concat()
+        }
     }
 }
 

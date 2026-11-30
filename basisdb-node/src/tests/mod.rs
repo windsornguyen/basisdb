@@ -26,11 +26,13 @@ use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
 use crate::v1::{KvName, MAX_VALUE_BYTES};
 
+mod atomic;
 mod auth;
 mod cluster;
 mod group;
 mod incarnation;
 mod leader;
+mod listener;
 mod ranges;
 mod recover;
 mod rollback_ranges;

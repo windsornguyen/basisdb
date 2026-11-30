@@ -453,6 +453,7 @@ dependencies = [
  "http-body-util",
  "object_store",
  "prometheus-client",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

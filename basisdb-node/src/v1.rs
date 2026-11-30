@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{KvApplyResult, KvState, conflict_error, version_error};
 use crate::session::{MutationRejection, MutationRequest, MutationResult};
 
-pub(crate) const MAX_VALUE_BYTES: usize = 64 * 1024;
+pub(crate) use basisdb_mvcc::MAX_VALUE_BYTES;
 pub(crate) const MAX_NAMESPACE_BYTES: usize = 255;
 pub(crate) const MAX_KEY_BYTES: usize = 1024;
 pub(crate) const MAX_ETAG_BYTES: usize = 128;
