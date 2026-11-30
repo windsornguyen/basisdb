@@ -11,11 +11,6 @@ to read, change streams and garbage collection. Timestamps are defined in
 [08-transactions.md](08-transactions.md) and the stored form in
 [14-storage.md](14-storage.md).
 
-Status: implemented with log indexes as versions. `basisdb-mvcc` keeps every
-version in one ordered keyspace, `(key, Reverse(version))`, and its version is
-the applying log index. Commit timestamps as versions, resolved timestamps and
-timestamp garbage collection are targets.
-
 ## Invariants
 
 1. **One timestamp per write.** Every version carries the commit timestamp of
@@ -101,10 +96,9 @@ keys the span holds.
 - **Change streams.** A stream emits one delete-range event carrying the span
   and the revision, not one event per key.
 - **The deleted count.** Counting the deleted keys needs a scan, so the
-  `DeleteRange` count is opt-in with `count: true`, and the default stays
-  constant time. Requesting the previous key-value pairs keeps returning
-  them, at a cost proportional to the keys deleted. Today the count is always
-  computed and each key gets its own tombstone.
+  `DeleteRange` count is opt-in with `count: true`, and the default is
+  constant time. Requesting the previous key-value pairs returns them, at a
+  cost proportional to the keys deleted.
 - **Garbage collection.** Below the watermark, a range tombstone acts as the
   anchor tombstone of every key it covers whose newest version at or below
   the watermark is older than it: those versions go. The range tombstone goes
@@ -139,15 +133,14 @@ fold stops at the first one that does not match.
 
 **Why append-if-fits is not blind.** Its size check depends on the base. Let
 the limit be `L`, with `|base| + |x| <= L < |base| + |x| + |y|`. Appending
-`x`, then `y`, gives `base·x`, because `y` no longer fits. Appending `x·y`
+`x`, then `y`, gives `base·x`, because `y` does not fit after `x`. Appending `x·y`
 once gives `base`, because `x·y` does not fit. No `⊕` exists, so
-append-if-fits reads the base when it applies, as today.
+append-if-fits reads the base when it applies.
 
 **Which writes are blind.** A blind write is a qualifying mutation, or a put,
 in a branch with no compare and no read on that key, on a key whose value
-type the schema fixes as bytes. Today the applier reads a key before mutating
-it to refuse a mutation on a document. A key whose type is not fixed keeps
-that read.
+type the schema fixes as bytes. A mutation on a key whose type the schema does
+not fix reads the key when it applies, to refuse a mutation on a document.
 
 **Metadata folds too.** A delta and a blind put carry relative metadata: one
 more write, and the create timestamp of whatever they fold onto. A tombstone
@@ -331,14 +324,14 @@ Physical removal happens in compaction
 
 ## Rationale and Rejected Alternatives
 
-**Log indexes as versions.** Implemented today. A log index needs no clock and
+**Log indexes as versions.** A log index needs no clock and
 is dense, so change streams number every write. It names nothing across
 ranges, so it cannot express a cross-range snapshot or a cross-range
 transaction, and it loses meaning when ranges merge. Timestamps replace it as
 the version, and the log index stays the replication position.
 
-**Publishing visibility at the last applied entry.** The store publishes one
-`applied` version today and refuses a version that does not exceed it. With
+**Publishing visibility at the last applied entry.** A store that publishes one
+`applied` version refuses any version that does not exceed it. With
 cross-range transactions applied after later local writes, that rule either
 rejects valid entries or exposes a snapshot that is still missing a write.
 Publishing by resolved timestamp is the smallest correct rule.
@@ -357,8 +350,8 @@ above shows.
 of the range. Blocking only overlapping keys confines the cost to the keys
 that are actually uncertain.
 
-**Counting entries for retention.** Today the leader compacts history older
-than a fixed number of log entries. The number means a different length of
+**Counting entries for retention.** Compacting history older than a fixed
+number of log entries is simple. The number means a different length of
 time on every range, and it bounds no reader's snapshot. A retention in time,
 plus explicit protection for longer reads, gives every reader a guarantee it
 can state.

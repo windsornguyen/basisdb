@@ -5,12 +5,6 @@ prefix of that log into immutable files, and one manifest per range replica
 names the files, the applied index and the range's timestamps. Files live in
 object storage. Apart from the Raft log, local disk and RAM hold only caches.
 
-Status: implemented are the Raft log in a local segmented write-ahead log, an
-in-memory MVCC store, whole-state snapshot files streamed to lagging peers,
-incarnations for machines that roll back, and forced recovery of a cluster.
-The engines, the manifest, snapshots as manifests and shared compaction are
-targets.
-
 ## Invariants
 
 1. **One write-ahead log.** An entry is durable exactly when the committed
@@ -41,6 +35,9 @@ local disk. Ranges on one node may share one physical log file, so one sync
 covers many, while each range's log keeps its own indexes and truncation.
 Applying an entry writes the memtable in RAM and syncs nothing, and a crash
 rebuilds the memtable by replay from the manifest's applied index.
+
+The Raft log sits behind a journal interface, so a range that sleeps or
+writes rarely may log to object storage with conditional appends instead.
 
 A value larger than the blob threshold, 32 KiB until benchmarks set it, never
 enters the log. The proposer uploads it as a content-addressed blob first,
@@ -126,7 +123,7 @@ at or below `s` of each user key.
 
 Without escaping, the suffix breaks order. Every revision is below 2^63, so
 its inverted form is at least 2^63 and starts with a byte of at least `0x80`,
-today `0xCC`. The key `a` then encodes as `0x61 0xCC ...`, which sorts after
+`0xCC` for revisions in 2026. The key `a` then encodes as `0x61 0xCC ...`, which sorts after
 the key `a\0` at `0x61 0x00 ...`, although `a` precedes `a\0`. The same bound
 means a suffix never begins with `0x00`.
 
@@ -382,7 +379,7 @@ agree and only physical runs differ.
 read finishes, even after a swap retires them.
 
 **Private files.** A replica deletes its own files once its current manifest
-no longer names them and no running read holds them.
+does not name them and no running read holds them.
 
 **Shared objects.** A cluster sweeper marks every object named by the
 current manifest of every member, by every snapshot and backup manifest, and
@@ -400,9 +397,9 @@ replica that cannot prove its state current rejoins under the rules below.
 
 ## Machines That Roll Back
 
-Status: implemented. A machine restored from an older disk image forgets its
-term, its vote and entries it acknowledged, and a node that forgets can help
-elect two leaders in one term.
+A machine restored from an older disk image forgets its term, its vote and
+entries it acknowledged, and a node that forgets can help elect two leaders in
+one term.
 
 - Each node takes an incarnation from a counter object in object storage,
   which changes only by conditional writes and never rolls back. A node with
@@ -435,18 +432,6 @@ diverge.
   compaction and flushes are always admitted, so a full store can recover.
 - A read or change stream below the watermark fails with `Compacted`.
 
-## Order of Work
-
-1. Timestamps as versions, `closed` and transaction state in the log, and
-   binary entries, before any file format.
-2. The manifest, with background snapshots at an applied index.
-3. Sorted runs in object storage, flushed per replica at flush entries.
-4. Shared compaction, and snapshots as manifests passed by reference.
-5. Range tombstones and blind deltas.
-6. Blobs, then columnar segments.
-7. A journal interface behind the Raft log, so ranges that sleep or write
-   rarely can log to object storage with conditional appends.
-
 ## Rationale and Rejected Alternatives
 
 **An engine with its own write-ahead log.** Two durability points, two
@@ -457,7 +442,7 @@ for which files exist, a second writer fence and a second garbage collector,
 each of which must agree with Raft and MVCC. BasisDB may reuse such a
 library's file format and block cache, never its manifest.
 
-**Whole-state snapshots streamed between peers.** Implemented today. Their
+**Whole-state snapshots streamed between peers.** Their
 cost grows with the data and competes with apply. A manifest of shared
 objects costs one small object.
 
@@ -471,12 +456,13 @@ hold in memory. Only the large, long-lived levels are worth sharing.
 each, to split runs later. Flush entries keep runs aligned for one tiny entry
 per flush.
 
-**A tombstone per deleted key.** Today's form. A delete costs time, log size
+**A tombstone per deleted key.** A delete costs time, log size
 and events in proportion to the keys it covers, and a pending transaction
 then defers one write per key.
 
 **The log in object storage.** Tens of milliseconds per commit, and the fast
-tiers live in one zone. It stays a later journal for quiet ranges.
+tiers live in one zone, so it serves only quiet ranges, through the journal
+interface.
 
 **Other key layouts.** Length prefixes break order across key lengths. A
 timestamp before the key breaks scans. Uninverted timestamps make a point

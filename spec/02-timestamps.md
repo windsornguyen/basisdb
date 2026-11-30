@@ -6,9 +6,6 @@ type, how a range assigns timestamps to its log entries, how a range closes
 timestamps, and the commit-wait rule that turns timestamp order into real-time
 order.
 
-Status: the provider contract is a target. Today a version is the log index of
-the entry that wrote it (`basisdb-mvcc/src/store.rs`), and no provider runs.
-
 ## Invariants
 
 1. **Containment.** Every interval the provider returns contains real UTC.
@@ -340,7 +337,7 @@ its health and every provider, so a second crate would repeat it.
 key, a two-field comparison everywhere, and no fit in a 64-bit field. The extra
 precision is below what the provider can bound.
 
-**Log index as the version.** Today's version is the log index, which needs no
+**Log index as the version.** A log index needs no
 clock and is dense, so change streams are gapless. It cannot name one snapshot
 across ranges, it means nothing after a merge, and a cross-range transaction
 cannot share one version across ranges whose logs advance independently.
@@ -364,8 +361,8 @@ through its lease and publish them on heartbeats, so an idle range never
 appends to close. A new leader would then have to recover a promise that
 lives in no log, bounded by the old leader's lease measured in bounded time.
 Logged closing costs one empty entry per waited-for close and needs no
-second proof. Lease-based closing is a later optimization that must state
-that proof first.
+second proof. Lease-based closing is an optimization that requires its own
+proof.
 
 **Closing only on the clock.** A range could refuse to close ahead of its
 clock. A reader whose interval runs ahead of the leader's would then wait for

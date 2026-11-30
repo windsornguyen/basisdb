@@ -10,7 +10,7 @@ A node running interval time requires:
 
 - supported Linux on EC2;
 - an AWS precision-time placement group;
-- a currently supported Nitro instance family;
+- a supported Nitro instance family;
 - a supported Elastic Network Adapter (ENA) driver;
 - the Amazon Time Sync precision hardware clock (PHC);
 - a healthy ClockBound daemon and client library;

@@ -8,12 +8,7 @@ admitted it before closing `t`, and each range applies it at `t` once `t` is
 closed. An admitted transaction that is still pending makes later
 transactions on the key spans it writes wait until its outcome is known.
 Interactive transactions read at a snapshot and commit through the same path,
-validated so that nothing they read changed. Intents are an opt-in mode for
-later.
-
-Status: single-range compare-and-branch transactions are implemented, decided
-at apply time on one range with log indexes as versions. Cross-range calls are
-refused with a typed error. Everything else here is a target.
+validated so that nothing they read changed. Intents are an opt-in mode.
 
 ## Guarantees
 
@@ -410,9 +405,9 @@ registers a protected timestamp ([01-mvcc.md](01-mvcc.md#garbage-collection)).
 
 ## Intents
 
-Status: target, for a later revision. A long transaction that keeps losing
-validation to short writers will be able to write intents, provisional
-versions naming it, before it commits. Its requirements are fixed now:
+In the opt-in intent mode, a long transaction that keeps losing validation to
+short writers writes intents, provisional versions naming it, before it
+commits. The mode meets these requirements:
 
 - An intent never reads as a committed value
   ([01-mvcc.md](01-mvcc.md#invariants)).
@@ -421,7 +416,7 @@ versions naming it, before it commits. Its requirements are fixed now:
 - A durable transaction record decides the outcome, and a committed record
   never becomes aborted.
 - An unresolved intent holds the watermark below its timestamp.
-- Transactions without intents keep the protocol above unchanged.
+- Transactions without intents use the protocol above.
 
 ## Cross-Dialect Transactions
 

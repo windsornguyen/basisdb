@@ -2,9 +2,7 @@
 
 BasisDB is an open-source Spanner and MLIR for databases.
 
-These documents define the target architecture. They distinguish implemented
-behavior from planned behavior. The repository currently provides Raft, a
-durable write-ahead log, replicated key-value operations, and Jepsen tests.
+These documents define BasisDB's architecture.
 
 ## Product Contract
 
@@ -99,17 +97,10 @@ correctness contract.
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
 | [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 
-## Status Language
+## Performance Claims
 
-Specifications use three status terms:
-
-- **Implemented** means code and tests exist in this repository.
-- **In progress** means an implementation exists but lacks a required proof.
-- **Target** means architecture is specified but not implemented.
-
-Performance goals are targets until a reproducible benchmark supports them.
-Every result must name the workload, hardware, topology, durability mode, and
-consistency mode.
+A performance claim requires a reproducible benchmark. Every result names the
+workload, hardware, topology, durability mode, and consistency mode.
 
 ## References
 

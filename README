@@ -8,13 +8,13 @@ and SQL, KV, document, object and analytical interfaces over typed IRs.
 Each interface keeps its semantics and lowers to specialized operators
 and data layouts. Think MLIR for databases.
 
-Today it replicates with Raft (github.com/dedalus-labs/raft), serves a
+It replicates with Raft (github.com/dedalus-labs/raft), serves a
 versioned KV store with transactions, ranges and watches, ingests JSON
 into columnar tables with no schema, and answers SQL over the Postgres
-wire. Sharding, distributed transactions and bounded time are next.
+wire.
 
-Interval time will require a supported clock that reports an uncertainty interval.
-The first target is AWS ClockBound on supported EC2 hardware.
+Interval time requires a supported clock that reports an uncertainty
+interval. The first provider is AWS ClockBound on supported EC2 hardware.
 
 Build
 -----
