@@ -115,11 +115,7 @@ async fn invariant_readyz_waits_for_a_leader_and_metrics_need_the_token() -> Res
         sleep(WAIT).await;
     }
 
-    let put = r#"{"success":[{"requestPut":{"key":"cHJvYmU=","value":"b2s="}}]}"#;
-    let leader = wait_for_leader(client_port).await?;
-    let (status, body) =
-        call(leader, "POST", "/basisdb.kv.v1.KvService/Txn", Some(CLIENT_TOKEN), put)?;
-    assert_eq!(200, status, "{body}");
+    let leader = write(client_port).await?;
 
     assert_eq!(401, call(leader, "GET", "/metrics", None, "")?.0);
     let (status, metrics) = call(leader, "GET", "/metrics", Some(CLIENT_TOKEN), "")?;
@@ -128,11 +124,36 @@ async fn invariant_readyz_waits_for_a_leader_and_metrics_need_the_token() -> Res
         r#"basisdb_range_applied_index{range="1"}"#,
         r#"basisdb_range_commit_index{range="1"}"#,
         r#"basisdb_range_is_leader{range="1"} 1"#,
-        r#"basisdb_range_proposal_duration_seconds_count{range="1"} 1"#,
     ] {
         assert!(metrics.contains(series), "{series} missing from:\n{metrics}");
     }
+    let proposals = metrics
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(r#"basisdb_range_proposal_duration_seconds_count{range="1"} "#)
+        })
+        .ok_or("no proposal count for range 1")?;
+    assert!(proposals.parse::<u64>()? >= 1, "the write's proposal was not counted");
     Ok(())
+}
+
+/// Write one key through the leader, again on the next leader while
+/// leadership settles, and return the node that committed it.
+async fn write(port: u16) -> Result<(&'static str, u16)> {
+    let put = r#"{"success":[{"requestPut":{"key":"cHJvYmU=","value":"b2s="}}]}"#;
+    for _ in 0..WAITS {
+        let leader = wait_for_leader(port).await?;
+        let (status, body) =
+            call(leader, "POST", "/basisdb.kv.v1.KvService/Txn", Some(CLIENT_TOKEN), put)?;
+        if status == 200 {
+            return Ok(leader);
+        }
+        if !body.contains("leadership changed") && !body.contains("not leader") {
+            return Err(format!("the write failed with {status}: {body}").into());
+        }
+        sleep(WAIT).await;
+    }
+    Err("leadership never settled for the write".into())
 }
 
 /// Retry `probe` until the node answers at all.
