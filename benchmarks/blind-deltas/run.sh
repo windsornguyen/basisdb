@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-# Measure blind merge writes against read-modify-write on RocksDB, with the
-# data in memory and at ten times a 2 GiB memory cap. Run it by hand on the
-# benchmark host after building the blind-deltas binary; README.md has the
-# method. Every run appends one JSON line to $4, and the script prints the
+# Measure blind merge writes against read-modify-write on a disk-backed LSM
+# tree, with the data in memory and at ten times a 2 GiB memory cap. Run it by
+# hand on the benchmark host after building the blind-deltas binary. README.md
+# has the method. Every run appends one JSON line to $4, and the script prints the
 # summary tables at the end.
 #
 #   $1   The blind-deltas binary.

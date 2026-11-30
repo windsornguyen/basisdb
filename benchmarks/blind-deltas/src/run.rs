@@ -313,7 +313,7 @@ fn check(db: &DB, dataset: Dataset, tallies: &[Tally]) -> Result<(usize, usize)>
     Ok((checked, mismatches))
 }
 
-/// The cumulative compaction line of RocksDB's statistics dump, the total
+/// The cumulative compaction line of the store's statistics dump, the total
 /// bytes compactions read and wrote since the database opened.
 fn compaction_line(db: &DB) -> Result<String> {
     let stats = db.property_value("rocksdb.stats")?.context("RocksDB returned no rocksdb.stats")?;

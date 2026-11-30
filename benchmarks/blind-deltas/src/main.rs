@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Measures blind merge writes against read-modify-write on RocksDB. See
-//! README.md for the question, the method and the results.
+//! Measures blind merge writes against read-modify-write on a disk-backed LSM
+//! tree. See README.md for the question, the method and the results.
 
 mod host;
 mod run;

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 const WORD: usize = 8;
 
-/// The Zipf exponent of both skewed workloads, the YCSB default.
+/// The Zipf exponent of both skewed workloads, the usual benchmark default.
 const ZIPF_EXPONENT: f64 = 0.99;
 
 /// The ids each term's posting list holds after the load. 64 ids of 8 bytes
@@ -93,11 +93,11 @@ pub fn apply(dataset: Dataset, current: &[u8], arg: u64) -> Result<Vec<u8>> {
     }
 }
 
-/// The merge operator RocksDB runs for both full and partial merges. Both
+/// The merge operator the store runs for both full and partial merges. Both
 /// operators are associative, so folding a run of operands without the base
 /// gives an operand that folds onto the base to the same result. A malformed
-/// value returns `None`, which RocksDB reports as corruption. The name is
-/// the one RocksDB records in the database's options file.
+/// value returns `None`, which the store reports as corruption. The name is
+/// the one the store records in the database's options file.
 pub fn merge(dataset: Dataset) -> (&'static str, MergeFn) {
     match dataset {
         Dataset::Counters => ("counter-add", merge_counters),
@@ -181,7 +181,7 @@ pub fn is_sampled(id: u64) -> bool {
     mix(id).is_multiple_of(SAMPLE_ONE_IN)
 }
 
-/// The splitmix64 finalizer.
+/// A 64-bit finalizer that spreads nearby ids across the whole range.
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

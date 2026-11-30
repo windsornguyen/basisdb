@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The RocksDB configuration every command shares, the bulk load, and the
+//! The store configuration every command shares, the bulk load, and the
 //! per-run copy of a loaded database.
 
 use std::fs;
