@@ -161,7 +161,7 @@ impl Wal {
         Ok(lsn)
     }
 
-    /// Force pending bytes to stable storage; `sync_data` skips only timestamps, never read back.
+    /// Force pending bytes to stable storage. `sync_data` skips only timestamps, which nothing reads.
     pub fn sync(&mut self) -> Result<()> {
         if self.poisoned {
             return Err(WalError::Poisoned);
@@ -204,6 +204,13 @@ impl Wal {
             segment_size: self.options.segment_size,
         })?;
         if self.active_len != 0 && next_len > self.options.segment_size {
+            // A sealed segment ends at its records, so recovery reads any zeros inside it as damage.
+            if let Err(source) = self.active.set_len(self.active_len) {
+                self.poisoned = true;
+                return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
+            }
+            self.total_len -= self.allocated - self.active_len;
+            self.allocated = self.active_len;
             self.sync()?;
             let active_id = self.active_id.checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
             let active = segment::open_segment(&self.dir, active_id)?;

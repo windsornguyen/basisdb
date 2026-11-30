@@ -70,33 +70,33 @@ fn invariant_torn_record_in_preallocated_space_is_cut_off() -> anyhow::Result<()
     Ok(())
 }
 
-/// Invariant: a sealed segment was synced whole before the next began, so bytes
-/// past its last record are corruption, never a crash's leftovers.
-/// Witness: one nonzero byte in the zeros that end segment 0 makes the reopen
-/// fail with `DataAfterEnd` where its records end.
+/// Invariant: a sealed segment is cut to its records and synced before the next
+/// begins, so zeros over its last records are damage, never a crash's leftovers.
+/// Witness: segment 0 ends at its second record, and zeros over that record's
+/// header make the reopen fail with `SyncedDamage` where they start, where the
+/// WAL once read them as the segment's end and dropped the record.
 #[test]
-fn invariant_sealed_segment_ends_in_zeros() -> anyhow::Result<()> {
+fn invariant_sealed_segment_ends_at_its_records() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let options = WalOptions { segment_size: 200, ..WalOptions::default() };
     let mut wal = Wal::open(dir.path(), options.clone())?;
     wal.append(kind()?, [1; 8])?;
-    wal.append(kind()?, [2; 8])?;
+    let last = wal.append(kind()?, [2; 8])?;
     let rolled = wal.append(kind()?, [3; 108])?;
     wal.sync()?;
     drop(wal);
     assert_eq!(rolled.segment_id, 1);
-    assert_eq!(fs::metadata(segment(dir.path(), 0))?.len(), 200);
 
-    write_at(&segment(dir.path(), 0), &[7], 150)?;
+    write_at(&segment(dir.path(), 0), &[0; 40], last.offset)?;
 
-    let error = Wal::open(dir.path(), options).err();
+    let opened = Wal::open(dir.path(), options).and_then(|wal| payloads(&wal));
     assert!(
         matches!(
-            error,
-            Some(WalError::CorruptRecord { lsn, reason: Corruption::DataAfterEnd })
-                if lsn.segment_id == 0 && lsn.offset == 80
+            opened,
+            Err(WalError::CorruptRecord { lsn, reason: Corruption::SyncedDamage { synced: 80 } })
+                if lsn.segment_id == 0 && lsn.offset == 40
         ),
-        "{error:?}"
+        "{opened:?}"
     );
     Ok(())
 }
