@@ -137,7 +137,9 @@ sorts and indexes as one value, and it fits a signed 64-bit integer until 2112, 
 JSON hold it unchanged. Microseconds match the precision of the clock's uncertainty bound. The 11
 logical bits order up to 2,048 commits per microsecond on one range, and a full microsecond rolls
 to the next one. To read a revision, `revision >> 11` is Unix microseconds and `revision & 0x7FF`
-is the logical counter, so `3678239869180837891` is `2026-11-30T05:12:41.123456Z #3`.
+is the logical counter, so `3678239869180837891` is `2026-11-30T05:12:41.123456Z#0003`. That text
+form has a fixed width, six microsecond digits and four logical digits, so it sorts as text in
+revision order. Every call that takes a revision accepts either form.
 
 ### Sessions and retries
 

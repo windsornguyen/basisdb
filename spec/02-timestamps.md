@@ -106,15 +106,28 @@ string, as for every 64-bit integer, so no JSON parser rounds it.
 64-bit integer, as in SQL `BIGINT`, holds every revision as a non-negative
 number in the same order, and signed and unsigned readers agree.
 
-**Human form.** Tools and docs print a revision as its UTC instant to the
-microsecond and its logical counter:
+**Text form.** Tools and docs print a revision at a fixed width: its UTC
+instant with exactly six microsecond digits, `Z`, `#`, and the logical
+counter as exactly four digits from `0000` to `2047`:
 
 ```text
-2026-11-30T05:12:41.123456Z #3   =   3678239869180837891
+2026-11-30T05:12:41.123456Z#0003   =   3678239869180837891
 ```
 
 Decoding: `3678239869180837891 >> 11 = 1796015561123456` Unix microseconds,
 which is 2026-11-30T05:12:41.123456Z, and `3678239869180837891 & 0x7FF = 3`.
+
+Text order equals integer order. Every text form has the same length, the
+same separators at the same positions, and only ASCII digits elsewhere. Its
+fields run from most to least significant: year, month, day, hour, minute,
+second, microsecond, logical. Every revision falls in years 1970 to 2112, so
+the year always has four digits, and the provider's time scale has no 60th
+second. Comparing two forms byte by byte therefore compares their fields in
+significance order, which is comparing microseconds, then logical, which is
+comparing the integers.
+
+`basistime` provides `parse` and `format`, which round-trip every revision
+exactly. The API and SQL accept a revision in either form.
 
 The storage encoding is in [14-storage.md](14-storage.md#keys).
 
@@ -165,17 +178,13 @@ A cross-range transaction takes its timestamp from its coordinator, not from
 any range:
 
 ```text
-t = revision(now().latest + headroom)
+t = revision(now().latest + lead)
 ```
 
-The headroom covers the time an admission request takes to reach every
-participant leader, plus the difference between the coordinator's and the
-leaders' uncertainty. With too little headroom, participants have already
-closed `t` and refuse the transaction as late. With too much, the transaction
-waits longer to commit. The headroom is configured per deployment, starting at
-the measured p99 one-way delay from coordinators to range leaders plus the
-provider's uncertainty bound, and a coordinator raises it for a retry after a
-late refusal.
+`lead` is the **admission lead**, a duration that only sets how often
+participants refuse the transaction as late. Safety never depends on it. Its
+bound, and what too small or too large a lead costs, are in
+[08-transactions.md](08-transactions.md#admission-lead).
 
 The admission rule and the protocol are in
 [08-transactions.md](08-transactions.md#cross-range-transactions).
@@ -248,7 +257,7 @@ The order of a write is:
 
 Replication overlaps the wait. A single-range write waits about twice the
 provider's uncertainty from step 1. A cross-range write waits about the
-headroom plus twice the uncertainty, which overlaps its admission round.
+admission lead plus twice the uncertainty, which overlaps its admission round.
 
 **Why writes wait.** Suppose `T1` is acknowledged before `T2` starts. At the
 acknowledgment real time is past `t1`, because `earliest > t1`. `T2` takes a
@@ -371,7 +380,7 @@ at once.
 | Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log, including 3,000 commits in one microsecond, which carry into the next microsecond at logical 2,047. A mutant that drops `last + 1` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
 | Closed is final | Random admissions at random timestamps against a model of `closed`. A mutant that checks admission at proposal instead of at apply must admit below `closed`. | Partition the leader after it proposes an empty entry. `always("no admission at or below a committed closed")` and `sometimes("late refusal")`. | Elle list-append across ranges finds no G-single or G2 cycle. |
 | Uniqueness | Two coordinators pick one timestamp for overlapping ranges, and at most one is admitted per range. | `sometimes("duplicate timestamp refused")` under a coordinator clock fault that repeats timestamps. | Elle finds no G0 write cycle. |
-| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip the human form and decode `revision >> 11` to Unix microseconds. A revision whose top bit is set is refused. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
+| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip `parse` and `format` for random revisions and logical 0000 and 2047, check that sorting text forms sorts the integers, and decode `revision >> 11` to Unix microseconds. A revision whose top bit is set is refused. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
 | No silent mode change | Startup without the provider fails. Losing it at run time fails every bounded-time operation with the typed error. | Kill the provider daemon mid-run. `always("no write acknowledged without a healthy interval")`. | None. |
 
 ## References
