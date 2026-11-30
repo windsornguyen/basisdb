@@ -1,0 +1,107 @@
+== date
+2026-11-30T02:53:59Z
+== uptime
+ 18:53:59 up 12 days, 22:47, 53 users,  load average: 21.94, 14.62, 13.79
+== kernel
+Linux 7.0.0-43-generic #43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026 x86_64
+== lscpu
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           52 bits physical, 57 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  128
+On-line CPU(s) list:                     0-127
+Vendor ID:                               AuthenticAMD
+Model name:                              AMD Ryzen Threadripper 9980X 64-Cores
+CPU family:                              26
+Model:                                   8
+Thread(s) per core:                      2
+Core(s) per socket:                      64
+Socket(s):                               1
+Stepping:                                1
+Frequency boost:                         enabled
+CPU(s) scaling MHz:                      68%
+CPU max MHz:                             5476.2891
+CPU min MHz:                             1220.6190
+BogoMIPS:                                6389.93
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good amd_lbr_v2 nopl xtopology nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpuid_fault cpb cat_l3 cdp_l3 hw_pstate ssbd mba perfmon_v2 ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk avx_vnni avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin cppc arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif x2avic v_spec_ctrl vnmi avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid bus_lock_detect movdiri movdir64b overflow_recov succor smca fsrm avx512_vp2intersect flush_l1d debug_swap amd_lbr_pmc_freeze
+Virtualization:                          AMD-V
+L1d cache:                               3 MiB (64 instances)
+L1i cache:                               2 MiB (64 instances)
+L2 cache:                                64 MiB (64 instances)
+L3 cache:                                256 MiB (8 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-127
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Not affected
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Not affected
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Not affected
+Vulnerability Spec rstack overflow:      Mitigation; Reduced Speculation
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; STIBP always-on; PBRSB-eIBRS Not affected; BHI Not affected
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Mitigation; IBPB before exit to userspace
+== memory
+               total        used        free      shared  buff/cache   available
+Mem:             246         152          15         105         186          94
+Swap:              7           7           0
+== disk
+nvme0n1 Samsung SSD 9100 PRO 2TB  1.8T
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2 ext4  1.8T  1.6T  160G  91% /
+== versions
+basisdb bdb 0.1.0-alpha.1 (7e9000dae99c348f562d0822921fd87e0fa19c03)
+turso 8cdb22087ac55d5c66d9e622d53f94f2344733e8
+bundled sqlite 3.50.2 (rusqlite 0.37.0, used by both Turso harnesses)
+system libsqlite3 /usr/lib/x86_64-linux-gnu/libsqlite3.so.0.8.6
+== fio: 4 KiB sequential writes, each followed by fdatasync, queue depth 1
+fsync: (g=0): rw=write, bs=(R) 4096B-4096B, (W) 4096B-4096B, (T) 4096B-4096B, ioengine=sync, iodepth=1
+fio-3.41
+Starting 1 process
+fsync: Laying out IO file (1 file / 64MiB)
+
+fsync: (groupid=0, jobs=1): err= 0: pid=363566: Sun Nov 29 18:54:10 2026
+  write: IOPS=67, BW=271KiB/s (278kB/s)(2712KiB/10004msec); 0 zone resets
+    clat (usec): min=2, max=5212, avg=35.44, stdev=227.01
+     lat (usec): min=2, max=5212, avg=35.75, stdev=227.02
+    clat percentiles (usec):
+     |  1.00th=[    4],  5.00th=[    5], 10.00th=[    5], 20.00th=[    7],
+     | 30.00th=[    8], 40.00th=[   10], 50.00th=[   12], 60.00th=[   14],
+     | 70.00th=[   20], 80.00th=[   24], 90.00th=[   28], 95.00th=[   32],
+     | 99.00th=[  742], 99.50th=[  865], 99.90th=[ 5211], 99.95th=[ 5211],
+     | 99.99th=[ 5211]
+   bw (  KiB/s): min=   16, max=  552, per=99.97%, avg=271.20, stdev=142.99, samples=20
+   iops        : min=    4, max=  138, avg=67.80, stdev=35.75, samples=20
+  lat (usec)   : 4=3.24%, 10=39.97%, 20=28.17%, 50=25.66%, 100=0.29%
+  lat (usec)   : 250=0.74%, 500=0.74%, 750=0.29%, 1000=0.44%
+  lat (msec)   : 2=0.29%, 10=0.15%
+  fsync/fdatasync/sync_file_range:
+    sync (msec): min=4, max=234, avg=14.72, stdev=21.67
+    sync percentiles (msec):
+     |  1.00th=[    5],  5.00th=[    6], 10.00th=[    9], 20.00th=[   10],
+     | 30.00th=[   10], 40.00th=[   11], 50.00th=[   11], 60.00th=[   12],
+     | 70.00th=[   14], 80.00th=[   14], 90.00th=[   16], 95.00th=[   19],
+     | 99.00th=[  128], 99.50th=[  201], 99.90th=[  234], 99.95th=[  234],
+     | 99.99th=[  234]
+  cpu          : usr=0.01%, sys=0.41%, ctx=2425, majf=0, minf=11
+  IO depths    : 1=200.0%, 2=0.0%, 4=0.0%, 8=0.0%, 16=0.0%, 32=0.0%, >=64=0.0%
+     submit    : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     complete  : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     issued rwts: total=0,678,0,0 short=678,0,0,0 dropped=0,0,0,0
+     latency   : target=0, window=0, percentile=100.00%, depth=1
+
+Run status group 0 (all jobs):
+  WRITE: bw=271KiB/s (278kB/s), 271KiB/s-271KiB/s (278kB/s-278kB/s), io=2712KiB (2777kB), run=10004-10004msec
+
+Disk stats (read/write):
+  nvme0n1: ios=19250/42229, sectors=742460/4460067, merge=2233/141862, ticks=11341/279985, in_queue=296556, util=52.23%

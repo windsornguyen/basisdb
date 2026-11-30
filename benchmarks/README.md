@@ -1,215 +1,165 @@
-# BasisDB, Turso and SQLite under concurrent writes
+# Benchmarks: BasisDB, Turso, SQLite, Postgres and etcd
 
-This benchmark compares BasisDB with Turso's concurrent-writes engine (MVCC
-with `BEGIN CONCURRENT`) and with SQLite on five workloads: a hot-key
-read-modify-write counter, write skew, Turso's own throughput workload, a
-ten-minute soak, and a SIGKILL of the writer. The results and their tables
-are in [`results/summary.md`](results/summary.md); this file says how they
-were produced and how to produce them again.
+Five workloads compare BasisDB with Turso's concurrent-writes engine,
+SQLite, Postgres and etcd on one dedicated EC2 instance with local NVMe.
+Each workload has a script that reproduces it and a page with its table:
 
-## Systems and versions
-
-| System | Version | How it runs |
+| Workload | Script | Results |
 |---|---|---|
-| BasisDB | `bdb 0.1.0-alpha.1`, built from the commit named in `results/host.txt` | A separate process per node, reached over loopback HTTP through the Go client in `go/` |
-| Turso | commit `8cdb22087ac55d5c66d9e622d53f94f2344733e8` (release 0.8.0) | In process, `journal_mode = mvcc`, `BEGIN CONCURRENT`, io_uring, group commit on |
-| SQLite | 3.50.2, bundled by rusqlite 0.37.0 | In process, `journal_mode = WAL`, `BEGIN IMMEDIATE`, 60 s busy timeout |
+| W1, hot-key read-modify-write counter | `w1.sh` | [`w1.md`](w1.md) |
+| W2, write skew | `w2.sh` | [`w2.md`](w2.md) |
+| W3, Turso's concurrent insert test | `w3.sh` | [`w3.md`](w3.md) |
+| W4, ten-minute soak | `w4.sh` | [`w4.md`](w4.md) |
+| W5, kill the writer | `w5.sh` | [`w5.md`](w5.md) |
 
-SQLite is the copy rusqlite bundles, the one Turso's `perf/throughput`
-links, so W3's SQLite numbers come from the same library as Turso's
-published ones. The host's system library is 3.46.1 and is not used.
+Raw CSVs are in `results/`, with `results/host.txt` (the host and every
+version, as `host.sh` recorded them) and `results/noise.log` (the load
+average before and after every cell). `pilot/` holds an earlier, partial
+run on a shared workstation, kept for what it found and not as results.
 
-Every binary is built in its release profile by `build.sh`: Turso's
-harness and `sqlbench` with Turso's toolchain (1.88) and release profile
-(thin LTO, 4 codegen units, `panic = "abort"`), and `bdb` with BasisDB's
-(1.100). `sqlbench/Cargo.lock` started as Turso's lockfile, so both Turso
-harnesses link the same dependency versions.
+## Host
 
-## Durability
+- Instance: i4i.4xlarge in us-east-1, on demand, dedicated to the run.
+  Ubuntu 24.04 (`ami-0b9493369813fed42`, Canonical's
+  `ubuntu-noble-24.04-amd64-server-20261129`), kernel 7.0.0-1018-aws.
+- CPU: Intel Xeon Platinum 8375C at 2.90 GHz, 8 physical cores, 16 vCPUs.
+  vCPUs n and n+8 share a core. 123 GiB of memory.
+- Disk: the instance's local NVMe (Amazon EC2 NVMe Instance Storage, 3.4
+  TiB), ext4, mounted `noatime`, holding every database. The root EBS
+  volume holds nothing the benchmarks write. fio measures a 4 KiB write
+  followed by `fdatasync` at 32 µs mean, 21 µs minimum.
+- Run on 2026-11-30, UTC.
 
-All three systems acknowledge a commit only after it is on stable storage.
+## Systems
 
-- Turso and SQLite run at `PRAGMA synchronous = FULL`, Turso's default.
-  Turso's MVCC log uses group commit, its default.
-- BasisDB runs with `[durability] disk = "stable"`, the setting `bdb init`
-  writes: every node fsyncs its Raft log before it acknowledges an append,
-  and the leader answers a client after a majority has done so.
+| System | Version | How it runs | Durability |
+|---|---|---|---|
+| BasisDB | `bdb 0.1.0-alpha.2`, commit `887acfc53a4f42c1f7b11ed5fca74fdec21008bd` (main, with group commit from PR #30) | 1 node, or 3 nodes on 127.0.0.1-3; kvload over loopback HTTP through the Go client in `go/` | `disk = "stable"`: each node fsyncs its Raft log before acknowledging; the leader answers after a majority |
+| etcd | 3.6.17, `etcd-v3.6.17-linux-amd64.tar.gz` sha256 `5c6365e0…0909c` | 1 node, or 3 nodes on 127.0.0.1-3; kvload over loopback gRPC through `go.etcd.io/etcd/client/v3` v3.6.17 | default: every Raft entry is fsynced to the WAL before it is acknowledged |
+| Turso (MVCC) | commit `8cdb22087ac55d5c66d9e622d53f94f2344733e8`, release 0.8.0 | In process: `journal_mode = mvcc`, `BEGIN CONCURRENT`, io_uring, group commit on | `synchronous = FULL`, the default |
+| Turso (WAL) | the same commit | In process: Turso's default WAL journal, `BEGIN IMMEDIATE`, io_uring | `synchronous = FULL` |
+| SQLite | 3.50.2, bundled by rusqlite 0.37.0, the copy Turso's harness links | In process: `journal_mode = WAL`, `BEGIN IMMEDIATE`, 60 s busy timeout | `synchronous = FULL` |
+| Postgres | 18.7, built from `postgresql-18.7.tar.bz2` sha256 `441dfae4…411bfd` | Server on a Unix socket; sqlbench through the `postgres` crate, statements prepared once per connection, `SERIALIZABLE` | `fsync = on`, `synchronous_commit = on`, `wal_sync_method = fdatasync`, `full_page_writes = on` |
 
-The disk sets the floor for all three. fio measures 4 KiB writes that each
-end in `fdatasync` at 2.3 ms mean and 1.35 ms minimum, about 430 per second
-(`results/host.txt`); the same fio run 15 minutes earlier measured 4.5 ms
-mean, so the shared disk's flush cost moves by 2x with other users' load.
-A system that fsyncs once per commit, one commit at a time, cannot pass a
-few hundred commits per second here; only batching several commits into
-one fsync goes faster.
+Every system acknowledges a commit only after it is on stable storage. The
+settings that differ from a system's defaults:
 
-## Hardware and host
+- Postgres: `shared_buffers = 8GB`, `max_wal_size = 32GB` and
+  `max_connections = 400`, so 256 clients can connect and no checkpoint
+  falls inside a 30 s cell. It runs at `SERIALIZABLE`, the level that
+  stops write skew, and retries serialization failures (SQLSTATE 40001)
+  and deadlocks (40P01) as its documentation tells applications at that
+  level to.
+- etcd: `--quota-backend-bytes` is 8 GiB, its documented maximum, so the
+  soak cannot fill the 2 GiB default.
+- Turso and SQLite: none. Turso's harness checkpoints from a separate
+  connection every second, as it ships; sqlbench leaves each engine's
+  automatic checkpointing on.
+- BasisDB: none beyond what `bdb init` writes.
 
-- CPU: AMD Ryzen Threadripper 9980X, 64 cores, 128 hardware threads, one
-  socket. Cores n and n+64 are SMT siblings.
-- Disk: Samsung SSD 9100 PRO 2TB (NVMe, consumer, no power-loss
-  protection), ext4, holding the whole root filesystem.
-- Kernel: Linux 7.0.0-43-generic. 246 GiB of memory.
-- `results/host.txt` holds the full `lscpu`, `free`, `lsblk`, the versions
-  and the fio run.
+## Method
 
-The host is shared. About 50 users were logged in, other processes used 7
-to 8 hardware threads throughout, and other users' reads kept the shared
-disk busy (iostat showed about 6,000 reads per second from other work
-before the runs). `results/noise.log` records `uptime` before and after
-every cell; the load averages sit in every CSV row too.
-
-## Core pinning
-
-Every system under test gets the same 16 physical cores, and nothing in
-the benchmark runs on their SMT siblings.
-
-| Role | Cores |
-|---|---|
-| Turso or SQLite, with all its connection threads | 32-47 |
-| BasisDB node 1, the single node in 1-node runs | 32-47 |
-| BasisDB node 2 | 16-31 |
-| BasisDB node 3 | 0-15 |
-| basisdb-load, BasisDB's load generator | 48-63 |
-
+**Cores.** Every system under test runs on the same 4 physical cores,
+vCPUs 0-3 and 8-11. A 3-node cluster puts all three nodes on those same
+cores, so one node and three nodes get the same CPU and the 3-node runs
+measure what replication costs on one machine, not how a cluster scales
+out. Load generators run on the other 4 cores, vCPUs 4-7 and 12-15.
 Turso and SQLite run in process, so their connection threads, the
-application, share the engine's 16 cores. BasisDB's clients run on 16 cores
-of their own, and every BasisDB operation crosses loopback HTTP: a
-protobuf encode, an HTTP/1.1 request, and a decode on each side. That cost
-is in every BasisDB latency and is not subtracted. The 3-node runs put all
-three nodes on one host and one disk, on separate loopback addresses and
-separate core sets, so they measure what replication costs, not how
-BasisDB scales out: three nodes fsync to the same SSD.
+application, share the engine's cores; Postgres, BasisDB and etcd are
+servers, and their clients run on the load cores. Every BasisDB and etcd
+operation crosses loopback (HTTP/1.1 with protobuf for BasisDB, gRPC for
+etcd), and every Postgres one its Unix socket; that cost is in their
+latencies and is not subtracted.
 
-## Workloads
+**Cells.** A cell is one system at one setting. It measures 30 s after a
+3 s warmup whose operations run but are not counted, unless the workload
+says otherwise, on a fresh database or cluster that is deleted afterwards.
+`cell.sh` bounds every cell in time and idles the disk 3 s after it. Every
+cell runs three times, the runs interleaved with every other system's, and
+the tables give the median of the three, with the lowest and highest run
+for throughput. Latency is per logical operation, from its first attempt
+to its acknowledged commit through every retry, as nearest-rank
+percentiles over the measured window. Retries per op count aborts:
+`BEGIN CONCURRENT` conflicts for Turso, serialization failures for
+Postgres, lost compares for BasisDB and etcd. SQLite and Turso's WAL mode
+queue writers on a lock and never abort.
 
-Each workload runs each system the way that system documents for several
-writers. Each cell measures 30 s after a 3 s warmup whose operations are
-run but not counted, unless the workload says otherwise. Latency is per
-logical operation from its first attempt to its acknowledged commit,
-through every retry, as nearest-rank percentiles over the measured window.
+**Load generators.** `sql/` is sqlbench, a Rust harness for Turso, SQLite
+and Postgres, built against the same Turso checkout and with Turso's
+toolchain and release profile. Its lockfile began as Turso's; the
+`postgres` crate moved tokio from 1.47.0 to 1.54.1, which only drives
+Turso's async API. `kvload/` is a Go load generator for BasisDB and etcd,
+driving both through one etcd-shaped interface, so both run the same
+code. W3's Turso and SQLite numbers come from Turso's own
+`perf/throughput` harness.
 
-**W1, hot-key counter.** A table or keyspace of 1,000 counters, each
-starting at 0, chosen with a Zipfian draw at θ 0.6 and 0.99 (P(i) ∝
-1/i^θ, by inverting the exact CDF), plus a single-key case; 1, 4, 16, 64
-and 256 clients.
-
-- Turso: `BEGIN CONCURRENT; SELECT v; UPDATE ... SET v = <read + 1>;
-  COMMIT`, retrying from `BEGIN` on Busy, BusySnapshot or a write-write
-  conflict.
-- SQLite: the same statements under `BEGIN IMMEDIATE`, which takes the
-  write lock first; the busy timeout queues the writers, so SQLite never
-  retries.
-- BasisDB: a linearizable `Range` of the key, then a `Txn` comparing its
-  `mod_revision` and putting the value plus one. A lost compare is
-  BasisDB's abort. The Txn's failure branch reads the key, as the append
-  example in `docs/api.md` does, so a retry is one more Txn, not a Range
-  and a Txn.
-
-The client computes the new value from what it read, so a lost update
-would leave the counters' sum below the number of acknowledged
-increments. Every run checks that the sum equals them.
-
-**W2, write skew.** Two rows, both on call. Each round resets both to 1,
-then releases 2 (or 8) attempts at once through a barrier. Each attempt
-reads both rows and, if both are on call, takes its own row off call.
-Turso runs it under `BEGIN CONCURRENT`, SQLite under `BEGIN IMMEDIATE`, and
-BasisDB as a Txn comparing both rows' mod revisions. A round that ends
-with nobody on call is an anomaly. Rounds are capped at 10,000 (2
-attempts) and 2,000 (8 attempts), and at 240 s; the counts per 10,000 and
-per million are those counts scaled, not separate runs.
-
-**W3, Turso's throughput workload.** Turso and SQLite run Turso's
-`perf/throughput` harness with the arguments its `scripts/bench.sh` passes:
-
-```console
-txn-throughput --engine <sqlite|turso> --connections <N> --batch-size 100 \
-  --checkpointer 1000 --duration 30 --warmup 3 --run <R> --db-dir <dir> --out-dir <dir>
-```
-
-at 1, 2, 4, 8, 16, 32 and 64 connections. Each transaction inserts 100 rows
-with ids no other transaction uses; a separate connection checkpoints every
-second. `bench.sh` also runs `sudo fstrim`, idles 30 s and drops the page
-cache before each run. Those reach other users of a shared host, so
-`run-throughput.sh` leaves them out for every system alike and idles 5 s.
-BasisDB runs the same workload in `basisdb-load insert`: each transaction
-is one Txn of 100 puts on keys `t/<id>` with values `run1_<id>`, the same
-shape as Turso's rows, on 1 node and on 3. A Txn whose outcome comes back
-unknown, as when the leader loses leadership mid-run, is resolved the way
-W5 describes and counted in `failed_writes`; its latency runs until the
-batch is confirmed. `sqlbench insert` also runs
-Turso at 64 connections with its default checkpointing, to check that
-sqlbench measures Turso as Turso's harness does.
-
-**W4, soak.** Ten minutes of W3 at 64 connections: Turso through
-`sqlbench insert` with its default checkpointing, BasisDB on 3 nodes.
-Each second records commits, p50, p99 and p99.9, and RSS: Turso's
-process, which also holds sqlbench's sample buffer (its size is in the
-CSV), and every BasisDB node.
-
-**W5, kill the writer.** W3 at 64 connections, SIGKILL 10 s in, three
-times each.
-
-- BasisDB, 3 nodes: `basisdb-load` asks `Status` which node leads, then
-  SIGKILLs it. A write whose outcome is unknown is resolved by a
-  linearizable read of its first key: present means committed, absent
-  means it never will, since a new leader commits every entry it holds
-  before it serves a read index, so the batch is written again. The read
-  is also what moves the Go client to the new leader: the client moves
-  reads off an unreachable node but returns `OutcomeUnknownError` for a
-  write without moving. Clients pause 1 ms between such reads. After the
-  run, every acknowledged and every resolved batch is read back key by
-  key. Resume time is from the SIGKILL to the first acknowledgement of a
-  Txn sent after it.
-- Turso: each connection appends `first last` to an `O_APPEND` log only
-  after its `COMMIT` returns. `kill-turso.sh` SIGKILLs the process, starts
-  it again on the same file, commits one batch, and reads back every
-  logged batch. Resume time is from the SIGKILL to that first commit, so it
-  includes starting the process and reopening the database.
-
-SIGKILL is a process crash, not a power cut: both systems had already
-fsynced what they acknowledged, and neither test can show what a power cut
-would lose.
+**Workloads.** Each runs every system the way the system documents for
+several writers; each page says how.
 
 ## Reproduce
 
-On a Linux host with Rust (rustup), Go 1.26, `protoc`, `fio`, `curl` and
-`taskset`, from a checkout of this branch:
+From a workstation with AWS credentials, launch the instance, then copy a
+checkout of this branch to it:
 
 ```console
-bench/turso/build.sh ~/scratch/turso-bench ~/scratch/basisdb-bench
-export BENCH_TURSO=~/scratch/turso-bench
-export BENCH_BASISDB=~/scratch/basisdb-bench
-export BENCH_BASISDB_COMMIT=$(git rev-parse HEAD)
-bench/turso/run-all.sh bench/turso/results host w3 w1 w2 w5 w4
+export AWS_PROFILE=staging
+export AWS_REGION=us-east-1
+export BENCH_KEY=~/.ssh/id_ed25519.pub
+benchmarks/ec2.sh launch
+rsync -a --exclude target --exclude .git ./ ubuntu@<address>:basisdb/
 ```
 
-`build.sh` clones Turso at the pinned commit into the first directory and
-deletes every build tree when it is done. `run-all.sh` runs the workloads
-in the order given, writes CSVs into the results directory, deletes every
-database and data directory after its cell, and refuses to start a cell
-with less than 8 GiB free. The core sets are at the top of `run-all.sh`.
-The whole run takes about 100 minutes.
-
-One cell by hand, for example W1 on BasisDB with 64 clients on one hot key:
+On the instance, prepare the NVMe and the pinned tools, build, and run the
+workloads. `setup.sh` checks every download against its sha256.
 
 ```console
-export BENCH_NODE_CORES="32-47 16-31 0-15" BENCH_LOAD_CORES=48-63 BENCH_ENGINE_CORES=32-47
-bench/turso/run-basisdb.sh 1 counter -keys 1 -clients 64 -out w1.csv
-bench/turso/run-sql.sh turso counter --keys 1 --clients 64 --out w1.csv
+~/basisdb/benchmarks/setup.sh /mnt/bench
+~/basisdb/benchmarks/build.sh /mnt/bench
+export BENCH_WORK=/mnt/bench
+~/basisdb/benchmarks/host.sh /mnt/bench/results/host.txt 887acfc53a4f42c1f7b11ed5fca74fdec21008bd
+~/basisdb/benchmarks/w3.sh /mnt/bench/results
+~/basisdb/benchmarks/w5.sh /mnt/bench/results
+~/basisdb/benchmarks/w2.sh /mnt/bench/results
+~/basisdb/benchmarks/w1.sh /mnt/bench/results
+~/basisdb/benchmarks/w4.sh /mnt/bench/results
 ```
+
+The five take about six and a half hours. Copy `/mnt/bench/results` back
+into `benchmarks/results`, print the tables, and terminate the instance:
+
+```console
+rsync -a ubuntu@<address>:/mnt/bench/results/ benchmarks/results/
+(cd benchmarks/report && go run . ../results)
+benchmarks/ec2.sh terminate <instance-id>
+```
+
+Pinned downloads, all fetched by `setup.sh`:
+
+| Download | Version | sha256 |
+|---|---|---|
+| rustup-init | 1.29.3 | `b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55` |
+| Go | 1.26.11 | `9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec` |
+| protoc | 36.2 | `121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278` |
+| etcd | 3.6.17 | `5c6365e03d0c81f605458f3f9a115f6daaebca08d1fb42d3ab0f1a38fd30909c` |
+| Postgres | 18.7 | `441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd` |
+
+Turso is cloned at its commit, and the Rust toolchains (1.88 for Turso and
+sqlbench, 1.100 for BasisDB) come from each tree's `rust-toolchain.toml`.
 
 ## Files
 
 | Path | What it is |
 |---|---|
-| `build.sh` | Builds every binary at its pinned version |
-| `run-all.sh` | Runs the matrix and logs the host's load around every cell |
-| `run-basisdb.sh` | Starts a fresh 1- or 3-node cluster, runs one `basisdb-load` workload, deletes the cluster |
-| `run-sql.sh` | Runs one `sqlbench` workload on a fresh Turso or SQLite file |
-| `run-throughput.sh` | Runs Turso's `perf/throughput` harness once |
-| `kill-turso.sh` | W5 for Turso |
+| `ec2.sh` | Launches and terminates the instance |
+| `setup.sh` | Mounts the NVMe and installs every pinned tool |
+| `build.sh` | Builds bdb, Turso's harness, sqlbench and kvload |
 | `host.sh` | Records the host, the versions and the disk's fsync latency |
-| `basisdb-load/` | The Go load generator for BasisDB |
-| `sql/` | `sqlbench`, the Rust harness for Turso and SQLite |
-| `results/` | Raw CSVs, `host.txt`, `noise.log` and `summary.md` |
+| `env.sh` | The core sets and run count every workload script shares |
+| `w1.sh` to `w5.sh` | One workload each, three runs of every cell |
+| `cell.sh` | Runs one bounded cell and logs the load around it |
+| `run-sql.sh` | One sqlbench cell on a fresh Turso or SQLite file or Postgres server |
+| `run-kv.sh` | One kvload cell on a fresh 1- or 3-node BasisDB or etcd cluster |
+| `run-throughput.sh` | One run of Turso's `perf/throughput` harness |
+| `kill-sql.sh` | W5 for Turso, SQLite and Postgres |
+| `postgres.sh` | Creates, starts, crashes and stops a scratch Postgres server |
+| `sql/`, `kvload/`, `report/` | The two load generators and the table printer |
