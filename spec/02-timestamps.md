@@ -29,11 +29,11 @@ the entry that wrote it (`basisdb-mvcc/src/store.rs`), and no provider runs.
 The provider returns an interval that contains real UTC:
 
 ```text
-now() -> TimeInterval {
+now() -> ClockReading {
     earliest
     latest
-    status
 }
+healthy() -> bool
 ```
 
 The provider guarantees:
@@ -49,8 +49,18 @@ BasisDB validates every observable condition. The platform and provider remain
 responsible for real-time containment. The interval is a correctness input,
 not an estimate used for observability.
 
-The first production provider and its deployment rules are in
-[05-aws-time-infrastructure.md](05-aws-time-infrastructure.md).
+BasisDB uses `realoj`, the Dedalus Labs Apache-2.0 crate, as its provider and
+specifies no time crate of its own. `TimeProvider::now_interval()` returns
+`[earliest, latest]` in microseconds since the Unix epoch, and
+`TimeProvider::healthy()` reports status. `realoj` ships two providers:
+
+- a reader for the host's clock-bound daemon, the production provider, whose
+  deployment rules are in
+  [05-aws-time-infrastructure.md](05-aws-time-infrastructure.md)
+- an assumed-bound provider that widens the local clock by a configured
+  offset on both sides
+
+In this document `now()` means `now_interval()`.
 
 ## The Revision
 
@@ -73,11 +83,10 @@ struct Revision(u64);
 - Revision 0 precedes every version and names an empty snapshot. `u64::MAX`
   is reserved and never assigned.
 
-**From bounded time.** The provider reports nanoseconds. A revision taken
-from `now().latest` rounds up to the next whole microsecond, with logical 0:
-`revision(latest) = ceil(latest / 1,000 ns) << 12`. Rounding up keeps the
-revision at or after `latest`. The instant of a revision `r` is `r >> 12`
-microseconds, and commit-wait compares `now().earliest` with that instant.
+**From the interval.** The provider reports whole microseconds, so a
+revision taken from `now().latest` is `latest << 12`, with logical 0. The
+instant of a revision `r` is `r >> 12` microseconds, and commit-wait compares
+`now().earliest` with that instant.
 
 **On the wire.** The API's `revision` fields keep their name and their 64-bit
 integer type, and mean commit time instead of a per-range log index. Revisions
@@ -237,9 +246,9 @@ headroom plus twice the uncertainty, which overlaps its admission round.
 **Why writes wait.** Suppose `T1` is acknowledged before `T2` starts. At the
 acknowledgment real time is past `t1`, because `earliest > t1`. `T2` takes a
 timestamp at or above some `now().latest`, which is at or above real time.
-Rounding `latest` up to whole microseconds gives `t2` an instant at least one
-microsecond after `t1`'s. Therefore `t2 > t1`, and timestamp order respects
-real-time order.
+Both bounds are whole microseconds, so `earliest > t1 >> 12` puts real time,
+and every later `latest`, at least one microsecond past `t1`'s instant.
+Therefore `t2 > t1`, and timestamp order respects real-time order.
 
 **Why reads wait.** A write at `t` becomes readable once its range resolves
 `t`, which can happen before real time reaches `t`. Suppose read `R1` at `s1`
@@ -251,15 +260,21 @@ snapshot satisfies the rule without waiting.
 
 ## Provider Modes
 
-### Bounded-time mode
+### Interval time
 
-Bounded-time mode requires an approved provider. Startup fails when the
-required capability is absent. Operations that depend on bounded time fail
-when the provider becomes unhealthy or its interval exceeds policy.
+Interval time, configured as `clock = "interval"`, requires an approved
+provider. Startup fails when the required capability is absent. Operations
+that depend on the interval fail when the provider becomes unhealthy or its
+interval exceeds policy.
+
+The clock-bound reader measures its interval. The assumed-bound provider only
+asserts one, so interval time accepts it only when the configuration names it,
+and the node reports which provider it runs.
 
 ### Local mode
 
-Local mode uses the local clock as both bounds of a zero-width interval. It
+Local mode uses the assumed-bound provider with a zero offset, so both bounds
+are the local clock. It
 serves one process without special hardware. Local mode keeps the same
 timestamp type, assignment rule and closed timestamps, so a local database
 promotes to a cluster without rewriting its versions. It does not advertise
@@ -300,6 +315,9 @@ carries a revision. Microseconds match the precision of the bounded-time
 provider, whose uncertainty is tens of microseconds, so finer physical bits
 would only record noise. The logical bits carry the order within a
 microsecond, which a range needs only when it commits more than once in one.
+
+**A time crate of BasisDB's own.** `realoj` already defines the interval,
+its health and both providers, so a second crate would repeat it.
 
 **A pair of nanoseconds and a logical counter.** Twelve bytes in every stored
 key, a two-field comparison everywhere, and no fit in a 64-bit field. The extra
@@ -345,7 +363,7 @@ at once.
 | Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log, including 5,000 commits in one microsecond, which carry into the next microsecond at logical 4,095. A mutant that drops `last + 1` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
 | Closed is final | Random admissions at random timestamps against a model of `closed`. A mutant that checks admission at proposal instead of at apply must admit below `closed`. | Partition the leader after it proposes an empty entry. `always("no admission at or below a committed closed")` and `sometimes("late refusal")`. | Elle list-append across ranges finds no G-single or G2 cycle. |
 | Uniqueness | Two coordinators pick one timestamp for overlapping ranges, and at most one is admitted per range. | `sometimes("duplicate timestamp refused")` under a coordinator clock fault that repeats timestamps. | Elle finds no G0 write cycle. |
-| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one nanosecond past it, and a stale interval. Encoding tests round-trip the human form, and a `latest` with a sub-microsecond remainder rounds up. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
+| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip the human form and decode `revision >> 12` to Unix microseconds. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. | Elle with real-time edges finds no strict-serializability anomaly. |
 | No silent mode change | Startup without the provider fails. Losing it at run time fails every bounded-time operation with the typed error. | Kill the provider daemon mid-run. `always("no write acknowledged without a healthy interval")`. | None. |
 
 ## References

@@ -46,7 +46,7 @@ Changing topology must not change the data model. A local database and a
 distributed database use the same source interfaces and transaction semantics.
 
 Capability-dependent guarantees remain explicit. Local mode does not claim
-hardware-backed bounded time.
+hardware-backed interval time.
 
 ### Inspectable lowering
 

@@ -21,7 +21,7 @@ BasisDB targets two deployment extremes:
 
 The data model and transaction interfaces stay stable between them. Hardware
 capabilities may differ. In particular, local mode does not claim
-hardware-backed bounded time.
+hardware-backed interval time.
 
 ## Database Dialects
 
@@ -73,10 +73,10 @@ now() -> [earliest, latest]
 The interval must contain real time. A valid bound permits commit-wait and safe
 ordering across machines.
 
-Bounded-time mode requires a supported bounded-time source. The first target is AWS
+Interval time requires a supported bounded-time source. The first target is AWS
 ClockBound on supported Linux EC2 hardware.
 
-BasisDB refuses bounded-time mode when the provider is absent, unhealthy, or outside
+BasisDB refuses interval time when the provider is absent, unhealthy, or outside
 the configured uncertainty bound. There is no silent fallback to Hybrid
 Logical Clocks (HLCs).
 

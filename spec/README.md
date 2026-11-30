@@ -33,7 +33,7 @@ lowering may select row, key-value, document, object, or columnar execution.
 
 See [07-sql-kv-unification.md](07-sql-kv-unification.md).
 
-### Capability-gated bounded time
+### Capability-gated interval time
 
 BasisDB exposes a bounded-time API:
 
@@ -41,12 +41,12 @@ BasisDB exposes a bounded-time API:
 now() -> [earliest, latest]
 ```
 
-Bounded-time mode starts only with a healthy, approved bounded-time provider. The
+Interval time starts only with a healthy, approved bounded-time provider. The
 first production backend is AWS ClockBound on supported Linux EC2 hardware.
 BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
 Local mode has no bounded-time hardware requirement. It does not claim
-hardware-backed bounded time or cross-machine external consistency.
+hardware-backed interval time or cross-machine external consistency.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and

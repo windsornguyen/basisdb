@@ -23,7 +23,7 @@ A committed transaction provides:
 - serializability, with timestamp order as the serial order
 - one snapshot across every range and dialect it touches
 - idempotent retry by transaction identity
-- external consistency in bounded-time mode
+- external consistency under interval time
 
 Local mode provides serializability without bounded-time hardware. It does
 not claim cross-machine external consistency.

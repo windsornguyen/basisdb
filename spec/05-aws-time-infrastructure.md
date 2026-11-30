@@ -6,7 +6,7 @@ contract.
 
 ## Deployment Contract
 
-A node in bounded-time mode requires:
+A node running interval time requires:
 
 - supported Linux on EC2;
 - an AWS precision-time placement group;
@@ -43,7 +43,7 @@ bound.
 
 ## Startup Checks
 
-A node configured for bounded-time mode becomes ready only after it verifies:
+A node configured for interval time becomes ready only after it verifies:
 
 1. The required PHC is present.
 2. ClockBound is installed and reachable.
@@ -68,7 +68,7 @@ The node publishes:
 - sample failures;
 - commit-wait duration;
 - time since the last healthy sample;
-- readiness for bounded-time-dependent operations.
+- readiness for interval-time-dependent operations.
 
 Alerts should fire before uncertainty reaches the rejection threshold.
 
@@ -92,12 +92,12 @@ BasisDB does not:
 Service resumes after ClockBound is healthy and the node re-establishes the
 provider contract.
 
-## ClockBound and Bounded-Time Mode
+## ClockBound and Interval Time
 
 ClockBound supplies a host-local bounded-time interval. BasisDB supplies the
 database protocol that consumes it.
 
-ClockBound fits bounded-time mode because it exposes an interval around real
+ClockBound fits interval time because it exposes an interval around real
 time.
 
 ## Security Boundary

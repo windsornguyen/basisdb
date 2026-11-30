@@ -5,7 +5,7 @@ An open-source Spanner and MLIR for databases.
 BasisDB keeps one sorted keyspace, cut into ranges that are each their own Raft
 group, so a database grows across machines and regions without a shard key or
 a migration. Transactions are multi-version, over a replicated log, and ordered
-by bounded-time timestamps: when one transaction finishes before another starts,
+by interval-time timestamps: when one transaction finishes before another starts,
 every reader everywhere sees the first one earlier. The same database speaks
 SQL, key-value, documents, objects and analytical queries, each lowered through
 typed intermediate representations to the engine that suits it.

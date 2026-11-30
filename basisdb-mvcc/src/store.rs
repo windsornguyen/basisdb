@@ -23,7 +23,7 @@ use thiserror::Error;
 use crate::txn::{self, Compare, Conflict, Op, Response, Txn, TxnOutcome};
 use crate::value::Value;
 
-/// On one Raft range this is the applying log index; bounded-time timestamps
+/// On one Raft range this is the applying log index; interval-time timestamps
 /// come later.
 pub type Version = u64;
 
