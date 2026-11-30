@@ -954,9 +954,17 @@ type StatusResponse struct {
 	StoreBytes uint64 `protobuf:"varint,4,opt,name=store_bytes,json=storeBytes,proto3" json:"store_bytes,omitempty"`
 	// The node's `[storage] max_store_bytes`. A leader refuses puts past it.
 	LimitBytes uint64 `protobuf:"varint,5,opt,name=limit_bytes,json=limitBytes,proto3" json:"limit_bytes,omitempty"`
-	// Every range this node hosts, in key order. The fields above describe
-	// the first.
-	Ranges        []*RangeStatus `protobuf:"bytes,6,rep,name=ranges,proto3" json:"ranges,omitempty"`
+	// Every range this node hosts, in key order. The other fields but
+	// uptime_ms describe the first.
+	Ranges []*RangeStatus `protobuf:"bytes,6,rep,name=ranges,proto3" json:"ranges,omitempty"`
+	// The log index of the last entry this node applied.
+	AppliedIndex uint64 `protobuf:"varint,7,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
+	// Reads below this revision are refused as compacted.
+	CompactionWatermark uint64 `protobuf:"varint,8,opt,name=compaction_watermark,json=compactionWatermark,proto3" json:"compaction_watermark,omitempty"`
+	// Snapshots this node installed from a leader since it started.
+	SnapshotsInstalled uint64 `protobuf:"varint,9,opt,name=snapshots_installed,json=snapshotsInstalled,proto3" json:"snapshots_installed,omitempty"`
+	// Milliseconds since this node process started serving.
+	UptimeMs      uint64 `protobuf:"varint,10,opt,name=uptime_ms,json=uptimeMs,proto3" json:"uptime_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1033,6 +1041,34 @@ func (x *StatusResponse) GetRanges() []*RangeStatus {
 	return nil
 }
 
+func (x *StatusResponse) GetAppliedIndex() uint64 {
+	if x != nil {
+		return x.AppliedIndex
+	}
+	return 0
+}
+
+func (x *StatusResponse) GetCompactionWatermark() uint64 {
+	if x != nil {
+		return x.CompactionWatermark
+	}
+	return 0
+}
+
+func (x *StatusResponse) GetSnapshotsInstalled() uint64 {
+	if x != nil {
+		return x.SnapshotsInstalled
+	}
+	return 0
+}
+
+func (x *StatusResponse) GetUptimeMs() uint64 {
+	if x != nil {
+		return x.UptimeMs
+	}
+	return 0
+}
+
 type RangeStatus struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	RangeId uint64                 `protobuf:"varint,1,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
@@ -1042,11 +1078,17 @@ type RangeStatus struct {
 	EndKey []byte `protobuf:"bytes,3,opt,name=end_key,json=endKey,proto3" json:"end_key,omitempty"`
 	Mode   string `protobuf:"bytes,4,opt,name=mode,proto3" json:"mode,omitempty"`
 	// The leader's configured node id, or 0 when no leader is known.
-	LeaderSlot    uint64 `protobuf:"varint,5,opt,name=leader_slot,json=leaderSlot,proto3" json:"leader_slot,omitempty"`
-	KeyCount      uint64 `protobuf:"varint,6,opt,name=key_count,json=keyCount,proto3" json:"key_count,omitempty"`
-	StoreBytes    uint64 `protobuf:"varint,7,opt,name=store_bytes,json=storeBytes,proto3" json:"store_bytes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LeaderSlot uint64 `protobuf:"varint,5,opt,name=leader_slot,json=leaderSlot,proto3" json:"leader_slot,omitempty"`
+	KeyCount   uint64 `protobuf:"varint,6,opt,name=key_count,json=keyCount,proto3" json:"key_count,omitempty"`
+	StoreBytes uint64 `protobuf:"varint,7,opt,name=store_bytes,json=storeBytes,proto3" json:"store_bytes,omitempty"`
+	// The log index of the last entry this node applied in the range.
+	AppliedIndex uint64 `protobuf:"varint,8,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
+	// Reads below this revision of the range are refused as compacted.
+	CompactionWatermark uint64 `protobuf:"varint,9,opt,name=compaction_watermark,json=compactionWatermark,proto3" json:"compaction_watermark,omitempty"`
+	// Snapshots of the range this node installed from a leader since it started.
+	SnapshotsInstalled uint64 `protobuf:"varint,10,opt,name=snapshots_installed,json=snapshotsInstalled,proto3" json:"snapshots_installed,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RangeStatus) Reset() {
@@ -1124,6 +1166,27 @@ func (x *RangeStatus) GetKeyCount() uint64 {
 func (x *RangeStatus) GetStoreBytes() uint64 {
 	if x != nil {
 		return x.StoreBytes
+	}
+	return 0
+}
+
+func (x *RangeStatus) GetAppliedIndex() uint64 {
+	if x != nil {
+		return x.AppliedIndex
+	}
+	return 0
+}
+
+func (x *RangeStatus) GetCompactionWatermark() uint64 {
+	if x != nil {
+		return x.CompactionWatermark
+	}
+	return 0
+}
+
+func (x *RangeStatus) GetSnapshotsInstalled() uint64 {
+	if x != nil {
+		return x.SnapshotsInstalled
 	}
 	return 0
 }
@@ -2918,7 +2981,7 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"generation\x18\x04 \x01(\x04R\n" +
 	"generation\x12\x18\n" +
 	"\adeleted\x18\x05 \x01(\bR\adeleted\"\x0f\n" +
-	"\rStatusRequest\"\xd0\x01\n" +
+	"\rStatusRequest\"\xf6\x02\n" +
 	"\x0eStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\x04R\x06nodeId\x12\x12\n" +
 	"\x04mode\x18\x02 \x01(\tR\x04mode\x12\x1b\n" +
@@ -2927,7 +2990,12 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"storeBytes\x12\x1f\n" +
 	"\vlimit_bytes\x18\x05 \x01(\x04R\n" +
 	"limitBytes\x122\n" +
-	"\x06ranges\x18\x06 \x03(\v2\x1a.basisdb.kv.v1.RangeStatusR\x06ranges\"\xd1\x01\n" +
+	"\x06ranges\x18\x06 \x03(\v2\x1a.basisdb.kv.v1.RangeStatusR\x06ranges\x12#\n" +
+	"\rapplied_index\x18\a \x01(\x04R\fappliedIndex\x121\n" +
+	"\x14compaction_watermark\x18\b \x01(\x04R\x13compactionWatermark\x12/\n" +
+	"\x13snapshots_installed\x18\t \x01(\x04R\x12snapshotsInstalled\x12\x1b\n" +
+	"\tuptime_ms\x18\n" +
+	" \x01(\x04R\buptimeMs\"\xda\x02\n" +
 	"\vRangeStatus\x12\x19\n" +
 	"\brange_id\x18\x01 \x01(\x04R\arangeId\x12\x1b\n" +
 	"\tstart_key\x18\x02 \x01(\fR\bstartKey\x12\x17\n" +
@@ -2937,7 +3005,11 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"leaderSlot\x12\x1b\n" +
 	"\tkey_count\x18\x06 \x01(\x04R\bkeyCount\x12\x1f\n" +
 	"\vstore_bytes\x18\a \x01(\x04R\n" +
-	"storeBytes\"N\n" +
+	"storeBytes\x12#\n" +
+	"\rapplied_index\x18\b \x01(\x04R\fappliedIndex\x121\n" +
+	"\x14compaction_watermark\x18\t \x01(\x04R\x13compactionWatermark\x12/\n" +
+	"\x13snapshots_installed\x18\n" +
+	" \x01(\x04R\x12snapshotsInstalled\"N\n" +
 	"\x15ListNamespacesRequest\x12\x1f\n" +
 	"\vstart_after\x18\x01 \x01(\tR\n" +
 	"startAfter\x12\x14\n" +
