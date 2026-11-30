@@ -50,6 +50,8 @@ const (
 	AdminServiceTransferLeadershipProcedure = "/basisdb.admin.v1.AdminService/TransferLeadership"
 	// AdminServiceRejoinProcedure is the fully-qualified name of the AdminService's Rejoin RPC.
 	AdminServiceRejoinProcedure = "/basisdb.admin.v1.AdminService/Rejoin"
+	// AdminServiceDigestProcedure is the fully-qualified name of the AdminService's Digest RPC.
+	AdminServiceDigestProcedure = "/basisdb.admin.v1.AdminService/Digest"
 )
 
 // AdminServiceClient is a client for the basisdb.admin.v1.AdminService service.
@@ -72,6 +74,9 @@ type AdminServiceClient interface {
 	// slot's old member with it. It refuses a member no newer than one the slot
 	// already had.
 	Rejoin(context.Context, *connect.Request[v1.RejoinRequest]) (*connect.Response[v1.RejoinResponse], error)
+	// Digest hashes the keys a read at a revision sees on this node, so
+	// replicas can be compared without sending their data.
+	Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the basisdb.admin.v1.AdminService service. By
@@ -115,6 +120,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("Rejoin")),
 			connect.WithClientOptions(opts...),
 		),
+		digest: connect.NewClient[v1.DigestRequest, v1.DigestResponse](
+			httpClient,
+			baseURL+AdminServiceDigestProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("Digest")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -125,6 +136,7 @@ type adminServiceClient struct {
 	setMembers         *connect.Client[v1.SetMembersRequest, v1.ChangeMembershipResponse]
 	transferLeadership *connect.Client[v1.TransferLeadershipRequest, v1.TransferLeadershipResponse]
 	rejoin             *connect.Client[v1.RejoinRequest, v1.RejoinResponse]
+	digest             *connect.Client[v1.DigestRequest, v1.DigestResponse]
 }
 
 // Membership calls basisdb.admin.v1.AdminService.Membership.
@@ -152,6 +164,11 @@ func (c *adminServiceClient) Rejoin(ctx context.Context, req *connect.Request[v1
 	return c.rejoin.CallUnary(ctx, req)
 }
 
+// Digest calls basisdb.admin.v1.AdminService.Digest.
+func (c *adminServiceClient) Digest(ctx context.Context, req *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error) {
+	return c.digest.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the basisdb.admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// Membership returns the configuration the node currently follows.
@@ -172,6 +189,9 @@ type AdminServiceHandler interface {
 	// slot's old member with it. It refuses a member no newer than one the slot
 	// already had.
 	Rejoin(context.Context, *connect.Request[v1.RejoinRequest]) (*connect.Response[v1.RejoinResponse], error)
+	// Digest hashes the keys a read at a revision sees on this node, so
+	// replicas can be compared without sending their data.
+	Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -211,6 +231,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("Rejoin")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceDigestHandler := connect.NewUnaryHandler(
+		AdminServiceDigestProcedure,
+		svc.Digest,
+		connect.WithSchema(adminServiceMethods.ByName("Digest")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/basisdb.admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceMembershipProcedure:
@@ -223,6 +249,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceTransferLeadershipHandler.ServeHTTP(w, r)
 		case AdminServiceRejoinProcedure:
 			adminServiceRejoinHandler.ServeHTTP(w, r)
+		case AdminServiceDigestProcedure:
+			adminServiceDigestHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -250,4 +278,8 @@ func (UnimplementedAdminServiceHandler) TransferLeadership(context.Context, *con
 
 func (UnimplementedAdminServiceHandler) Rejoin(context.Context, *connect.Request[v1.RejoinRequest]) (*connect.Response[v1.RejoinResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.Rejoin is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.Digest is not implemented"))
 }
