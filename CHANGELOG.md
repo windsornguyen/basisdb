@@ -5,6 +5,45 @@ All notable changes to BasisDB will be documented in this file (or folder, in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.3](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.2...v0.1.0-alpha.3) (2026-11-30)
+
+
+### Features
+
+* **node:** add atomic mutations to transactions ([#33](https://github.com/dedalus-labs/basisdb/issues/33)) ([1e3ade1](https://github.com/dedalus-labs/basisdb/commit/1e3ade197ad4023722eab2f3774047fbaa2288a9))
+* **storage:** add the sorted-run engine ([#58](https://github.com/dedalus-labs/basisdb/issues/58)) ([e2021d8](https://github.com/dedalus-labs/basisdb/commit/e2021d822fd014154c146c570a818d55f423a86c))
+
+
+### Bug Fixes
+
+* **node:** answer peers at the address their messages advertise ([#39](https://github.com/dedalus-labs/basisdb/issues/39)) ([ed8ecf6](https://github.com/dedalus-labs/basisdb/commit/ed8ecf617fdf0509dc6883230c093ff8b79ca2f3))
+* **node:** hold no async lock across an await ([872e85f](https://github.com/dedalus-labs/basisdb/commit/872e85fa1ce6b3f71e06679e2a087e53d3cca3b5))
+* **node:** hold no async lock across an await ([#68](https://github.com/dedalus-labs/basisdb/issues/68)) ([872e85f](https://github.com/dedalus-labs/basisdb/commit/872e85fa1ce6b3f71e06679e2a087e53d3cca3b5))
+* **node:** keep descriptors for storage under a client flood ([#36](https://github.com/dedalus-labs/basisdb/issues/36)) ([8e2719d](https://github.com/dedalus-labs/basisdb/commit/8e2719d8a9cbdd85aeb68be61456c046531d7446))
+* **node:** write a compacted WAL in records that fit a segment ([#50](https://github.com/dedalus-labs/basisdb/issues/50)) ([4699b69](https://github.com/dedalus-labs/basisdb/commit/4699b69c2ed2b2bf8573aca42f329a62d854f5f8))
+* **storage:** cut a sealed WAL segment to its records ([#74](https://github.com/dedalus-labs/basisdb/issues/74)) ([1bb3bce](https://github.com/dedalus-labs/basisdb/commit/1bb3bced3e0bc9f0d2ae98c88510fb005544ba83))
+* **storage:** refuse a WAL whose synced records are damaged ([868d308](https://github.com/dedalus-labs/basisdb/commit/868d3081ff4ea9faff9e7d47fdde3192af2782cc))
+* **storage:** refuse a WAL whose synced records are damaged ([#65](https://github.com/dedalus-labs/basisdb/issues/65)) ([868d308](https://github.com/dedalus-labs/basisdb/commit/868d3081ff4ea9faff9e7d47fdde3192af2782cc))
+
+
+### Performance
+
+* **columnar:** compare one dictionary key without a loop per row ([#48](https://github.com/dedalus-labs/basisdb/issues/48)) ([4d402d4](https://github.com/dedalus-labs/basisdb/commit/4d402d46ede5dcadce301beda8570db5bffed2c5))
+* **columnar:** decode each record batch on the thread that aggregates it ([#43](https://github.com/dedalus-labs/basisdb/issues/43)) ([5ee3bad](https://github.com/dedalus-labs/basisdb/commit/5ee3badcb103cfcd1311dd1edfa2ddf17fd65aa8))
+* **columnar:** dictionary-encode strings when the dictionary is smaller ([#45](https://github.com/dedalus-labs/basisdb/issues/45)) ([53e56d0](https://github.com/dedalus-labs/basisdb/commit/53e56d0a5d4c66c3c49ae2015da5c59521432cc2))
+* **columnar:** move partitioned states without a vector per group ([#46](https://github.com/dedalus-labs/basisdb/issues/46)) ([c7d3dd8](https://github.com/dedalus-labs/basisdb/commit/c7d3dd837428e522b9ecb8f32e50735a0deceadc))
+* **columnar:** select the top K within each merge partition ([#41](https://github.com/dedalus-labs/basisdb/issues/41)) ([18096a5](https://github.com/dedalus-labs/basisdb/commit/18096a503298c7bd3299ef63c1668b88ad14d3d9))
+* **columnar:** skip batches that cannot reach a min or max top K ([#47](https://github.com/dedalus-labs/basisdb/issues/47)) ([b718ed6](https://github.com/dedalus-labs/basisdb/commit/b718ed60b5043c69cf6d035059bc94e558669aca))
+* **columnar:** write segments as record batches of one morsel ([#42](https://github.com/dedalus-labs/basisdb/issues/42)) ([ee2b474](https://github.com/dedalus-labs/basisdb/commit/ee2b474650d63e0eed9cdac00c20f694c23a0b96))
+* **mvcc:** check a branch's writes in linear time ([#55](https://github.com/dedalus-labs/basisdb/issues/55)) ([fc68cf2](https://github.com/dedalus-labs/basisdb/commit/fc68cf270efac480e7ca3f5074062bc39688a76e))
+* **mvcc:** skip building events when no watcher reads them ([#62](https://github.com/dedalus-labs/basisdb/issues/62)) ([ea5341b](https://github.com/dedalus-labs/basisdb/commit/ea5341b3b9263c152c2ff13f06744cf73a6a9cb7))
+* **node:** encode snapshot versions into a buffer before writing them ([#69](https://github.com/dedalus-labs/basisdb/issues/69)) ([087f496](https://github.com/dedalus-labs/basisdb/commit/087f496696e5601af4d7f3450d25d5079ec207dc))
+* **node:** store log entries, WAL records and snapshots in binary ([#59](https://github.com/dedalus-labs/basisdb/issues/59)) ([e761501](https://github.com/dedalus-labs/basisdb/commit/e7615011ba67f82f9e68c07e2d4fdeac780ee224))
+* **node:** sync every queued WAL record with one fsync ([#30](https://github.com/dedalus-labs/basisdb/issues/30)) ([887acfc](https://github.com/dedalus-labs/basisdb/commit/887acfc53a4f42c1f7b11ed5fca74fdec21008bd))
+* **node:** write snapshots while later entries apply ([#51](https://github.com/dedalus-labs/basisdb/issues/51)) ([7ce0c80](https://github.com/dedalus-labs/basisdb/commit/7ce0c80dc46c3cdc26e91106ae7fe4d1ebc0ed9e))
+* **storage:** preallocate WAL segments with zeros ([#53](https://github.com/dedalus-labs/basisdb/issues/53)) ([c12cc62](https://github.com/dedalus-labs/basisdb/commit/c12cc62c4bb50a2e0c962db969cc8242fbe558b1))
+* **storage:** sync WAL segments with fdatasync ([#54](https://github.com/dedalus-labs/basisdb/issues/54)) ([80edd22](https://github.com/dedalus-labs/basisdb/commit/80edd222d968b844c2b59de269d111c3a419d5f2))
+
 ## [0.1.0-alpha.2](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-11-30)
 
 
