@@ -107,7 +107,7 @@ impl Compare {
     /// `found` is a live key's mod revision and record. etcd's rule for a
     /// range with no live key: it compares as version, create and mod
     /// revision 0, and fails every value compare.
-    pub(crate) fn holds(&self, found: Option<(Version, &Record)>) -> bool {
+    pub fn holds(&self, found: Option<(Version, &Record)>) -> bool {
         let ordering = match (&self.target, found) {
             (Target::Value(_), None) => return false,
             (Target::Value(expected), Some((_, record))) => record.value.cmp(expected),
@@ -132,7 +132,7 @@ impl Compare {
 
 /// etcd's rule: a branch writes each key at most once, so one version holds
 /// at most one entry per key and the branch's order cannot matter to writes.
-pub(crate) fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
+pub fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
     let deletes: Vec<&KeyRange> = ops
         .iter()
         .filter_map(|op| match op {
