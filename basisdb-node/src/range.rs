@@ -110,8 +110,11 @@ impl Ranges {
         if data_dir.join(RAFT_DIR).exists() {
             return Err(RangeError::LegacyLayout { data_dir: data_dir.to_path_buf() });
         }
-        let transport =
-            Arc::new(PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay));
+        let transport = Arc::new(PeerTransport::new(
+            config.raft_key.clone(),
+            config.raft_addr,
+            config.snapshot_chunk_delay,
+        ));
         let metrics = Arc::new(Metrics::new());
         let states = spans
             .iter()

@@ -37,6 +37,7 @@ mod rollback_ranges;
 mod snapshot;
 mod streams;
 mod tables;
+mod unknown_sender;
 mod versioned;
 mod watch;
 

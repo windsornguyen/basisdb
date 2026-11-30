@@ -82,13 +82,18 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
     let peer = client(addr, RAFT_RPC_TIMEOUT);
     let wrong = RaftKey::from_hex(&"02".repeat(32))?;
 
-    let forged = seal(&wrong, &[])?;
-    let unsigned = Envelope { messages: b"[]".to_vec(), ..Default::default() };
+    let forged = Sealer { key: wrong.clone(), raft_addr: addr }.seal(&[])?;
+    let unsigned = Envelope {
+        messages: b"[]".to_vec(),
+        sender_raft_addr: addr.to_string(),
+        ..Default::default()
+    };
     for envelope in [forged, unsigned] {
         let refused = peer.stream(stream_iter([envelope])).await;
         assert_eq!(Some(ErrorCode::Unauthenticated), refused.err().map(|error| error.code));
     }
-    let header = b"{\"range\":1,\"from\":1,\"term\":1}\n".to_vec();
+    let header = format!("{{\"range\":1,\"from\":1,\"raft_addr\":\"{addr}\",\"term\":1}}\n");
+    let header = header.into_bytes();
     let mut signer = wrong.signer().ok_or_else(|| anyhow!("no signer"))?;
     signer.update(&header);
     for signature in [signer.finish(), String::new()] {
@@ -98,6 +103,36 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
         ];
         let refused = peer.install_snapshot(stream_iter(chunks)).await;
         assert_eq!(Some(ErrorCode::Unauthenticated), refused.err().map(|error| error.code));
+    }
+    server.abort();
+    Ok(())
+}
+
+/// Scenario: a peer holding the cluster's key sends envelopes whose advertised
+/// address is missing or is not an IP address and port. Witness: each is
+/// refused as an invalid argument, so no message from a sender this node
+/// could not answer steps Raft.
+#[tokio::test]
+async fn invariant_envelopes_without_a_sender_address_are_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let config = lone_config(dir.path(), addr)?;
+    let (ranges, _, _) = Ranges::open_first(&config).await?;
+    let server = tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future());
+    let peer = client(addr, RAFT_RPC_TIMEOUT);
+
+    for sender_raft_addr in ["", "node-4:19091"] {
+        let mut signer = config.raft_key.signer().ok_or_else(|| anyhow!("no signer"))?;
+        sign_envelope(&mut signer, sender_raft_addr, b"[]");
+        let envelope = Envelope {
+            messages: b"[]".to_vec(),
+            signature: signer.finish(),
+            sender_raft_addr: sender_raft_addr.to_owned(),
+            ..Default::default()
+        };
+        let refused = peer.stream(stream_iter([envelope])).await;
+        assert_eq!(Some(ErrorCode::InvalidArgument), refused.err().map(|error| error.code));
     }
     server.abort();
     Ok(())
@@ -117,7 +152,8 @@ async fn invariant_messages_from_one_peer_arrive_in_send_order() -> anyhow::Resu
         RaftServiceExt::register(recorder, ConnectRouter::new()).into_axum_service(),
     );
     let server = tokio::spawn(axum::serve(listener, app).into_future());
-    let transport = PeerTransport::new(key, Duration::ZERO);
+    let transport =
+        PeerTransport::new(key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Duration::ZERO);
     let to = MemberId::first(Slot(1)).node();
     transport.add(Slot(1), addr);
 
@@ -153,9 +189,8 @@ impl RaftService for Recorder {
     ) -> ServiceResult<Ack> {
         while let Some(envelope) = envelopes.next().await {
             let envelope = envelope?;
-            for message in
-                open(envelope.view(), |body, signature| self.key.verify(body, signature))?
-            {
+            let (_, messages) = open(envelope.view(), &self.key)?;
+            for message in messages {
                 let _ = self.received.send(message);
             }
         }
