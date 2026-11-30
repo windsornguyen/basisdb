@@ -17,6 +17,7 @@ use dedalus_raft::{ConfigChange, NodeId};
 
 use crate::command::{KvApplyResult, KvCommand};
 use crate::incarnation::{MemberId, Slot};
+use crate::runtime::RaftRuntime;
 use crate::service::KvApi;
 
 #[allow(refining_impl_trait)]
@@ -24,9 +25,9 @@ impl AdminService for KvApi {
     async fn membership(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, MembershipRequest>,
+        request: ServiceRequest<'_, MembershipRequest>,
     ) -> ServiceResult<MembershipResponse> {
-        let configuration = self.runtime.configuration().await;
+        let configuration = self.ranges.select(request.range_id)?.runtime.configuration().await;
         Response::ok(MembershipResponse {
             voters: configuration.voters().map(|id| id.0).collect(),
             learners: configuration.learners().map(|id| id.0).collect(),
@@ -54,10 +55,11 @@ impl AdminService for KvApi {
                 return Err(ConnectError::invalid_argument("membership change is unspecified"));
             }
         };
+        let runtime = &self.ranges.select(request.range_id)?.runtime;
         if let ConfigChange::AddLearner(node) = change {
-            self.route_new_node(node, request.raft_addr, request.client_addr).await?;
+            route_new_node(runtime, node, request.raft_addr, request.client_addr).await?;
         }
-        let index = self.runtime.change_membership(change).await?;
+        let index = runtime.change_membership(change).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
     }
 
@@ -68,14 +70,14 @@ impl AdminService for KvApi {
     ) -> ServiceResult<ChangeMembershipResponse> {
         let voters = request.voters.iter().copied().map(NodeId).collect::<Vec<_>>();
         let learners = request.learners.iter().copied().map(NodeId).collect::<Vec<_>>();
-        if let Some(node) = voters.iter().chain(&learners).find(|id| !self.runtime.knows_peer(**id))
-        {
+        let runtime = &self.ranges.select(request.range_id)?.runtime;
+        if let Some(node) = voters.iter().chain(&learners).find(|id| !runtime.knows_peer(**id)) {
             return Err(ConnectError::invalid_argument(format!(
                 "node {} has no Raft address; add it with ADD_LEARNER and raft_addr first",
                 node.0
             )));
         }
-        let index = self.runtime.set_members(voters, learners).await?;
+        let index = runtime.set_members(voters, learners).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
     }
 
@@ -84,7 +86,8 @@ impl AdminService for KvApi {
         _ctx: RequestContext,
         request: ServiceRequest<'_, TransferLeadershipRequest>,
     ) -> ServiceResult<TransferLeadershipResponse> {
-        let leader = self.runtime.transfer_leadership(NodeId(request.node_id)).await?;
+        let runtime = &self.ranges.select(request.range_id)?.runtime;
+        let leader = runtime.transfer_leadership(NodeId(request.node_id)).await?;
         Response::ok(TransferLeadershipResponse {
             leader: leader.map_or(0, |id| id.0),
             ..Default::default()
@@ -106,7 +109,8 @@ impl AdminService for KvApi {
         }
         let raft_addr = parse_addr("raft_addr", request.raft_addr)?;
         let client_addr = parse_addr("client_addr", request.client_addr)?;
-        let index = self.runtime.admit(member, raft_addr, client_addr).await?;
+        // A rejoining node serves one range, since only one range's state carries its proof.
+        let index = self.ranges.first().runtime.admit(member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
     }
 }
@@ -117,31 +121,27 @@ fn parse_addr(field: &str, addr: &str) -> Result<SocketAddr, ConnectError> {
     })
 }
 
-impl KvApi {
-    /// Replicate a node's Raft and client addresses before it joins, so every
-    /// server can reach it once the leader starts replicating to it, and name
-    /// it once it leads.
-    async fn route_new_node(
-        &self,
-        node: NodeId,
-        raft_addr: &str,
-        client_addr: &str,
-    ) -> Result<(), ConnectError> {
-        if raft_addr.is_empty() && client_addr.is_empty() {
-            if self.runtime.knows_peer(node) {
-                return Ok(());
-            }
-            return Err(ConnectError::invalid_argument(
-                "unknown node needs raft_addr and client_addr",
-            ));
+/// Replicate a node's Raft and client addresses before it joins, so every
+/// server can reach it once the leader starts replicating to it, and name
+/// it once it leads.
+async fn route_new_node(
+    runtime: &RaftRuntime,
+    node: NodeId,
+    raft_addr: &str,
+    client_addr: &str,
+) -> Result<(), ConnectError> {
+    if raft_addr.is_empty() && client_addr.is_empty() {
+        if runtime.knows_peer(node) {
+            return Ok(());
         }
-        let raft_addr = parse_addr("raft_addr", raft_addr)?;
-        let client_addr = parse_addr("client_addr", client_addr)?;
-        let member = MemberId::from(node);
-        let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, client_addr, member };
-        match self.runtime.propose(route).await? {
-            KvApplyResult::SetPeer => Ok(()),
-            _ => Err(ConnectError::internal("Raft peer command mismatch")),
-        }
+        return Err(ConnectError::invalid_argument("unknown node needs raft_addr and client_addr"));
+    }
+    let raft_addr = parse_addr("raft_addr", raft_addr)?;
+    let client_addr = parse_addr("client_addr", client_addr)?;
+    let member = MemberId::from(node);
+    let route = KvCommand::SetPeer { slot: member.slot(), raft_addr, client_addr, member };
+    match runtime.propose(route).await? {
+        KvApplyResult::SetPeer => Ok(()),
+        _ => Err(ConnectError::internal("Raft peer command mismatch")),
     }
 }

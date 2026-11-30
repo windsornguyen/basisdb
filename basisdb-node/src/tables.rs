@@ -162,15 +162,17 @@ impl SegmentCache {
 
 impl Catalog for KvApi {
     async fn tables(&self) -> Result<BTreeSet<String>, CatalogError> {
-        self.runtime.read_index().await.map_err(|error| match error.code {
+        let range = self.table_range();
+        range.runtime.read_index().await.map_err(|error| match error.code {
             ErrorCode::Internal => CatalogError::Internal(error.to_string()),
             _ => CatalogError::Unavailable(error.to_string()),
         })?;
-        Ok(self.state.read().await.tables.keys().cloned().collect())
+        Ok(range.state.read().await.tables.keys().cloned().collect())
     }
 
     async fn scan(&self, table: &str) -> Result<Vec<Segment>, CatalogError> {
-        self.tables.scan(table, &self.state).await.map_err(|error| match error {
+        let range = self.table_range();
+        range.tables.scan(table, &range.state).await.map_err(|error| match error {
             TableError::CacheAhead { .. } => CatalogError::Unavailable(error.to_string()),
             _ => CatalogError::Internal(error.to_string()),
         })

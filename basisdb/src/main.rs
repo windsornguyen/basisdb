@@ -128,7 +128,9 @@ async fn recover(path: &std::path::Path) -> Result<()> {
     let recovered = basisdb_node::force_new_cluster(&node_config)
         .await
         .map_err(|error| miette::miette!("{error:#}"))?;
-    warn_recovered(&recovered);
+    for range in &recovered {
+        warn_recovered(range);
+    }
     Ok(())
 }
 

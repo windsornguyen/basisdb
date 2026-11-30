@@ -33,6 +33,7 @@ use tracing::info;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Boot, IncarnationError, MemberId, Slot};
+use crate::range::RangeId;
 use crate::snapshot::SnapshotError;
 use crate::store::{RaftStore, RaftWal, Staged, StoreError};
 use crate::transport::{PeerTransport, SnapshotReport};
@@ -94,6 +95,8 @@ struct RaftMachine {
 }
 
 pub(crate) struct RaftRuntime {
+    /// The range whose Raft group this runtime drives.
+    range: RangeId,
     config: NodeConfig,
     member: MemberId,
     /// The incarnation whose state this boot retired, until this member is a voter.
@@ -116,7 +119,8 @@ pub(crate) struct RaftRuntime {
     queue: StdMutex<Vec<PendingProposal>>,
     flush: Notify,
     next_proposal_id: AtomicU64,
-    transport: PeerTransport,
+    /// Shared by every range on this node.
+    transport: Arc<PeerTransport>,
     failed: AtomicBool,
     /// Held while a received snapshot streams into `snapshot/incoming`.
     incoming: Mutex<()>,
@@ -133,6 +137,8 @@ impl RaftRuntime {
     pub(crate) async fn open(
         config: NodeConfig,
         state: Arc<RwLock<KvState>>,
+        range: RangeId,
+        transport: Arc<PeerTransport>,
     ) -> Result<Self, RuntimeError> {
         validate_config(&config)?;
         // A joining node starts with no voters and learns its configuration from the leader's log.
@@ -168,9 +174,7 @@ impl RaftRuntime {
         let (staged, wal) = store.split();
         let (jobs, pending_jobs) = unbounded_channel();
         let (applies, pending_applies) = unbounded_channel();
-        let (report_sender, snapshot_reports) = unbounded_channel();
-        let transport =
-            PeerTransport::new(config.raft_key.clone(), config.snapshot_chunk_delay, report_sender);
+        let snapshot_reports = transport.register(range);
         // Addresses the log replicated override the configured ones.
         for (slot, addr) in config.peers.iter().chain(&state.read().await.peers) {
             transport.add(*slot, *addr);
@@ -178,6 +182,7 @@ impl RaftRuntime {
         let mut clients = config.client_peers.clone();
         clients.extend(&state.read().await.clients);
         Ok(Self {
+            range,
             config,
             member,
             stale,
@@ -265,16 +270,14 @@ impl RaftRuntime {
         Ok(())
     }
 
-    pub(crate) fn transport(&self) -> &PeerTransport {
-        &self.transport
-    }
-
-    pub(crate) fn verify_signature(&self, body: &[u8], signature: &str) -> bool {
-        self.config.raft_key.verify(body, signature)
-    }
-
     pub(crate) async fn configuration(&self) -> Configuration {
         self.machine.lock().await.node.configuration()
+    }
+
+    /// The configured node id of this range's leader, or 0 when none is known.
+    pub(crate) async fn leader_slot(&self) -> u64 {
+        let leader = self.machine.lock().await.node.leader();
+        leader.map_or(0, |leader| u64::from(MemberId::from(leader).slot().0))
     }
 
     pub(crate) async fn mode(&self) -> String {
@@ -346,13 +349,18 @@ impl RaftRuntime {
         };
         let client_url = client_addr.map(|addr| format!("http://{addr}"));
         let message = match (slot, &client_url) {
-            (Some(slot), Some(url)) => format!("not leader; the leader is node {slot} at {url}"),
-            (Some(slot), None) => format!("not leader; the leader is node {slot}"),
-            (None, _) => "not leader; no leader is known".to_owned(),
+            (Some(slot), Some(url)) => {
+                format!("not leader of range {}; the leader is node {slot} at {url}", self.range)
+            }
+            (Some(slot), None) => {
+                format!("not leader of range {}; the leader is node {slot}", self.range)
+            }
+            (None, _) => format!("not leader of range {}; no leader is known", self.range),
         };
         let detail = NotLeader {
             slot: slot.map_or(0, |slot| u64::from(slot.0)),
             client_url: client_url.unwrap_or_default(),
+            range_id: self.range.0,
             ..Default::default()
         };
         let mut error_detail = ErrorDetail::from_message(NOT_LEADER_TYPE, &detail);

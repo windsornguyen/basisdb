@@ -109,7 +109,7 @@ impl RaftRuntime {
                 self.send_snapshot(to, job.term);
             }
             for message in effects.messages {
-                self.transport.send(message);
+                self.transport.send(self.range, message);
             }
         } else {
             job.snapshots = snapshots.collect();
@@ -161,7 +161,7 @@ impl RaftRuntime {
             self.send_snapshot(to, job.term);
         }
         for message in job.messages {
-            self.transport.send(message);
+            self.transport.send(self.range, message);
         }
         if let Some(written) = job.written {
             let mut machine = self.machine.lock().await;
@@ -253,6 +253,6 @@ impl RaftRuntime {
 
     fn send_snapshot(&self, to: NodeId, term: Term) {
         let path = crate::snapshot::current_path(&self.config.snapshot_dir());
-        self.transport.send_snapshot(to, self.member.node(), term, path);
+        self.transport.send_snapshot(self.range, to, self.member.node(), term, path);
     }
 }

@@ -24,6 +24,7 @@ use super::{
 use crate::command::{KvCommand, KvState};
 use crate::config::NodeConfig;
 use crate::incarnation::{Durability, IncarnationStore, MemberId, Rollback, Slot};
+use crate::range::{RangeId, Ranges};
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
@@ -155,10 +156,9 @@ pub(super) struct Running {
 impl Running {
     pub(super) async fn boot(config: NodeConfig, sockets: &Arc<Sockets>) -> Result<Self> {
         let (raft, client) = sockets.listeners().await?;
-        let state = Arc::new(RwLock::new(KvState::new()));
-        let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-        let api = Arc::new(KvApi::new(state.clone(), runtime.clone()));
-        let raft_app = raft_app(runtime.clone());
+        let (ranges, runtime, state) = Ranges::open_first(&config).await?;
+        let api = Arc::new(KvApi::new(ranges.clone()));
+        let raft_app = raft_app(ranges.clone());
         let driver = runtime.clone();
         let tasks = vec![
             tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
@@ -274,8 +274,9 @@ pub(super) fn rollback_configs(
     Ok((configs, sockets))
 }
 
+/// The directory of the node's one range, which holds its Raft state.
 pub(super) fn data_dir(config: &NodeConfig) -> std::path::PathBuf {
-    std::path::PathBuf::from(config.storage.data_dir.as_str())
+    std::path::PathBuf::from(config.for_range(RangeId(1)).storage.data_dir.as_str())
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {

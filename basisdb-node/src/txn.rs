@@ -25,7 +25,7 @@ use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, version_error};
-use crate::service::KvApi;
+use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
 use crate::versioned::{key_range, page_limit, range_response, validate_key, wire_key_value};
@@ -44,6 +44,17 @@ pub(crate) struct TxnCommand {
     pub(crate) txn: Txn,
     pub(crate) success: Vec<Report>,
     pub(crate) failure: Vec<Report>,
+}
+
+impl TxnCommand {
+    /// Every key the transaction compares, reads or writes, as ranges.
+    fn key_ranges(&self) -> Vec<KeyRange> {
+        let ops = self.txn.success.iter().chain(&self.txn.failure).map(|op| match op {
+            Op::Put { key, .. } => (Bound::Included(key.clone()), Bound::Included(key.clone())),
+            Op::DeleteRange { keys } | Op::Range { keys, .. } => keys.clone(),
+        });
+        self.txn.compares.iter().map(|compare| compare.keys.clone()).chain(ops).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,10 +189,11 @@ impl KvApi {
             validate_mutation_request(request.client_id, request.sequence)?;
         }
         let (txn, put_bytes) = admit(&request)?;
-        self.admit_puts(put_bytes).await?;
+        let range = self.ranges.for_keys(&txn.key_ranges())?;
+        admit_puts(range, put_bytes).await?;
         let command =
             KvCommand::Txn { client_id: request.client_id, sequence: request.sequence, txn };
-        match self.runtime.propose(command).await? {
+        match range.runtime.propose(command).await? {
             KvApplyResult::Txn(response) => Ok(response),
             _ => Err(ConnectError::internal("Raft txn command mismatch")),
         }

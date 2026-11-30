@@ -4,13 +4,14 @@
 //===----------------------------------------------------------------------===//
 
 //! Snapshot transfer (dissertation chapter 5). The first chunk's header is
-//! one JSON line naming the sender and its term; the chunks' data are the
+//! one JSON line naming the range, the sender and its term; the chunks' data are the
 //! bytes of the leader's `snapshot/current`, so the receiver installs exactly
 //! the file that was sent; the last chunk carries the signature over both.
 
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use basisdb_proto::generated::basisdb::raft::v1::SnapshotChunk;
@@ -18,7 +19,7 @@ use connectrpc::{ConnectError, ErrorCode, InboundStream};
 use dedalus_raft::raft::{InstallSnapshotRequest, Message, Payload};
 use dedalus_raft::{NodeId, SnapshotOutcome, Term};
 use fs_err::tokio::File;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,7 +30,7 @@ use tracing::{info, warn};
 use super::{PeerTransport, client};
 use crate::RaftKey;
 use crate::auth::RaftSigner;
-use crate::runtime::RaftRuntime;
+use crate::range::{RangeId, Ranges};
 use crate::snapshot;
 
 /// A transfer has no overall deadline, since a large snapshot may take minutes; only a stall fails it.
@@ -40,8 +41,11 @@ const READ_CHUNK_BYTES: usize = 64 * 1024;
 /// The largest chunk: a header, a full read or a signature, and protobuf framing.
 pub(super) const MAX_CHUNK_BYTES: usize = READ_CHUNK_BYTES + MAX_ENVELOPE_BYTES;
 
+type InboundChunk = connectrpc::StreamMessage<SnapshotChunk>;
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Envelope {
+    range: RangeId,
     from: NodeId,
     term: Term,
 }
@@ -58,8 +62,10 @@ enum IncomingError {
     EnvelopeTooLarge,
     #[error("snapshot stream does not open with a header line")]
     MissingEnvelope,
-    #[error("snapshot header line is not a sender and term")]
+    #[error("snapshot header line is not a range, sender and term")]
     InvalidEnvelope(#[source] serde_json::Error),
+    #[error("snapshot is for range {range}, which this node does not host")]
+    UnknownRange { range: RangeId },
     #[error("snapshot stream carries a chunk after its signature or a second header")]
     Misordered,
     #[error("invalid Raft signature")]
@@ -79,6 +85,7 @@ impl From<IncomingError> for ConnectError {
             | IncomingError::MissingEnvelope
             | IncomingError::InvalidEnvelope(_)
             | IncomingError::Misordered => ErrorCode::InvalidArgument,
+            IncomingError::UnknownRange { .. } => ErrorCode::NotFound,
         };
         Self::new(code, format!("{:#}", anyhow::Error::new(error)))
     }
@@ -86,18 +93,24 @@ impl From<IncomingError> for ConnectError {
 
 impl PeerTransport {
     /// Stream the snapshot file at `path` to `to` without waiting, then report how it ended.
-    pub(crate) fn send_snapshot(&self, to: NodeId, from: NodeId, term: Term, path: PathBuf) {
-        let reports = self.snapshot_reports.clone();
+    pub(crate) fn send_snapshot(
+        self: &Arc<Self>,
+        range: RangeId,
+        to: NodeId,
+        from: NodeId,
+        term: Term,
+        path: PathBuf,
+    ) {
         let Some(addr) = self.address(to) else {
             warn!(to = to.0, "failed to send Raft snapshot to a node with no known address");
-            let _ = reports.send((to, SnapshotOutcome::Failed));
+            self.report(range, (to, SnapshotOutcome::Failed));
             return;
         };
-        let key = self.key.clone();
-        let delay = self.snapshot_chunk_delay;
+        let transport = self.clone();
         tokio::spawn(async move {
-            let envelope = Envelope { from, term };
-            let outcome = match post_snapshot(addr, &key, &envelope, &path, delay).await {
+            let (key, delay) = (&transport.key, transport.snapshot_chunk_delay);
+            let envelope = Envelope { range, from, term };
+            let outcome = match post_snapshot(addr, key, &envelope, &path, delay).await {
                 Ok(()) => {
                     info!(to = to.0, "sent Raft snapshot");
                     SnapshotOutcome::Delivered
@@ -107,8 +120,7 @@ impl PeerTransport {
                     SnapshotOutcome::Failed
                 }
             };
-            // The runtime only stops listening once it has failed, when no report matters.
-            let _ = reports.send((to, outcome));
+            transport.report(range, (to, outcome));
         });
     }
 }
@@ -162,13 +174,19 @@ async fn offer(chunks: &mpsc::Sender<SnapshotChunk>, chunk: SnapshotChunk) -> Re
 }
 
 pub(super) async fn receive(
-    runtime: &RaftRuntime,
-    chunks: InboundStream<SnapshotChunk>,
+    ranges: &Ranges,
+    mut chunks: InboundStream<SnapshotChunk>,
 ) -> Result<(), ConnectError> {
+    // The first header names the range; the signature over it is checked with the rest.
+    let first = chunks.next().await.ok_or(IncomingError::MissingEnvelope)?;
+    let first = first.map_err(IncomingError::Stream)?;
+    let range = parse_envelope(first.view().header)?.range;
+    let runtime = &ranges.get(range).ok_or(IncomingError::UnknownRange { range })?.runtime;
     let _incoming = runtime.lock_incoming().await;
     let dir = snapshot::create_dir(&runtime.snapshot_dir()).map_err(internal)?;
     let path = snapshot::incoming_path(&dir);
     let signer = runtime.signer().ok_or(IncomingError::Signer)?;
+    let chunks = futures_util::stream::iter([Ok(first)]).chain(chunks);
     let envelope = stream_incoming(signer, chunks, &path).await?;
     let meta = snapshot::read_meta(&path).map_err(|error| {
         ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error)))
@@ -190,7 +208,7 @@ pub(super) async fn receive(
 /// (step 1), only after the whole file is on disk.
 async fn stream_incoming(
     mut signer: RaftSigner,
-    mut chunks: InboundStream<SnapshotChunk>,
+    mut chunks: impl Stream<Item = Result<InboundChunk, ConnectError>> + Unpin,
     path: &Path,
 ) -> Result<Envelope, IncomingError> {
     let mut file = File::create(path).await?;

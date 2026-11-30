@@ -34,7 +34,10 @@ async fn invariant_refusal_names_the_leaders_client_api() -> Result<()> {
     let url = format!("http://{}", expected.client_addr);
     assert_eq!(u64::from(expected.slot.0), not_leader.slot);
     assert_eq!(url, not_leader.client_url);
-    assert_eq!(format!("not leader; the leader is node {} at {url}", expected.slot), message);
+    assert_eq!(
+        format!("not leader of range 1; the leader is node {} at {url}", expected.slot),
+        message
+    );
 
     let followed: SocketAddr = not_leader.client_url.trim_start_matches("http://").parse()?;
     let (status, body) = post_json(followed, "RegisterSession", "{}")?;

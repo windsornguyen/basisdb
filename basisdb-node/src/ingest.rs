@@ -77,7 +77,7 @@ pub(crate) async fn ingest(
     let lines = read_lines(body).await?;
     let command = KvCommand::Ingest { client_id, sequence, table, lines };
     check_entry_size(&command)?;
-    match api.runtime.propose(command).await? {
+    match api.table_range().runtime.propose(command).await? {
         KvApplyResult::Ingest { index, rows } => Ok(Json(Ingested { index, rows })),
         _ => Err(ConnectError::internal("Raft ingest command mismatch")),
     }
@@ -89,8 +89,9 @@ pub(crate) async fn count(
     Path(table): Path<String>,
 ) -> Result<Json<Count>, ConnectError> {
     validate_table_name(&table)?;
-    api.runtime.read_index().await?;
-    let segments = api.tables.scan(&table, &api.state).await?;
+    let range = api.table_range();
+    range.runtime.read_index().await?;
+    let segments = range.tables.scan(&table, &range.state).await?;
     Ok(Json(Count { rows: segments.iter().map(Segment::rows).sum() }))
 }
 

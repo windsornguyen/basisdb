@@ -137,6 +137,9 @@ struct ClusterSection {
     peers: Vec<PeerSection>,
     #[serde(default)]
     join: bool,
+    /// Keys where one range ends and the next begins, in increasing order.
+    #[serde(default)]
+    split_keys: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +204,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         consensus: raft_config(slot).with_read_only(config.consensus.read.into()),
         durability,
         join: config.cluster.join,
+        split_keys: config.cluster.split_keys.into_iter().map(String::into_bytes).collect(),
         snapshot_entries: config.storage.snapshot_entries,
         auth,
         sql_addr,

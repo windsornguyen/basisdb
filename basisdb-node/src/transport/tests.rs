@@ -12,13 +12,13 @@ use connectrpc::client::stream_iter;
 use dedalus_raft::Command;
 use dedalus_raft::raft::{AppendRequest, Entry, EntryPayload};
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
 use tokio::time::timeout;
 
 use super::*;
-use crate::command::{KvCommand, KvEntry, KvState};
+use crate::command::{KvCommand, KvEntry};
 use crate::config::NodeConfig;
 use crate::incarnation::Durability;
+use crate::range::{RangeId, Ranges};
 use crate::v1::{MAX_ETAG_BYTES, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, MAX_VALUE_BYTES};
 #[test]
 fn invariant_largest_command_fits_one_raft_message() {
@@ -77,8 +77,8 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
-    let runtime = Arc::new(RaftRuntime::open(lone_config(dir.path(), addr)?, state()).await?);
-    let server = tokio::spawn(axum::serve(listener, raft_app(runtime)).into_future());
+    let (ranges, _, _) = Ranges::open_first(&lone_config(dir.path(), addr)?).await?;
+    let server = tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future());
     let peer = client(addr, RAFT_RPC_TIMEOUT);
     let wrong = RaftKey::from_hex(&"02".repeat(32))?;
 
@@ -88,7 +88,7 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
         let refused = peer.stream(stream_iter([envelope])).await;
         assert_eq!(Some(ErrorCode::Unauthenticated), refused.err().map(|error| error.code));
     }
-    let header = b"{\"from\":1,\"term\":1}\n".to_vec();
+    let header = b"{\"range\":1,\"from\":1,\"term\":1}\n".to_vec();
     let mut signer = wrong.signer().ok_or_else(|| anyhow!("no signer"))?;
     signer.update(&header);
     for signature in [signer.finish(), String::new()] {
@@ -117,21 +117,20 @@ async fn invariant_messages_from_one_peer_arrive_in_send_order() -> anyhow::Resu
         RaftServiceExt::register(recorder, ConnectRouter::new()).into_axum_service(),
     );
     let server = tokio::spawn(axum::serve(listener, app).into_future());
-    let (reports, _unread) = mpsc::unbounded_channel();
-    let transport = PeerTransport::new(key, Duration::ZERO, reports);
+    let transport = PeerTransport::new(key, Duration::ZERO);
     let to = MemberId::first(Slot(1)).node();
     transport.add(Slot(1), addr);
 
     let burst = u64::try_from(MAX_QUEUED_MESSAGES)?;
     for term in 0..burst {
-        transport.send(heartbeat(to, term));
+        transport.send(RangeId(1), heartbeat(to, term));
     }
     let mut terms = Vec::new();
     while terms.len() < MAX_QUEUED_MESSAGES {
         let message = timeout(Duration::from_secs(10), arrivals.recv())
             .await?
             .ok_or_else(|| anyhow!("the recorder stopped"))?;
-        terms.push(message.term);
+        terms.push(message.message.term);
     }
 
     assert_eq!((0..burst).collect::<Vec<_>>(), terms);
@@ -142,7 +141,7 @@ async fn invariant_messages_from_one_peer_arrive_in_send_order() -> anyhow::Resu
 /// A peer that records what it receives, through the same `open` a node uses.
 struct Recorder {
     key: RaftKey,
-    received: mpsc::UnboundedSender<Message>,
+    received: mpsc::UnboundedSender<RangeMessage>,
 }
 
 #[allow(refining_impl_trait)]
@@ -187,10 +186,6 @@ fn heartbeat(to: NodeId, term: u64) -> Message {
     }
 }
 
-fn state() -> Arc<RwLock<KvState>> {
-    Arc::new(RwLock::new(KvState::new()))
-}
-
 fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<NodeConfig> {
     let slot = Slot(0);
     Ok(NodeConfig {
@@ -207,6 +202,7 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
         consensus: crate::raft_config(slot),
         durability: Durability::Stable,
         join: false,
+        split_keys: Vec::new(),
         snapshot_entries: 8192,
         auth: crate::ClientAuth::Open,
         sql_addr: None,

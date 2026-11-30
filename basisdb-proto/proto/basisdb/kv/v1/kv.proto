@@ -63,7 +63,11 @@ service KvService {
   rpc Compact(CompactRequest) returns (CompactResponse);
 }
 
-message RegisterSessionRequest {}
+message RegisterSessionRequest {
+  // A key in the range the session writes to. Each range keeps its own
+  // sessions, so a session serves only keys of the range it registered in.
+  bytes key = 1;
+}
 
 message RegisterSessionResponse {
   uint64 client_id = 1;
@@ -140,6 +144,22 @@ message StatusResponse {
   uint64 store_bytes = 4;
   // The node's `[storage] max_store_bytes`. A leader refuses puts past it.
   uint64 limit_bytes = 5;
+  // Every range this node hosts, in key order. The fields above describe
+  // the first.
+  repeated RangeStatus ranges = 6;
+}
+
+message RangeStatus {
+  uint64 range_id = 1;
+  // The range holds keys from start_key up to, but not including, end_key.
+  bytes start_key = 2;
+  // Empty for the last range, which holds every key from its start on.
+  bytes end_key = 3;
+  string mode = 4;
+  // The leader's configured node id, or 0 when no leader is known.
+  uint64 leader_slot = 5;
+  uint64 key_count = 6;
+  uint64 store_bytes = 7;
 }
 
 message ListNamespacesRequest {
@@ -312,6 +332,9 @@ message WatchResponse {
 
 message CompactRequest {
   uint64 revision = 1;
+  // The range whose history to compact, or 0 for the first. Each range
+  // numbers its own revisions.
+  uint64 range_id = 2;
 }
 
 message CompactResponse {
@@ -327,4 +350,11 @@ message NotLeader {
   // The leader's client API, such as http://10.0.0.1:19090, or empty when
   // no leader or no address for it is known.
   string client_url = 2;
+  // The range the refused call was for.
+  uint64 range_id = 3;
+}
+
+// The error detail of a refusal whose keys lie in more than one range.
+message CrossRange {
+  repeated uint64 range_ids = 1;
 }

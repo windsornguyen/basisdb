@@ -99,10 +99,11 @@ impl KvApi {
         request: RangeRequest,
     ) -> Result<RangeResponse, ConnectError> {
         let keys = key_range(&request.key, &request.range_end)?;
+        let range = self.ranges.for_span(&keys)?;
         if request.revision == 0 {
-            self.runtime.read_index().await?;
+            range.runtime.read_index().await?;
         }
-        let state = self.state.read().await;
+        let state = range.state.read().await;
         let at = state.readable(request.revision)?;
         let pin = state.store.pin(at).map_err(version_error)?;
         let revision = if request.revision == 0 { at } else { request.revision };
@@ -114,8 +115,9 @@ impl KvApi {
         &self,
         request: CompactRequest,
     ) -> Result<CompactResponse, ConnectError> {
-        self.state.read().await.readable(request.revision)?;
-        match self.runtime.propose(KvCommand::Compact { below: request.revision }).await? {
+        let range = self.ranges.select(request.range_id)?;
+        range.state.read().await.readable(request.revision)?;
+        match range.runtime.propose(KvCommand::Compact { below: request.revision }).await? {
             KvApplyResult::Compact(response) => Ok(response),
             _ => Err(ConnectError::internal("Raft compact command mismatch")),
         }

@@ -16,13 +16,13 @@ use anyhow::{Result, bail};
 use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
 
 use super::{not_leader, outcome_unknown, put_command, wait_for_cluster_leader};
 use crate::RaftKey;
-use crate::command::{KvApplyResult, KvCommand, KvState};
+use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
+use crate::range::Ranges;
 use crate::runtime::RaftRuntime;
 use crate::transport::raft_app;
 use crate::v1::KvName;
@@ -66,6 +66,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
             consensus: crate::raft_config(slot),
             durability: Durability::Stable,
             join: false,
+            split_keys: Vec::new(),
             snapshot_entries: SNAPSHOT_ENTRIES,
             snapshot_chunk_delay: CHUNK_DELAY,
             store: StoreConfig::default(),
@@ -76,20 +77,21 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
 
     let mut states = Vec::new();
     let mut runtimes = Vec::new();
+    let mut nodes = Vec::new();
     for listener in &listeners {
-        let state = Arc::new(RwLock::new(KvState::new()));
         let id = runtimes.len();
-        let runtime =
-            Arc::new(RaftRuntime::open(config(id, listener.local_addr()?)?, state.clone()).await?);
+        let (ranges, runtime, state) =
+            Ranges::open_first(&config(id, listener.local_addr()?)?).await?;
         states.push(state);
         runtimes.push(runtime);
+        nodes.push(ranges);
     }
     // Node 2 stays unreachable until the others have compacted past everything it lacks.
     let mut servers = Vec::new();
     let mut drivers = Vec::new();
     let mut late = None;
     for (id, listener) in listeners.into_iter().enumerate() {
-        let app = raft_app(runtimes[id].clone());
+        let app = raft_app(nodes[id].clone());
         if id == 2 {
             late = Some((listener, app));
         } else {

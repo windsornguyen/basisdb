@@ -21,6 +21,7 @@ use crate::RaftKey;
 use crate::command::KvState;
 use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
+use crate::range::Ranges;
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
@@ -49,6 +50,21 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
     ) -> Result<Self> {
+        Self::open(dir, snapshot_entries, store, late, &[]).await
+    }
+
+    /// Three nodes whose keyspace is cut into ranges at `split_keys`.
+    pub(super) async fn start_split(dir: &std::path::Path, split_keys: &[&str]) -> Result<Self> {
+        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys).await
+    }
+
+    async fn open(
+        dir: &std::path::Path,
+        snapshot_entries: u64,
+        store: StoreConfig,
+        late: &[usize],
+        split_keys: &[&str],
+    ) -> Result<Self> {
         let mut listeners = Vec::new();
         for _ in 0..3 {
             let raft = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -76,7 +92,6 @@ impl Cluster {
         };
         for (id, (raft, client)) in listeners.into_iter().enumerate() {
             let slot = Slot(u32::try_from(id)?);
-            let state = Arc::new(RwLock::new(KvState::new()));
             let config = NodeConfig {
                 slot,
                 client_addr: client.local_addr()?,
@@ -91,14 +106,15 @@ impl Cluster {
                 consensus: crate::raft_config(slot),
                 durability: Durability::Stable,
                 join: false,
+                split_keys: split_keys.iter().map(|key| key.as_bytes().to_vec()).collect(),
                 snapshot_entries,
                 auth: crate::ClientAuth::Open,
                 sql_addr: None,
                 snapshot_chunk_delay: Duration::ZERO,
                 store,
             };
-            let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-            cluster.apis.push(Arc::new(KvApi::new(state.clone(), runtime.clone())));
+            let (ranges, runtime, state) = Ranges::open_first(&config).await?;
+            cluster.apis.push(Arc::new(KvApi::new(ranges)));
             cluster.configs.push(config);
             cluster.states.push(state);
             cluster.runtimes.push(runtime);
@@ -114,13 +130,16 @@ impl Cluster {
     /// Serve a node opened at `start_with` but held back until now.
     pub(super) fn launch(&mut self, node: usize) -> Result<()> {
         let (raft, client) = self.held[node].take().context("the node was launched already")?;
-        let runtime = self.runtimes[node].clone();
-        self.tasks[node] = vec![
-            tokio::spawn(axum::serve(raft, raft_app(runtime.clone())).into_future()).abort_handle(),
+        let ranges = self.apis[node].ranges.clone();
+        let mut tasks = vec![
+            tokio::spawn(axum::serve(raft, raft_app(ranges.clone())).into_future()).abort_handle(),
             tokio::spawn(axum::serve(client, kv_app(self.apis[node].clone())).into_future())
                 .abort_handle(),
-            tokio::spawn(runtime.run()).abort_handle(),
         ];
+        tasks.extend(
+            ranges.iter().map(|range| tokio::spawn(range.runtime.clone().run()).abort_handle()),
+        );
+        self.tasks[node] = tasks;
         Ok(())
     }
 

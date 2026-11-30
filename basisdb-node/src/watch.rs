@@ -83,7 +83,8 @@ impl KvApi {
         request: WatchRequest,
     ) -> Result<ServiceStream<WatchResponse>, ConnectError> {
         let keys = key_range(&request.key, &request.range_end)?;
-        let state = self.state.read().await;
+        let range = self.ranges.for_span(&keys)?;
+        let state = range.state.read().await;
         let changes = state.changes.subscribe();
         let last = match request.start_revision {
             0 => state.store.applied(),
@@ -91,7 +92,7 @@ impl KvApi {
         };
         drop(state);
         let mut following = Following {
-            state: self.state.clone(),
+            state: range.state.clone(),
             changes,
             keys,
             last,

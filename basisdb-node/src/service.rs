@@ -17,8 +17,8 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, DeleteRequest, DeleteResponse, GetRequest, GetResponse,
     HeadRequest, HeadResponse, KvService, KvServiceExt, ListNamespacesRequest,
     ListNamespacesResponse, ListRequest, ListResponse, PutRequest, PutResponse, RangeRequest,
-    RangeResponse, RegisterSessionRequest, RegisterSessionResponse, StatusRequest, StatusResponse,
-    TxnRequest, TxnResponse, WatchRequest, WatchResponse,
+    RangeResponse, RangeStatus, RegisterSessionRequest, RegisterSessionResponse, StatusRequest,
+    StatusResponse, TxnRequest, TxnResponse, WatchRequest, WatchResponse,
 };
 use connectrpc::{
     ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceRequest, ServiceResult,
@@ -26,14 +26,13 @@ use connectrpc::{
 };
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{RwLock, Semaphore, watch};
+use tokio::sync::{Semaphore, watch};
 use tracing::{info, instrument};
 
-use crate::command::{KvApplyResult, KvCommand, KvState, version_error};
+use crate::command::{KvApplyResult, KvCommand, version_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
-use crate::runtime::RaftRuntime;
-use crate::tables::SegmentCache;
+use crate::range::{Range, Ranges};
 use crate::transport::raft_app;
 use crate::v1::{
     KvName, KvRecord, body_len, key_not_found, validate_etag, validate_mutation_request,
@@ -42,27 +41,28 @@ use crate::v1::{
 
 #[derive(Clone)]
 pub(crate) struct KvApi {
-    pub(crate) state: Arc<RwLock<KvState>>,
-    pub(crate) runtime: Arc<RaftRuntime>,
-    pub(crate) tables: Arc<SegmentCache>,
+    pub(crate) ranges: Arc<Ranges>,
     pub(crate) ingests: Arc<Semaphore>,
 }
 
 impl KvApi {
-    pub(crate) fn new(state: Arc<RwLock<KvState>>, runtime: Arc<RaftRuntime>) -> Self {
-        let tables = Arc::new(SegmentCache::new(runtime.tables_dir()));
+    pub(crate) fn new(ranges: Arc<Ranges>) -> Self {
         let ingests = Arc::new(Semaphore::new(MAX_INGESTS_IN_FLIGHT));
-        Self { state, runtime, tables, ingests }
+        Self { ranges, ingests }
+    }
+
+    /// The range serving tables; tables are not split across ranges.
+    pub(crate) fn table_range(&self) -> &Range {
+        self.ranges.first()
     }
 }
 
 #[instrument(skip_all)]
 pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-    let api = Arc::new(KvApi::new(state, runtime.clone()));
+    let ranges = Arc::new(Ranges::open(&config).await?);
+    let api = Arc::new(KvApi::new(ranges.clone()));
     let client_app = kv_app(api.clone());
-    let raft_app = raft_app(runtime.clone());
+    let raft_app = raft_app(ranges.clone());
     let client_listener = TcpListener::bind(config.client_addr)
         .await
         .with_context(|| format!("binding BasisDB KV API to {}", config.client_addr))?;
@@ -79,7 +79,8 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     };
 
     info!(
-        member = %runtime.member(),
+        member = %ranges.first().runtime.member(),
+        ranges = ranges.iter().count(),
         client_addr = %config.client_addr,
         raft_addr = %config.raft_addr,
         sql_addr = ?config.sql_addr,
@@ -119,22 +120,27 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
             },
         )
     };
-    let driving = async { runtime.clone().run().await.context("driving Raft runtime") };
+    let driving = async {
+        let runs = ranges.iter().map(|range| range.runtime.clone().run());
+        futures_util::future::try_join_all(runs).await.context("driving Raft runtime")
+    };
     tokio::pin!(serving, driving);
     tokio::select! {
         served = &mut serving => served.map(|_| ())?,
-        driven = &mut driving => driven?,
+        driven = &mut driving => drop(driven?),
         signalled = shutdown_signal() => signalled?,
     }
     info!("stopping: draining RPCs");
     let _ = stop.send(());
-    runtime.transport().stop();
-    // The driver keeps stepping while in-flight RPCs finish, then stops with the select.
+    ranges.transport().stop();
+    // The drivers keep stepping while in-flight RPCs finish, then stop with the select.
     tokio::select! {
         served = &mut serving => served.map(|_| ())?,
-        driven = &mut driving => driven?,
+        driven = &mut driving => drop(driven?),
     }
-    runtime.shutdown().await.context("recording a clean shutdown")?;
+    for range in ranges.iter() {
+        range.runtime.shutdown().await.context("recording a clean shutdown")?;
+    }
     Ok(())
 }
 
@@ -150,7 +156,7 @@ async fn shutdown_signal() -> Result<()> {
 pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
-    let auth = Arc::new(api.runtime.client_auth().clone());
+    let auth = Arc::new(api.ranges.first().runtime.client_auth().clone());
     // Routes added after the layer, only the health probe, need no token.
     AxumRouter::new()
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
@@ -170,9 +176,13 @@ impl KvService for KvApi {
     ) -> ServiceResult<ListNamespacesResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_namespace_cursor(request.start_after)?;
-        self.runtime.read_index().await?;
-        let state = self.state.read().await;
-        Response::ok(crate::browse::namespaces(&state, request.start_after, limit)?)
+        let mut pages = Vec::new();
+        for range in self.ranges.iter() {
+            range.runtime.read_index().await?;
+            let state = range.state.read().await;
+            pages.push(crate::browse::namespaces(&state, request.start_after, limit)?);
+        }
+        Response::ok(crate::browse::merge_namespaces(pages, limit))
     }
 
     async fn list(
@@ -182,8 +192,10 @@ impl KvService for KvApi {
     ) -> ServiceResult<ListResponse> {
         let limit = crate::browse::page_limit(request.limit)?;
         crate::browse::validate_list(request.namespace, request.prefix, request.start_after)?;
-        self.runtime.read_index().await?;
-        let state = self.state.read().await;
+        let range =
+            self.ranges.for_span(&crate::browse::list_range(request.namespace, request.prefix))?;
+        range.runtime.read_index().await?;
+        let state = range.state.read().await;
         Response::ok(crate::browse::entries(
             &state,
             request.namespace,
@@ -196,9 +208,10 @@ impl KvService for KvApi {
     async fn register_session(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, RegisterSessionRequest>,
+        request: ServiceRequest<'_, RegisterSessionRequest>,
     ) -> ServiceResult<RegisterSessionResponse> {
-        match self.runtime.propose(KvCommand::RegisterSession).await? {
+        let range = self.ranges.for_key(request.key);
+        match range.runtime.propose(KvCommand::RegisterSession).await? {
             KvApplyResult::RegisterSession(response) => Response::ok(response),
             _ => Err(ConnectError::internal("Raft session command mismatch")),
         }
@@ -248,7 +261,9 @@ impl KvService for KvApi {
         validate_put_preconditions(request.if_match, request.if_none_match)?;
         validate_value(request.body)?;
         let name = KvName::new(request.namespace, request.key)?;
-        self.admit_puts(name.store_key().len() + request.body.len()).await?;
+        let store_key = name.store_key();
+        let range = self.ranges.for_key(&store_key);
+        admit_puts(range, store_key.len() + request.body.len()).await?;
 
         let command = KvCommand::Put {
             client_id: request.client_id,
@@ -259,7 +274,7 @@ impl KvService for KvApi {
             if_match: request.if_match.to_owned(),
             if_none_match: request.if_none_match,
         };
-        match self.runtime.propose(command).await? {
+        match range.runtime.propose(command).await? {
             KvApplyResult::Put(response) => Response::ok(response),
             _ => Err(ConnectError::internal("Raft put command mismatch")),
         }
@@ -272,7 +287,7 @@ impl KvService for KvApi {
     ) -> ServiceResult<DeleteResponse> {
         validate_mutation_request(request.client_id, request.sequence)?;
         validate_etag(request.if_match)?;
-        KvName::new(request.namespace, request.key)?;
+        let range = self.ranges.for_key(&KvName::new(request.namespace, request.key)?.store_key());
 
         let command = KvCommand::Delete {
             client_id: request.client_id,
@@ -281,7 +296,7 @@ impl KvService for KvApi {
             key: request.key.to_owned(),
             if_match: request.if_match.to_owned(),
         };
-        match self.runtime.propose(command).await? {
+        match range.runtime.propose(command).await? {
             KvApplyResult::Delete(response) => Response::ok(response),
             _ => Err(ConnectError::internal("Raft delete command mismatch")),
         }
@@ -292,19 +307,18 @@ impl KvService for KvApi {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, StatusRequest>,
     ) -> ServiceResult<StatusResponse> {
-        let mode = self.runtime.mode().await;
-        let state = self.state.read().await;
-        let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
+        let ranges = self.range_statuses().await?;
+        let first = &ranges[0];
         Response::ok(StatusResponse {
-            node_id: self.runtime.member().node().0,
-            mode,
-            key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
-            store_bytes: state.store.bytes(),
-            limit_bytes: self.runtime.store_config().max_bytes,
+            node_id: self.ranges.first().runtime.member().node().0,
+            mode: first.mode.clone(),
+            key_count: first.key_count,
+            store_bytes: first.store_bytes,
+            limit_bytes: self.ranges.first().runtime.store_config().max_bytes,
+            ranges,
             ..Default::default()
         })
     }
-
     async fn range(
         &self,
         _ctx: RequestContext,
@@ -339,25 +353,52 @@ impl KvService for KvApi {
 }
 
 impl KvApi {
-    /// The newest record of `name`, read linearizably.
-    async fn read(&self, name: &KvName) -> Result<KvRecord, ConnectError> {
-        self.runtime.read_index().await?;
-        self.state.read().await.record(name)?.ok_or_else(key_not_found)
+    /// Every range this node hosts, in key order.
+    pub(crate) async fn range_statuses(&self) -> Result<Vec<RangeStatus>, ConnectError> {
+        let mut statuses = Vec::new();
+        for range in self.ranges.iter() {
+            statuses.push(range_status(range).await?);
+        }
+        Ok(statuses)
     }
 
-    /// Refuse writes that would put the store past its size limit. Only
-    /// the leader admits, and never the applier, so replicas whose limits
-    /// differ still apply the same log.
-    pub(crate) async fn admit_puts(&self, bytes: usize) -> Result<(), ConnectError> {
-        let used = self.state.read().await.store.bytes();
-        let limit = self.runtime.store_config().max_bytes;
-        if used.saturating_add(bytes as u64) > limit {
-            return Err(ConnectError::resource_exhausted(format!(
-                "database is full: {used} of {limit} bytes"
-            )));
-        }
-        Ok(())
+    /// The newest record of `name`, read linearizably.
+    async fn read(&self, name: &KvName) -> Result<KvRecord, ConnectError> {
+        let range = self.ranges.for_key(&name.store_key());
+        range.runtime.read_index().await?;
+        range.state.read().await.record(name)?.ok_or_else(key_not_found)
     }
+}
+
+async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
+    let mode = range.runtime.mode().await;
+    let leader_slot = range.runtime.leader_slot().await;
+    let state = range.state.read().await;
+    let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
+    Ok(RangeStatus {
+        range_id: range.id.0,
+        start_key: range.span.start.clone(),
+        end_key: range.span.end.clone().unwrap_or_default(),
+        mode,
+        leader_slot,
+        key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
+        store_bytes: state.store.bytes(),
+        ..Default::default()
+    })
+}
+
+/// Refuse writes that would put a range's store past its size limit. Only
+/// the leader admits, and never the applier, so replicas whose limits
+/// differ still apply the same log.
+pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), ConnectError> {
+    let used = range.state.read().await.store.bytes();
+    let limit = range.runtime.store_config().max_bytes;
+    if used.saturating_add(bytes as u64) > limit {
+        return Err(ConnectError::resource_exhausted(format!(
+            "database is full: {used} of {limit} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {
