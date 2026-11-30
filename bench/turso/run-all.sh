@@ -13,8 +13,10 @@
 #   BENCH_TURSO           Turso's work directory from build.sh.
 #   BENCH_BASISDB         BasisDB's work directory from build.sh.
 #   BENCH_BASISDB_COMMIT  The BasisDB commit bdb was built from, for host.txt.
-#   BENCH_REPEATS         W3 runs per configuration, 1 when unset. Odd runs
-#                         walk the connection counts up, even runs down.
+#   BENCH_RUNS            The W3 run numbers to run, space-separated, "1"
+#                         when unset. Odd runs walk the connection counts
+#                         up, even runs down, so an effect of the order
+#                         shows as a difference between them.
 set -euo pipefail
 
 : "${BENCH_TURSO:?set BENCH_TURSO to the Turso work directory from build.sh}"
@@ -23,7 +25,8 @@ set -euo pipefail
 readonly RESULTS=$1
 shift
 readonly -a WORKLOADS=("$@")
-readonly REPEATS=${BENCH_REPEATS:-1}
+read -r -a RUNS <<< "${BENCH_RUNS:-1}"
+readonly RUNS
 
 BENCH=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly BENCH
@@ -110,7 +113,7 @@ run_w2() {
 # SQLite, and through basisdb-load for one and three BasisDB nodes.
 run_w3() {
   local run order connections engine nodes
-  for (( run = 1; run <= REPEATS; run++ )); do
+  for run in "${RUNS[@]}"; do
     order=("${CONNECTIONS[@]}")
     if (( run % 2 == 0 )); then
       mapfile -t order < <(printf '%s\n' "${CONNECTIONS[@]}" | tac)
