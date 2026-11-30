@@ -151,18 +151,6 @@ One range on one node, with local NVMe and 100-row inserts per transaction, comm
 transactions per second from 16 clients and about 2,200 from 64. A 3-node range adds one network
 round trip to each commit. Throughput grows with the number of ranges.
 
-### Revisions
-
-Today a revision is its range's log index. Revisions are becoming commit times, laid out as
-`(microseconds since the Unix epoch << 11) | logical` in the same 64-bit field. One integer compares,
-sorts and indexes as one value, and it fits a signed 64-bit integer until 2112, so SQL `BIGINT` and
-JSON hold it unchanged. Microseconds match the precision of the clock's uncertainty bound. The 11
-logical bits order up to 2,048 commits per microsecond on one range, and a full microsecond rolls
-to the next one. To read a revision, `revision >> 11` is Unix microseconds and `revision & 0x7FF`
-is the logical counter, so `3678239869180837891` is `2026-11-30T05:12:41.123456Z#0003`. That text
-form has a fixed width, six microsecond digits and four logical digits, so it sorts as text in
-revision order. Every call that takes a revision accepts either form.
-
 ### Sessions and retries
 
 `Put`, `Delete` and [table ingests](#ingest) carry a `clientId` from `RegisterSession` and a
