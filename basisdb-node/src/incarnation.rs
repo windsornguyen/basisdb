@@ -129,18 +129,23 @@ impl Boot {
 }
 
 impl Durability {
-    /// A stable disk is trusted, so its own configuration names the member, as after a recover.
+    /// Decide one boot for every range of the node, from each range's stored
+    /// Raft state. A stable disk is trusted, so the newest member any range's
+    /// configuration names is this node, as after a recover.
     pub(crate) async fn boot(
         &self,
         slot: Slot,
-        persistent: &Persistent,
+        states: &[Persistent],
     ) -> Result<Boot, IncarnationError> {
         match self {
             Self::Stable => {
-                let newest = newest_member(slot, &configuration(persistent));
+                let newest = states
+                    .iter()
+                    .filter_map(|persistent| newest_member(slot, &configuration(persistent)))
+                    .max_by_key(|member| member.incarnation());
                 Ok(Boot::Fresh(newest.unwrap_or(MemberId::first(slot))))
             }
-            Self::Rollback(rollback) => rollback.counter.boot(slot, &digest(persistent)?).await,
+            Self::Rollback(rollback) => rollback.counter.boot(slot, &digest(states)?).await,
         }
     }
 
@@ -390,15 +395,22 @@ pub(crate) fn newest_member(slot: Slot, configuration: &Configuration) -> Option
 }
 
 /// The SHA-256 of the Raft state a clean shutdown vouches for.
-pub(crate) fn digest(persistent: &Persistent) -> Result<String, IncarnationError> {
-    let log = &persistent.log;
-    let state = (
-        persistent.term,
-        persistent.voted_for,
-        log.last_index(),
-        log.last_term(),
-        log.snapshot_index(),
-    );
-    let encoded = serde_json::to_vec(&state).map_err(IncarnationError::Encode)?;
+/// One digest over the Raft state of every range on a node, in range order,
+/// so a clean shutdown proves all of them current or none.
+pub(crate) fn digest(states: &[Persistent]) -> Result<String, IncarnationError> {
+    let positions: Vec<_> = states
+        .iter()
+        .map(|persistent| {
+            let log = &persistent.log;
+            (
+                persistent.term,
+                persistent.voted_for,
+                log.last_index(),
+                log.last_term(),
+                log.snapshot_index(),
+            )
+        })
+        .collect();
+    let encoded = serde_json::to_vec(&positions).map_err(IncarnationError::Encode)?;
     Ok(encode_hex(&Sha256::digest(encoded)))
 }

@@ -109,8 +109,8 @@ impl AdminService for KvApi {
         }
         let raft_addr = parse_addr("raft_addr", request.raft_addr)?;
         let client_addr = parse_addr("client_addr", request.client_addr)?;
-        // A rejoining node serves one range, since only one range's state carries its proof.
-        let index = self.ranges.first().runtime.admit(member, raft_addr, client_addr).await?;
+        let runtime = &self.ranges.select(request.range_id)?.runtime;
+        let index = runtime.admit(member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
     }
 }

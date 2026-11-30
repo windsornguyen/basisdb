@@ -25,9 +25,9 @@ use tracing::{info, warn};
 
 use crate::config::{NodeConfig, RAFT_DIR, SNAPSHOT_DIR, STALE_PREFIX};
 use crate::incarnation::{
-    Durability, IncarnationError, MemberId, Reservation, configuration, digest, newest_member,
+    Durability, IncarnationError, MemberId, Reservation, Slot, configuration, digest, newest_member,
 };
-use crate::range::{RangeError, spans};
+use crate::range::spans;
 use crate::runtime::{RuntimeError, restore_snapshot};
 use crate::snapshot::{SnapshotError, current_path, read_meta};
 use crate::store::{RaftStore, StoreError, sync_dir};
@@ -83,31 +83,57 @@ impl Candidate {
 }
 
 /// In each range of the stopped node, make the most advanced Raft state a
-/// one-voter cluster of this node at a new incarnation.
+/// one-voter cluster of this node, all at one new incarnation, and vouch for
+/// every range at once so the next boot resumes them together.
 pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recovered>> {
-    let spans = spans(&config.split_keys)?;
-    if spans.len() > 1 && matches!(config.durability, Durability::Rollback(_)) {
-        return Err(RangeError::RollbackRanges { ranges: spans.len() }.into());
+    let mut chosen = Vec::new();
+    for (range, _) in spans(&config.split_keys)? {
+        let range_config = config.for_range(range);
+        let candidate = most_advanced(&PathBuf::from(range_config.storage.data_dir.as_str()))?;
+        chosen.push((range_config, candidate));
     }
-    let mut recovered = Vec::with_capacity(spans.len());
-    for (range, _) in spans {
-        recovered.push(recover(&config.for_range(range)).await?);
-    }
-    Ok(recovered)
-}
-
-async fn recover(config: &NodeConfig) -> Result<Recovered, RecoverError> {
-    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
-    let chosen = most_advanced(&data_dir)?;
-    let (last_term, last_index) = chosen.position();
     let reservation = match &config.durability {
         Durability::Stable => None,
         Durability::Rollback(rollback) => Some(rollback.counter.reserve(config.slot).await?),
     };
-    let member = match &reservation {
-        Some(Reservation { member, .. }) => *member,
-        None => next_local_member(config, &chosen.persistent)?,
+    let member = if let Some(Reservation { member, .. }) = &reservation {
+        *member
+    } else {
+        local_member(config.slot, &chosen)?
     };
+    let mut recovered = Vec::with_capacity(chosen.len());
+    let mut states = Vec::with_capacity(chosen.len());
+    for (range_config, candidate) in chosen {
+        let (range, persistent) = recover(&range_config, candidate, member)?;
+        recovered.push(range);
+        states.push(persistent);
+    }
+    if let (Some(reservation), Durability::Rollback(rollback)) = (reservation, &config.durability) {
+        rollback.counter.vouch(reservation, &digest(&states)?).await?;
+    }
+    Ok(recovered)
+}
+
+/// On a stable disk, the next member of the slot after the newest any range names.
+fn local_member(slot: Slot, chosen: &[(NodeConfig, Candidate)]) -> Result<MemberId, RecoverError> {
+    let mut newest = MemberId::first(slot);
+    for (range_config, candidate) in chosen {
+        let member = next_local_member(range_config, &candidate.persistent)?;
+        if member.incarnation() > newest.incarnation() {
+            newest = member;
+        }
+    }
+    Ok(newest)
+}
+
+/// Rewrite one range's chosen state as a one-voter cluster of `member`.
+fn recover(
+    config: &NodeConfig,
+    chosen: Candidate,
+    member: MemberId,
+) -> Result<(Recovered, Persistent), RecoverError> {
+    let data_dir = PathBuf::from(config.storage.data_dir.as_str());
+    let (last_term, last_index) = chosen.position();
     if chosen.home != data_dir {
         make_live(&data_dir, &chosen.home, member)?;
     }
@@ -116,11 +142,9 @@ async fn recover(config: &NodeConfig) -> Result<Recovered, RecoverError> {
     let store_error = |source| RecoverError::Store { dir: raft_dir.clone(), source };
     let mut store = RaftStore::open(&raft_dir, Persistent::default()).map_err(store_error)?;
     store.save(&persistent).map_err(store_error)?;
-    if let (Some(reservation), Durability::Rollback(rollback)) = (reservation, &config.durability) {
-        rollback.counter.vouch(reservation, &digest(store.persistent())?).await?;
-    }
     warn!(%member, last_index, last_term, from = %chosen.home.display(), "forced a new cluster");
-    Ok(Recovered { member, from: chosen.home, last_index, last_term })
+    let recovered = Recovered { member, from: chosen.home, last_index, last_term };
+    Ok((recovered, store.persistent().clone()))
 }
 
 /// The live state and every retired one, by (last log term, last log index); a tie keeps the live one.

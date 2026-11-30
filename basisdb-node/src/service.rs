@@ -141,9 +141,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         driven = &mut driving => drop(driven?),
     }
     drop(driving);
-    for range in ranges.iter() {
-        range.runtime.shutdown().await.context("recording a clean shutdown")?;
-    }
+    ranges.shutdown(&config).await.context("recording a clean shutdown")?;
     Ok(())
 }
 
