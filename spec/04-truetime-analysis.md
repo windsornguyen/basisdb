@@ -67,13 +67,12 @@ ClockBound is not the transaction protocol. BasisDB still validates provider
 health, enforces uncertainty policy, assigns timestamps, and performs
 commit-wait.
 
-BasisDB should describe this mode as TrueTime-shaped. Google TrueTime is a
-specific Google service. The shared idea is an API that returns a trustworthy
-time interval.
+BasisDB calls this mode bounded-time mode. Its contract is an API that
+returns a trustworthy time interval.
 
 ## Hardware Boundary
 
-BasisDB's first TrueTime mode requires supported Linux EC2 hardware, Amazon Time
+BasisDB's first bounded-time mode requires supported Linux EC2 hardware, Amazon Time
 Sync, a precision hardware clock, and ClockBound. The exact supported instance
 families and drivers follow current AWS documentation.
 
@@ -100,7 +99,7 @@ BasisDB rejects the provider when:
 - the host loses the required hardware path;
 - the provider daemon or client interface is unavailable.
 
-These failures remove readiness for TrueTime-dependent operations. Existing
+These failures remove readiness for bounded-time-dependent operations. Existing
 data remains durable. The node does not silently change its consistency
 contract.
 

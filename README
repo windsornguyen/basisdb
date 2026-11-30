@@ -13,7 +13,7 @@ versioned KV store with transactions, ranges and watches, ingests JSON
 into columnar tables with no schema, and answers SQL over the Postgres
 wire. Sharding, distributed transactions and bounded time are next.
 
-TrueTime-style guarantees will require a supported bounded-time source.
+Bounded-time mode will require a supported bounded-time source.
 The first target is AWS ClockBound on supported EC2 hardware.
 
 Build

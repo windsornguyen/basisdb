@@ -88,7 +88,7 @@ A single local process can provide serializable transactions through one
 scheduler and MVCC. That property does not depend on bounded-time hardware.
 
 Local mode does not claim cross-machine external consistency. Moving a
-database into distributed TrueTime mode requires an explicit configuration and
+database into distributed bounded-time mode requires an explicit configuration and
 capability check.
 
 ## Verification

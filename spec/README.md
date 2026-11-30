@@ -33,20 +33,20 @@ lowering may select row, key-value, document, object, or columnar execution.
 
 See [07-sql-kv-unification.md](07-sql-kv-unification.md).
 
-### Capability-gated TrueTime
+### Capability-gated bounded time
 
-BasisDB exposes a TrueTime-shaped bounded-time API:
+BasisDB exposes a bounded-time API:
 
 ```text
 now() -> [earliest, latest]
 ```
 
-TrueTime mode starts only with a healthy, approved bounded-time provider. The
+Bounded-time mode starts only with a healthy, approved bounded-time provider. The
 first production backend is AWS ClockBound on supported Linux EC2 hardware.
 BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
 Local mode has no bounded-time hardware requirement. It does not claim
-hardware-backed TrueTime or cross-machine external consistency.
+hardware-backed bounded time or cross-machine external consistency.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and

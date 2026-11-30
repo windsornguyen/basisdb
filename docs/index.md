@@ -21,7 +21,7 @@ the same data model and the same transactions.
 - **One log per range.** Each range applies its log in order on every replica,
   so a transaction's outcome is decided by its compares, deterministically, and
   never by a lock or a race between writers.
-- **Bounded time.** A TrueTime-shaped clock, `now() -> [earliest, latest]`,
+- **Bounded time.** A bounded-time clock, `now() -> [earliest, latest]`,
   orders transactions across ranges. A node that cannot prove its clock bound
   refuses to serve that guarantee rather than weaken it.
 - **Dialects that keep their meaning.** SQL, key-value, document, object and

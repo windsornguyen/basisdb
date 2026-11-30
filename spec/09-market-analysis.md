@@ -46,7 +46,7 @@ Changing topology must not change the data model. A local database and a
 distributed database use the same source interfaces and transaction semantics.
 
 Capability-dependent guarantees remain explicit. Local mode does not claim
-hardware-backed TrueTime.
+hardware-backed bounded time.
 
 ### Inspectable lowering
 
@@ -92,7 +92,7 @@ The architecture does not prove:
 - complete compatibility with any named service;
 - better performance than every specialized system;
 - planetary scale in the current implementation;
-- TrueTime behavior on unsupported hardware;
+- bounded-time behavior on unsupported hardware;
 - zero-cost transactions across incompatible physical engines.
 
 Those are measured outcomes, not taglines.
