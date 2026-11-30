@@ -72,7 +72,7 @@ func (c *Client) Txn(ctx context.Context, request *kvv1.TxnRequest) (*kvv1.TxnRe
 
 // Watch streams the changes to the keys of request, which must lie in one
 // range, from its start revision on. The stream ends on a compaction past
-// the watch, a disconnect or the node stopping; resume from the last
+// the watch, a disconnect or the node stopping. Resume from the last
 // revision received.
 func (c *Client) Watch(ctx context.Context, request *kvv1.WatchRequest) (*connect.ServerStreamForClient[kvv1.WatchResponse], error) {
 	id, err := c.rangeOf(ctx, request.GetKey())

@@ -4,7 +4,7 @@
 //===----------------------------------------------------------------------===//
 
 //! What each plan operator does to one value. The reference interpreter
-//! applies these row by row; the columnar executor folds constants with them
+//! applies these row by row. The columnar executor folds constants with them
 //! and must agree with them on every array.
 
 use crate::plan::Scalar;
@@ -82,7 +82,7 @@ pub(crate) fn hour(micros: i64) -> i64 {
     micros.div_euclid(MICROS_PER_HOUR).rem_euclid(HOURS_PER_DAY)
 }
 
-/// `Int` minus `Int`; `Null` on any other input or on overflow.
+/// `Int` minus `Int`, or `Null` on any other input or on overflow.
 pub(crate) fn sub(a: &Scalar, b: &Scalar) -> Scalar {
     match (a, b) {
         (Scalar::Int(a), Scalar::Int(b)) => a.checked_sub(*b).map_or(Scalar::Null, Scalar::Int),

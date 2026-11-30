@@ -111,7 +111,7 @@ fn run(
     Ok((next, TxnOutcome { succeeded, responses, events: events.clone() }, events))
 }
 
-/// etcd: every live key in the range must pass; a range with no live key
+/// etcd: every live key in the range must pass. A range with no live key
 /// compares as zeroed metadata and fails every value compare.
 fn holds(state: &State, compare: &Compare) -> bool {
     let found: Vec<&KeyValue> =

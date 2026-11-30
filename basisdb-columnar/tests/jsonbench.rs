@@ -11,12 +11,12 @@
 //! share its dictionaries, and the files have different dictionaries. Each
 //! plan runs on the segments `read_table` returns and as `execute_table`
 //! scans the files. Besides the five `JSONBench` plans, the cases cover what
-//! those plans do not reach: a path with values of four types read untyped,
-//! typed and cast; comparisons with integer, float and boolean literals; `In`
-//! with mixed items; grouping by a computed boolean; the first groups by a
-//! `min` or `max`, over an input with nulls among the selected rows and
-//! without; and projections, which return rows: fields under a filter in
-//! document order, a mixed-type field ordered with ties across morsels and
+//! those plans do not reach. A path with values of four types is read
+//! untyped, typed and cast. Comparisons use integer, float and boolean
+//! literals, and `In` mixed items. Plans group by a computed boolean and take
+//! the first groups by a `min` or `max`, over an input with nulls among the
+//! selected rows and without. Projections return rows: fields under a filter
+//! in document order, a mixed-type field ordered with ties across morsels and
 //! segments, and whole and partial documents rebuilt from their columns.
 
 #![allow(clippy::expect_used, reason = "a failed expectation is a failed test")]

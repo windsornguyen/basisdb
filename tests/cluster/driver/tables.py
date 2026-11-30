@@ -35,7 +35,7 @@ class PendingIngest(NamedTuple):
 
 
 def table_rows(replica: Replica) -> int:
-    """The rows a linearizable count reports; a table never ingested has none."""
+    """The rows a linearizable count reports. A table never ingested has none."""
     try:
         return int(call(f"{replica.url}/v1/tables/{TABLE}/count", "Count", None)["rows"])
     except MissingKey:

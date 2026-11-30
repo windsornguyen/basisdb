@@ -6,7 +6,7 @@
 //! The logical IR: relational operators over typed scalar expressions.
 //!
 //! The binder builds it from SQL with Postgres semantics and types. It knows
-//! nothing about the physical plan; `lower` decides which shapes it can run.
+//! nothing about the physical plan, and `lower` decides which shapes it can run.
 
 use std::fmt;
 

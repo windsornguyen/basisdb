@@ -9,7 +9,7 @@ Thirty-two keys cycle/<i> each hold the index of the next, forming one ring.
 A swap reads three consecutive links a->b->c->d, then in one Txn, compared
 on each key's mod revision, rewires them to a->c->b->d. Every swap that
 commits keeps one ring of 32, so a check of any revision on any replica
-finds it whole; a Txn that applied without its compares, or applied half
+finds it whole. A Txn that applied without its compares, or applied half
 its puts, breaks it."""
 
 import time
@@ -113,7 +113,7 @@ class CycleRules:
         self.ring_created = True
 
     def swap(self, url: str, first: int, stall_ms: int, details: dict[str, object]) -> bool:
-        """Whether a swap starting at `first` commits; `details` names the
+        """Whether a swap starting at `first` commits, and `details` names the
         replica its Txn went to."""
         self.create_ring(url)
         kvs = []

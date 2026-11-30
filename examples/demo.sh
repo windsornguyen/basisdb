@@ -10,7 +10,7 @@
 # a second million events into a second table while the leader is killed
 # mid-stream, and ask the new leader the same queries. The script fails unless
 # both answers are identical and the second table holds every event the
-# client sent exactly once. Run it by hand from any directory on Linux; it
+# client sent exactly once. Run it by hand from any directory on Linux. It
 # needs curl, jq, psql, awk and GNU split.
 #
 #   BDB                 A bdb binary to run. Without it the script builds one
@@ -208,7 +208,7 @@ seconds_since() {
   printf '%d.%03d\n' $((micros / 1000000)) $((micros / 1000 % 1000))
 }
 
-# Fetch the cached file $1 from the dataset once; later runs reuse it.
+# Fetch the cached file $1 from the dataset once. Later runs reuse it.
 fetch() {
   local file=$CACHE/$1
   if [[ ! -f "$file" ]]; then
@@ -228,8 +228,8 @@ leader_hint() {
 # Deliver chunk file $1 as sequence $2 of session $SESSION2, to whichever
 # node leads, and log the outcome with the number of times it was sent and
 # the leader hints it followed. Node $3 is the first one tried. A node that
-# refuses as a follower names the leader, and the request goes there next;
-# any other failure tries the next node. Every send carries the same
+# refuses as a follower names the leader, and the request goes there next.
+# Any other failure tries the next node. Every send carries the same
 # sequence, so a request that committed before its reply was lost returns
 # its first result instead of appending again.
 deliver() {

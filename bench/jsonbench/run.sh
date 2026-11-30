@@ -18,7 +18,7 @@
 #
 # ClickHouse runs twice: JSONBench's DDL, with typed path hints and an ORDER
 # BY, and a table with no hints. BasisDB declares nothing. JSONBench is CC
-# BY-NC-SA 4.0, so its DDL and queries are not in this repository; they are
+# BY-NC-SA 4.0, so its DDL and queries are not in this repository. They are
 # fetched at a pinned commit and checked against their sha256.
 #
 # Run from the repository root after `cargo build --release -p
@@ -84,7 +84,7 @@ EOF
 # which ClickHouse refuses as a GROUP BY or ORDER BY key and as the argument
 # of IN, fromUnixTimestamp64Micro and min. The variant casts time_us to Int64,
 # as PostgreSQL's ::BIGINT does, casts the collection to String for Q3's IN,
-# and allows Dynamic keys; nothing else changes.
+# and allows Dynamic keys. Nothing else changes.
 readonly NOHINTS_SETTINGS=(--allow_suspicious_types_in_group_by 1 --allow_suspicious_types_in_order_by 1)
 
 # Line $2 of file $3, as table variant $1 runs it.
@@ -299,7 +299,7 @@ query() {
   summarize "$out"
 }
 
-# Cold is the run after dropping caches; hot is the best of the rounds.
+# Cold is the run after dropping caches. Hot is the best of the rounds.
 summarize() {
   awk -F'\t' 'NR > 1 {
       key = $2 "\t" $1
@@ -310,7 +310,7 @@ summarize() {
 }
 
 # A typed path in the hinted table reads a missing collection as '', the
-# type's default, where JSON reads NULL; Q1 to Q3 group by it.
+# type's default, where JSON reads NULL. Q1 to Q3 group by it.
 hinted_nulls() {
   local index=$1
   if (( index <= 3 )); then

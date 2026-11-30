@@ -129,7 +129,7 @@ fn configs(dir: &std::path::Path, sockets: &[Arc<Sockets>]) -> Result<Vec<NodeCo
     Ok(configs)
 }
 
-/// Propose `change` on the leader until it commits; a learner that has not
+/// Propose `change` on the leader until it commits. A learner that has not
 /// caught up yet is refused as a voter, and the refusal clears once it has.
 async fn change_until_committed(group: &Group, change: &ConfigChange) -> Result<()> {
     let deadline = tokio::time::Instant::now() + CATCH_UP;

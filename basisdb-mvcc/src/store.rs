@@ -7,7 +7,7 @@
 //!
 //! Every version of every key lives in one ordered keyspace,
 //! `(key, Reverse(version)) -> Option<Record>`, so a key's versions sort
-//! newest first and `None` is a tombstone. One applier writes it; readers at
+//! newest first and `None` is a tombstone. One applier writes it. Readers at
 //! any applied version run concurrently and never block the applier.
 
 use std::cmp::Reverse;

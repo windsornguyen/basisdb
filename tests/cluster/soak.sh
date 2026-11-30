@@ -7,7 +7,7 @@
 # check that no replica's Raft directory grows without bound. Run it by hand
 # from any directory, one instance per Docker engine: the cluster's fixed
 # subnet admits only one. The check means something only when snapshots fire
-# many times per run; the driver draws storage.snapshot_entries from 4 to 64,
+# many times per run. The driver draws storage.snapshot_entries from 4 to 64,
 # so they do. The driver's eventually is off, so it runs until the deadline.
 #
 #   $1   Whole hours to run. The bound check compares the end of the run

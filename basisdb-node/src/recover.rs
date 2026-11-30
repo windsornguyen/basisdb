@@ -147,7 +147,7 @@ fn recover(
     Ok((recovered, store.persistent().clone()))
 }
 
-/// The live state and every retired one, by (last log term, last log index); a tie keeps the live one.
+/// The live state and every retired one, by (last log term, last log index). A tie keeps the live one.
 fn most_advanced(data_dir: &Path) -> Result<Candidate, RecoverError> {
     let mut homes = vec![data_dir.to_path_buf()];
     let mut stale = Vec::new();

@@ -54,7 +54,7 @@ WORKLOAD_ACTIVE = Path("/workload-active")
 MEMBERSHIP_TRANSIENT_CODES = TRANSIENT_CODES | {"failed_precondition", "aborted"}
 RECONFIGURE_COOLDOWN_SECONDS = 10
 RAFT_PORT = 19091
-# The cluster boots without this node; the driver adds it at its own address.
+# The cluster boots without this node. The driver adds it at its own address.
 JOINING_NODE = 4
 # The harness runs on stable disks, so every node keeps its first incarnation.
 INCARNATION = 1

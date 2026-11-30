@@ -16,7 +16,7 @@ use crate::error::{SqlError, unsupported};
 use crate::logical::{ArithOp, DateField, LAgg, LExpr, LType, Literal};
 
 /// Binds scalar expressions. Aggregate calls are allowed only when `aggs`
-/// collects them; each becomes a slot column past the table's columns.
+/// collects them. Each becomes a slot column past the table's columns.
 pub(super) struct Exprs<'a> {
     aggs: Option<&'a mut Vec<LAgg>>,
     clause: &'static str,

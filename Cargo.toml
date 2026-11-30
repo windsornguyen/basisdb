@@ -10,7 +10,7 @@ license = "MIT"
 authors = ["Windsor Nguyen <oss@dedaluslabs.ai>"]
 repository = "https://github.com/dedalus-labs/basisdb"
 homepage = "https://basisdb.com"
-# Releases ship cargo-dist binaries; no crate goes to crates.io.
+# Releases ship cargo-dist binaries. No crate goes to crates.io.
 publish = false
 
 [workspace.lints.rust]

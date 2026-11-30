@@ -5,9 +5,9 @@
 
 //! Snapshot transfer (dissertation chapter 5). The first chunk's header is
 //! one JSON line naming the range, the sender, its advertised Raft address and
-//! its term; the chunks' data are the
+//! its term. The chunks' data are the
 //! bytes of the leader's `snapshot/current`, so the receiver installs exactly
-//! the file that was sent; the last chunk carries the signature over both.
+//! the file that was sent. The last chunk carries the signature over both.
 
 use std::io;
 use std::net::SocketAddr;
@@ -34,7 +34,7 @@ use crate::auth::RaftSigner;
 use crate::range::{RangeId, Ranges};
 use crate::snapshot;
 
-/// A transfer has no overall deadline, since a large snapshot may take minutes; only a stall fails it.
+/// A transfer has no overall deadline, since a large snapshot may take minutes. Only a stall fails it.
 const SNAPSHOT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SNAPSHOT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENVELOPE_BYTES: usize = 1024;
@@ -251,7 +251,7 @@ async fn stream_incoming(
     Ok(envelope)
 }
 
-/// The header is one JSON line; its newline keeps it from running into the data under the signature.
+/// The header is one JSON line. Its newline keeps it from running into the data under the signature.
 fn parse_envelope(header: &[u8]) -> Result<Envelope, IncomingError> {
     if header.len() > MAX_ENVELOPE_BYTES {
         return Err(IncomingError::EnvelopeTooLarge);
