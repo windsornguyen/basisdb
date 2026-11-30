@@ -37,7 +37,8 @@ type insertResult struct {
 	// resolved holds the first id of every batch whose outcome was unknown
 	// until a read found it committed.
 	resolved []uint64
-	unknown  int
+	// unknown counts writes whose outcome was unknown, resolved or not.
+	unknown int
 }
 
 func runInsert(args []string) {
@@ -89,19 +90,16 @@ func runInsert(args []string) {
 		kill.report(ctx, client, &c, all, c.clusterSize, *clients, *batch, next.Load(), load)
 		return
 	}
-	if all.unknown != 0 {
-		fatalf("%d transactions ended with an unknown outcome without a fault", all.unknown)
-	}
 	rows := countRows(ctx, client)
 	check := "ok"
 	if rows != uint64(len(all.samples)**batch) {
 		check = "MISSING_ROWS"
 	}
-	row := fmt.Sprintf("basisdb,%d,%d,%d,%d,%s,%d,%d,%s,%d,0,%s,%s", c.clusterSize, *clients, *batch,
+	row := fmt.Sprintf("basisdb,%d,%d,%d,%d,%s,%d,%d,%s,%d,0,%d,%d,%s,%s", c.clusterSize, *clients, *batch,
 		int(c.duration.Seconds()), summarize(clock.measured(all.samples), c.duration), len(all.samples), rows,
-		check, maxRSS(perSecondRSS), load, loadavg())
+		check, maxRSS(perSecondRSS), all.unknown, len(all.resolved), load, loadavg())
 	appendCSV(c.out, "system,nodes,clients,batch,duration_s,"+summaryHeader+
-		",committed_total,rows,check,max_rss_kib,sample_buffer_kib,load_before,load_after", row)
+		",committed_total,rows,check,max_rss_kib,sample_buffer_kib,failed_writes,resolved_txns,load_before,load_after", row)
 	if check != "ok" {
 		fatalf("the store holds %d rows after %d transactions of %d", rows, len(all.samples), *batch)
 	}
@@ -127,12 +125,12 @@ func insertWorker(ctx context.Context, client *basisdb.Client, clock *clock, nex
 	}
 }
 
-// commitBatch writes ids first..first+batch. Outside a fault test every
-// error ends the run. Under one, a write whose outcome is unknown is
-// resolved with a linearizable read of its first key: present means it
-// committed, absent means it never will, so it is written again. It
-// returns how many writes failed and whether a read, not the Txn's own
-// response, confirmed the batch.
+// commitBatch writes ids first..first+batch. A write whose outcome is
+// unknown, because the leader died or lost leadership, is resolved with a
+// linearizable read of its first key: present means it committed, absent
+// means it never will, so it is written again. A refusal the same request
+// would get again ends the run. It returns how many writes failed and
+// whether a read, not the Txn's own response, confirmed the batch.
 func commitBatch(ctx context.Context, client *basisdb.Client, first uint64, batch int, kill *failover) (uint32, bool) {
 	ops := make([]*kvv1.Op, batch)
 	for i := range ops {
@@ -146,7 +144,7 @@ func commitBatch(ctx context.Context, client *basisdb.Client, first uint64, batc
 			kill.acknowledged(attempt)
 			return failed, false
 		}
-		if kill == nil || refused(err) {
+		if refused(err) {
 			fatalf("insert: %v", err)
 		}
 		if committed(ctx, client, insertKey(first)) {
