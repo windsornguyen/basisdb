@@ -63,15 +63,15 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let api = Arc::new(KvApi::new(ranges.clone()));
     let client_app = kv_app(api.clone());
     let raft_app = raft_app(ranges.clone());
-    let client_listener = TcpListener::bind(config.client_addr)
+    let client_listener = TcpListener::bind(config.bind(config.client_addr))
         .await
         .with_context(|| format!("binding BasisDB KV API to {}", config.client_addr))?;
-    let raft_listener = TcpListener::bind(config.raft_addr)
+    let raft_listener = TcpListener::bind(config.bind(config.raft_addr))
         .await
         .with_context(|| format!("binding BasisDB Raft API to {}", config.raft_addr))?;
     let sql_listener = match config.sql_addr {
         Some(addr) => Some(
-            TcpListener::bind(addr)
+            TcpListener::bind(config.bind(addr))
                 .await
                 .with_context(|| format!("binding BasisDB SQL to {addr}"))?,
         ),

@@ -6,7 +6,7 @@
 //! The node's TOML configuration file.
 
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
@@ -95,7 +95,10 @@ impl From<ReadMode> for ReadOnly {
 #[derive(Debug, Deserialize)]
 struct NodeSection {
     id: u64,
+    /// The address peers and clients reach this node at.
     host: String,
+    /// The address the listeners bind, such as 0.0.0.0; `host` when absent.
+    listen: Option<IpAddr>,
     client_port: u16,
     raft_port: u16,
     /// Serve SQL over the Postgres wire protocol on this port.
@@ -186,12 +189,15 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         ));
     }
     let rollback = matches!(config.durability.disk, Some(Disk::Rollback));
-    let binds = [Some(client_addr), sql_addr];
+    let listen = config.node.listen.unwrap_or(client_addr.ip());
+    let bound = |addr: SocketAddr| SocketAddr::new(listen, addr.port());
+    let binds = [Some(bound(client_addr)), sql_addr.map(bound)];
     let (auth, admin_token) = auth(config.auth.as_ref(), binds.iter().flatten(), rollback)?;
     let durability = durability(&config, admin_token)?;
 
     Ok(NodeConfig {
         slot,
+        listen,
         client_addr,
         raft_addr,
         peers,

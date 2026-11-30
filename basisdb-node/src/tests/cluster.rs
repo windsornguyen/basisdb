@@ -94,6 +94,7 @@ impl Cluster {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
                 slot,
+                listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,
                 raft_addr: raft.local_addr()?,
                 peers: peers.clone(),

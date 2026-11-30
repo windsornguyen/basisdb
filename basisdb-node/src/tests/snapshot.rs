@@ -54,6 +54,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
         let slot = Slot(u32::try_from(id)?);
         Ok(NodeConfig {
             slot,
+            listen: std::net::Ipv4Addr::LOCALHOST.into(),
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             raft_addr,
             peers: peers.clone(),
