@@ -38,6 +38,8 @@
 (def pidfile (str dir "/basisdb.pid"))
 (def kv-service "basisdb.kv.v1.KvService")
 (def kv-namespace "jepsen")
+;; The prefix of every key the KV workload writes, which picks its range.
+(def kv-prefix (str kv-namespace "\u0000"))
 (def raft-key "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
 ;; Fixed test tokens; the generated config holds only their SHA-256 digests.
 (def client-token "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
@@ -224,11 +226,14 @@
 (declare with-leader-retry!)
 
 (defn register-session!
-  [test leader]
-  (:clientId
-   (with-leader-retry! test leader
-     (fn [node]
-       (rpc! test node "RegisterSession" {})))))
+  "Registers a session in the range holding keys that start with prefix."
+  [test leader prefix]
+  (let [request {:key (.encodeToString (Base64/getEncoder)
+                                       (.getBytes ^String prefix StandardCharsets/UTF_8))}]
+    (:clientId
+     (with-leader-retry! test leader
+       (fn [node]
+         (rpc! test node "RegisterSession" request))))))
 
 (defn status!
   [test node]
@@ -370,9 +375,9 @@
         (throw+ e)))))
 
 (defn ensure-session!
-  [test leader session]
+  [test leader session prefix]
   (or @session
-      (try+ (reset! session (register-session! test leader))
+      (try+ (reset! session (register-session! test leader prefix))
             (catch [:type ::no-leader] _ nil)
             (catch [:type ::rpc-error] e
               (if (recoverable-rpc-error? e) nil (throw+ e))))))
@@ -385,7 +390,7 @@
   (setup! [_ _test])
 
   (invoke! [_ test op]
-    (if-let [session (ensure-session! test leader session)]
+    (if-let [session (ensure-session! test leader session kv-prefix)]
       (try+
         (let [[k value] (:value op)]
           (case (:f op)

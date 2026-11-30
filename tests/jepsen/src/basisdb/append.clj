@@ -31,9 +31,12 @@
   [^String text]
   (String. ^bytes (.decode (Base64/getDecoder) text) StandardCharsets/UTF_8))
 
+;; Every list key starts here, which puts the workload and its sessions in one range.
+(def key-prefix "append/")
+
 (defn- list-key
   [k]
-  (b64 (str "append/" k)))
+  (b64 (str key-prefix k)))
 
 (defn- snapshot!
   "The list and mod revision of each key, read in one Txn."
@@ -88,7 +91,7 @@
   (setup! [_ _test])
 
   (invoke! [_ test op]
-    (if-let [session (bj/ensure-session! test leader session)]
+    (if-let [session (bj/ensure-session! test leader session key-prefix)]
       (try+
         (let [[committed done] (run-txn! test leader session sequence (:value op))]
           (if committed

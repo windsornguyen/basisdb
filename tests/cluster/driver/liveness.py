@@ -48,9 +48,10 @@ def until(seconds: float, done: Callable[[], bool]) -> bool:
     return done()
 
 
-def answers(url: str) -> Progress | None:
+def answers(url: str, key: bytes = b"") -> Progress | None:
+    """The node's progress in the range holding key, or None if it does not answer."""
     try:
-        return progress(url)
+        return progress(url, key)
     except Unavailable:
         return None
 
@@ -74,7 +75,7 @@ class Delivery:
     def __init__(self, url: str, key: bytes) -> None:
         self.revisions: list[int] = []
         self.expected: int | None = None
-        start = answers(url)
+        start = answers(url, key)
         revision = start.applied + 1 if start else 0
         self.thread = Thread(target=self.follow, args=(url, key, revision), daemon=True)
         self.thread.start()
@@ -145,7 +146,7 @@ class LivenessRules:
             outcome["attempts"] += 1
             try:
                 request = {"success": [{"requestPut": {"key": b64(key), "value": b64(b"live")}}]}
-                outcome["revision"] = int(run(0, lambda url: txn(url, request))["revision"])
+                outcome["revision"] = int(run(0, lambda url: txn(url, request), key)["revision"])
                 return True
             except Unavailable as error:
                 outcome["error"] = str(error)
