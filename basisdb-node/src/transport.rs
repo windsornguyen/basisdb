@@ -7,6 +7,7 @@
 //! Each peer gets two long-lived message streams, one for appends and one for
 //! every other message, and, on a connection of its own, each snapshot
 //! transfer, so neither a large append nor a transfer delays heartbeats or votes.
+//! Every range on a node shares these streams, and each message names its range.
 
 mod snapshot;
 
@@ -30,6 +31,7 @@ use connectrpc::{
 use dedalus_raft::raft::{Message, Payload};
 use dedalus_raft::{NodeId, SnapshotOutcome};
 use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, Instant, sleep};
@@ -37,7 +39,7 @@ use tracing::{debug, warn};
 
 use crate::RaftKey;
 use crate::incarnation::{MemberId, Slot};
-use crate::runtime::RaftRuntime;
+use crate::range::{RangeId, Ranges};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a peer may leave an HTTP/2 ping unanswered before its message stream is torn down.
@@ -59,14 +61,21 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 /// How a snapshot transfer to a follower ended.
 pub(crate) type SnapshotReport = (NodeId, SnapshotOutcome);
 
+/// One Raft message and the range whose group it belongs to.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct RangeMessage {
+    pub(crate) range: RangeId,
+    pub(crate) message: Message,
+}
+
 type RaftClient = RaftServiceClient<SharedHttp2Connection>;
 
 struct Peer {
     addr: SocketAddr,
     /// Appends, in order. Dropping a sender ends its stream task.
-    appends: mpsc::Sender<Message>,
+    appends: mpsc::Sender<RangeMessage>,
     /// Every other message, so none waits behind an append, as etcd's rafthttp streams `MsgApp` apart.
-    control: mpsc::Sender<Message>,
+    control: mpsc::Sender<RangeMessage>,
 }
 
 /// Routes by slot, so a member's messages reach whichever incarnation serves its slot.
@@ -74,31 +83,53 @@ pub(crate) struct PeerTransport {
     peers: RwLock<BTreeMap<Slot, Peer>>,
     key: RaftKey,
     snapshot_chunk_delay: Duration,
-    /// Where each snapshot transfer's outcome goes, for the runtime to report to Raft.
-    snapshot_reports: mpsc::UnboundedSender<SnapshotReport>,
+    /// Where each range's snapshot transfer outcomes go, for its runtime to report to Raft.
+    snapshot_reports: RwLock<BTreeMap<RangeId, mpsc::UnboundedSender<SnapshotReport>>>,
     /// Messages dropped at a full peer queue since boot.
     dropped: AtomicU64,
+    /// Messages dropped for a range this node does not host, since boot.
+    unrouted: AtomicU64,
     /// Set once the node stops serving, so inbound streams end and the server can drain.
     stopping: watch::Sender<bool>,
 }
 
 impl PeerTransport {
-    pub(crate) fn new(
-        key: RaftKey,
-        snapshot_chunk_delay: Duration,
-        snapshot_reports: mpsc::UnboundedSender<SnapshotReport>,
-    ) -> Self {
+    pub(crate) fn new(key: RaftKey, snapshot_chunk_delay: Duration) -> Self {
         Self {
             peers: RwLock::new(BTreeMap::new()),
             key,
             snapshot_chunk_delay,
-            snapshot_reports,
+            snapshot_reports: RwLock::new(BTreeMap::new()),
             dropped: AtomicU64::new(0),
+            unrouted: AtomicU64::new(0),
             stopping: watch::Sender::new(false),
         }
     }
 
-    /// Route messages for `slot` to `addr`, replacing any earlier address.
+    /// Where `range`'s snapshot transfer outcomes arrive.
+    pub(crate) fn register(&self, range: RangeId) -> mpsc::UnboundedReceiver<SnapshotReport> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        match self.snapshot_reports.write() {
+            Ok(mut reports) => reports.insert(range, sender),
+            Err(_poisoned) => std::process::abort(),
+        };
+        receiver
+    }
+
+    fn report(&self, range: RangeId, report: SnapshotReport) {
+        let reports = match self.snapshot_reports.read() {
+            Ok(reports) => reports,
+            Err(_poisoned) => std::process::abort(),
+        };
+        // A runtime stops listening only once it has failed, when no report matters.
+        if let Some(sender) = reports.get(&range) {
+            let _ = sender.send(report);
+        }
+    }
+
+    /// Route messages for `slot` to `addr` over fresh streams, replacing any earlier
+    /// ones, so a member that rejoins at the same address is never sent down a
+    /// connection to the process it replaced.
     pub(crate) fn add(&self, slot: Slot, addr: SocketAddr) {
         let (appends, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
         tokio::spawn(stream_messages(addr, self.key.clone(), outbox));
@@ -113,7 +144,7 @@ impl PeerTransport {
     }
 
     /// Queue without waiting; Raft treats a dropped message as loss and retries.
-    pub(crate) fn send(&self, message: Message) {
+    pub(crate) fn send(&self, range: RangeId, message: Message) {
         let to = message.to;
         let peers = read_peers(&self.peers);
         let Some(peer) = peers.get(&MemberId::from(to).slot()) else {
@@ -124,7 +155,7 @@ impl PeerTransport {
             Payload::AppendRequest(_) => &peer.appends,
             _ => &peer.control,
         };
-        if lane.try_send(message).is_err() {
+        if lane.try_send(RangeMessage { range, message }).is_err() {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             debug!(to = to.0, dropped, "dropping Raft message at a full peer queue");
         }
@@ -178,7 +209,7 @@ fn peer_uri(addr: SocketAddr) -> Uri {
 
 /// Keep one `Stream` call open to `addr`, reconnecting with backoff, until the queue closes.
 /// Each attempt dials afresh, so a broken connection is never reused.
-async fn stream_messages(addr: SocketAddr, key: RaftKey, mut outbox: mpsc::Receiver<Message>) {
+async fn stream_messages(addr: SocketAddr, key: RaftKey, mut outbox: mpsc::Receiver<RangeMessage>) {
     let mut backoff = MIN_BACKOFF;
     loop {
         let started = Instant::now();
@@ -201,7 +232,7 @@ async fn stream_messages(addr: SocketAddr, key: RaftKey, mut outbox: mpsc::Recei
 async fn carry(
     client: &RaftClient,
     key: &RaftKey,
-    outbox: &mut mpsc::Receiver<Message>,
+    outbox: &mut mpsc::Receiver<RangeMessage>,
 ) -> Result<()> {
     let mut held = None;
     // Dial only once there is something to send, so a node never dials itself.
@@ -231,7 +262,7 @@ async fn carry(
 /// Wait for one message, then take whatever else is queued that fits one envelope.
 /// A message that does not fit waits in `held` for the next envelope.
 async fn next_batch(
-    outbox: &mut mpsc::Receiver<Message>,
+    outbox: &mut mpsc::Receiver<RangeMessage>,
     held: &mut Option<Box<RawValue>>,
 ) -> Option<Vec<Box<RawValue>>> {
     let mut batch = Vec::from_iter(held.take());
@@ -254,17 +285,17 @@ async fn next_batch(
     Some(batch)
 }
 
-fn encode(message: &Message) -> Option<Box<RawValue>> {
+fn encode(message: &RangeMessage) -> Option<Box<RawValue>> {
     let encoded = match serde_json::value::to_raw_value(message) {
         Ok(encoded) => encoded,
         Err(error) => {
-            warn!(%error, to = message.to.0, "failed to encode Raft message");
+            warn!(%error, to = message.message.to.0, "failed to encode Raft message");
             return None;
         }
     };
     if encoded.get().len() + 2 > MAX_RAFT_MESSAGE_BYTES {
         warn!(
-            to = message.to.0,
+            to = message.message.to.0,
             "dropping Raft message over the {MAX_RAFT_MESSAGE_BYTES}-byte limit"
         );
         return None;
@@ -282,7 +313,7 @@ fn seal(key: &RaftKey, batch: &[Box<RawValue>]) -> Result<Envelope> {
 fn open(
     envelope: &EnvelopeView<'_>,
     verify: impl FnOnce(&[u8], &str) -> bool,
-) -> Result<Vec<Message>, ConnectError> {
+) -> Result<Vec<RangeMessage>, ConnectError> {
     if !verify(envelope.messages, envelope.signature) {
         return Err(ConnectError::unauthenticated("invalid Raft signature"));
     }
@@ -291,34 +322,44 @@ fn open(
 }
 
 struct RaftServer {
-    runtime: Arc<RaftRuntime>,
+    ranges: Arc<Ranges>,
 }
 
-pub(crate) fn raft_app(runtime: Arc<RaftRuntime>) -> AxumRouter {
+pub(crate) fn raft_app(ranges: Arc<Ranges>) -> AxumRouter {
     let envelope =
         Limits::default().with_max_message_size(MAX_RAFT_MESSAGE_BYTES + ENVELOPE_OVERHEAD_BYTES);
     let chunk = Limits::default().with_max_message_size(snapshot::MAX_CHUNK_BYTES);
-    let connect = RaftServiceExt::register(Arc::new(RaftServer { runtime }), ConnectRouter::new())
+    let connect = RaftServiceExt::register(Arc::new(RaftServer { ranges }), ConnectRouter::new())
         .with_route_limits(RAFT_SERVICE_STREAM_SPEC.procedure, envelope)
         .with_route_limits(RAFT_SERVICE_INSTALL_SNAPSHOT_SPEC.procedure, chunk);
     AxumRouter::new().fallback_service(connect.into_axum_service())
 }
 
 impl RaftServer {
-    async fn step(&self, message: Message) -> Result<(), ConnectError> {
+    async fn step(
+        &self,
+        RangeMessage { range, message }: RangeMessage,
+    ) -> Result<(), ConnectError> {
         // The request is only valid beside the snapshot bytes it describes.
         if matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
             return Err(ConnectError::invalid_argument(
                 "InstallSnapshotRequest is accepted only by InstallSnapshot",
             ));
         }
+        // Raft retries a lost message, so one for a range this node does not
+        // host is dropped, as a message is before its range exists.
+        let Some(range) = self.ranges.get(range) else {
+            let unrouted = self.ranges.transport().unrouted.fetch_add(1, Ordering::Relaxed) + 1;
+            debug!(%range, unrouted, "dropping Raft message for a range this node does not host");
+            return Ok(());
+        };
         // A stream carries messages for every incarnation of this slot, so one
         // for a retired incarnation is lost alone rather than ending the stream.
-        if let Err(error) = self.runtime.validate_message(&message) {
+        if let Err(error) = range.runtime.validate_message(&message) {
             debug!(%error, from = message.from.0, "dropping invalid Raft message");
             return Ok(());
         }
-        self.runtime.step(message).await.map_err(|error| ConnectError::internal(error.to_string()))
+        range.runtime.step(message).await.map_err(|error| ConnectError::internal(error.to_string()))
     }
 }
 
@@ -331,7 +372,8 @@ impl RaftService for RaftServer {
         _ctx: RequestContext,
         mut envelopes: InboundStream<Envelope>,
     ) -> ServiceResult<Ack> {
-        let mut stopping = self.runtime.transport().stopping.subscribe();
+        let transport = self.ranges.transport();
+        let mut stopping = transport.stopping.subscribe();
         loop {
             // Only the wait for the next envelope is cut short, never a step.
             let envelope = tokio::select! {
@@ -342,9 +384,8 @@ impl RaftService for RaftServer {
                 return Response::ok(Ack::default());
             };
             let envelope = envelope?;
-            let messages = open(envelope.view(), |body, signature| {
-                self.runtime.verify_signature(body, signature)
-            })?;
+            let messages =
+                open(envelope.view(), |body, signature| transport.key.verify(body, signature))?;
             for message in messages {
                 self.step(message).await?;
             }
@@ -356,7 +397,7 @@ impl RaftService for RaftServer {
         _ctx: RequestContext,
         chunks: InboundStream<SnapshotChunk>,
     ) -> ServiceResult<Ack> {
-        snapshot::receive(&self.runtime, chunks).await?;
+        snapshot::receive(&self.ranges, chunks).await?;
         Response::ok(Ack::default())
     }
 }

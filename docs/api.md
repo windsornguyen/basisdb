@@ -77,6 +77,7 @@ routes included, with `failed_precondition` and one error detail of type `basisd
 message NotLeader {
   uint64 slot = 1;        // The leader's node id, or 0 when no leader is known.
   string client_url = 2;  // The leader's client API, or empty when unknown.
+  uint64 range_id = 3;    // The range the call was for.
 }
 ```
 
@@ -90,12 +91,44 @@ cluster in [`examples/three-node`](../examples/three-node), with node 1 leading:
 $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Get \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{"namespace":"flume","key":"stream/a"}'
-{"code":"failed_precondition","message":"not leader; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTA","debug":{"clientUrl":"http://127.0.0.1:19090","slot":"1"}}]}
+{"code":"failed_precondition","message":"not leader of range 1; the leader is node 1 at http://127.0.0.1:19090","details":[{"type":"basisdb.kv.v1.NotLeader","value":"CAESFmh0dHA6Ly8xMjcuMC4wLjE6MTkwOTAYAQ","debug":{"clientUrl":"http://127.0.0.1:19090","rangeId":"1","slot":"1"}}]}
 ```
 
-With no leader known, the message is `not leader; no leader is known` and the detail is empty.
+With no leader known, the message is `not leader of range 1; no leader is known` and the detail
+names only the range.
 Find the leader with `Status`, which every node answers. Reads go through a Raft read index
 (dissertation §6.4), so a read on the leader observes every write that committed before it.
+
+### Ranges
+
+A cluster's keyspace is cut into ranges at the `[cluster] split_keys` of its config. Each range is
+its own Raft group with its own leader, log and history, and every node hosts every range. A
+config with no `split_keys` has one range holding every key.
+
+```toml
+[cluster]
+split_keys = ["o/m", "o/t"]
+```
+
+Here range 1 holds keys below `o/m`, range 2 keys from `o/m` up to `o/t`, and range 3 the rest.
+Every node of a cluster lists the same split keys.
+
+A call is served by the range holding its keys, so send it to that range's leader, which a
+`NotLeader` refusal names. A call whose keys lie in more than one range, such as a `Txn` writing a
+key in each or a `Range` across a split key, is refused whole with `invalid_argument` and one
+detail of type `basisdb.kv.v1.CrossRange`:
+
+```proto
+message CrossRange {
+  repeated uint64 range_ids = 1;
+}
+```
+
+Each range numbers its own revisions, so a revision read from one range means nothing in another.
+Choose split keys that keep together the keys one call touches, such as everything under one
+`o/<org>/` prefix. Calls that name no key take a `range_id`, where 0 is range 1: `Compact` and
+every `AdminService` call except `Rejoin`. Tables live in range 1. `Status` lists every range with
+its span, leader and size.
 
 ### Sessions and retries
 
@@ -123,7 +156,9 @@ it, which conditional writes compare against.
 
 ### RegisterSession
 
-Allocates a `clientId` for mutating calls. It goes through Raft, so it needs the leader.
+Allocates a `clientId` for mutating calls. It goes through Raft, so it needs the leader. Each range
+keeps its own sessions, so `key` names a key of the range the session will write to. Leave it out
+on a cluster with one range.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
@@ -294,14 +329,16 @@ Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `pre
 live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
 `[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
 take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
-`Compact` are always admitted, so a full database can free space. Every node answers from local
-state, without a read index.
+`Compact` are always admitted, so a full database can free space. `ranges` lists each range this
+node hosts with its span (`startKey` up to `endKey`, which the last range leaves empty), its role
+here, its leader's node id, and its own key count and bytes. The top-level fields describe range 1.
+Every node answers from local state, without a read index.
 
 ```console
 $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
     -H "Authorization: Bearer $CLIENT_TOKEN" \
     -H 'Content-Type: application/json' -d '{}'
-{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"71","limitBytes":"4294967296"}
+{"nodeId":"4294967297","mode":"leader","keyCount":"1","storeBytes":"19","limitBytes":"4294967296","ranges":[{"rangeId":"1","mode":"leader","leaderSlot":"1","keyCount":"1","storeBytes":"19"}]}
 ```
 
 `Status` has no error cases of its own.
@@ -581,7 +618,8 @@ down. To resume, watch again from the revision after the last one received.
 
 ### Compact
 
-Discards history below `revision` on every node, through the log. Reads and watches below it then
+Discards history below `revision` in one range on every node, through that range's log. `rangeId`
+names the range, and 0 or leaving it out means range 1. Reads and watches below it then
 fail with `out_of_range`. The newest version of each key at or below `revision` stays, so a range at
 the watermark itself still reads every key. The response is the watermark afterwards. The leader
 also compacts on its own: each time the store passes another tenth of `[storage] retain_versions`

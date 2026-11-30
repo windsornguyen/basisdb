@@ -20,6 +20,7 @@ use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::config::{NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, Slot};
+use crate::range::Ranges;
 use crate::runtime::RaftRuntime;
 use crate::service::{KvApi, kv_app};
 use crate::transport::raft_app;
@@ -29,6 +30,7 @@ mod auth;
 mod cluster;
 mod incarnation;
 mod leader;
+mod ranges;
 mod recover;
 mod snapshot;
 mod streams;
@@ -78,9 +80,8 @@ fn invariant_oversized_values_never_enter_the_state_machine() -> Result<()> {
 async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
-    let api = Arc::new(KvApi::new(state, runtime.clone()));
+    let (ranges, runtime, _) = Ranges::open_first(&config).await?;
+    let api = Arc::new(KvApi::new(ranges.clone()));
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(axum::serve(listener, kv_app(api)).into_future());
@@ -134,8 +135,7 @@ async fn invariant_mutation_sequence_identifies_exact_request() -> Result<()> {
 async fn invariant_restart_recovers_committed_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
+    let (_, runtime, state) = Ranges::open_first(&config).await?;
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
 
@@ -178,8 +178,7 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
     drop(runtime);
     drop(state);
 
-    let recovered_state = Arc::new(RwLock::new(KvState::new()));
-    let recovered = Arc::new(RaftRuntime::open(config, recovered_state.clone()).await?);
+    let (_, recovered, recovered_state) = Ranges::open_first(&config).await?;
     let recovered_driver = tokio::spawn(recovered.clone().run());
     wait_for_runtime_leader(&recovered).await?;
     recovered.read_index().await?;
@@ -215,7 +214,6 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
 
     for (id, listener) in listeners.into_iter().enumerate() {
         let slot = Slot(u32::try_from(id)?);
-        let state = Arc::new(RwLock::new(KvState::new()));
         let config = NodeConfig {
             slot,
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -230,14 +228,15 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             consensus: crate::raft_config(slot),
             durability: Durability::Stable,
             join: false,
+            split_keys: Vec::new(),
             snapshot_entries: 8192,
             auth: crate::ClientAuth::Open,
             sql_addr: None,
             snapshot_chunk_delay: Duration::ZERO,
             store: StoreConfig::default(),
         };
-        let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await?);
-        servers.push(tokio::spawn(axum::serve(listener, raft_app(runtime.clone())).into_future()));
+        let (ranges, runtime, state) = Ranges::open_first(&config).await?;
+        servers.push(tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future()));
         drivers.push(tokio::spawn(runtime.clone().run()));
         states.push(state);
         runtimes.push(runtime);
@@ -290,6 +289,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         consensus: crate::raft_config(slot),
         durability: Durability::Stable,
         join: false,
+        split_keys: Vec::new(),
         snapshot_entries: 8192,
         auth: crate::ClientAuth::Open,
         sql_addr: None,

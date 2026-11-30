@@ -17,6 +17,7 @@ use tokio::sync::RwLock;
 use super::cluster::Cluster;
 use super::{request, wait_for_cluster_leader};
 use crate::ingest::MAX_INGEST_BYTES;
+use crate::range::RangeId;
 use crate::tables::{SEAL_ROWS, SegmentCache};
 
 /// Documents whose shape drifts: a number becomes a string, an object, an
@@ -71,9 +72,14 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let follower = (0..3).find(|node| *node != leader).unwrap_or_default();
     cluster.runtimes[leader].read_index().await?;
     wait_for_rows(&cluster, follower).await?;
-    assert_eq!(ROWS, rows(&cluster.apis[follower].tables, &cluster, follower).await?);
+    assert_eq!(ROWS, rows(&cluster.apis[follower].table_range().tables, &cluster, follower).await?);
     let segment = |node: usize| {
-        fs_err::read(cluster.configs[node].tables_dir().join("docs/segment-000000.arrow"))
+        fs_err::read(
+            cluster.configs[node]
+                .for_range(RangeId(1))
+                .tables_dir()
+                .join("docs/segment-000000.arrow"),
+        )
     };
     assert_eq!(segment(leader)?, segment(follower)?, "replicas sealed different segments");
 
@@ -82,13 +88,13 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let (_, status, reply) = on_leader(&cluster, &survivors, "GET", COUNT, "").await?;
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
 
-    let snapshot = cluster.configs[follower].snapshot_dir();
+    let snapshot = cluster.configs[follower].for_range(RangeId(1)).snapshot_dir();
     let Some((_, restored)) = crate::snapshot::read(&snapshot)? else {
         bail!("the follower took no snapshot");
     };
     assert_eq!(Some(ROWS), restored.tables.get("docs").map(Vec::len));
     let restored = RwLock::new(restored);
-    let reopened = SegmentCache::new(cluster.configs[follower].tables_dir());
+    let reopened = SegmentCache::new(cluster.configs[follower].for_range(RangeId(1)).tables_dir());
     let segments = reopened.scan("docs", &restored).await?;
     assert_eq!(ROWS, segments.iter().map(Segment::rows).sum::<usize>());
     Ok(())

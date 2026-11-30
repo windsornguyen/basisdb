@@ -12,11 +12,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
 
 use super::{request_with, test_config, wait_for_runtime_leader};
-use crate::command::KvState;
-use crate::runtime::RaftRuntime;
+use crate::range::Ranges;
 use crate::service::{KvApi, kv_app};
 use crate::token::{ClientAuth, TokenDigest};
 
@@ -200,11 +198,10 @@ async fn serve(
         client: TokenDigest::of(CLIENT.as_bytes()),
         admin: TokenDigest::of(ADMIN.as_bytes()),
     };
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config.clone(), state.clone()).await?);
+    let (ranges, runtime, _) = Ranges::open_first(&config).await?;
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
-    let api = Arc::new(KvApi::new(state, runtime));
+    let api = Arc::new(KvApi::new(ranges.clone()));
     let http = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let sql = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addrs = (http.local_addr()?, sql.local_addr()?);

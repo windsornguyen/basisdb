@@ -66,7 +66,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     crash(restarted).await?;
 
     let slot = Slot(u32::try_from(survivor)?);
-    let recovered = force_new_cluster(&configs[survivor]).await?;
+    let recovered = force_new_cluster(&configs[survivor]).await?.remove(0);
     assert_eq!(MemberId::new(slot, 3), recovered.member);
     assert_eq!(data_dir(&configs[survivor]).join("stale-1"), recovered.from);
 

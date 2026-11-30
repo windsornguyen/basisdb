@@ -52,6 +52,8 @@ message ChangeMembershipRequest {
   // Client API address of the node, as an IP address and port. Required
   // with raft_addr, and replicated with it so any node can name the leader.
   string client_addr = 4;
+  // The range to change, or 0 for the first. Each range has its own members.
+  uint64 range_id = 5;
 }
 
 message ChangeMembershipResponse {
@@ -62,10 +64,14 @@ message ChangeMembershipResponse {
 message SetMembersRequest {
   repeated uint64 voters = 1;
   repeated uint64 learners = 2;
+  // The range to change, or 0 for the first. Each range has its own members.
+  uint64 range_id = 3;
 }
 
 message TransferLeadershipRequest {
   uint64 node_id = 1;
+  // The range whose leadership to move, or 0 for the first.
+  uint64 range_id = 2;
 }
 
 message TransferLeadershipResponse {
@@ -89,7 +95,10 @@ message RejoinResponse {
   uint64 index = 1;
 }
 
-message MembershipRequest {}
+message MembershipRequest {
+  // The range whose members to read, or 0 for the first.
+  uint64 range_id = 1;
+}
 
 message MembershipResponse {
   repeated uint64 voters = 1;

@@ -16,6 +16,7 @@ use tokio::time::timeout;
 use crate::RaftKey;
 use crate::config::StoreConfig;
 use crate::incarnation::{Durability, Slot};
+use crate::range::Ranges;
 
 use super::propose::lock_waiters;
 use super::*;
@@ -49,8 +50,7 @@ fn invariant_runtime_identity_is_unambiguous() {
 async fn invariant_cancelled_delivery_does_not_reapply_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config, state.clone()).await.unwrap());
+    let (_, runtime, state) = Ranges::open_first(&config).await.unwrap();
     let driver = tokio::spawn(runtime.clone().run());
     timeout(Duration::from_secs(1), async {
         while runtime.mode().await != "leader" {
@@ -113,8 +113,7 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     let mut config = test_config(dir.path());
     config.peers.insert(Slot(1), SocketAddr::from((Ipv4Addr::LOCALHOST, 19_093)));
     let election_timeout = config.consensus.election_timeout.1;
-    let state = Arc::new(RwLock::new(KvState::new()));
-    let runtime = Arc::new(RaftRuntime::open(config, state).await.unwrap());
+    let (_, runtime, _) = Ranges::open_first(&config).await.unwrap();
     let flusher = tokio::spawn(runtime.clone().flush_proposals());
     let peer = MemberId::first(Slot(1)).node();
     let from_peer =
@@ -166,6 +165,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         consensus: crate::raft_config(slot),
         durability: Durability::Stable,
         join: false,
+        split_keys: Vec::new(),
         snapshot_entries: 8192,
         auth: crate::ClientAuth::Open,
         sql_addr: None,

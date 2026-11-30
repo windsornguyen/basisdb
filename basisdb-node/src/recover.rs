@@ -27,6 +27,7 @@ use crate::config::{NodeConfig, RAFT_DIR, SNAPSHOT_DIR, STALE_PREFIX};
 use crate::incarnation::{
     Durability, IncarnationError, MemberId, Reservation, configuration, digest, newest_member,
 };
+use crate::range::{RangeError, spans};
 use crate::runtime::{RuntimeError, restore_snapshot};
 use crate::snapshot::{SnapshotError, current_path, read_meta};
 use crate::store::{RaftStore, StoreError, sync_dir};
@@ -81,10 +82,18 @@ impl Candidate {
     }
 }
 
-/// Make the most advanced Raft state in the stopped node's data directory a
+/// In each range of the stopped node, make the most advanced Raft state a
 /// one-voter cluster of this node at a new incarnation.
-pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Recovered> {
-    Ok(recover(config).await?)
+pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recovered>> {
+    let spans = spans(&config.split_keys)?;
+    if spans.len() > 1 && matches!(config.durability, Durability::Rollback(_)) {
+        return Err(RangeError::RollbackRanges { ranges: spans.len() }.into());
+    }
+    let mut recovered = Vec::with_capacity(spans.len());
+    for (range, _) in spans {
+        recovered.push(recover(&config.for_range(range)).await?);
+    }
+    Ok(recovered)
 }
 
 async fn recover(config: &NodeConfig) -> Result<Recovered, RecoverError> {

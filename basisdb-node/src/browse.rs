@@ -8,7 +8,10 @@
 use basisdb_proto::generated::basisdb::kv::v1::{
     HeadResponse, ListNamespacesResponse, ListResponse, Namespace,
 };
+use std::collections::BTreeMap;
 use std::ops::Bound;
+
+use basisdb_mvcc::KeyRange;
 
 use connectrpc::ConnectError;
 
@@ -84,6 +87,37 @@ pub(crate) fn namespaces(
         }
     }
     Ok(ListNamespacesResponse { namespaces: page, next_start_after, ..Default::default() })
+}
+
+/// Merge each range's page of namespaces into one. A namespace whose keys
+/// span ranges appears in several pages, so its counts add. Every name kept
+/// sorts before the last name of any page that was cut short, so each kept
+/// namespace is counted in full.
+pub(crate) fn merge_namespaces(
+    pages: Vec<ListNamespacesResponse>,
+    limit: usize,
+) -> ListNamespacesResponse {
+    let more = pages.iter().any(|page| !page.next_start_after.is_empty());
+    let mut merged: BTreeMap<String, u64> = BTreeMap::new();
+    for namespace in pages.into_iter().flat_map(|page| page.namespaces) {
+        *merged.entry(namespace.name).or_default() += namespace.key_count;
+    }
+    let cut = more || merged.len() > limit;
+    let namespaces: Vec<Namespace> = merged
+        .into_iter()
+        .take(limit)
+        .map(|(name, key_count)| Namespace { name, key_count, ..Default::default() })
+        .collect();
+    let next_start_after = match namespaces.last() {
+        Some(last) if cut => last.name.clone(),
+        _ => String::new(),
+    };
+    ListNamespacesResponse { namespaces, next_start_after, ..Default::default() }
+}
+
+/// The store keys a listing of `namespace` under `prefix` reads.
+pub(crate) fn list_range(namespace: &str, prefix: &str) -> KeyRange {
+    prefix_range(namespace_key(namespace, prefix))
 }
 
 pub(crate) fn entries(

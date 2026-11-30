@@ -10,11 +10,13 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
 use dedalus_raft::ConsensusConfig;
 
 use crate::RaftKey;
 use crate::incarnation::{Durability, MemberId, Slot};
+use crate::range::RangeId;
 use crate::token::ClientAuth;
 use crate::transport::MAX_IN_FLIGHT_PER_PEER;
 
@@ -45,6 +47,8 @@ pub struct NodeConfig {
     pub durability: Durability,
     /// Start with no voters, to be added to an existing cluster by its leader.
     pub join: bool,
+    /// Keys where one range ends and the next begins; none serves one range.
+    pub split_keys: Vec<Vec<u8>>,
     /// Applied entries past the last snapshot that trigger the next one.
     pub snapshot_entries: u64,
     /// Who may call the client API and the SQL listener.
@@ -75,6 +79,16 @@ impl Default for StoreConfig {
 }
 
 impl NodeConfig {
+    /// This configuration with its data directory narrowed to one range's.
+    #[must_use]
+    pub(crate) fn for_range(&self, range: RangeId) -> Self {
+        let dir =
+            Path::new(self.storage.data_dir.as_str()).join(RANGES_DIR).join(range.to_string());
+        let mut config = self.clone();
+        config.storage.data_dir = SharedString::from(dir.to_string_lossy().into_owned());
+        config
+    }
+
     #[must_use]
     pub(crate) fn raft_dir(&self) -> PathBuf {
         Path::new(self.storage.data_dir.as_str()).join(RAFT_DIR)
@@ -97,7 +111,9 @@ impl NodeConfig {
     }
 }
 
-/// The Raft WAL's directory, in the data directory or a stale one.
+/// Where each range keeps its state, one directory per range id.
+pub(crate) const RANGES_DIR: &str = "ranges";
+/// The Raft WAL's directory, in a range's directory or a stale one.
 pub(crate) const RAFT_DIR: &str = "raft";
 /// The state-machine snapshot's directory, beside [`RAFT_DIR`].
 pub(crate) const SNAPSHOT_DIR: &str = "snapshot";
