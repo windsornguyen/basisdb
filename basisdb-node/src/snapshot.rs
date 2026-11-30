@@ -5,56 +5,92 @@
 
 //! State-machine snapshot file.
 //!
-//! `snapshot/current` holds one JSON line with the Raft position the state
-//! covers, then the JSON `KvState`. A write lands under a temporary name and
-//! is renamed into place, so `current` is always a complete snapshot. A
-//! snapshot received from the leader lands in `incoming` in the same format.
+//! `snapshot/state` holds, in postcard, the length of the Raft position the
+//! state covers as four little-endian bytes, that position, the store's
+//! watermark and version, the `KvState` without its store, and then every
+//! store version a read at or above the watermark can see, each behind a 1
+//! byte, ending in a 0 byte. Equal histories give equal bytes. A write lands
+//! under a temporary name and is renamed into place, so `state` is always a
+//! complete snapshot. A snapshot received from the leader lands in `incoming`
+//! in the same format.
 
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use basisdb_mvcc::{SharedPin, Version, VersionError};
+use basisdb_mvcc::{Exported, SharedPin, Store, Version, VersionError};
 use dedalus_raft::SnapshotMeta;
 use fs_err::{self as fs, File};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::command::KvState;
 use crate::store::sync_dir;
 
-const CURRENT_FILE: &str = "current";
-const TEMP_FILE: &str = "current.tmp";
+const CURRENT_FILE: &str = "state";
+const TEMP_FILE: &str = "state.tmp";
 const INCOMING_FILE: &str = "incoming";
+/// Where earlier versions kept a JSON snapshot.
+const JSON_FILE: &str = "current";
+const VERSION_TAG: u8 = 1;
+const END_TAG: u8 = 0;
+const META_LEN_BYTES: usize = 4;
 
 #[derive(Debug, Error)]
 pub(crate) enum SnapshotError {
     #[error("snapshot file I/O failed")]
     Io(#[from] io::Error),
     #[error("failed to encode the snapshot")]
-    Encode(#[source] serde_json::Error),
+    Encode(#[source] postcard::Error),
     #[error("snapshot {path} could not be decoded")]
     Decode {
         path: PathBuf,
         #[source]
-        source: serde_json::Error,
+        source: postcard::Error,
     },
-    #[error("snapshot {path} has no header line")]
-    MissingMeta { path: PathBuf },
+    #[error("snapshot {path} ends before its last store version")]
+    Truncated { path: PathBuf },
+    #[error(
+        "snapshot {path} is JSON, written by an earlier version; this version reads only the binary format"
+    )]
+    Json { path: PathBuf },
+    #[error(transparent)]
+    Import(#[from] basisdb_mvcc::ImportError),
+    #[error("the store cannot pin its watermark for a snapshot")]
+    Pin(#[from] VersionError),
 }
 
-/// Durably replace `dir/current` with this snapshot (§5.1.3: write a temporary
+/// What precedes the state: the store's floor and the version it is exported through.
+#[derive(Serialize, Deserialize)]
+struct StoreHead {
+    watermark: Version,
+    applied: Version,
+}
+
+/// Durably replace `dir/state` with `state` at `meta`.
+pub(crate) fn write(dir: &Path, meta: &SnapshotMeta, state: &KvState) -> Result<(), SnapshotError> {
+    write_image(dir, &Image::new(meta.clone(), state)?)
+}
+
+/// Durably replace `dir/state` with this image (§5.1.3: write a temporary
 /// file, flush it, then rename it, so no server loads a partial snapshot).
-pub(crate) fn write(
-    dir: &Path,
-    meta: &SnapshotMeta,
-    state: &impl Serialize,
-) -> Result<(), SnapshotError> {
+pub(crate) fn write_image(dir: &Path, image: &Image) -> Result<(), SnapshotError> {
     let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);
     let mut writer = BufWriter::new(File::create(&temp)?);
-    serde_json::to_writer(&mut writer, meta).map_err(SnapshotError::Encode)?;
-    writer.write_all(b"\n")?;
-    serde_json::to_writer(&mut writer, state).map_err(SnapshotError::Encode)?;
+    let meta = postcard::to_stdvec(&image.meta).map_err(SnapshotError::Encode)?;
+    let meta_len =
+        u32::try_from(meta.len()).map_err(|_| io::Error::other("snapshot meta over 4 GiB"))?;
+    writer.write_all(&meta_len.to_le_bytes())?;
+    writer.write_all(&meta)?;
+    let head = StoreHead { watermark: image.pin.version(), applied: image.through };
+    postcard::to_io(&head, &mut writer).map_err(SnapshotError::Encode)?;
+    postcard::to_io(&image.state, &mut writer).map_err(SnapshotError::Encode)?;
+    for version in image.pin.export(image.through) {
+        writer.write_all(&[VERSION_TAG])?;
+        postcard::to_io(&version, &mut writer).map_err(SnapshotError::Encode)?;
+    }
+    writer.write_all(&[END_TAG])?;
     let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
     file.sync_all()?;
     fs::rename(&temp, dir.join(CURRENT_FILE))?;
@@ -79,12 +115,6 @@ impl Image {
     }
 }
 
-impl Serialize for Image {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.state.serialize_with(&store::StoreAt::new(&self.pin, self.through), serializer)
-    }
-}
-
 /// Create the snapshot directory, durably, and return its absolute path.
 pub(crate) fn create_dir(dir: &Path) -> Result<PathBuf, SnapshotError> {
     let dir = std::path::absolute(dir)?;
@@ -104,8 +134,12 @@ pub(crate) fn incoming_path(dir: &Path) -> PathBuf {
     dir.join(INCOMING_FILE)
 }
 
-/// Read `dir/current`, or `None` if no snapshot was ever written.
+/// Read `dir/state`, or `None` if no snapshot was ever written.
 pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, SnapshotError> {
+    let json = dir.join(JSON_FILE);
+    if fs::exists(&json)? {
+        return Err(SnapshotError::Json { path: json });
+    }
     let path = current_path(dir);
     if !fs::exists(&path)? {
         return Ok(None);
@@ -113,7 +147,6 @@ pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, Snapsh
     read_file(&path).map(Some)
 }
 
-/// Make a received snapshot `dir/current`, durably.
 /// Delete a received snapshot Raft did not install.
 pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
     fs::remove_file(incoming_path(dir))?;
@@ -121,80 +154,46 @@ pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), SnapshotError> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let meta = read_header(&mut reader, path)?;
-    let state = serde_json::from_reader(reader).map_err(decode_error(path))?;
+    let bytes = fs::read(path)?;
+    let decode = |source| SnapshotError::Decode { path: path.to_path_buf(), source };
+    let (meta, rest) = split_meta(&bytes, path)?;
+    let meta = postcard::from_bytes(meta).map_err(decode)?;
+    let (head, rest) = postcard::take_from_bytes::<StoreHead>(rest).map_err(decode)?;
+    let (mut state, mut rest) = postcard::take_from_bytes::<KvState>(rest).map_err(decode)?;
+    let mut versions = Vec::new();
+    loop {
+        match rest.split_first() {
+            Some((&END_TAG, _)) => break,
+            Some((&VERSION_TAG, tail)) => {
+                let (version, tail) =
+                    postcard::take_from_bytes::<Exported>(tail).map_err(decode)?;
+                versions.push(version);
+                rest = tail;
+            }
+            _ => return Err(SnapshotError::Truncated { path: path.to_path_buf() }),
+        }
+    }
+    state.store = Arc::new(Store::import(head.watermark, head.applied, versions)?);
     Ok((meta, state))
 }
 
 /// Read only what a snapshot covers, leaving its state undecoded.
 pub(crate) fn read_meta(path: &Path) -> Result<SnapshotMeta, SnapshotError> {
-    read_header(&mut BufReader::new(File::open(path)?), path)
+    let mut file = File::open(path)?;
+    let mut len = [0; META_LEN_BYTES];
+    file.read_exact(&mut len)?;
+    let mut meta = vec![0; u32::from_le_bytes(len) as usize];
+    file.read_exact(&mut meta)?;
+    postcard::from_bytes(&meta)
+        .map_err(|source| SnapshotError::Decode { path: path.to_path_buf(), source })
 }
 
-fn read_header(reader: &mut BufReader<File>, path: &Path) -> Result<SnapshotMeta, SnapshotError> {
-    let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line)?;
-    if line.pop() != Some(b'\n') {
-        return Err(SnapshotError::MissingMeta { path: path.to_path_buf() });
+fn split_meta<'a>(bytes: &'a [u8], path: &Path) -> Result<(&'a [u8], &'a [u8]), SnapshotError> {
+    let truncated = || SnapshotError::Truncated { path: path.to_path_buf() };
+    let (len, rest) = bytes.split_first_chunk::<META_LEN_BYTES>().ok_or_else(truncated)?;
+    let len = u32::from_le_bytes(*len) as usize;
+    if rest.len() < len {
+        return Err(truncated());
     }
-    serde_json::from_slice(&line).map_err(decode_error(path))
-}
-
-/// The store travels as its watermark, its version and every version a
-/// read at or above the watermark can see, so equal histories give equal bytes.
-pub(crate) mod store {
-    use std::sync::Arc;
-
-    use basisdb_mvcc::{Exported, SharedPin, Store, Version};
-    use serde::ser::SerializeStruct;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-
-    #[derive(Deserialize)]
-    struct Stored {
-        watermark: Version,
-        applied: Version,
-        versions: Vec<Exported>,
-    }
-
-    /// A store as of version `through`, with its history from the pin.
-    pub(crate) struct StoreAt<'a> {
-        pin: &'a SharedPin,
-        through: Version,
-    }
-
-    impl<'a> StoreAt<'a> {
-        pub(crate) fn new(pin: &'a SharedPin, through: Version) -> Self {
-            Self { pin, through }
-        }
-    }
-
-    struct Versions<'a>(&'a StoreAt<'a>);
-
-    impl Serialize for Versions<'_> {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.collect_seq(self.0.pin.export(self.0.through))
-        }
-    }
-
-    impl Serialize for StoreAt<'_> {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let mut stored = serializer.serialize_struct("Stored", 3)?;
-            stored.serialize_field("watermark", &self.pin.version())?;
-            stored.serialize_field("applied", &self.through)?;
-            stored.serialize_field("versions", &Versions(self))?;
-            stored.end()
-        }
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Arc<Store>, D::Error> {
-        let Stored { watermark, applied, versions } = Stored::deserialize(deserializer)?;
-        Store::import(watermark, applied, versions).map(Arc::new).map_err(D::Error::custom)
-    }
-}
-
-fn decode_error(path: &Path) -> impl FnOnce(serde_json::Error) -> SnapshotError + '_ {
-    move |source| SnapshotError::Decode { path: path.to_path_buf(), source }
+    Ok(rest.split_at(len))
 }

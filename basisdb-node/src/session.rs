@@ -41,9 +41,9 @@ pub(crate) enum MutationRequest {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum MutationResult {
-    Put(PutResponse),
-    Delete(DeleteResponse),
-    Txn(TxnResponse),
+    Put(#[serde(with = "protobuf")] PutResponse),
+    Delete(#[serde(with = "protobuf")] DeleteResponse),
+    Txn(#[serde(with = "protobuf")] TxnResponse),
     Ingest { index: LogIndex, rows: usize },
     Rejected(MutationRejection),
 }
@@ -52,6 +52,27 @@ pub(crate) enum MutationResult {
 pub(crate) enum MutationRejection {
     KeyExists,
     EtagMismatch,
+}
+
+/// A response kept in its protobuf encoding, which the snapshot's binary format can carry.
+mod protobuf {
+    use buffa::Message;
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<M: Message, S: Serializer>(
+        message: &M,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&message.encode_to_vec())
+    }
+
+    pub(super) fn deserialize<'de, M: Message, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<M, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        M::decode_from_slice(&bytes).map_err(D::Error::custom)
+    }
 }
 
 impl MutationRejection {

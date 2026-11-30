@@ -20,8 +20,10 @@ use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const RAFT_STATE_KIND: u16 = 1;
-const RAFT_BASE_KIND: u16 = 2;
+/// Delta and base records of earlier versions, whose state is JSON.
+const JSON_KINDS: [u16; 2] = [1, 2];
+const RAFT_STATE_KIND: u16 = 3;
+const RAFT_BASE_KIND: u16 = 4;
 const NEXT_EXTENSION: &str = "next";
 const OLD_EXTENSION: &str = "old";
 
@@ -34,9 +36,14 @@ pub(crate) enum StoreError {
     #[error("Raft directory {dir} has no parent directory")]
     NoParent { dir: PathBuf },
     #[error("failed to encode Raft persistent state")]
-    Encode(#[source] serde_json::Error),
+    Encode(#[source] postcard::Error),
     #[error("failed to decode Raft persistent state")]
-    Decode(#[source] serde_json::Error),
+    Decode(#[source] postcard::Error),
+    #[error(
+        "WAL record kind {found} holds Raft state as JSON, written by an earlier version; \
+         this version reads only the binary format"
+    )]
+    JsonRecord { found: u16 },
     #[error("unexpected WAL record kind {found}")]
     UnexpectedKind { found: u16 },
     #[error("Raft WAL term regressed from {previous} to {next}")]
@@ -143,7 +150,7 @@ impl RaftWal {
         for record in records {
             match record {
                 Record::Delta(delta) => {
-                    let encoded = serde_json::to_vec(delta).map_err(StoreError::Encode)?;
+                    let encoded = postcard::to_stdvec(delta).map_err(StoreError::Encode)?;
                     self.wal.append(self.delta_kind, encoded)?;
                     unsynced = true;
                 }
@@ -168,7 +175,7 @@ impl RaftWal {
         let snapshot = current.log.snapshot_index();
         let mut compacted = current.clone();
         compacted.log.truncate_after(snapshot);
-        let encoded = serde_json::to_vec(&compacted).map_err(StoreError::Encode)?;
+        let encoded = postcard::to_stdvec(&compacted).map_err(StoreError::Encode)?;
         let mut base = Wal::open(&next, WalOptions::default())?;
         base.append(self.base_kind, encoded)?;
         for entry in current.log.slice(snapshot + 1, current.log.last_index()) {
@@ -179,7 +186,7 @@ impl RaftWal {
                 truncate_after: entry.index - 1,
                 entries: vec![entry.clone()],
             };
-            base.append(self.delta_kind, serde_json::to_vec(&delta).map_err(StoreError::Encode)?)?;
+            base.append(self.delta_kind, postcard::to_stdvec(&delta).map_err(StoreError::Encode)?)?;
         }
         base.sync()?;
         drop(base);
@@ -197,10 +204,12 @@ impl RaftWal {
             let stored = stored?;
             let payload = &stored.record.payload;
             if stored.record.kind == self.base_kind {
-                durable = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                durable = postcard::from_bytes(payload).map_err(StoreError::Decode)?;
             } else if stored.record.kind == self.delta_kind {
-                let delta = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                let delta = postcard::from_bytes(payload).map_err(StoreError::Decode)?;
                 apply_delta(&mut durable, delta)?;
+            } else if JSON_KINDS.contains(&stored.record.kind.get()) {
+                return Err(StoreError::JsonRecord { found: stored.record.kind.get() });
             } else {
                 return Err(StoreError::UnexpectedKind { found: stored.record.kind.get() });
             }

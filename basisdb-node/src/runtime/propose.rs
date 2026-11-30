@@ -85,7 +85,7 @@ impl RaftRuntime {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ConnectError::resource_exhausted("proposal id space exhausted"))?;
         let entry = KvEntry { at_ms: unix_time_ms()?, command };
-        let command = serde_json::to_vec(&entry)
+        let command = postcard::to_stdvec(&entry)
             .map_err(|_| ConnectError::internal("failed to encode Raft command"))?;
         // An entry no message can carry would stall replication at its index for good.
         if command.len() > MAX_COMMAND_BYTES {

@@ -54,7 +54,6 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
         ("docs", "{}\n[1]\n", "Line 2 is a JSON value but not an object."),
         ("Docs", "{}\n", "must match ^[a-z][a-z0-9_]{0,62}$"),
         ("docs", &"\n".repeat(MAX_INGEST_BYTES + 1), "1 MiB"),
-        ("docs", &format!("{{{}}}\n", "\t".repeat(MAX_INGEST_BYTES - 3)), "log entry"),
     ] {
         let path = format!("/v1/tables/{table}/ingest?client_id={client_id}&sequence=1");
         let (status, reply) = request(cluster.configs[0].client_addr, "POST", &path, body)?;

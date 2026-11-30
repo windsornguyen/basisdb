@@ -271,7 +271,7 @@ impl RaftRuntime {
         }
         let dir = self.config.snapshot_dir();
         let meta = tokio::task::spawn_blocking(move || {
-            crate::snapshot::write(&dir, &image.meta, &image).map(|()| image.meta)
+            crate::snapshot::write_image(&dir, &image).map(|()| image.meta)
         })
         .await
         .map_err(|_| RuntimeError::WorkerPanicked)??;

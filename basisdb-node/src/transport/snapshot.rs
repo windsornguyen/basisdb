@@ -6,7 +6,7 @@
 //! Snapshot transfer (dissertation chapter 5). The first chunk's header is
 //! one JSON line naming the range, the sender, its advertised Raft address and
 //! its term. The chunks' data are the
-//! bytes of the leader's `snapshot/current`, so the receiver installs exactly
+//! bytes of the leader's `snapshot/state`, so the receiver installs exactly
 //! the file that was sent. The last chunk carries the signature over both.
 
 use std::io;

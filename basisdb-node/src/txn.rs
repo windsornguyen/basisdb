@@ -32,9 +32,9 @@ use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
 use crate::versioned::{key_range, page_limit, range_response, validate_key, wire_key_value};
 
-/// Ops across both branches, and compares. With `MAX_TXN_BYTES`, the JSON
-/// of a transaction, about four bytes per byte, fits one 2 MiB Raft message,
-/// and `propose` refuses the rare one that would not.
+/// Ops across both branches, and compares. With `MAX_TXN_BYTES`, the
+/// encoded entry of any transaction fits one Raft message, and `propose`
+/// refuses any entry that would not.
 pub(crate) const MAX_TXN_OPS: usize = 1024;
 /// Key, range end and value bytes across the compares and both branches.
 pub(crate) const MAX_TXN_BYTES: usize = 256 * 1024;
