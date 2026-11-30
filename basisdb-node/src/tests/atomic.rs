@@ -54,7 +54,8 @@ async fn invariant_concurrent_adds_lose_no_increment() -> Result<()> {
         let client_id = session(&cluster).await?;
         for sequence in 1..=ADDS {
             let add = atomic(COUNTER, atomic_op::Mutation::MUTATION_ADD, &one);
-            let request = TxnRequest { success: vec![add], client_id, sequence, ..Default::default() };
+            let request =
+                TxnRequest { success: vec![add], client_id, sequence, ..Default::default() };
             let response = txn(&cluster, &ALL, request).await?;
             assert!(response.succeeded, "an add has no compare to lose");
         }
@@ -76,7 +77,8 @@ async fn invariant_mutations_compute_their_documented_values() -> Result<()> {
     use atomic_op::Mutation::{MUTATION_APPEND_IF_FITS, MUTATION_MAX, MUTATION_MIN};
     let dir = tempfile::tempdir()?;
     let cluster = Cluster::start(dir.path(), 8192).await?;
-    let apply = |ops: Vec<Op>| txn(&cluster, &ALL, TxnRequest { success: ops, ..Default::default() });
+    let apply =
+        |ops: Vec<Op>| txn(&cluster, &ALL, TxnRequest { success: ops, ..Default::default() });
 
     apply(vec![atomic(b"m/max", MUTATION_MAX, &[7, 0])]).await?;
     apply(vec![atomic(b"m/max", MUTATION_MAX, &[3, 1])]).await?;
