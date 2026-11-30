@@ -119,17 +119,23 @@ func class(system string) string {
 	return "server"
 }
 
-// table prints lines under header with a class column first, embedded rows
-// before server rows and each class in the order the lines came. Every
-// line's first field is the row's system.
-func table(header []string, lines [][]string) {
+// table prints lines under header. Every line starts with its system's
+// label, and every row says its class, its nodes, the rows each of its
+// transactions writes and that each commit was acknowledged after an
+// fsync, which holds for every system here. Embedded rows come before
+// server rows, each class in the order the lines came.
+func table(header []string, rowsPerTxn string, lines [][]string) {
 	slices.SortStableFunc(lines, func(a, b []string) int {
 		return strings.Compare(class(strings.Fields(a[0])[0]), class(strings.Fields(b[0])[0]))
 	})
 	for i, line := range lines {
-		lines[i] = append([]string{class(strings.Fields(line[0])[0])}, line...)
+		system, nodes := strings.Fields(line[0])[0], "1"
+		if n, ok := strings.CutPrefix(line[0], system+" ("); ok {
+			nodes = strings.Fields(n)[0] + ", replicated"
+		}
+		lines[i] = append([]string{class(system), system, nodes, rowsPerTxn, "yes"}, line[1:]...)
 	}
-	header = append([]string{"class"}, header...)
+	header = append([]string{"class", "system", "nodes", "rows written per txn", "acked after fsync"}, header[1:]...)
 	fmt.Println("| " + strings.Join(header, " | ") + " |")
 	fmt.Println("|" + strings.Repeat("---|", len(header)))
 	for _, line := range lines {
@@ -176,7 +182,7 @@ func w1(dir string) {
 			med(column(rows, func(r row) float64 { return r.float("retries_per_op") }), "%.2f"),
 			checks(rows)})
 	}
-	table([]string{"system", "keys", "clients", "commits/s", "p50 ms", "p99 ms", "retries/op", "sum check"}, lines)
+	table([]string{"system", "keys", "clients", "commits/s", "p50 ms", "p99 ms", "retries/op", "sum check"}, "1", lines)
 }
 
 // checks is "ok" when every run's correctness check passed.
@@ -200,7 +206,7 @@ func w2(dir string) {
 			spread(column(rows, func(r row) float64 { return r.float("anomalies_per_10k") }), "%.0f"),
 			med(column(rows, func(r row) float64 { return r.float("conflicts") / r.float("rounds") }), "%.2f")})
 	}
-	table([]string{"system", "attempts", "rounds/s", "rounds", "anomalies per 10k rounds", "retries/round"}, lines)
+	table([]string{"system", "attempts", "rounds/s", "rounds", "anomalies per 10k rounds", "retries/round"}, "1", lines)
 }
 
 func w3(dir string) {
@@ -230,7 +236,7 @@ func w3(dir string) {
 			med(column(rows, func(r row) float64 { return ms(r.float("p99_us")) }), "%.2f"),
 			med(column(rows, func(r row) float64 { return r.float("retries_per_op") }), "%.2f")})
 	}
-	table([]string{"system", "connections", "txn/s", "p50 ms", "p99 ms", "retries/op"}, lines)
+	table([]string{"system", "connections", "txn/s", "p50 ms", "p99 ms", "retries/op"}, "100", lines)
 	floor(dir)
 }
 
@@ -245,7 +251,7 @@ func floor(dir string) {
 			med(column(rows, func(r row) float64 { return ms(r.float("p99_us")) }), "%.3f"),
 			spread(column(rows, func(r row) float64 { return r.float("ops_per_s") }), "%.0f")})
 	}
-	table([]string{"system", "call", "p50 ms", "p99 ms", "calls/s, 1 client"}, lines)
+	table([]string{"system", "call", "p50 ms", "p99 ms", "calls/s, 1 client"}, "0", lines)
 }
 
 func us(milliseconds string) string {
@@ -270,7 +276,7 @@ func w4(dir string) {
 			med(column(rows, func(r row) float64 { return r.float("max_rss_kib") / 1024 / 1024 }), "%.1f")})
 	}
 	table([]string{"system", "connections", "txn/s", "p50 ms", "p99 ms", "p99.9 ms", "retries/op",
-		"peak RSS GiB (largest node)"}, lines)
+		"peak RSS GiB (largest node)"}, "100", lines)
 }
 
 func w5(dir string) {
@@ -290,7 +296,7 @@ func w5(dir string) {
 			sum(rows, "lost_rows"), spread(column(rows, func(r row) float64 { return r.float("resume_s") }), "%.2f")})
 	}
 	table([]string{"system", "fault", "acknowledged rows per run", "acknowledged rows lost (all runs)",
-		"seconds until writes resume"}, lines)
+		"seconds until writes resume"}, "100", lines)
 }
 
 // sum totals column name over every run.

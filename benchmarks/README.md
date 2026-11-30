@@ -69,6 +69,13 @@ settings that differ from a system's defaults:
 
 ## Method
 
+**Labels.** Every throughput and latency figure states the nodes it ran
+on (1, or 3 with replication), the rows each transaction writes, and that
+every commit is acknowledged after an fsync. Single-key and 100-row
+transactions are reported in separate rows and never mixed. The write
+target for BasisDB is 20,000 transactions a second on a 3-node durable
+cluster, reported separately for single-key and 100-row transactions.
+
 **Classes.** Turso (both modes) and SQLite are embedded: they run in the
 benchmark's own process, with no network hop and no request decoding.
 BasisDB, Postgres and etcd are servers reached over a local connection.
