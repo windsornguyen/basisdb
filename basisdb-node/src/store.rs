@@ -34,9 +34,9 @@ pub(crate) enum StoreError {
     #[error("Raft directory {dir} has no parent directory")]
     NoParent { dir: PathBuf },
     #[error("failed to encode Raft persistent state")]
-    Encode(#[source] serde_json::Error),
+    Encode(#[source] postcard::Error),
     #[error("failed to decode Raft persistent state")]
-    Decode(#[source] serde_json::Error),
+    Decode(#[source] postcard::Error),
     #[error("unexpected WAL record kind {found}")]
     UnexpectedKind { found: u16 },
     #[error("Raft WAL term regressed from {previous} to {next}")]
@@ -143,7 +143,7 @@ impl RaftWal {
         for record in records {
             match record {
                 Record::Delta(delta) => {
-                    let encoded = serde_json::to_vec(delta).map_err(StoreError::Encode)?;
+                    let encoded = postcard::to_stdvec(delta).map_err(StoreError::Encode)?;
                     self.wal.append(self.delta_kind, encoded)?;
                     unsynced = true;
                 }
@@ -168,7 +168,7 @@ impl RaftWal {
         let snapshot = current.log.snapshot_index();
         let mut compacted = current.clone();
         compacted.log.truncate_after(snapshot);
-        let encoded = serde_json::to_vec(&compacted).map_err(StoreError::Encode)?;
+        let encoded = postcard::to_stdvec(&compacted).map_err(StoreError::Encode)?;
         let mut base = Wal::open(&next, WalOptions::default())?;
         base.append(self.base_kind, encoded)?;
         for entry in current.log.slice(snapshot + 1, current.log.last_index()) {
@@ -179,7 +179,7 @@ impl RaftWal {
                 truncate_after: entry.index - 1,
                 entries: vec![entry.clone()],
             };
-            base.append(self.delta_kind, serde_json::to_vec(&delta).map_err(StoreError::Encode)?)?;
+            base.append(self.delta_kind, postcard::to_stdvec(&delta).map_err(StoreError::Encode)?)?;
         }
         base.sync()?;
         drop(base);
@@ -197,9 +197,9 @@ impl RaftWal {
             let stored = stored?;
             let payload = &stored.record.payload;
             if stored.record.kind == self.base_kind {
-                durable = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                durable = postcard::from_bytes(payload).map_err(StoreError::Decode)?;
             } else if stored.record.kind == self.delta_kind {
-                let delta = serde_json::from_slice(payload).map_err(StoreError::Decode)?;
+                let delta = postcard::from_bytes(payload).map_err(StoreError::Decode)?;
                 apply_delta(&mut durable, delta)?;
             } else {
                 return Err(StoreError::UnexpectedKind { found: stored.record.kind.get() });

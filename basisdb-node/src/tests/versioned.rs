@@ -280,9 +280,9 @@ async fn invariant_snapshots_keep_the_leader() -> Result<()> {
 
 /// The invariant: a transaction at each limit commits on every replica, so
 /// it fits one Raft message, and one past it is refused before it is
-/// proposed. The witness is 1,024 ops and then 256 KiB of 0xFF values,
-/// which JSON spends the most bytes on, read back from every node, and
-/// 1,024 compares that fit both limits but not a message, refused.
+/// proposed. The witness is 1,024 ops, then 256 KiB of values, then 1,024
+/// compares on 256-byte keys, which carry each key twice, read back from
+/// every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -318,15 +318,11 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
         ErrorCode::InvalidArgument,
         "262145 bytes of keys and values; the limit is 262144",
     );
-    // Single-key compares carry their key twice, so these fit the limits
-    // but not a message, and must be refused rather than stall the log.
     let wide: Vec<Compare> = (0..MAX_TXN_OPS)
         .map(|i| mod_is(&[vec![u8::MAX; 254], i.to_be_bytes()[6..].to_vec()].concat(), 0))
         .collect();
     let wide = TxnRequest { compare: wide, ..Default::default() };
-    let result =
-        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(wide.clone())).await?;
-    assert_refused(result, ErrorCode::InvalidArgument, "log entry, over the limit");
+    assert!(txn(&cluster, &ALL, wide).await?.succeeded, "every wide compare holds");
 
     for node in ALL {
         wait_until(|| async {

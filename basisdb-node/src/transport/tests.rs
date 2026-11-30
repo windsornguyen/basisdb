@@ -38,12 +38,14 @@ fn invariant_largest_command_fits_one_raft_message() {
         table: table.clone(),
         lines: vec![line],
     };
-    let padding = MAX_COMMAND_BYTES - serde_json::to_vec(&ingest(String::new())).unwrap().len();
+    // The line's length prefix grows from one varint byte to three past 16,383 bytes.
+    let padding =
+        MAX_COMMAND_BYTES - postcard::to_stdvec(&ingest(String::new())).unwrap().len() - 2;
     let ingest = ingest("a".repeat(padding));
-    assert_eq!(MAX_COMMAND_BYTES, serde_json::to_vec(&ingest).unwrap().len());
+    assert_eq!(MAX_COMMAND_BYTES, postcard::to_stdvec(&ingest).unwrap().len());
     for command in [put, ingest] {
         let entry = KvEntry { at_ms: u64::MAX, command };
-        assert_fits(Command(serde_json::to_vec(&entry).unwrap()));
+        assert_fits(Command(postcard::to_stdvec(&entry).unwrap()));
     }
 }
 

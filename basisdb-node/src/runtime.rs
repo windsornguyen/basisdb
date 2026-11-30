@@ -438,7 +438,7 @@ struct Applied {
 
 fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
     let before = state.store.applied();
-    let Ok(entry) = serde_json::from_slice::<KvEntry>(&command.0) else {
+    let Ok(entry) = postcard::from_bytes::<KvEntry>(&command.0) else {
         let result = Err(ConnectError::internal("invalid Raft command payload"));
         return Applied { before, after: before, route: None, result };
     };

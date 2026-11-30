@@ -29,6 +29,7 @@ use crate::v1::{KvName, MAX_VALUE_BYTES};
 mod atomic;
 mod auth;
 mod cluster;
+mod codec;
 mod compaction;
 mod group;
 mod image;

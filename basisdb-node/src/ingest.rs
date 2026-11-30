@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::service::KvApi;
 use crate::tables::validate_table_name;
-use crate::transport::MAX_COMMAND_BYTES;
 use crate::v1::validate_mutation_request;
 
 /// Body bytes per ingest.
@@ -76,7 +75,6 @@ pub(crate) async fn ingest(
     })?;
     let lines = read_lines(body).await?;
     let command = KvCommand::Ingest { client_id, sequence, table, lines };
-    check_entry_size(&command)?;
     match api.table_range().runtime.propose(command).await? {
         KvApplyResult::Ingest { index, rows } => Ok(Json(Ingested { index, rows })),
         _ => Err(ConnectError::internal("Raft ingest command mismatch")),
@@ -93,21 +91,6 @@ pub(crate) async fn count(
     range.runtime.read_index().await?;
     let segments = range.tables.scan(&table, &range.state).await?;
     Ok(Json(Count { rows: segments.iter().map(Segment::rows).sum() }))
-}
-
-/// One request is one Raft entry, so its encoding must fit one Raft message.
-/// JSON escaping grows a Bluesky body by about 11%, and at most twofold.
-fn check_entry_size(command: &KvCommand) -> Result<(), ConnectError> {
-    let bytes = serde_json::to_vec(command)
-        .map_err(|error| ConnectError::internal(format!("Encoding the entry failed: {error}")))?
-        .len();
-    if bytes <= MAX_COMMAND_BYTES {
-        return Ok(());
-    }
-    Err(ConnectError::invalid_argument(format!(
-        "The body encodes to a {bytes}-byte log entry, over the limit of {MAX_COMMAND_BYTES} \
-         bytes. Split it at line boundaries into smaller requests."
-    )))
 }
 
 /// The body's lines, each checked to shred as a JSON object.
