@@ -81,8 +81,8 @@ stored_key = escape(user_key) || 0x00 0x00
   copies every other byte.
 - `0x00 0x00` terminates the escaped key.
 - `be64` and `be32` are fixed-width big-endian encodings.
-- `kind` is one byte: `0x01` intent, `0x02` value, `0x03` tombstone. Other
-  values are reserved and fail decoding with a corruption error.
+- `kind` is one byte: `0x01` intent, `0x02` value, `0x03` tombstone, `0x04`
+  delta. Other values are reserved and fail decoding with a corruption error.
 
 The suffix after the terminator is always 13 bytes. The user-key prefix of a
 stored key is everything except its last 13 bytes, and filters index that
@@ -134,15 +134,58 @@ above this layer ([07-sql-kv-unification.md](07-sql-kv-unification.md)).
 
 A stored value starts with a format byte, then depends on the kind:
 
-- A **value** holds the create timestamp (12 bytes, uninverted big-endian), the
-  version count (unsigned LEB128), a payload tag, and the payload. The tag
-  selects inline bytes, an encoded document, or a blob pointer of a 32-byte
-  SHA-256 and an unsigned LEB128 length.
+- A **value** holds a metadata flag, then either exact metadata, the create
+  timestamp (12 bytes, uninverted big-endian) and the version count (unsigned
+  LEB128), or nothing for relative metadata. A payload tag and the payload
+  follow. The tag selects inline bytes, an encoded document, or a blob pointer
+  of a 32-byte SHA-256 and an unsigned LEB128 length.
 - A **tombstone** holds nothing after the format byte.
+- A **delta** holds the mutation, the width, the operand, and the number of
+  writes it folds, an unsigned LEB128 that is 1 for a single delta.
 - An **intent** is reserved for the intent mode.
 
 The mod timestamp is the version's own timestamp in the key, so it is not
 repeated.
+
+## Blind Deltas
+
+A blind write ([01-mvcc.md](01-mvcc.md#blind-deltas)) inserts a delta, or a
+value with relative metadata, into the memtable at its timestamp. The applier
+performs no point lookup, so a hot counter costs one memtable insert per
+write and never waits on a cold read.
+
+**Reads.** A point read at `s` seeks as before. If the first version is a
+delta or carries relative metadata, the read steps to older versions of the
+key until it reaches a value with exact metadata, a tombstone, or the key's
+end, then folds upward in timestamp order. Seeks across levels already visit
+each key's versions newest first, so folding costs the steps through the
+chain and no extra seek.
+
+**Compaction.** Folding follows the rule in
+[01-mvcc.md](01-mvcc.md#blind-deltas):
+
+- Versions at or below the watermark fold into one. With the key's base in
+  the inputs, the result is the anchor, a full value with exact metadata or
+  nothing. Without it, adjacent matching deltas fold into one delta whose
+  write count is their sum, and the versions in older files stay.
+- Above the watermark, a delta whose base is in the inputs may become the full
+  value it folds to, at the same timestamp. Every timestamp stays.
+
+Flushes never fold, so replicas' level-0 runs stay identical. A delta chain
+above the watermark grows with writes between compactions, so the leader
+counts chain lengths in each output and compacts a key range early when a
+chain passes the configured bound.
+
+**Indexes.** Secondary and inverted indexes over schemaless documents are
+maintained the same way. A document write emits blind postings: an add for
+each path and value it writes, and a remove for each path and value the
+write itself names as replaced. A posting is a delta whose count folds by
+addition, so indexing every path of every document costs no read on the
+applier. A write that does not name the values it replaces leaves their
+postings in place. Every posting carries the version of the document that
+wrote it, a reader drops a posting whose version is not the document's newest
+at its snapshot, and compaction drops such postings below the watermark. Index
+lifecycle is in [11-indexes-schema.md](11-indexes-schema.md).
 
 ## Flushes
 
@@ -234,8 +277,9 @@ backup pins its snapshot manifest ([01-mvcc.md](01-mvcc.md#garbage-collection)).
 Each replica flushes its own level-0 runs. The leader compacts:
 
 1. It merges level-0 runs over a log span `(a, b]` and any higher-level files
-   they overlap, applies the anchor rule at the range's current watermark,
-   and uploads the outputs as shared objects.
+   they overlap, applies the anchor rule and folds deltas at the range's
+   current watermark ([Blind Deltas](#blind-deltas)), and uploads the
+   outputs as shared objects.
 2. It proposes a compaction entry naming the replaced log span, the replaced
    shared files, the outputs with their metadata, and the watermark used.
 3. Every replica applying the entry swaps its manifest: it drops its own runs
@@ -360,9 +404,10 @@ diverge.
 3. Sorted runs in object storage, flushed per replica at flush entries.
 4. Shared compaction and snapshots as manifests, with `InstallSnapshot`
    carrying a reference.
-5. Blobs for large values.
-6. Columnar segments under the manifest.
-7. A journal interface behind the Raft log, so a conditional-append log in
+5. Blind deltas for qualifying mutations, folded by reads and compaction.
+6. Blobs for large values.
+7. Columnar segments under the manifest.
+8. A journal interface behind the Raft log, so a conditional-append log in
    object storage can replace replicated local disks for ranges that sleep or
    write rarely.
 
@@ -418,6 +463,7 @@ costs a second lookup on every read.
 | Immutable files | Every read verifies SHA-256. A flipped byte fails with a corruption error. | Corrupt a cached file on disk. `always("corruption is reported, never served")`. | None. |
 | Reachable files stay | Sweeps run against compactions, snapshot installs and lagging followers. A mutant that ignores lagging members must delete an object a follower later needs. | `always("no manifest names a missing object")` and `sometimes("a lagging follower adopted a compaction")`. | None. |
 | Fencing by path | Two writers of one incarnation race on `CURRENT`, and exactly one wins. | Restore a node's data directory from an older copy. The simulator mutant that disables the incarnation check must elect two leaders in one term. `always("one leader per term")`. | Elle finds no anomaly across rollbacks. |
+| Blind deltas | The model of 01-mvcc.md runs against the engine: random puts, tombstones and deltas, flushed and compacted in random groupings across levels, read at every timestamp at or above the watermark, equal sequential application. A planted append-if-fits marked blind, and a compaction that folds above the watermark, must each fail. | `always("a blind write performs no read on the applier")`, checked by counting store lookups per applied entry. | Elle list-append with atomic adds finds no lost update. |
 | Key order | Random keys with `0x00` and `0xFF` bytes, prefixes of one another, and boundary timestamps sort as `(key, timestamp descending, kind)` and round-trip. A mutant without escaping must fail. | None. | None. |
 | Provable currency | Boot from a consumed proof rejoins under a new incarnation. | Antithesis restores machines from old images. `always("no node votes twice in one term")`. | Jepsen register and CAS workloads stay linearizable. |
 
