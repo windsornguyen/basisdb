@@ -38,6 +38,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 subtle = "2.6.1"
+rustix = { workspace = true }
 tokio = { workspace = true }
 url = "2.5.9"
 
