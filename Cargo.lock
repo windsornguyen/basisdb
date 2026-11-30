@@ -506,6 +506,7 @@ dependencies = [
 name = "basisdb-wal"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "anyhow",
  "crc32fast",
  "fs-err",
  "tempfile",

@@ -140,6 +140,16 @@ pub enum Corruption {
     /// The final record ends before its declared length.
     #[error("incomplete record")]
     IncompleteRecord,
+    /// A sealed segment holds bytes past its last record's end.
+    #[error("data after the last record")]
+    DataAfterEnd,
+}
+
+impl Corruption {
+    /// Whether a write the crash cut short could leave this, unlike a configuration mismatch.
+    pub(crate) fn is_damage(&self) -> bool {
+        !matches!(self, Self::RecordTooLarge { .. } | Self::SegmentTooLarge { .. })
+    }
 }
 
 /// WAL operation result.
