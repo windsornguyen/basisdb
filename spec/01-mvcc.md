@@ -42,10 +42,13 @@ timestamp garbage collection are targets.
 
 ## Versions
 
-A version is one of four kinds:
+A version is one of five kinds:
 
 - A **value** holds the key's data and its record metadata.
 - A **tombstone** hides every older version of the key.
+- A **range tombstone** `[a, b)@t` hides every version below `t` of every
+  key in `[a, b)`, whatever the number of keys
+  ([Range Deletes](#range-deletes)).
 - A **delta** is a blind mutation of the key's value, written without
   reading it ([Blind Deltas](#blind-deltas)).
 - An **intent** is a provisional write of an unfinished transaction. Intents
@@ -69,7 +72,8 @@ Compares in transactions read these fields
 ```text
 visible(key, s) =
     the version v of key with the greatest v.timestamp <= s,
-    if v is a value
+    if v is a value, and
+    no range tombstone [a, b)@t has a <= key < b and v.timestamp < t <= s
 ```
 
 Within a range a timestamp names at most one transaction, so at most one
@@ -77,6 +81,37 @@ version of a key exists at any timestamp
 ([02-timestamps.md](02-timestamps.md#uniqueness)). When the newest version at
 or below `s` is a delta, the visible value is the fold of the key's deltas
 onto its newest full value or tombstone below them.
+
+## Range Deletes
+
+`DeleteRange [a, b)` at `t` writes one range tombstone `[a, b)@t`. Applying it
+inserts one record, in time logarithmic in the store's size, however many
+keys the span holds.
+
+- **Reads.** A read at `s >= t` sees no version below `t` of any key in the
+  span. A read at `s < t` still sees the older versions. A key written in the
+  span after `t` is visible again from its new version on.
+- **Metadata.** A range tombstone resets the create timestamp and version
+  count of every key it covers, as a tombstone does, so the next write to a
+  covered key is its creating write. A fold of deltas stops at it.
+- **Transactions.** It is an ordinary operation in a log entry. It composes
+  with compares, other operations and cross-range commit like any write. A
+  pending transaction that writes into the span delays the one entry that
+  holds the delete, never a write per key.
+- **Change streams.** A stream emits one delete-range event carrying the span
+  and the revision, not one event per key.
+- **The deleted count.** Counting the deleted keys needs a scan, so the
+  `DeleteRange` count is opt-in with `count: true`, and the default stays
+  constant time. Requesting the previous key-value pairs keeps returning
+  them, at a cost proportional to the keys deleted. Today the count is always
+  computed and each key gets its own tombstone.
+- **Garbage collection.** Below the watermark, a range tombstone acts as the
+  anchor tombstone of every key it covers whose newest version at or below
+  the watermark is older than it: those versions go. The range tombstone goes
+  once no version below it remains in its span and it lies at or below the
+  watermark.
+- **Splits.** A split cuts each range tombstone at the split key, and each
+  child keeps its part.
 
 ## Blind Deltas
 
@@ -203,6 +238,9 @@ consumer resumes from the last timestamp it received, exclusive.
 A stream whose next timestamp falls below the watermark ends with
 `Compacted`.
 
+A delete-range event carries the span and its revision. A consumer applies
+it to every key it holds in the span.
+
 An event for a blind delta carries the delta and the folded value. The change
 stream computes the folded value, not the applier: when a stream starts it
 reads the folded value of each key it emits at its start timestamp, keeps
@@ -324,6 +362,7 @@ registrations that remain are in the log.
 | Whole transactions | Multi-range reads at random `s` see each cross-range transaction on all its ranges or none. | Crash a coordinator after admission. `always("applied anywhere implies admitted everywhere")`. | Elle finds no read skew across ranges. |
 | No resurrection | Compaction at random watermarks keeps every read at or above the watermark equal to the model. Mutants that drop the anchor, or keep a tombstone anchor and drop its key's older value, must fail. | Advance the watermark while reads and change streams run. `always("no read at or above w changed")`. | None. |
 | Folding is invisible | A Hegel model draws random sequences of puts, tombstones and deltas of mixed mutations and widths, splits them at random points, folds the pieces in random compaction groupings at random watermarks, and checks every read at or above the watermark, including version counts and create timestamps, against sequential application. A planted mutation that is not associative, such as append-if-fits marked blind, must fail it. | Compact under load while change streams run. `always("a stream's folded value equals a read at its timestamp")`. | Elle list-append with atomic adds finds no lost update. |
+| Range deletes | A Hegel model runs random workloads twice, once with range tombstones and once with a per-key tombstone for every live key in the span, and both give identical reads at every revision, including after garbage collection with pinned reads and after range splits. A mutant that hides versions at or above `t` must fail. | Large deletes run concurrently with writes into the span, watches, compaction and snapshots. `always("no read at s >= t sees a pre-t version of a deleted key")`, `always("reads at s < t see the pre-t versions")`, `always("replica digests match at equal applied index")` and `always("each watch sees the delete event exactly once")`. | Elle list-append with range deletes finds no G1 or G2 anomaly. |
 | Monotonic watermark | A read below the watermark fails with `Compacted` and never returns data. | Restart replicas and change leaders while the watermark advances. `always("watermark never decreases")`. | None. |
 
 ## References
