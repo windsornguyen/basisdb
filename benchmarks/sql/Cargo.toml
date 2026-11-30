@@ -1,0 +1,27 @@
+[package]
+name = "sqlbench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The BasisDB comparison workloads for Turso, SQLite and Postgres"
+
+# Its own workspace: it builds against the Turso checkout that build.sh links
+# at ../turso-checkout, with Turso's toolchain and release profile.
+[workspace]
+
+[dependencies]
+turso = { path = "../turso-checkout/bindings/rust" }
+# The same rusqlite, bundling the same SQLite, as Turso's perf/throughput.
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+clap = { version = "4.5.47", features = ["derive"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+rand = { version = "0.9.2", features = ["small_rng"] }
+postgres = "0.19"
+
+# Turso's own release profile, so its engine is built as it ships.
+[profile.release]
+debug = "line-tables-only"
+codegen-units = 4
+panic = "abort"
+lto = "thin"
