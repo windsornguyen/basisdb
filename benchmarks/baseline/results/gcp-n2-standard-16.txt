@@ -1,0 +1,32 @@
+CPU(s):                                  16
+Model name:                              Intel(R) Xeon(R) CPU @ 2.80GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+Socket(s):                               1
+7.0.0-1018-gcp
+nvme0n1 nvme_card  375G
+sync bytes=4096 count=10000 p50_us=92.8 p99_us=111.8
+sync bytes=12288 count=10000 p50_us=109.9 p99_us=143.2
+sync bytes=4096 count=10000 p50_us=265.1 p99_us=341.1
+mem threads=1 txn_per_s=18712 per_thread=18712
+mem threads=16 txn_per_s=175499 per_thread=10969
+wal producers=1 txn_per_s=8012 syncs_per_s=8012 batch=1.0 p50_us=125 p99_us=154
+verify records=120197 acked=120197 ok
+wal producers=16 txn_per_s=33326 syncs_per_s=4166 batch=8.0 p50_us=467 p99_us=634
+verify records=500017 acked=500017 ok
+wal producers=64 txn_per_s=33326 syncs_per_s=1042 batch=32.0 p50_us=2004 p99_us=2982
+verify records=500046 acked=500046 ok
+wal producers=256 txn_per_s=33325 syncs_per_s=261 batch=127.6 p50_us=7837 p99_us=10880
+verify records=500181 acked=500181 ok
+client conns=1 txn_per_s=4541 p50_us=218 p99_us=295
+server io_threads=4 syncs_per_s=4541 batch=1.0
+verify records=68115 acked=68115 ok
+client conns=16 txn_per_s=33329 p50_us=456 p99_us=814
+server io_threads=4 syncs_per_s=4749 batch=7.0
+verify records=500040 acked=500040 ok
+client conns=64 txn_per_s=33324 p50_us=2001 p99_us=2344
+server io_threads=4 syncs_per_s=1189 batch=28.0
+verify records=500028 acked=500028 ok
+client conns=256 txn_per_s=33331 p50_us=8039 p99_us=8278
+server io_threads=4 syncs_per_s=261 batch=127.7
+verify records=500202 acked=500202 ok
