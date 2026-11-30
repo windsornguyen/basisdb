@@ -22,6 +22,7 @@ mod table;
 
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::path::Path as FsPath;
 
 use ahash::RandomState;
 use arrow_array::{Array, StringArray};
@@ -31,6 +32,7 @@ use rayon::prelude::*;
 use crate::output::{Group, candidates, finish};
 use crate::plan::{Agg, Plan, PlanError, Scalar, Table};
 use crate::segment::{ScalarType, Segment};
+use crate::store::{self, StoreError};
 use bind::{Bound, Want, bind, boolean, int, string_dictionary};
 use group::{Acc, Input, Reader, fixed_hasher};
 pub use project::MAX_ROWS;
@@ -52,6 +54,8 @@ pub enum ExecError {
     TooManyRows { rows: usize },
     #[error("A segment's array column holds text that is not JSON.")]
     Corrupt(#[from] serde_json::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// Partitions of the final merge: enough to spread the merge over every
@@ -78,26 +82,45 @@ pub fn execute(plan: &Plan, segments: &[Segment]) -> Result<Table, ExecError> {
     let hasher = fixed_hasher();
     let bound: Vec<SegmentPlan<'_>> =
         segments.iter().map(|segment| SegmentPlan::bind(plan, segment)).collect();
-    let morsels = morsels(&bound, |segment| segment.rows);
-    let partitioned: Vec<Partitioned> = morsels
+    let partitioned: Vec<Partitioned> = morsels(&bound, |segment| segment.rows)
         .into_par_iter()
-        .map(|(segment, rows)| {
-            segment.run(&rows, &hasher).map(|(table, states)| segment.partition(&table, states))
-        })
+        .map(|(segment, rows)| segment.aggregate(&rows, &hasher))
         .collect::<Result<_, _>>()?;
+    Ok(merge(plan, &partitioned))
+}
+
+/// Runs `plan` over the table in `dir`, reading only the paths it reads. An
+/// aggregation decodes each record batch on the thread that aggregates it.
+pub fn execute_table(plan: &Plan, dir: &FsPath) -> Result<Table, ExecError> {
+    plan.validate()?;
+    let paths = plan.paths();
+    if plan.is_projection() {
+        return project::execute(plan, &store::read_table(dir, paths.as_deref())?);
+    }
+    let hasher = fixed_hasher();
+    let partitioned: Vec<Vec<Partitioned>> = store::scan_table(dir, paths.as_deref(), |segment| {
+        let bound = SegmentPlan::bind(plan, &segment);
+        morsels(std::slice::from_ref(&bound), |segment| segment.rows)
+            .into_iter()
+            .map(|(segment, rows)| segment.aggregate(&rows, &hasher))
+            .collect::<Result<Vec<_>, ExecError>>()
+    })?;
+    Ok(merge(plan, &partitioned.into_iter().flatten().collect::<Vec<_>>()))
+}
+
+/// Merges every morsel's groups into the result.
+fn merge(plan: &Plan, partitioned: &[Partitioned]) -> Table {
     let aggs = plan.aggs.len();
     let mut rows: Vec<Vec<Scalar>> = (0..PARTITIONS)
         .into_par_iter()
-        .flat_map_iter(|partition| {
-            candidates(plan, &merge_partition(&partitioned, partition, aggs))
-        })
+        .flat_map_iter(|partition| candidates(plan, &merge_partition(partitioned, partition, aggs)))
         .collect();
     if plan.group_by.is_empty() && rows.is_empty() {
         let empty =
             Group { keys: Vec::new(), aggs: new_states(plan).iter().map(Acc::finish).collect() };
         rows = candidates(plan, &[empty]);
     }
-    Ok(finish(plan, rows))
+    finish(plan, rows)
 }
 
 /// Each item's rows cut into morsels, in item then row order.
@@ -247,6 +270,16 @@ impl<'a> SegmentPlan<'a> {
             })
             .collect();
         Partitioned { arena, keys, states, bounds }
+    }
+
+    /// Groups a morsel's selected rows and partitions the groups.
+    fn aggregate(
+        &self,
+        rows: &Range<usize>,
+        hasher: &RandomState,
+    ) -> Result<Partitioned, ExecError> {
+        let (table, states) = self.run(rows, hasher)?;
+        Ok(self.partition(&table, states))
     }
 
     fn run(

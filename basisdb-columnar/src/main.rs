@@ -96,8 +96,7 @@ fn run_query(dir: &Path, queries: &[Query]) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     for &query in queries {
         let plan = &plans[query as usize];
-        let segments = store::read_table(dir, plan.paths().as_deref()).into_diagnostic()?;
-        let table = exec::execute(plan, &segments).into_diagnostic()?;
+        let table = exec::execute_table(plan, dir).into_diagnostic()?;
         writeln!(stdout, "-- q{}", query as usize + 1).into_diagnostic()?;
         table.write_tsv(&mut stdout).into_diagnostic()?;
     }
