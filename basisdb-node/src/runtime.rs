@@ -309,7 +309,6 @@ impl RaftRuntime {
         Ok(())
     }
 
-    /// What the Ready loop published after its last turn.
     /// Resolve once the Ready loop and the threads it owns have let go of the WAL, or at
     /// once if the loop never ran.
     pub(crate) async fn ended(&self) {
@@ -320,6 +319,7 @@ impl RaftRuntime {
         let _ = ended.wait_for(|ended| *ended).await;
     }
 
+    /// What the Ready loop published after its last turn.
     pub(crate) fn status(&self) -> watch::Receiver<Status> {
         self.shared.status.subscribe()
     }
