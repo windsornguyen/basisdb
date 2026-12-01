@@ -129,7 +129,10 @@ impl Io for SimIo {
                 batch.through,
             ),
             Applying::Install(meta, _) => Effect::Installed(meta.index),
-            Applying::Imaged | Applying::RunWritten(..) | Applying::Stop => return,
+            Applying::Imaged
+            | Applying::RunWritten(..)
+            | Applying::RunsCompacted(..)
+            | Applying::Stop => return,
         };
         self.effects.borrow_mut().push(effect);
     }

@@ -60,6 +60,7 @@ impl Applier {
                 Applying::Apply(batch) => self.apply(batch)?,
                 Applying::Imaged => self.image()?,
                 Applying::RunWritten(meta, result) => self.install_run(meta, *result)?,
+                Applying::RunsCompacted(meta, result) => self.install_compaction(meta, *result)?,
                 Applying::Stop => break,
             }
         }
@@ -166,9 +167,37 @@ impl Applier {
         if !self.config.retention.is_empty() {
             if previous_watermark < runs.engine.manifest().watermark {
                 runs::installed(self.executor.block_on(runs.engine.reclaim_covered_runs()))?;
+                if let Some(compaction) =
+                    self.executor.block_on(runs.engine.prepare_retention_compaction())?
+                {
+                    let inputs = self.inputs.clone();
+                    let executor = self.executor.clone();
+                    self.executor.spawn_blocking(move || {
+                        let result = executor.block_on(compaction.run());
+                        let _ = inputs.send(Input::RunsCompacted(meta, Box::new(result)));
+                    });
+                    return Ok(());
+                }
             }
             self.executor.block_on(runs.engine.sweep())?;
         }
+        let checkpoint = runs.engine.capture_checkpoint()?;
+        let _ = self.images.send(ImageJob::Runs(meta, checkpoint, runs.shared.clone()));
+        Ok(())
+    }
+
+    fn install_compaction(
+        &mut self,
+        meta: SnapshotMeta,
+        result: Result<basisdb_storage::Compacted, basisdb_storage::Error>,
+    ) -> Result<(), RuntimeError> {
+        if meta.index != self.imaged {
+            self.imaging.store(false, Ordering::Release);
+            return self.image();
+        }
+        let runs = self.runs.as_mut().ok_or(RuntimeError::MissingRunCheckpoint)?;
+        runs::installed(self.executor.block_on(runs.engine.install(result?)))?;
+        self.executor.block_on(runs.engine.sweep())?;
         let checkpoint = runs.engine.capture_checkpoint()?;
         let _ = self.images.send(ImageJob::Runs(meta, checkpoint, runs.shared.clone()));
         Ok(())

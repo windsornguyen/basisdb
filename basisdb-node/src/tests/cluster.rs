@@ -63,6 +63,14 @@ impl Cluster {
         Self::open(dir, 8, StoreConfig::default(), late, &[], Some(dir.join("runs")), &[]).await
     }
 
+    pub(super) async fn start_retaining(
+        dir: &std::path::Path,
+        retention: &[RetentionPolicy],
+    ) -> Result<Self> {
+        Self::open(dir, 8, StoreConfig::default(), &[], &[], Some(dir.join("runs")), retention)
+            .await
+    }
+
     async fn open(
         dir: &std::path::Path,
         snapshot_entries: u64,

@@ -38,6 +38,10 @@ pub(crate) enum Input {
         dedalus_raft::SnapshotMeta,
         Box<Result<basisdb_storage::WrittenFlush, basisdb_storage::Error>>,
     ),
+    RunsCompacted(
+        dedalus_raft::SnapshotMeta,
+        Box<Result<basisdb_storage::Compacted, basisdb_storage::Error>>,
+    ),
     /// The WAL writer synced every record through this sequence number, ending at this index.
     Written(u64, LogIndex),
     /// Finish the turn, then end.
