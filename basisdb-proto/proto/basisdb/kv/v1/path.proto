@@ -1,0 +1,16 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+syntax = "proto3";
+
+package basisdb.kv.v1;
+
+// One step through a typed value.
+message PathSegment {
+  oneof step {
+    string key = 1;
+    uint64 index = 2;
+  }
+}
