@@ -14,7 +14,7 @@ use std::sync::Arc;
 use basisdb_mvcc::{KeyRange, Op, Store, Txn, Value};
 use basisdb_proto::generated::basisdb::kv::v1::{WatchRequest, WatchResponse};
 use connectrpc::{ConnectError, ErrorCode, ServiceStream};
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use hegel::TestCase;
 use hegel::generators as gs;
 use tempfile::TempDir;
@@ -116,7 +116,14 @@ impl Model {
         };
         let state = &self.state;
         self.rt
-            .block_on(async { state.write().await.apply(rev, KvEntry { at_ms: 0, command: cmd }) })
+            .block_on(async {
+                state
+                    .write()
+                    .await
+                    .apply(rev, KvEntry { at_ms: 0, command: cmd })
+                    .now_or_never()
+                    .expect("MVCC apply resolves immediately")
+            })
             .expect("put txn applies");
         self.store_applied = rev;
         self.history.push((rev, k, val));
@@ -242,6 +249,8 @@ impl Model {
                     self.revision + 1,
                     KvEntry { at_ms: 0, command: KvCommand::Compact { below } },
                 )
+                .now_or_never()
+                .expect("MVCC apply resolves immediately")
                 .expect("compact applies");
         });
         self.revision += 1;

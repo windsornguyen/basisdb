@@ -22,11 +22,12 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     AtomicOp, AtomicOpResult, Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult,
     PutOpResult, TxnRequest, TxnResponse, atomic_op, compare,
 };
+use basisdb_storage::Snapshots;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, version_error};
+use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, storage_error};
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
@@ -229,7 +230,7 @@ impl KvApi {
 impl KvState {
     /// Apply a transaction at `index`. With a session, a retried sequence
     /// returns the first result.
-    pub(crate) fn apply_txn(
+    pub(crate) async fn apply_txn(
         &mut self,
         index: LogIndex,
         client_id: u64,
@@ -258,7 +259,12 @@ impl KvState {
         let mut responses = Vec::with_capacity(reports.len());
         for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
             let prev = match keys {
-                Some(keys) => self.store.scan(keys, before, usize::MAX).map_err(version_error)?.kvs,
+                Some(keys) => {
+                    Snapshots::scan(&*self.store, keys, before, usize::MAX)
+                        .await
+                        .map_err(storage_error)?
+                        .kvs
+                }
                 None => Vec::new(),
             };
             responses.push(op_result(index, response, report, prev)?);
