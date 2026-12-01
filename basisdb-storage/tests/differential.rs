@@ -376,6 +376,18 @@ impl Model {
         self.restart("after restart", true);
     }
 
+    /// Freeze and run writes are invisible to a restarting replica until install.
+    #[rule(weight = 1.0)]
+    fn crash_before_install(&mut self, tc: TestCase) {
+        let flushed = self.engine.manifest().applied;
+        let through = draw::version(&tc, flushed, self.last);
+        let frozen = self.engine.freeze_flush(through).expect("freeze succeeds");
+        if tc.draw(gs::booleans()) {
+            drop(self.runtime.block_on(frozen.write()).expect("run write succeeds"));
+        }
+        self.restart("after freeze or write, before install", true);
+    }
+
     /// Crash at a random write of a flush or a compaction, then restart.
     #[rule(weight = 1.0)]
     fn crash(&mut self, tc: TestCase) {

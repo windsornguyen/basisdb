@@ -13,6 +13,8 @@
 //! error. The current manifest is the one with the greatest sequence, and a
 //! commit deletes every older one.
 
+use std::sync::Arc;
+
 use futures_util::TryStreamExt;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
@@ -40,6 +42,8 @@ pub struct Manifest {
     /// Sorted runs, newest first. Their revision spans are disjoint and
     /// descend in this order.
     pub runs: Vec<FileRef>,
+    /// The caller's state at `applied`, committed atomically with the runs.
+    pub checkpoint: Arc<[u8]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,17 +65,23 @@ pub struct FileRef {
 
 impl Manifest {
     pub fn empty() -> Manifest {
-        Manifest { sequence: 0, applied: 0, watermark: 0, runs: Vec::new() }
+        Manifest {
+            sequence: 0,
+            applied: 0,
+            watermark: 0,
+            runs: Vec::new(),
+            checkpoint: Arc::default(),
+        }
     }
 
-    /// The digest of the body, then the body. The body starts with a reserved
-    /// zero byte.
+    /// The digest of the body, then the body with a reserved zero byte.
     fn encode(&self) -> Vec<u8> {
         let mut body = vec![0];
         for number in [self.sequence, self.applied, self.watermark, self.runs.len() as u64] {
             put_varint(&mut body, number);
         }
         self.runs.iter().for_each(|file| file.encode(&mut body));
+        put_bytes(&mut body, &self.checkpoint);
         let mut out = Sha256::digest(&body).to_vec();
         out.extend_from_slice(&body);
         out
@@ -86,11 +96,17 @@ impl Manifest {
             return Err(Corruption::FileDigest);
         }
         let mut reader = Reader::new(body);
-        reader.byte("reserved byte")?;
+        if let found @ 1..=u8::MAX = reader.byte("reserved byte")? {
+            return Err(Corruption::Tag { what: "manifest", found });
+        }
         let (sequence, applied, watermark) = (reader.varint()?, reader.varint()?, reader.varint()?);
         let count = reader.length()?;
         let runs = (0..count).map(|_| FileRef::decode(&mut reader)).collect::<Result<_, _>>()?;
-        Ok(Manifest { sequence, applied, watermark, runs })
+        let checkpoint = Arc::from(reader.bytes("manifest checkpoint")?);
+        if !reader.is_empty() {
+            return Err(Corruption::ManifestTrailingBytes);
+        }
+        Ok(Manifest { sequence, applied, watermark, runs, checkpoint })
     }
 }
 
@@ -196,4 +212,27 @@ pub(crate) async fn prune(store: &dyn ObjectStore, root: &Path, current: u64) ->
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::{Corruption, DIGEST, Manifest};
+
+    #[test]
+    fn reject_reserved_tag_and_trailing_bytes_with_valid_digest() {
+        let mut tagged = Manifest::empty().encode();
+        let mut trailing = tagged.clone();
+        tagged[DIGEST] = 1;
+        trailing.push(0);
+        for (mut invalid, reason) in [
+            (tagged, Corruption::Tag { what: "manifest", found: 1 }),
+            (trailing, Corruption::ManifestTrailingBytes),
+        ] {
+            let (digest, body) = invalid.split_at_mut(DIGEST);
+            digest.copy_from_slice(&Sha256::digest(body));
+            assert_eq!(Manifest::decode(&invalid), Err(reason));
+        }
+    }
 }

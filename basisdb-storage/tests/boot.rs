@@ -259,6 +259,10 @@ async fn install_frozen_flush_preserves_newer_applies() {
     let frozen = engine.freeze_flush(1).unwrap();
     assert_eq!(engine.memtable_bytes(), 0, "new writes use a fresh memtable");
     engine.apply(3, put(&[(b"k", b"active")]), Events::Skip).await.unwrap();
+    for (at, value) in [(1, &b"sealed"[..]), (2, b"tail"), (3, b"active")] {
+        let found = engine.reader().get(b"k", at).await.unwrap().unwrap();
+        assert_eq!(found.record.value, Value::Bytes(value.to_vec()));
+    }
     let written = frozen.write().await.unwrap();
     engine.sweep().await.unwrap();
 
@@ -275,6 +279,10 @@ async fn install_frozen_flush_preserves_newer_applies() {
     );
     let mut after = Engine::open(backing, root, options).await.unwrap();
     assert_eq!(after.manifest().applied, 1);
+    assert_eq!(
+        after.reader().get(b"k", 1).await.unwrap().unwrap().record.value,
+        Value::Bytes(b"sealed".to_vec())
+    );
     after.apply(2, put(&[(b"k", b"tail")]), Events::Skip).await.unwrap();
     after.apply(3, put(&[(b"k", b"active")]), Events::Skip).await.unwrap();
     assert_eq!(
@@ -300,4 +308,43 @@ async fn retry_failed_flush_without_losing_its_memtable() {
     assert_eq!(engine.manifest().applied, 2);
     let found = engine.reader().get(b"k", 1).await.unwrap().unwrap();
     assert_eq!(found.record.value, Value::Bytes(b"sealed".to_vec()));
+}
+
+#[tokio::test]
+async fn commit_checkpoint_with_its_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let backing =
+        object_store::local::LocalFileSystem::new_with_prefix(dir.path()).unwrap().with_fsync(true);
+    let objects = Arc::new(CrashStore::new(Arc::new(backing)));
+    let root = Path::from("replica");
+    let open = || Engine::open(objects.clone(), root.clone(), EngineOptions::default());
+    let mut engine = open().await.unwrap();
+    engine.apply(1, put(&[(b"k", b"one")]), Events::Skip).await.unwrap();
+    let first = engine.freeze_checkpoint(1, b"one".to_vec()).unwrap().write().await.unwrap();
+    engine.install_flush(first).await.unwrap();
+    assert!(matches!(engine.flush(1).await, Err(Error::CheckpointRequired)));
+
+    // Until the create, reopen sees checkpoint 1. If only pruning fails, it sees checkpoint 2.
+    for (writes, expected_revision, expected) in [(0, 1, b"one"), (1, 2, b"two")] {
+        engine.apply(2, put(&[(b"k", b"two")]), Events::Skip).await.unwrap();
+        assert!(matches!(
+            engine.freeze_checkpoint(1, b"one".to_vec()),
+            Err(Error::CheckpointOutOfDate { .. })
+        ));
+        let second = engine.freeze_checkpoint(2, b"two".to_vec()).unwrap().write().await.unwrap();
+        objects.arm(writes);
+        let error = engine.install_flush(second).await.unwrap_err();
+        assert_eq!(matches!(error, Error::PruneFailed { sequence: 2, .. }), writes == 1);
+        drop(engine);
+        objects.disarm();
+        engine = open().await.unwrap();
+        assert_eq!(engine.manifest().applied, expected_revision);
+        assert_eq!(&*engine.manifest().checkpoint, expected);
+        assert_eq!(
+            engine.reader().get(b"k", expected_revision).await.unwrap().unwrap().record.value,
+            Value::Bytes(expected.to_vec())
+        );
+    }
+    engine.compact_runs(0..1).await.unwrap();
+    assert_eq!(&*open().await.unwrap().manifest().checkpoint, b"two");
 }
