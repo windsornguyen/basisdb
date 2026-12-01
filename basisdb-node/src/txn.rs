@@ -31,6 +31,7 @@ use crate::command::{KvApplyResult, KvCommand, KvState, storage_error};
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
+use crate::value::{path_of, value_of};
 use crate::versioned::{key_range, page_limit, range_response, validate_key, wire_key_value};
 
 /// Ops across both branches, and compares. With `MAX_TXN_BYTES`, the
@@ -123,7 +124,21 @@ fn compare_of(wire: &WireCompare, bytes: &mut usize) -> Result<Compare, ConnectE
         None => return Err(ConnectError::invalid_argument("compare result is unknown")),
     };
     // As in etcd, a missing target value compares as zero, or as no bytes.
+    let path = path_of(&wire.path, bytes)?;
+    if (!path.is_empty() || wire.typed_value.is_set())
+        && wire.target.as_known() != Some(compare::Target::TARGET_VALUE)
+    {
+        return Err(ConnectError::invalid_argument(
+            "only value compares accept a path or typed operand",
+        ));
+    }
     let target = match (wire.target.as_known(), &wire.target_union) {
+        (Some(compare::Target::TARGET_VALUE), None) if wire.typed_value.is_set() => {
+            Target::Value(value_of(&wire.typed_value, bytes)?)
+        }
+        (_, Some(_)) if wire.typed_value.is_set() => {
+            return Err(ConnectError::invalid_argument("compare has both byte and typed operands"));
+        }
         (Some(compare::Target::TARGET_VERSION), None) => Target::Version(0),
         (Some(compare::Target::TARGET_VERSION), Some(TargetUnion::Version(version))) => {
             Target::Version(*version)
@@ -148,6 +163,10 @@ fn compare_of(wire: &WireCompare, bytes: &mut usize) -> Result<Compare, ConnectE
             ));
         }
     };
+    let target = match target {
+        Target::Value(value) if !path.is_empty() => Target::Field { path, value },
+        target => target,
+    };
     Ok(Compare { keys, target, result })
 }
 
@@ -162,9 +181,20 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
     match &wire.request {
         Some(Request::RequestPut(put)) => {
             validate_key(&put.key)?;
-            validate_value(&put.value)?;
-            *bytes += put.key.len() + put.value.len();
-            let op = Op::Put { key: put.key.clone(), value: Value::Bytes(put.value.clone()) };
+            *bytes += put.key.len();
+            let value = if put.typed_value.is_set() {
+                if !put.value.is_empty() {
+                    return Err(ConnectError::invalid_argument(
+                        "put has both byte and typed values",
+                    ));
+                }
+                value_of(&put.typed_value, bytes)?
+            } else {
+                validate_value(&put.value)?;
+                *bytes += put.value.len();
+                Value::Bytes(put.value.clone())
+            };
+            let op = Op::Put { key: put.key.clone(), value };
             Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
         }
         Some(Request::RequestAtomic(atomic)) => {
@@ -269,7 +299,7 @@ impl KvState {
                 }
                 None => Vec::new(),
             };
-            responses.push(op_result(index, response, report, prev)?);
+            responses.push(op_result(index, response, report, prev));
         }
         self.changes.publish(outcome.events);
         let response = TxnResponse {
@@ -310,9 +340,8 @@ fn op_result(
     response: Response,
     report: Report,
     previous: Vec<basisdb_mvcc::KeyValue>,
-) -> Result<OpResult, ConnectError> {
-    let mut previous =
-        previous.into_iter().map(|kv| wire_key_value(kv, false)).collect::<Result<Vec<_>, _>>()?;
+) -> OpResult {
+    let mut previous = previous.into_iter().map(|kv| wire_key_value(kv, false)).collect::<Vec<_>>();
     let response = match response {
         Response::Put => {
             WireResponse::from(PutOpResult { prev_kv: previous.pop().into(), ..Default::default() })
@@ -332,8 +361,8 @@ fn op_result(
                 count,
                 report.keys_only,
                 report.count_only,
-            )?)
+            ))
         }
     };
-    Ok(OpResult { response: Some(response), ..Default::default() })
+    OpResult { response: Some(response), ..Default::default() }
 }

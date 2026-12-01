@@ -42,7 +42,15 @@ fn command(client_id: u64, n: u64) -> KvCommand {
         3 => vec![Op::Range { keys: all.clone(), limit: 3 }],
         _ => vec![Op::Put { key: key.clone(), value: Value::Bytes(vec![u8::MAX; 64]) }],
     };
-    let compare = Compare { keys: all, target: Target::Mod(n / 2), result: CompareResult::Greater };
+    let target = if n.is_multiple_of(2) {
+        Target::Field {
+            path: vec![basisdb_mvcc::PathSeg::Key("int".to_owned())],
+            value: Value::Int(-8),
+        }
+    } else {
+        Target::Mod(n / 2)
+    };
+    let compare = Compare { keys: all, target, result: CompareResult::Greater };
     let txn = Txn { compares: vec![compare], success: ops.clone(), failure: ops };
     let reports = vec![Report::default(); txn.success.len()];
     let txn = TxnCommand { txn, success: reports.clone(), failure: reports };

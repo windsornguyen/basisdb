@@ -33,6 +33,7 @@ mod token;
 mod transport;
 mod txn;
 mod v1;
+mod value;
 mod versioned;
 mod watch;
 
