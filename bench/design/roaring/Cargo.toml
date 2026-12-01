@@ -1,0 +1,20 @@
+[package]
+name = "design-roaring"
+version = "0.1.0"
+license = "MIT"
+publish = false
+edition = "2021"
+
+[dependencies]
+ahash = "0.8"
+rand = "0.8"
+rayon = "1.10"
+roaring = "0.12"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+debug = false
+
+[workspace]

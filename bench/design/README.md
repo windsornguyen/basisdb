@@ -13,9 +13,11 @@ records what it measured. None is part of the workspace or the product.
 | `selfsort` | Does sorting each segment by its low-cardinality columns pay? | Yes, grouped counts read runs instead of rows |
 | `seal` | How cheap can that sort be? | A counting sort cuts the seal premium from 17.9 ms to 4.7 ms |
 | `compressed` | Can filters run on bit-packed codes without decoding? | Yes, 1.4x to 2.4x faster with AVX-512 |
+| `roaring` | Where do roaring bitmaps beat hash sets, dense bitmaps and scans? | Deletion vectors, posting lists below 5% selectivity, parallel distinct counts |
 
 Every number comes from one idle 8-core Zen 5 VM (AMD EPYC 9B45, AVX-512),
-pinned to one core unless its table says otherwise. Run any experiment from its
+pinned to one core unless its table says otherwise. `roaring` ran on a shared
+Threadripper 9980X. Run any experiment from its
 directory:
 
 ```sh
