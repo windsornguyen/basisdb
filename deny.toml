@@ -46,6 +46,7 @@ exceptions = [
     { allow = ["Apache-2.0"], crate = "sonic-rs" },
     { allow = ["Apache-2.0"], crate = "sonic-simd" },
     { allow = ["Apache-2.0"], crate = "sqlparser" },
+    { allow = ["BSD-2-Clause"], crate = "subst" },
     { allow = ["BSD-3-Clause"], crate = "subtle" },
     { allow = ["Apache-2.0"], crate = "supports-color" },
     { allow = ["Apache-2.0"], crate = "supports-hyperlinks" },

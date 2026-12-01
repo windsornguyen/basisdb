@@ -8,6 +8,7 @@
 
 pub mod engine;
 pub mod generate;
+pub mod slt;
 
 use engine::{Engine, Outcome, agree};
 use generate::{Kind, Schema, Source};
