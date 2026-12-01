@@ -68,6 +68,9 @@ impl RaftRuntime {
         let mut persistent = store.persistent().clone();
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
         if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
+            if restored.snapshot_runs.is_some() {
+                return Err(crate::snapshot::SnapshotError::StoreMismatch.into());
+            }
             restored.changes = Changes::new(config.store.watch_buffer);
             restore_snapshot(&mut persistent, meta)?;
             *state.write().await = restored;

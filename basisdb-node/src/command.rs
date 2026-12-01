@@ -101,6 +101,9 @@ pub(crate) struct KvState {
     pub(crate) store: Arc<Store>,
     #[serde(skip)]
     pub(crate) runs: Option<basisdb_storage::Reader>,
+    /// A received snapshot references the checkpoint by its digest.
+    #[serde(skip)]
+    pub(crate) snapshot_runs: Option<[u8; 32]>,
     /// The index of the last applied entry. Entries that write no key leave
     /// the store's version behind it.
     pub(crate) applied: LogIndex,
