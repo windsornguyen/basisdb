@@ -14,7 +14,7 @@ use std::ops::Bound;
 
 use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, Target, Txn, Value};
 use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse};
-use basisdb_storage::Snapshots;
+use basisdb_storage::Snapshot;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,9 @@ pub(crate) fn value_bytes(value: Value) -> Result<Vec<u8>, ConnectError> {
 impl KvState {
     /// The newest record of `name`.
     pub(crate) async fn record(&self, name: &KvName) -> Result<Option<KvRecord>, ConnectError> {
-        let found = Snapshots::get(&*self.store, &name.store_key(), self.store.applied()).await;
+        let store = self.read_store();
+        let pin = store.pin(store.applied()).map_err(storage_error)?;
+        let found = pin.get(&name.store_key()).await;
         found.map_err(storage_error)?.map(KvRecord::new).transpose()
     }
 

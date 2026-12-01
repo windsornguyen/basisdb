@@ -22,7 +22,7 @@ use dedalus_raft::{ConfigChange, LogIndex, NodeId};
 use sha2::{Digest, Sha256};
 
 use crate::auth::encode_hex;
-use crate::command::{KvApplyResult, KvCommand, version_error};
+use crate::command::{KvApplyResult, KvCommand, storage_error};
 use crate::incarnation::{MemberId, Slot};
 use crate::runtime::RaftRuntime;
 use crate::service::KvApi;
@@ -141,18 +141,21 @@ impl AdminService for KvApi {
     ) -> ServiceResult<DigestResponse> {
         let state = self.ranges.select(request.range_id)?.state.read().await;
         let at = state.readable(request.revision)?;
-        let pin = state.store.pin(at).map_err(version_error)?;
-        // An export at its own floor holds exactly what a read there sees, and
-        // replicas with one history export the same versions.
+        let store = state.read_store();
+        let pin = store.pin(at).map_err(storage_error)?;
+        let applied = state.applied;
+        drop(state);
         let mut hasher = Sha256::new();
-        for exported in pin.export(at) {
+        pin.visit(|exported| {
             let encoded = serde_json::to_vec(&exported)
                 .map_err(|error| ConnectError::internal(format!("encoding a version: {error}")))?;
             hasher.update(encoded);
-        }
+            Ok(())
+        })
+        .await?;
         Response::ok(DigestResponse {
             digest: encode_hex(&hasher.finalize()),
-            applied: state.applied,
+            applied,
             ..Default::default()
         })
     }

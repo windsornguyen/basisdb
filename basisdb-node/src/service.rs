@@ -31,7 +31,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 use tracing::{info, instrument};
 
-use crate::command::{KvApplyResult, KvCommand, storage_error, version_error};
+use crate::command::{KvApplyResult, KvCommand, storage_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
 use crate::listener::{Capped, client_connections};
@@ -195,8 +195,8 @@ impl KvService for KvApi {
         for range in self.ranges.iter() {
             range.runtime.read_index().await?;
             let state = range.state.read().await;
-            let store = state.store.clone();
-            let pin = store.pin(store.applied()).map_err(version_error)?;
+            let store = state.read_store();
+            let pin = store.pin(store.applied()).map_err(storage_error)?;
             drop(state);
             pages.push(crate::browse::namespaces(&pin, request.start_after, limit).await?);
         }
@@ -214,8 +214,8 @@ impl KvService for KvApi {
             self.ranges.for_span(&crate::browse::list_range(request.namespace, request.prefix))?;
         range.runtime.read_index().await?;
         let state = range.state.read().await;
-        let store = state.store.clone();
-        let pin = store.pin(store.applied()).map_err(version_error)?;
+        let store = state.read_store();
+        let pin = store.pin(store.applied()).map_err(storage_error)?;
         drop(state);
         Response::ok(
             crate::browse::entries(
@@ -342,7 +342,7 @@ impl KvService for KvApi {
             limit_bytes: self.ranges.first().runtime.config().store.max_bytes,
             ranges,
             applied_index: state.applied,
-            compaction_watermark: state.store.watermark(),
+            compaction_watermark: state.read_store().watermark(),
             snapshots_installed: state.snapshots_installed,
             uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ..Default::default()
@@ -395,7 +395,16 @@ impl KvApi {
     async fn read(&self, name: &KvName) -> Result<KvRecord, ConnectError> {
         let range = self.ranges.for_key(&name.store_key());
         range.runtime.read_index().await?;
-        range.state.read().await.record(name).await?.ok_or_else(key_not_found)
+        let state = range.state.read().await;
+        let store = state.read_store();
+        let pin = store.pin(store.applied()).map_err(storage_error)?;
+        drop(state);
+        pin.get(&name.store_key())
+            .await
+            .map_err(storage_error)?
+            .map(KvRecord::new)
+            .transpose()?
+            .ok_or_else(key_not_found)
     }
 }
 
@@ -403,17 +412,17 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
     let mode = range.runtime.mode();
     let leader_slot = range.runtime.progress().leader_slot.unwrap_or(0);
     let state = range.state.read().await;
-    let store = state.store.clone();
-    let pin = store.pin(store.applied()).map_err(version_error)?;
+    let store = state.read_store();
+    let pin = store.pin(store.applied()).map_err(storage_error)?;
     let mut status = RangeStatus {
         range_id: range.id.0,
         start_key: range.span.start.clone(),
         end_key: range.span.end.clone().unwrap_or_default(),
         mode,
         leader_slot,
-        store_bytes: state.store.bytes(),
+        store_bytes: store.bytes(),
         applied_index: state.applied,
-        compaction_watermark: state.store.watermark(),
+        compaction_watermark: state.read_store().watermark(),
         snapshots_installed: state.snapshots_installed,
         ..Default::default()
     };
@@ -434,7 +443,7 @@ pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), Connec
     if bytes == 0 {
         return Ok(());
     }
-    let used = range.state.read().await.store.bytes();
+    let used = range.state.read().await.read_store().bytes();
     let limit = range.runtime.config().store.max_bytes;
     if used.saturating_add(bytes as u64) > limit {
         return Err(ConnectError::resource_exhausted(format!(

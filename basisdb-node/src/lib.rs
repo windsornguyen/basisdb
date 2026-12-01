@@ -19,6 +19,7 @@ mod ingest;
 mod listener;
 mod metrics;
 mod range;
+mod read_store;
 mod recover;
 mod runtime;
 mod service;

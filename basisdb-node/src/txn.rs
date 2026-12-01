@@ -22,7 +22,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     AtomicOp, AtomicOpResult, Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult,
     PutOpResult, TxnRequest, TxnResponse, atomic_op, compare,
 };
-use basisdb_storage::Snapshots;
+use basisdb_storage::Snapshot;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
@@ -247,7 +247,8 @@ impl KvState {
             }
         }
         let TxnCommand { txn, success, failure } = command;
-        let before = self.store.applied();
+        let store = self.read_store();
+        let before = store.applied();
         let previous =
             [previous_keys(&txn.success, &success), previous_keys(&txn.failure, &failure)];
         let outcome = self
@@ -260,7 +261,10 @@ impl KvState {
         for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
             let prev = match keys {
                 Some(keys) => {
-                    Snapshots::scan(&*self.store, keys, before, usize::MAX)
+                    store
+                        .pin(before)
+                        .map_err(storage_error)?
+                        .scan(keys, usize::MAX)
                         .await
                         .map_err(storage_error)?
                         .kvs
