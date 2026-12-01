@@ -8,7 +8,9 @@
 //! Postgres protocol, BasisDB and Postgres alike.
 
 use basisdb_mvcc::Value;
+use basisdb_sql::SqlError;
 use basisdb_sql::kv::Memory;
+use basisdb_sql::serve::ServeError;
 use basisdb_sql::session::{self, Output};
 use rusqlite::types::ValueRef;
 use tokio::runtime::Runtime;
@@ -70,18 +72,42 @@ impl InProcess {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         Ok(Self { db: Memory::new(), runtime })
     }
+
+    /// Runs one statement of Postgres SQL on the session.
+    pub fn execute(&self, sql: &str) -> Result<Output, StatementError> {
+        let statements = basisdb_sql::parse(sql)?;
+        let [statement] = statements.as_slice() else {
+            return Err(StatementError::NotOne(statements.len()));
+        };
+        Ok(self.runtime.block_on(session::execute(&self.db, statement))?)
+    }
+}
+
+/// A statement the in-process session did not run.
+#[derive(Debug, thiserror::Error)]
+pub enum StatementError {
+    #[error(transparent)]
+    Parse(#[from] SqlError),
+    #[error("The text holds {0} statements, and a call runs exactly one.")]
+    NotOne(usize),
+    #[error(transparent)]
+    Execute(#[from] ServeError),
+}
+
+impl StatementError {
+    /// The Postgres error code a client sees.
+    pub fn sqlstate(&self) -> &'static str {
+        match self {
+            Self::Parse(e) => e.sqlstate(),
+            Self::NotOne(_) => "0A000",
+            Self::Execute(e) => e.sqlstate(),
+        }
+    }
 }
 
 impl Engine for InProcess {
     fn run(&mut self, stmt: &Stmt) -> Outcome {
-        let statements = match basisdb_sql::parse(&stmt.postgres) {
-            Ok(statements) => statements,
-            Err(e) => return Outcome::Failed(classify(e.sqlstate(), &e.to_string())),
-        };
-        let [statement] = statements.as_slice() else {
-            return Outcome::Failed(Class::Other("not one statement".into()));
-        };
-        match self.runtime.block_on(session::execute(&self.db, statement)) {
+        match self.execute(&stmt.postgres) {
             Ok(Output::Rows { rows, .. }) => {
                 Outcome::Rows(rows.iter().map(|row| row.iter().map(to_text).collect()).collect())
             }
