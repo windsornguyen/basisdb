@@ -43,3 +43,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+zstd = "0.14.5"

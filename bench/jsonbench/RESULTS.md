@@ -230,3 +230,61 @@ which turns each batch's dictionary keys into strings for the merge, 8%,
 batches of a file share one `did` dictionary, so the next step is to
 aggregate a file's batches by dictionary key into one dense state array, so
 each key resolves once per file and the batch-level hash table goes away.
+
+
+## Native macOS encoding check (2026-12-01)
+
+This is a laptop comparison, separate from the Linux lab results above.
+Measurements use Apple Silicon on macOS.
+Both BasisDB release binaries and ClickHouse 26.12.1.1318 use six workers.
+No CPU affinity or forced filesystem cache eviction is used. Each query
+warms once, then runs in three interleaved rounds across the before build,
+after build, ClickHouse no-hints and ClickHouse hinted. The table reports
+the best warm wall time, including process startup, for every system.
+The JSON also records ClickHouse engine time for comparison with `run.sh`.
+
+The before build is `f36dd1d`. The after build adds per-segment selection
+among raw, bit-packed and delta integer buffers, stores only valid integer
+values, and retains zstd IPC for strings. Existing columnar tables must be
+reloaded because their segment format changes. The ten Bluesky files yield
+9,999,994 rows, with the same six malformed lines omitted by all four
+configurations. All five queries match, including the pinned script's
+casts, tie breaks and timestamp-span semantics.
+
+| Query | Before (ms) | After (ms) | ClickHouse no-hints (ms) | ClickHouse hinted (ms) |
+|---|---:|---:|---:|---:|
+| Q1 | 37.5 | 37.5 | 1343.4 | 30.7 |
+| Q2 | 150.5 | 147.4 | 1195.1 | 89.2 |
+| Q3 | 51.6 | 46.4 | 744.1 | 43.5 |
+| Q4 | 38.1 | 34.6 | 173.8 | 41.1 |
+| Q5 | 77.0 | 69.3 | 175.9 | 42.4 |
+
+Q5 is 10.0% faster. Segment plus catalog size grows from 1,066,274,639 to
+1,134,846,286 bytes, or 6.43%. Loading slows
+from 9.33 to 15.98 seconds. These are single load measurements, not averages.
+
+A separate native `sample` capture runs repeated Q5 in one process with six
+workers, for five seconds at 1 ms intervals. `ZSTD_decompressSequences` is
+the top CPU leaf before (6,607 samples), and falls to 616 after, below memory
+comparison, nullable-value expansion, integer decoding and group lookup.
+String decompression remains. Counts are observations from separate captures,
+not normalized CPU percentages or a Linux profile.
+
+[Raw measurements and binary hashes](results/columnar-macos.json) include all
+rounds, row counts and profile excerpts. The native runner is
+[`macos.py`](macos.py). It takes explicit before/after binaries, a native
+ClickHouse binary, the cached dataset and SQL paths, and a new work directory:
+
+```text
+python3 bench/jsonbench/macos.py --before /path/to/bdb-before \
+  --after /path/to/bdb-after --clickhouse /path/to/clickhouse \
+  --data /path/to/bluesky --cache /path/to/pinned-jsonbench-sql \
+  --work /path/to/new-run --files 10 --threads 6 --rounds 3
+```
+
+The runner starts an isolated ClickHouse server on free loopback ports and
+stops it on exit. It retains table files and reports in the work directory.
+The ClickHouse binary and Bluesky data are installed separately and reusable.
+
+The [isolated codec reproduction](DECODE.md) separates the SIMD kernel gains
+from the current segment decoder and records the raw-path bottleneck.
