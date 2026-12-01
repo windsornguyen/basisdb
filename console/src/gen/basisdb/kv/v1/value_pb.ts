@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file basisdb/kv/v1/value.proto.
  */
 export const file_basisdb_kv_v1_value: GenFile = /*@__PURE__*/
-  fileDesc("ChliYXNpc2RiL2t2L3YxL3ZhbHVlLnByb3RvEg1iYXNpc2RiLmt2LnYxIpsBCgpUeXBlZFZhbHVlEhQKCm51bGxfdmFsdWUYASABKAhIABIUCgpib29sX3ZhbHVlGAIgASgISAASEwoJaW50X3ZhbHVlGAMgASgSSAASFQoLZmxvYXRfdmFsdWUYBCABKAFIABIWCgxzdHJpbmdfdmFsdWUYBSABKAlIABIVCgtieXRlc192YWx1ZRgGIAEoDEgAQgYKBGtpbmRiBnByb3RvMw");
+  fileDesc("ChliYXNpc2RiL2t2L3YxL3ZhbHVlLnByb3RvEg1iYXNpc2RiLmt2LnYxIvkBCgpUeXBlZFZhbHVlEhQKCm51bGxfdmFsdWUYASABKAhIABIUCgpib29sX3ZhbHVlGAIgASgISAASEwoJaW50X3ZhbHVlGAMgASgSSAASFQoLZmxvYXRfdmFsdWUYBCABKAFIABIWCgxzdHJpbmdfdmFsdWUYBSABKAlIABIVCgtieXRlc192YWx1ZRgGIAEoDEgAEi4KCmxpc3RfdmFsdWUYByABKAsyGC5iYXNpc2RiLmt2LnYxLlZhbHVlTGlzdEgAEiwKCW1hcF92YWx1ZRgIIAEoCzIXLmJhc2lzZGIua3YudjEuVmFsdWVNYXBIAEIGCgRraW5kIjYKCVZhbHVlTGlzdBIpCgZ2YWx1ZXMYASADKAsyGS5iYXNpc2RiLmt2LnYxLlR5cGVkVmFsdWUiiQEKCFZhbHVlTWFwEjMKBmZpZWxkcxgBIAMoCzIjLmJhc2lzZGIua3YudjEuVmFsdWVNYXAuRmllbGRzRW50cnkaSAoLRmllbGRzRW50cnkSCwoDa2V5GAEgASgJEigKBXZhbHVlGAIgASgLMhkuYmFzaXNkYi5rdi52MS5UeXBlZFZhbHVlOgI4AWIGcHJvdG8z");
 
 /**
  * A typed operand or document value.
@@ -62,6 +62,18 @@ export type TypedValue = Message<"basisdb.kv.v1.TypedValue"> & {
      */
     value: Uint8Array;
     case: "bytesValue";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.ValueList list_value = 7;
+     */
+    value: ValueList;
+    case: "listValue";
+  } | {
+    /**
+     * @generated from field: basisdb.kv.v1.ValueMap map_value = 8;
+     */
+    value: ValueMap;
+    case: "mapValue";
   } | { case: undefined; value?: undefined };
 };
 
@@ -71,4 +83,38 @@ export type TypedValue = Message<"basisdb.kv.v1.TypedValue"> & {
  */
 export const TypedValueSchema: GenMessage<TypedValue> = /*@__PURE__*/
   messageDesc(file_basisdb_kv_v1_value, 0);
+
+/**
+ * @generated from message basisdb.kv.v1.ValueList
+ */
+export type ValueList = Message<"basisdb.kv.v1.ValueList"> & {
+  /**
+   * @generated from field: repeated basisdb.kv.v1.TypedValue values = 1;
+   */
+  values: TypedValue[];
+};
+
+/**
+ * Describes the message basisdb.kv.v1.ValueList.
+ * Use `create(ValueListSchema)` to create a new message.
+ */
+export const ValueListSchema: GenMessage<ValueList> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_value, 1);
+
+/**
+ * @generated from message basisdb.kv.v1.ValueMap
+ */
+export type ValueMap = Message<"basisdb.kv.v1.ValueMap"> & {
+  /**
+   * @generated from field: map<string, basisdb.kv.v1.TypedValue> fields = 1;
+   */
+  fields: { [key: string]: TypedValue };
+};
+
+/**
+ * Describes the message basisdb.kv.v1.ValueMap.
+ * Use `create(ValueMapSchema)` to create a new message.
+ */
+export const ValueMapSchema: GenMessage<ValueMap> = /*@__PURE__*/
+  messageDesc(file_basisdb_kv_v1_value, 2);
 

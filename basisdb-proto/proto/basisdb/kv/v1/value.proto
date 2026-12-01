@@ -16,5 +16,15 @@ message TypedValue {
     double float_value = 4;
     string string_value = 5;
     bytes bytes_value = 6;
+    ValueList list_value = 7;
+    ValueMap map_value = 8;
   }
+}
+
+message ValueList {
+  repeated TypedValue values = 1;
+}
+
+message ValueMap {
+  map<string, TypedValue> fields = 1;
 }
