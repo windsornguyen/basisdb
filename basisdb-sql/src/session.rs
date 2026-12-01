@@ -21,7 +21,7 @@ use crate::catalog::TableSchema;
 use crate::kv::Kv;
 use crate::logical::{Command, LType, Logical};
 use crate::rows::{self, RowError};
-use crate::serve::{Catalog, ServeError};
+use crate::serve::{Catalog, CatalogError, ServeError};
 use crate::write::{self, Plan};
 use crate::{Error, bind, lower};
 
@@ -43,19 +43,29 @@ pub enum Tag {
     DropTable,
 }
 
+/// Runs `statement`, reading only what it needs. Document tables and row
+/// tables may live in different ranges with different leaders, so a node
+/// that can read one serves every statement that needs only that one.
 pub async fn execute<D: Catalog + Kv>(db: &D, statement: &Statement) -> Result<Output, ServeError> {
-    let documents = db.tables().await?;
-    // A document query needs no KV snapshot, which a node may not be able to take.
-    let document = |name: &str| documents.contains(name).then_some(TableSchema::Documents);
-    if let Ok(Command::Query(logical)) = bind(statement, &document) {
-        return run_document_query(db, &logical).await;
+    let (documents, pin) = tokio::join!(db.tables(), db.snapshot());
+
+    // A query over a document table needs only the table list.
+    if let Ok(names) = &documents {
+        let document = |name: &str| names.contains(name).then_some(TableSchema::Documents);
+        if let Ok(Command::Query(logical)) = bind(statement, &document) {
+            return run_document_query(db, &logical).await;
+        }
     }
-    let pin = db.snapshot().await?;
+
+    // Everything else reads the row tables at one snapshot.
+    let pin = pin?;
     let command = bind_at(statement, &pin, &documents)?;
     let mut plan = Plan::new(&pin);
     let output = match command {
         Command::Query(logical) => return run_row_query(&mut plan, &logical),
         Command::CreateTable(desc) => {
+            // A new row table must not take a document table's name.
+            let documents = documents?;
             write::create(&mut plan, &desc, &documents)?;
             Output::Done { tag: Tag::CreateTable }
         }
@@ -83,25 +93,30 @@ pub async fn execute<D: Catalog + Kv>(db: &D, statement: &Statement) -> Result<O
     Ok(output)
 }
 
-/// Binds `statement` against the row tables `pin` holds and the document
-/// tables named in `documents`.
+/// Binds `statement` against the row tables `pin` holds, then the document
+/// tables. A name that is not a row table needs the document list, so an
+/// unreadable list refuses the statement.
 fn bind_at(
     statement: &Statement,
     pin: &SharedPin,
-    documents: &BTreeSet<String>,
+    documents: &Result<BTreeSet<String>, CatalogError>,
 ) -> Result<Command, ServeError> {
-    let failure = Cell::new(None);
-    let lookup = |name: &str| match Plan::new(pin).describe(name) {
-        Ok(Some(desc)) => Some(TableSchema::Rows(desc)),
-        Ok(None) => documents.contains(name).then_some(TableSchema::Documents),
-        Err(e) => {
-            failure.set(Some(e));
+    let failure: Cell<Option<ServeError>> = Cell::new(None);
+    let lookup = |name: &str| match (Plan::new(pin).describe(name), documents) {
+        (Ok(Some(desc)), _) => Some(TableSchema::Rows(desc)),
+        (Ok(None), Ok(names)) => names.contains(name).then_some(TableSchema::Documents),
+        (Ok(None), Err(e)) => {
+            failure.set(Some(CatalogError::Unavailable(e.to_string()).into()));
+            None
+        }
+        (Err(e), _) => {
+            failure.set(Some(e.into()));
             None
         }
     };
     let command = bind(statement, &lookup);
     if let Some(e) = failure.take() {
-        return Err(e.into());
+        return Err(e);
     }
     Ok(command.map_err(Error::from)?)
 }
