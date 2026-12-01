@@ -287,4 +287,4 @@ stops it on exit. It retains table files and reports in the work directory.
 The ClickHouse binary and Bluesky data are installed separately and reusable.
 
 The [isolated codec reproduction](DECODE.md) separates the SIMD kernel gains
-from the current segment decoder and records the raw-path bottleneck.
+from the current segment decoder and documents a subsequent raw-path fix.
