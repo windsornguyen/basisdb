@@ -56,6 +56,8 @@ SKEW_OUTCOMES = {
 }
 # The row every refused insert collides with, and the first id it writes after.
 TAKEN = 0
+# Acknowledged inserts a delete leaves in place, so some outlive a leader change.
+KEEP_FRESH = 32
 MAX_REMEMBERED = 256
 
 
@@ -250,7 +252,7 @@ class SqlRules:
         """Delete an acknowledged insert. Only an acknowledged delete counts."""
         with self.sql_lock:
             written = list(self.fresh)
-        if not written:
+        if len(written) <= KEEP_FRESH:
             return
         fresh = case.draw(generators.sampled_from(written))
         with self.sql_lock:
