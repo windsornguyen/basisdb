@@ -7,13 +7,14 @@ bits.
 
 | | SHA-256 prefix | Swizzle |
 |---|---|---|
-| Write skew, max over mean per second | 1.177 | 1.183 |
-| Encode | 15.2 ns | 1.3 ns |
+| Write skew, max over mean per second | 1.178 | 1.178 |
+| Encode | 48.5 ns | 4.4 ns |
 | Key size | 18 B | 16 B |
 | Range scans to list one second of new keys | 256 | 16 |
 
-Bits taken from UUIDv7's counter instead raise skew to 2.2.
+Bits taken from UUIDv7's counter instead raise skew to 2.3.
 
 **Adopted.** Swizzle with random tail bits.
 
-Apple M5 Max. `cargo run --release`.
+Idle 8-core Zen 5 VM (AMD EPYC 9B45), one pinned core.
+`cargo run --release`.

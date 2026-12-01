@@ -8,13 +8,14 @@ plan, and an unplannable operator extracts at infinite cost.
 
 | Operators | Median | p99 |
 |---|---|---|
-| 5 | 23 µs | 31 µs |
-| 20 | 142 µs | 181 µs |
-| 50 | 502 µs | 788 µs |
+| 5 | 33 µs | 39 µs |
+| 20 | 196 µs | 243 µs |
+| 50 | 622 µs | 787 µs |
 
 At the default limit of 30 iterations, 76 of 200 plans of 50 operators stopped
 early with no plan.
 
 **Adopted.** The e-graph, with its iteration limit set from plan depth.
 
-Apple M5 Max. `cargo run --release`.
+Idle 8-core Zen 5 VM (AMD EPYC 9B45), one pinned core.
+`cargo run --release`.

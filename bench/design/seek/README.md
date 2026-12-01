@@ -14,4 +14,5 @@ against one ordered read for the first batch key at or after the target.
 
 **Adopted.** One range read with a limit of 1.
 
-Simulated in memory, Apple M5 Max. `cargo run --release`.
+Counts reads in a simulation, so any machine gives these numbers.
+`cargo run --release`.
