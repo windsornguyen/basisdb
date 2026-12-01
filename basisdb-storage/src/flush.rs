@@ -265,6 +265,25 @@ impl Engine {
         self.compact_runs(window).await?;
         Ok(true)
     }
+
+    /// Remove runs fully covered by durable range tombstones at the watermark.
+    pub async fn reclaim_covered_runs(&mut self) -> Result<(), Error> {
+        self.check_writer()?;
+        let view = self.shared.view();
+        let fragments = compact::fragment_window(&view.runs).await?;
+        let mut next = Manifest { sequence: self.manifest.sequence + 1, ..self.manifest.clone() };
+        let hides = |file: &FileRef| fragments.hides(&file.keys, file.timestamps.1, next.watermark);
+        let (retired, runs): (Vec<_>, Vec<_>) =
+            view.runs.iter().cloned().partition(|run| hides(&run.file));
+        if retired.is_empty() {
+            return Ok(());
+        }
+        next.runs.retain(|file| !hides(file));
+        self.commit(next).await?;
+        self.retired.extend(retired);
+        self.shared.publish_view(View { memtables: view.memtables.clone(), runs });
+        self.prune_manifests().await
+    }
 }
 
 #[derive(Debug)]

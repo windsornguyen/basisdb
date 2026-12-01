@@ -322,7 +322,8 @@ async fn reduce_a_month_of_runs_to_one_week_on_disk() {
     assert_eq!(spy.count_prefix("replica/runs/"), 0);
     engine.compact(revision).unwrap();
     engine.flush(revision).await.unwrap();
-    engine.compact_runs(0..engine.manifest().runs.len()).await.unwrap();
+    engine.reclaim_covered_runs().await.unwrap();
+    engine.sweep().await.unwrap();
     for location in expired {
         assert_eq!(spy.count(&location), 2, "{location} only had its metadata read");
     }
