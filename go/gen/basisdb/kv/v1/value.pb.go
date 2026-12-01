@@ -33,6 +33,10 @@ type TypedValue struct {
 	//
 	//	*TypedValue_NullValue
 	//	*TypedValue_BoolValue
+	//	*TypedValue_IntValue
+	//	*TypedValue_FloatValue
+	//	*TypedValue_StringValue
+	//	*TypedValue_BytesValue
 	Kind          isTypedValue_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -93,6 +97,42 @@ func (x *TypedValue) GetBoolValue() bool {
 	return false
 }
 
+func (x *TypedValue) GetIntValue() int64 {
+	if x != nil {
+		if x, ok := x.Kind.(*TypedValue_IntValue); ok {
+			return x.IntValue
+		}
+	}
+	return 0
+}
+
+func (x *TypedValue) GetFloatValue() float64 {
+	if x != nil {
+		if x, ok := x.Kind.(*TypedValue_FloatValue); ok {
+			return x.FloatValue
+		}
+	}
+	return 0
+}
+
+func (x *TypedValue) GetStringValue() string {
+	if x != nil {
+		if x, ok := x.Kind.(*TypedValue_StringValue); ok {
+			return x.StringValue
+		}
+	}
+	return ""
+}
+
+func (x *TypedValue) GetBytesValue() []byte {
+	if x != nil {
+		if x, ok := x.Kind.(*TypedValue_BytesValue); ok {
+			return x.BytesValue
+		}
+	}
+	return nil
+}
+
 type isTypedValue_Kind interface {
 	isTypedValue_Kind()
 }
@@ -105,21 +145,51 @@ type TypedValue_BoolValue struct {
 	BoolValue bool `protobuf:"varint,2,opt,name=bool_value,json=boolValue,proto3,oneof"`
 }
 
+type TypedValue_IntValue struct {
+	IntValue int64 `protobuf:"zigzag64,3,opt,name=int_value,json=intValue,proto3,oneof"`
+}
+
+type TypedValue_FloatValue struct {
+	FloatValue float64 `protobuf:"fixed64,4,opt,name=float_value,json=floatValue,proto3,oneof"`
+}
+
+type TypedValue_StringValue struct {
+	StringValue string `protobuf:"bytes,5,opt,name=string_value,json=stringValue,proto3,oneof"`
+}
+
+type TypedValue_BytesValue struct {
+	BytesValue []byte `protobuf:"bytes,6,opt,name=bytes_value,json=bytesValue,proto3,oneof"`
+}
+
 func (*TypedValue_NullValue) isTypedValue_Kind() {}
 
 func (*TypedValue_BoolValue) isTypedValue_Kind() {}
+
+func (*TypedValue_IntValue) isTypedValue_Kind() {}
+
+func (*TypedValue_FloatValue) isTypedValue_Kind() {}
+
+func (*TypedValue_StringValue) isTypedValue_Kind() {}
+
+func (*TypedValue_BytesValue) isTypedValue_Kind() {}
 
 var File_basisdb_kv_v1_value_proto protoreflect.FileDescriptor
 
 const file_basisdb_kv_v1_value_proto_rawDesc = "" +
 	"\n" +
-	"\x19basisdb/kv/v1/value.proto\x12\rbasisdb.kv.v1\"V\n" +
+	"\x19basisdb/kv/v1/value.proto\x12\rbasisdb.kv.v1\"\xe0\x01\n" +
 	"\n" +
 	"TypedValue\x12\x1f\n" +
 	"\n" +
 	"null_value\x18\x01 \x01(\bH\x00R\tnullValue\x12\x1f\n" +
 	"\n" +
-	"bool_value\x18\x02 \x01(\bH\x00R\tboolValueB\x06\n" +
+	"bool_value\x18\x02 \x01(\bH\x00R\tboolValue\x12\x1d\n" +
+	"\tint_value\x18\x03 \x01(\x12H\x00R\bintValue\x12!\n" +
+	"\vfloat_value\x18\x04 \x01(\x01H\x00R\n" +
+	"floatValue\x12#\n" +
+	"\fstring_value\x18\x05 \x01(\tH\x00R\vstringValue\x12!\n" +
+	"\vbytes_value\x18\x06 \x01(\fH\x00R\n" +
+	"bytesValueB\x06\n" +
 	"\x04kindB\xb0\x01\n" +
 	"\x11com.basisdb.kv.v1B\n" +
 	"ValueProtoP\x01Z9github.com/dedalus-labs/basisdb/go/gen/basisdb/kv/v1;kvv1\xa2\x02\x03BKX\xaa\x02\rBasisdb.Kv.V1\xca\x02\rBasisdb\\Kv\\V1\xe2\x02\x19Basisdb\\Kv\\V1\\GPBMetadata\xea\x02\x0fBasisdb::Kv::V1b\x06proto3"
@@ -156,6 +226,10 @@ func file_basisdb_kv_v1_value_proto_init() {
 	file_basisdb_kv_v1_value_proto_msgTypes[0].OneofWrappers = []any{
 		(*TypedValue_NullValue)(nil),
 		(*TypedValue_BoolValue)(nil),
+		(*TypedValue_IntValue)(nil),
+		(*TypedValue_FloatValue)(nil),
+		(*TypedValue_StringValue)(nil),
+		(*TypedValue_BytesValue)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
