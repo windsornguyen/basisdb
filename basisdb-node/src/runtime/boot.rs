@@ -38,6 +38,11 @@ pub(super) struct Parked {
 }
 
 impl RaftRuntime {
+    #[cfg(test)]
+    pub(crate) fn install_wal_sync_faults(&self) -> Option<mpsc::Sender<basisdb_wal::WalError>> {
+        super::lock_std(&self.parked).as_mut().map(|parked| parked.wal.install_sync_faults())
+    }
+
     /// The Raft state stored for this range, which the node reads from every
     /// range to decide one boot for all of them.
     pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {

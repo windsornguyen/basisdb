@@ -7,19 +7,26 @@ use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 use basisdb_core::SharedString;
-use basisdb_proto::generated::basisdb::kv::v1::RegisterSessionResponse;
+use basisdb_proto::generated::basisdb::kv::v1::{RegisterSessionResponse, TxnRequest};
 use basisdb_storage::StorageOptions;
+use basisdb_wal::WalError;
+use connectrpc::ErrorCode;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 
 use dedalus_raft::raft::Message;
 
+use super::versioned::{put, range};
+use super::{WAIT_LIMIT, wait_for_runtime_leader};
 use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{ConfigError, NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, MemberId, Slot};
 use crate::range::Ranges;
 use crate::runtime::{Refusal, RuntimeError, answer};
+use crate::service::KvApi;
+use crate::store::StoreError;
 
 /// The invariant: a waiter completes only for the entry it proposed. The witness is a proposal
 /// made in term 1 whose index applied an entry from term 2, as after a new leader overwrote it,
@@ -115,6 +122,44 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     };
     assert_eq!(Some("leadership changed; retry"), refused.message.as_deref());
     driver.abort();
+}
+
+/// A write whose WAL sync fails cannot be acknowledged, and a restart keeps earlier writes.
+/// A single replica witnesses this by acknowledging one put before the next sync returns EIO.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_wal_sync_failure_preserves_acknowledged_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = test_config(dir.path());
+    let (ranges, runtime, _) = Ranges::open_first(&config).await?;
+    let faults = runtime.install_wal_sync_faults().context("the WAL writer has already started")?;
+    let api = KvApi::new(ranges);
+    let driver = tokio::spawn(runtime.clone().run());
+    wait_for_runtime_leader(&runtime).await?;
+
+    let acknowledged =
+        TxnRequest { success: vec![put(b"durable", b"first")], ..Default::default() };
+    assert!(api.txn_apply(acknowledged).await?.succeeded);
+
+    faults.send(WalError::Io { path: config.raft_dir(), source: rustix::io::Errno::IO.into() })?;
+    let pending = TxnRequest { success: vec![put(b"pending", b"second")], ..Default::default() };
+    let error = api.txn_apply(pending).await.expect_err("a failed sync cannot acknowledge a put");
+    assert_eq!(error.code, ErrorCode::Internal);
+    let stopped = tokio::time::timeout(WAIT_LIMIT, driver).await??;
+    assert!(
+        matches!(stopped, Err(RuntimeError::Store(StoreError::Wal(WalError::Io { source, .. })))
+        if source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()))
+    );
+    tokio::time::timeout(WAIT_LIMIT, runtime.ended()).await?;
+
+    let (ranges, recovered, _) = Ranges::open_first(&config).await?;
+    let driver = tokio::spawn(recovered.clone().run());
+    wait_for_runtime_leader(&recovered).await?;
+    let read = KvApi::new(ranges).range_at(range(b"durable", b"", 0)).await?;
+    assert_eq!(read.kvs.len(), 1);
+    assert_eq!(read.kvs[0].value, b"first");
+    recovered.stop();
+    tokio::time::timeout(WAIT_LIMIT, driver).await???;
+    Ok(())
 }
 
 fn test_config(path: &std::path::Path) -> NodeConfig {
