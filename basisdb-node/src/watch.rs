@@ -23,7 +23,6 @@ use basisdb_mvcc::{Event, Events, KeyRange, Version};
 use basisdb_proto::generated::basisdb::kv::v1::{
     Event as WireEvent, KeyValue as WireKeyValue, WatchRequest, WatchResponse, event::EventType,
 };
-use basisdb_storage::Snapshots;
 use connectrpc::{ConnectError, ServiceStream};
 use futures_util::stream;
 use tokio::sync::RwLock;
@@ -102,7 +101,7 @@ impl KvApi {
         let state = range.state.read().await;
         let changes = state.changes.subscribe();
         let last = match request.start_revision {
-            0 => state.store.applied(),
+            0 => state.read_store().applied(),
             start => start - 1,
         };
         drop(state);
@@ -158,13 +157,11 @@ impl Following {
     /// once the page reaches the applied revision.
     async fn catch_up(&mut self) -> Result<(), ConnectError> {
         let state = self.state.read().await;
-        let store = state.store.clone();
+        let store = state.read_store();
         let applied = store.applied();
         let end = applied.min(self.last.saturating_add(CATCH_UP_REVISIONS));
         drop(state);
-        let events = Snapshots::events(&*store, &self.keys, self.last + 1..=end)
-            .await
-            .map_err(storage_error)?;
+        let events = store.events(&self.keys, self.last + 1..=end).await.map_err(storage_error)?;
         self.ready.extend(by_revision(events));
         self.last = self.last.max(end);
         self.behind = end < applied;

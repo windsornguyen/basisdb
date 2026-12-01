@@ -106,8 +106,8 @@ impl KvApi {
         }
         let state = range.state.read().await;
         let at = state.readable(request.revision)?;
-        let store = state.store.clone();
-        let pin = store.pin(at).map_err(version_error)?;
+        let store = state.read_store();
+        let pin = store.pin(at).map_err(storage_error)?;
         drop(state);
         let revision = if request.revision == 0 { at } else { request.revision };
         let page = read_page(&pin, &keys, &request).await?;
@@ -148,7 +148,7 @@ impl KvState {
                 self.applied
             )));
         }
-        let latest = self.store.applied();
+        let latest = self.read_store().applied();
         Ok(if revision == 0 { latest } else { revision.min(latest) })
     }
 

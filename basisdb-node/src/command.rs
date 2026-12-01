@@ -18,6 +18,7 @@ use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::incarnation::{MemberId, Slot};
+use crate::read_store::ReadStore;
 use crate::session::SessionState;
 use crate::txn::TxnCommand;
 use crate::watch::Changes;
@@ -97,6 +98,8 @@ pub(crate) struct KvState {
     /// A snapshot writes it after the rest of the state, version by version.
     #[serde(skip)]
     pub(crate) store: Arc<Store>,
+    #[serde(skip)]
+    pub(crate) runs: Option<basisdb_storage::Reader>,
     /// The index of the last applied entry. Entries that write no key leave
     /// the store's version behind it.
     pub(crate) applied: LogIndex,
@@ -120,6 +123,13 @@ pub(crate) struct KvState {
 }
 
 impl KvState {
+    pub(crate) fn read_store(&self) -> ReadStore {
+        self.runs.as_ref().map_or_else(
+            || ReadStore::Memory(self.store.clone()),
+            |reader| ReadStore::Runs(reader.clone()),
+        )
+    }
+
     pub(crate) fn new() -> Self {
         Self { next_client_id: 1, ..Self::default() }
     }

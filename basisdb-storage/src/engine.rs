@@ -232,6 +232,13 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Account for all visible runs and both active and sealed memory.
+    pub fn bytes(&self) -> u64 {
+        let view = self.shared.view();
+        view.memtables.iter().map(|table| table.bytes()).sum::<u64>()
+            + view.runs.iter().map(|run| run.file.bytes).sum::<u64>()
+    }
+
     pub fn applied(&self) -> Revision {
         self.shared.applied.load(Ordering::Acquire)
     }
