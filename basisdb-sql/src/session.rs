@@ -48,13 +48,13 @@ pub async fn execute<D: Catalog + Kv>(db: &D, statement: &Statement) -> Result<O
     // A document query needs no KV snapshot, which a node may not be able to take.
     let document = |name: &str| documents.contains(name).then_some(TableSchema::Documents);
     if let Ok(Command::Query(logical)) = bind(statement, &document) {
-        return document_query(db, &logical).await;
+        return run_document_query(db, &logical).await;
     }
     let pin = db.snapshot().await?;
     let command = bind_at(statement, &pin, &documents)?;
     let mut plan = Plan::new(&pin);
     let output = match command {
-        Command::Query(logical) => return row_query(&mut plan, &logical),
+        Command::Query(logical) => return run_row_query(&mut plan, &logical),
         Command::CreateTable(desc) => {
             write::create(&mut plan, &desc, &documents)?;
             Output::Done { tag: Tag::CreateTable }
@@ -106,25 +106,26 @@ fn bind_at(
     Ok(command.map_err(Error::from)?)
 }
 
-fn columns(logical: &Logical) -> Vec<(String, LType)> {
+fn output_columns(logical: &Logical) -> Vec<(String, LType)> {
     logical.columns().iter().map(|(name, e)| (name.clone(), e.ty())).collect()
 }
 
-fn row_query(plan: &mut Plan<'_>, logical: &Logical) -> Result<Output, ServeError> {
-    let desc = plan.table(logical.table())?;
+fn run_row_query(plan: &mut Plan<'_>, logical: &Logical) -> Result<Output, ServeError> {
+    let desc = plan.require_table(logical.table())?;
     let rows = plan.read(&desc, logical.scan_filter())?.into_iter().map(|(_, row)| row).collect();
-    Ok(Output::Rows { columns: columns(logical), rows: rows::run(logical, rows)? })
+    Ok(Output::Rows { columns: output_columns(logical), rows: rows::run(logical, rows)? })
 }
 
-async fn document_query<D: Catalog>(db: &D, logical: &Logical) -> Result<Output, ServeError> {
+async fn run_document_query<D: Catalog>(db: &D, logical: &Logical) -> Result<Output, ServeError> {
     let plan = lower(logical).map_err(Error::from)?;
     let segments = db.scan(logical.table()).await?;
     let table = tokio::task::spawn_blocking(move || execute_plan(&plan, &segments)).await??;
-    let rows = table.rows.into_iter().map(|row| row.into_iter().map(value).collect()).collect();
-    Ok(Output::Rows { columns: columns(logical), rows })
+    let rows =
+        table.rows.into_iter().map(|row| row.into_iter().map(scalar_to_value).collect()).collect();
+    Ok(Output::Rows { columns: output_columns(logical), rows })
 }
 
-fn value(scalar: Scalar) -> Value {
+fn scalar_to_value(scalar: Scalar) -> Value {
     match scalar {
         Scalar::Null => Value::Null,
         Scalar::Bool(b) => Value::Bool(b),

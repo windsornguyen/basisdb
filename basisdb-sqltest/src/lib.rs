@@ -9,7 +9,7 @@
 pub mod engine;
 pub mod generate;
 
-use engine::{Engine, Outcome, same};
+use engine::{Engine, Outcome, agree};
 use generate::{Kind, Schema, Source};
 
 /// The first statement on which the target and the oracle disagree.
@@ -80,7 +80,7 @@ pub fn check(
             }
         }
         let ordered = matches!(stmt.kind, Kind::Query { ordered: true, .. });
-        if !same(&got, &want, ordered) {
+        if !agree(&got, &want, ordered) {
             let mismatch = Mismatch { statement: stmt.postgres, target: got, oracle: want };
             return Verdict::Differ { steps: step, mismatch };
         }

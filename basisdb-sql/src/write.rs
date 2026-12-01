@@ -25,8 +25,8 @@ use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, SharedPin, Ta
 
 use crate::catalog::TableDesc;
 use crate::kv::keys;
-use crate::logical::{CmpOp, LExpr};
-use crate::rows::{RowError, eval};
+use crate::logical::{CmpOp, LExpr, Literal};
+use crate::rows::{RowError, eval, keeps, to_value};
 
 /// The most rows one statement changes: each takes a compare and an op, and
 /// a transaction holds at most 1,024 of each.
@@ -37,9 +37,14 @@ const ROW_PAGE: usize = 1000;
 
 /// A statement's reads and writes, and the compares its reads imply.
 pub(crate) struct Plan<'a> {
+    /// The snapshot every read of the statement sees.
     pin: &'a SharedPin,
+    /// One version compare per key read or written.
     compares: Vec<Compare>,
+    /// The keys `compares` already covers, so a key read then written
+    /// compares once.
     compared: BTreeSet<Vec<u8>>,
+    /// The writes, applied together when every compare holds.
     ops: Vec<Op>,
 }
 
@@ -116,7 +121,7 @@ impl<'a> Plan<'a> {
     }
 
     /// The table `name`, which must exist.
-    pub(crate) fn table(&mut self, name: &str) -> Result<TableDesc, RowError> {
+    pub(crate) fn require_table(&mut self, name: &str) -> Result<TableDesc, RowError> {
         self.describe(name)?.ok_or_else(|| RowError::UndefinedTable(name.to_owned()))
     }
 
@@ -128,7 +133,7 @@ impl<'a> Plan<'a> {
         filter: Option<&LExpr>,
     ) -> Result<Vec<(KeyValue, Vec<Value>)>, RowError> {
         let mut rows = Vec::new();
-        for range in ranges(desc, filter)? {
+        for range in select_ranges(desc, filter)? {
             for kv in self.scan(range) {
                 let row = keys::decode_row(&kv.record.value)?;
                 rows.push((kv, row));
@@ -138,18 +143,21 @@ impl<'a> Plan<'a> {
     }
 
     /// The rows `filter` keeps, at most [`MAX_STATEMENT_ROWS`] of them.
-    fn matching(
+    fn select_matching(
         &mut self,
         desc: &TableDesc,
         filter: Option<&LExpr>,
     ) -> Result<Vec<(KeyValue, Vec<Value>)>, RowError> {
         let mut kept = Vec::new();
         for (kv, row) in self.read(desc, filter)? {
-            if filter.map_or(Ok(Value::Bool(true)), |pred| eval(pred, &row))? == Value::Bool(true) {
+            if filter.map_or(Ok(true), |pred| keeps(pred, &row))? {
                 kept.push((kv, row));
             }
         }
-        limit(kept.len())?;
+
+        if kept.len() > MAX_STATEMENT_ROWS {
+            return Err(RowError::TooManyRows { rows: kept.len(), limit: MAX_STATEMENT_ROWS });
+        }
         Ok(kept)
     }
 }
@@ -180,16 +188,21 @@ pub(crate) fn insert(
     table: &str,
     rows: &[Vec<LExpr>],
 ) -> Result<u64, RowError> {
-    let desc = plan.table(table)?;
-    limit(rows.len())?;
+    let desc = plan.require_table(table)?;
+    if rows.len() > MAX_STATEMENT_ROWS {
+        return Err(RowError::TooManyRows { rows: rows.len(), limit: MAX_STATEMENT_ROWS });
+    }
+
+    // A key taken at the snapshot or earlier in this statement refuses the whole statement.
     let mut inserted = BTreeSet::new();
     for exprs in rows {
         let row = exprs.iter().map(|e| eval(e, &[])).collect::<Result<Vec<_>, _>>()?;
-        check_not_null(&desc, &row)?;
+        refuse_null(&desc, &row)?;
+
         let pk = &row[desc.primary_key];
         let key = keys::row(&desc.name, pk)?;
         if plan.get(key.clone()).is_some() || !inserted.insert(key.clone()) {
-            return Err(RowError::Unique { table: desc.name.clone(), key: format!("{pk:?}") });
+            return Err(RowError::Unique { table: desc.name.clone(), key: render(pk) });
         }
         plan.put(key, keys::encode_row(&row)?, None);
     }
@@ -202,14 +215,14 @@ pub(crate) fn update(
     sets: &[(usize, LExpr)],
     filter: Option<&LExpr>,
 ) -> Result<u64, RowError> {
-    let desc = plan.table(table)?;
-    let matched = plan.matching(&desc, filter)?;
+    let desc = plan.require_table(table)?;
+    let matched = plan.select_matching(&desc, filter)?;
     for (seen, old) in &matched {
         let mut new = old.clone();
         for (index, expr) in sets {
             new[*index] = eval(expr, old)?;
         }
-        check_not_null(&desc, &new)?;
+        refuse_null(&desc, &new)?;
         plan.put(seen.key.clone(), keys::encode_row(&new)?, Some(seen));
     }
     Ok(matched.len() as u64)
@@ -220,8 +233,8 @@ pub(crate) fn delete(
     table: &str,
     filter: Option<&LExpr>,
 ) -> Result<u64, RowError> {
-    let desc = plan.table(table)?;
-    let matched = plan.matching(&desc, filter)?;
+    let desc = plan.require_table(table)?;
+    let matched = plan.select_matching(&desc, filter)?;
     for (seen, _) in &matched {
         plan.delete(seen);
     }
@@ -232,35 +245,41 @@ pub(crate) fn delete(
 /// the primary key to literals reads only those keys. Any other reads the
 /// whole table. The filter still runs on every row read, so a range only
 /// needs to cover what it keeps.
-fn ranges(desc: &TableDesc, filter: Option<&LExpr>) -> Result<Vec<KeyRange>, RowError> {
-    match filter.map(|pred| pinned(desc, pred)).transpose()?.flatten() {
+fn select_ranges(desc: &TableDesc, filter: Option<&LExpr>) -> Result<Vec<KeyRange>, RowError> {
+    match filter.map(|pred| pin_keys(desc, pred)).transpose()?.flatten() {
         Some(keys) => Ok(keys.into_iter().map(keys::single).collect()),
         None => Ok(vec![keys::rows(&desc.name)]),
     }
 }
 
 /// The primary keys `pred` allows, when it allows only finitely many.
-fn pinned(desc: &TableDesc, pred: &LExpr) -> Result<Option<BTreeSet<Vec<u8>>>, RowError> {
+fn pin_keys(desc: &TableDesc, pred: &LExpr) -> Result<Option<BTreeSet<Vec<u8>>>, RowError> {
     let is_pk = |e: &LExpr| matches!(e, LExpr::Column { index, .. } if *index == desc.primary_key);
-    let key = |lit: &crate::logical::Literal| match crate::rows::literal(lit) {
+    // A NULL literal matches no key.
+    let row_key = |lit: &Literal| match to_value(lit) {
         Value::Null => Ok(None),
         value => keys::row(&desc.name, &value).map(Some),
     };
+
     Ok(match pred {
         LExpr::Cmp { op: CmpOp::Eq, left, right } => match (&**left, &**right) {
             (pk, LExpr::Lit(lit)) | (LExpr::Lit(lit), pk) if is_pk(pk) => {
-                Some(key(lit)?.into_iter().collect())
+                Some(row_key(lit)?.into_iter().collect())
             }
             _ => None,
         },
-        LExpr::In(e, list) if is_pk(e) => Some(
-            list.iter().map(key).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect(),
-        ),
+        LExpr::In(e, list) if is_pk(e) => {
+            let mut keys = BTreeSet::new();
+            for lit in list {
+                keys.extend(row_key(lit)?);
+            }
+            Some(keys)
+        }
         // A conjunction keeps no more than its most selective pinned item.
         LExpr::And(items) => {
             let mut best: Option<BTreeSet<Vec<u8>>> = None;
             for item in items {
-                if let Some(keys) = pinned(desc, item)?
+                if let Some(keys) = pin_keys(desc, item)?
                     && best.as_ref().is_none_or(|b| keys.len() < b.len())
                 {
                     best = Some(keys);
@@ -272,7 +291,7 @@ fn pinned(desc: &TableDesc, pred: &LExpr) -> Result<Option<BTreeSet<Vec<u8>>>, R
         LExpr::Or(items) => {
             let mut all = BTreeSet::new();
             for item in items {
-                match pinned(desc, item)? {
+                match pin_keys(desc, item)? {
                     Some(keys) => all.extend(keys),
                     None => return Ok(None),
                 }
@@ -283,18 +302,22 @@ fn pinned(desc: &TableDesc, pred: &LExpr) -> Result<Option<BTreeSet<Vec<u8>>>, R
     })
 }
 
-fn limit(rows: usize) -> Result<(), RowError> {
-    if rows > MAX_STATEMENT_ROWS {
-        return Err(RowError::TooManyRows { rows, limit: MAX_STATEMENT_ROWS });
-    }
-    Ok(())
-}
-
-fn check_not_null(desc: &TableDesc, row: &[Value]) -> Result<(), RowError> {
-    match desc.columns.iter().zip(row).find(|(c, v)| c.not_null && **v == Value::Null) {
+/// Refuses a row that holds NULL in a NOT NULL column.
+fn refuse_null(desc: &TableDesc, row: &[Value]) -> Result<(), RowError> {
+    let null = desc.columns.iter().zip(row).find(|(c, v)| c.not_null && **v == Value::Null);
+    match null {
         Some((column, _)) => {
             Err(RowError::NotNull { table: desc.name.clone(), column: column.name.clone() })
         }
         None => Ok(()),
+    }
+}
+
+/// A key value as SQL writes it, for error messages.
+fn render(value: &Value) -> String {
+    match value {
+        Value::Int(n) => n.to_string(),
+        Value::Str(s) => format!("'{s}'"),
+        other => format!("{other:?}"),
     }
 }

@@ -26,11 +26,11 @@ pub(super) fn create(create: &CreateTable) -> Result<Command, SqlError> {
     if *create != plain {
         return Err(unsupported("CREATE TABLE clauses other than a column list"));
     }
-    let name = table_name(&create.name)?;
+    let name = check_table_name(&create.name)?;
     let mut columns = Vec::with_capacity(create.columns.len());
     let mut primary_key = None;
     for (index, def) in create.columns.iter().enumerate() {
-        let (column, primary) = column(def)?;
+        let (column, primary) = bind_column(def)?;
         if columns.iter().any(|c: &ColumnDesc| c.name == column.name) {
             return Err(SqlError::DuplicateColumn(column.name));
         }
@@ -83,7 +83,7 @@ pub(super) fn drop(statement: &Statement) -> Result<Command, SqlError> {
 }
 
 /// A table name keys its rows, so it is limited to what needs no escaping.
-fn table_name(name: &ObjectName) -> Result<String, SqlError> {
+fn check_table_name(name: &ObjectName) -> Result<String, SqlError> {
     let name = object_name(name)?;
     let mut chars = name.chars();
     let first = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
@@ -95,7 +95,7 @@ fn table_name(name: &ObjectName) -> Result<String, SqlError> {
 }
 
 /// A column and whether it is the primary key, which implies NOT NULL.
-fn column(def: &ColumnDef) -> Result<(ColumnDesc, bool), SqlError> {
+fn bind_column(def: &ColumnDef) -> Result<(ColumnDesc, bool), SqlError> {
     let ty = match &def.data_type {
         DataType::BigInt(None)
         | DataType::Int(None)

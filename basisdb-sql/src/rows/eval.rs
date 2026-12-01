@@ -16,8 +16,10 @@ use crate::logical::{ArithOp, CmpOp, LExpr, Literal};
 pub(crate) fn eval(expr: &LExpr, row: &[Value]) -> Result<Value, RowError> {
     match expr {
         LExpr::Column { index, .. } => Ok(row[*index].clone()),
-        LExpr::Lit(lit) => Ok(literal(lit)),
-        LExpr::Arith { op, left, right, .. } => arith(*op, &eval(left, row)?, &eval(right, row)?),
+        LExpr::Lit(lit) => Ok(to_value(lit)),
+        LExpr::Arith { op, left, right, .. } => {
+            compute_arith(*op, &eval(left, row)?, &eval(right, row)?)
+        }
         LExpr::Neg(e) => match eval(e, row)? {
             Value::Int(n) => n.checked_neg().map(Value::Int).ok_or_else(|| overflow(expr)),
             _ => Ok(Value::Null),
@@ -27,10 +29,10 @@ pub(crate) fn eval(expr: &LExpr, row: &[Value]) -> Result<Value, RowError> {
             if a == Value::Null || b == Value::Null {
                 return Ok(Value::Null);
             }
-            Ok(Value::Bool(holds(*op, a.cmp(&b))))
+            Ok(Value::Bool(satisfies(*op, a.cmp(&b))))
         }
-        LExpr::And(items) => kleene(items, row, false),
-        LExpr::Or(items) => kleene(items, row, true),
+        LExpr::And(items) => fold_kleene(items, row, false),
+        LExpr::Or(items) => fold_kleene(items, row, true),
         LExpr::Not(e) => Ok(match eval(e, row)? {
             Value::Bool(b) => Value::Bool(!b),
             _ => Value::Null,
@@ -43,7 +45,7 @@ pub(crate) fn eval(expr: &LExpr, row: &[Value]) -> Result<Value, RowError> {
             if value == Value::Null {
                 return Ok(Value::Null);
             }
-            let items: Vec<Value> = list.iter().map(literal).collect();
+            let items: Vec<Value> = list.iter().map(to_value).collect();
             if items.contains(&value) {
                 Ok(Value::Bool(true))
             } else if items.contains(&Value::Null) {
@@ -74,7 +76,7 @@ pub(crate) fn eval(expr: &LExpr, row: &[Value]) -> Result<Value, RowError> {
     }
 }
 
-pub(crate) fn literal(lit: &Literal) -> Value {
+pub(crate) fn to_value(lit: &Literal) -> Value {
     match lit {
         Literal::Text(s) => Value::Str(s.clone()),
         Literal::Int(n) => Value::Int(*n),
@@ -87,7 +89,7 @@ fn overflow(expr: &LExpr) -> RowError {
     RowError::Overflow(expr.to_string())
 }
 
-fn holds(op: CmpOp, ordering: Ordering) -> bool {
+fn satisfies(op: CmpOp, ordering: Ordering) -> bool {
     match op {
         CmpOp::Eq => ordering == Ordering::Equal,
         CmpOp::Ne => ordering != Ordering::Equal,
@@ -100,7 +102,7 @@ fn holds(op: CmpOp, ordering: Ordering) -> bool {
 
 /// `AND` is false if any item is, and `OR` true if any item is. Otherwise a NULL
 /// item makes the whole NULL. `decisive` is the value that settles it.
-fn kleene(items: &[LExpr], row: &[Value], decisive: bool) -> Result<Value, RowError> {
+fn fold_kleene(items: &[LExpr], row: &[Value], decisive: bool) -> Result<Value, RowError> {
     let mut unknown = false;
     for item in items {
         match eval(item, row)? {
@@ -113,7 +115,7 @@ fn kleene(items: &[LExpr], row: &[Value], decisive: bool) -> Result<Value, RowEr
 }
 
 /// Integer arithmetic that errors where Postgres's bigint does.
-fn arith(op: ArithOp, a: &Value, b: &Value) -> Result<Value, RowError> {
+fn compute_arith(op: ArithOp, a: &Value, b: &Value) -> Result<Value, RowError> {
     let (&Value::Int(x), &Value::Int(y)) = (a, b) else {
         return Ok(Value::Null);
     };

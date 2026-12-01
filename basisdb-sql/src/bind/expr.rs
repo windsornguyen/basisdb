@@ -164,7 +164,7 @@ impl<'a> Exprs<'a> {
                 other => Err(unsupported(format!("IN with the item {other}"))),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(lit) = list.iter().find(|lit| !compatible(lit.ty(), expr.ty())) {
+        if let Some(lit) = list.iter().find(|lit| !is_compatible(lit.ty(), expr.ty())) {
             return Err(SqlError::Operator {
                 operator: "IN".into(),
                 operands: format!("{} and {}", expr.ty(), lit.ty()),
@@ -248,13 +248,13 @@ impl<'a> Exprs<'a> {
     }
 }
 
-fn numeric(ty: LType) -> bool {
+fn is_numeric(ty: LType) -> bool {
     matches!(ty, LType::Int | LType::Numeric)
 }
 
 /// Whether two types compare: equal, both numeric, or one an untyped NULL.
-fn compatible(a: LType, b: LType) -> bool {
-    a == b || a == LType::Unknown || b == LType::Unknown || (numeric(a) && numeric(b))
+fn is_compatible(a: LType, b: LType) -> bool {
+    a == b || a == LType::Unknown || b == LType::Unknown || (is_numeric(a) && is_numeric(b))
 }
 
 /// The type of a CASE whose branches so far have type `acc` and whose next
@@ -263,7 +263,7 @@ fn unify(clause: &'static str, acc: LType, next: LType) -> Result<LType, SqlErro
     match (acc, next) {
         (LType::Unknown, ty) | (ty, LType::Unknown) => Ok(ty),
         (a, b) if a == b => Ok(a),
-        (a, b) if numeric(a) && numeric(b) => Ok(LType::Numeric),
+        (a, b) if is_numeric(a) && is_numeric(b) => Ok(LType::Numeric),
         (a, b) => {
             Err(SqlError::Operator { operator: clause.into(), operands: format!("{a} and {b}") })
         }
@@ -295,13 +295,13 @@ fn negate(e: LExpr) -> Result<LExpr, SqlError> {
             .checked_neg()
             .map(|n| LExpr::Lit(Literal::Int(n)))
             .ok_or_else(|| unsupported(format!("the number -{n}"))),
-        e if numeric(e.ty()) || e.ty() == LType::Unknown => Ok(LExpr::Neg(Box::new(e))),
+        e if is_numeric(e.ty()) || e.ty() == LType::Unknown => Ok(LExpr::Neg(Box::new(e))),
         e => Err(SqlError::Operator { operator: "-".into(), operands: e.ty().to_string() }),
     }
 }
 
 fn cmp(op: CmpOp, l: LExpr, r: LExpr) -> Result<LExpr, SqlError> {
-    if !compatible(l.ty(), r.ty()) || l.ty() == LType::Json {
+    if !is_compatible(l.ty(), r.ty()) || l.ty() == LType::Json {
         return Err(SqlError::Operator {
             operator: op.to_string(),
             operands: format!("{} and {}", l.ty(), r.ty()),

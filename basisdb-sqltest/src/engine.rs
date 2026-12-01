@@ -45,7 +45,7 @@ pub trait Engine {
     fn run(&mut self, stmt: &Stmt) -> Outcome;
 }
 
-fn class(sqlstate: &str, message: &str) -> Class {
+fn classify(sqlstate: &str, message: &str) -> Class {
     match sqlstate {
         "23505" | "23502" => Class::Integrity,
         "42P01" => Class::UndefinedTable,
@@ -55,7 +55,7 @@ fn class(sqlstate: &str, message: &str) -> Class {
 }
 
 /// Codes after which the statement may or may not have run.
-fn ambiguous(sqlstate: &str) -> bool {
+fn is_ambiguous(sqlstate: &str) -> bool {
     matches!(sqlstate, "57P03" | "40001" | "40003")
 }
 
@@ -76,25 +76,25 @@ impl Engine for InProcess {
     fn run(&mut self, stmt: &Stmt) -> Outcome {
         let statements = match basisdb_sql::parse(&stmt.postgres) {
             Ok(statements) => statements,
-            Err(e) => return Outcome::Failed(class(e.sqlstate(), &e.to_string())),
+            Err(e) => return Outcome::Failed(classify(e.sqlstate(), &e.to_string())),
         };
         let [statement] = statements.as_slice() else {
             return Outcome::Failed(Class::Other("not one statement".into()));
         };
         match self.runtime.block_on(session::execute(&self.db, statement)) {
             Ok(Output::Rows { rows, .. }) => {
-                Outcome::Rows(rows.iter().map(|row| row.iter().map(text).collect()).collect())
+                Outcome::Rows(rows.iter().map(|row| row.iter().map(to_text).collect()).collect())
             }
             Ok(Output::Affected { rows, .. }) => Outcome::Affected(rows),
             Ok(Output::Done { .. }) => Outcome::Done,
-            Err(e) if ambiguous(e.sqlstate()) => Outcome::Ambiguous(e.to_string()),
-            Err(e) => Outcome::Failed(class(e.sqlstate(), &e.to_string())),
+            Err(e) if is_ambiguous(e.sqlstate()) => Outcome::Ambiguous(e.to_string()),
+            Err(e) => Outcome::Failed(classify(e.sqlstate(), &e.to_string())),
         }
     }
 }
 
 /// A value as the Postgres protocol's text format writes it.
-fn text(value: &Value) -> Cell {
+fn to_text(value: &Value) -> Cell {
     match value {
         Value::Null => None,
         Value::Bool(b) => Some(if *b { "t" } else { "f" }.into()),
@@ -122,7 +122,7 @@ impl Sqlite {
             let cells = types
                 .iter()
                 .enumerate()
-                .map(|(i, ty)| row.get_ref(i).map(|cell| sqlite_text(cell, *ty)))
+                .map(|(i, ty)| row.get_ref(i).map(|cell| sqlite_to_text(cell, *ty)))
                 .collect::<rusqlite::Result<_>>()?;
             out.push(cells);
         }
@@ -131,7 +131,7 @@ impl Sqlite {
 }
 
 /// SQLite stores booleans as integers, so the expected type decides.
-fn sqlite_text(cell: ValueRef<'_>, ty: Ty) -> Cell {
+fn sqlite_to_text(cell: ValueRef<'_>, ty: Ty) -> Cell {
     match (cell, ty) {
         (ValueRef::Null, _) => None,
         (ValueRef::Integer(n), Ty::Bool) => Some(if n != 0 { "t" } else { "f" }.into()),
@@ -151,11 +151,11 @@ impl Engine for Sqlite {
                 self.conn.execute(&stmt.sqlite, []).map(|_| Outcome::Done)
             }
         };
-        result.unwrap_or_else(|e| Outcome::Failed(sqlite_class(&e)))
+        result.unwrap_or_else(|e| Outcome::Failed(classify_sqlite(&e)))
     }
 }
 
-fn sqlite_class(e: &rusqlite::Error) -> Class {
+fn classify_sqlite(e: &rusqlite::Error) -> Class {
     let message = e.to_string();
     match e {
         rusqlite::Error::SqliteFailure(failure, _)
@@ -203,10 +203,10 @@ impl Engine for Pg {
             Ok(messages) => messages,
             Err(e) => {
                 return match e.as_db_error() {
-                    Some(db) if ambiguous(db.code().code()) => {
+                    Some(db) if is_ambiguous(db.code().code()) => {
                         Outcome::Ambiguous(db.message().into())
                     }
-                    Some(db) => Outcome::Failed(class(db.code().code(), db.message())),
+                    Some(db) => Outcome::Failed(classify(db.code().code(), db.message())),
                     None => Outcome::Ambiguous(e.to_string()),
                 };
             }
@@ -232,7 +232,7 @@ impl Engine for Pg {
 
 /// Whether two outcomes agree. Rows of an unordered query compare as
 /// multisets.
-pub fn same(a: &Outcome, b: &Outcome, ordered: bool) -> bool {
+pub fn agree(a: &Outcome, b: &Outcome, ordered: bool) -> bool {
     match (a, b) {
         (Outcome::Rows(x), Outcome::Rows(y)) if !ordered => {
             let (mut x, mut y) = (x.clone(), y.clone());

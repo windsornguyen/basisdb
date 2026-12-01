@@ -76,26 +76,26 @@ pub(super) fn insert(insert: &Insert, lookup: Lookup<'_>) -> Result<Command, Sql
         return Err(unsupported("INSERT into a table function"));
     };
     let desc = row_table(name, lookup)?;
-    let targets = targets(&desc, columns)?;
+    let targets = bind_targets(&desc, columns)?;
     let Some(source) = source else {
         return Err(unsupported("INSERT without VALUES"));
     };
-    let rows = values(source)?
+    let rows = take_values(source)?
         .iter()
-        .map(|row| full_row(&desc, &targets, row))
+        .map(|row| bind_row(&desc, &targets, row))
         .collect::<Result<_, _>>()?;
     Ok(Command::Insert { table: desc.name, rows })
 }
 
 /// The column index each value of a row lands in.
-fn targets(desc: &TableDesc, columns: &[ObjectName]) -> Result<Vec<usize>, SqlError> {
+fn bind_targets(desc: &TableDesc, columns: &[ObjectName]) -> Result<Vec<usize>, SqlError> {
     if columns.is_empty() {
         return Ok((0..desc.columns.len()).collect());
     }
     let mut targets = Vec::with_capacity(columns.len());
     for name in columns {
         let name = object_name(name)?;
-        let index = column_index(desc, &name)?;
+        let index = find_column(desc, &name)?;
         if targets.contains(&index) {
             return Err(SqlError::DuplicateColumn(name));
         }
@@ -104,7 +104,7 @@ fn targets(desc: &TableDesc, columns: &[ObjectName]) -> Result<Vec<usize>, SqlEr
     Ok(targets)
 }
 
-fn values(source: &Query) -> Result<&[sqlparser::ast::Parens<Vec<Expr>>], SqlError> {
+fn take_values(source: &Query) -> Result<&[sqlparser::ast::Parens<Vec<Expr>>], SqlError> {
     let Query {
         with,
         body,
@@ -135,7 +135,7 @@ fn values(source: &Query) -> Result<&[sqlparser::ast::Parens<Vec<Expr>>], SqlErr
 }
 
 /// A row of constants, full width, with NULL in every column not named.
-fn full_row(desc: &TableDesc, targets: &[usize], row: &[Expr]) -> Result<Vec<LExpr>, SqlError> {
+fn bind_row(desc: &TableDesc, targets: &[usize], row: &[Expr]) -> Result<Vec<LExpr>, SqlError> {
     if row.len() != targets.len() {
         return Err(SqlError::Syntax(format!(
             "INSERT names {} columns but a row has {} values.",
@@ -146,7 +146,7 @@ fn full_row(desc: &TableDesc, targets: &[usize], row: &[Expr]) -> Result<Vec<LEx
     let mut full = vec![LExpr::Lit(Literal::Null); desc.columns.len()];
     for (&index, expr) in targets.iter().zip(row) {
         let value = Exprs::row(&[], "VALUES").bind(expr)?;
-        assignable(desc, index, &value)?;
+        check_assignable(desc, index, &value)?;
         full[index] = value;
     }
     Ok(full)
@@ -179,15 +179,15 @@ pub(super) fn update(update: &Update, lookup: Lookup<'_>) -> Result<Command, Sql
         (limit.is_some(), "LIMIT in UPDATE"),
         (settings.is_some(), "SETTINGS"),
     ])?;
-    let desc = row_table(target(table)?, lookup)?;
-    let columns = row_columns(&desc);
+    let desc = row_table(bind_target(table)?, lookup)?;
+    let columns = list_columns(&desc);
     let mut sets = Vec::with_capacity(assignments.len());
     for Assignment { target, value } in assignments {
         let AssignmentTarget::ColumnName(name) = target else {
             return Err(unsupported("assigning a tuple of columns"));
         };
         let name = object_name(name)?;
-        let index = column_index(&desc, &name)?;
+        let index = find_column(&desc, &name)?;
         if index == desc.primary_key {
             return Err(unsupported("updating a primary key"));
         }
@@ -195,10 +195,10 @@ pub(super) fn update(update: &Update, lookup: Lookup<'_>) -> Result<Command, Sql
             return Err(SqlError::DuplicateColumn(name));
         }
         let value = Exprs::row(&columns, "UPDATE").bind(value)?;
-        assignable(&desc, index, &value)?;
+        check_assignable(&desc, index, &value)?;
         sets.push((index, value));
     }
-    let filter = filter(selection.as_ref(), &columns)?;
+    let filter = bind_filter(selection.as_ref(), &columns)?;
     Ok(Command::Update { table: desc.name, sets, filter })
 }
 
@@ -232,14 +232,14 @@ pub(super) fn delete(delete: &Delete, lookup: Lookup<'_>) -> Result<Command, Sql
     let [table] = from.as_slice() else {
         return Err(unsupported("DELETE from more than one table"));
     };
-    let desc = row_table(target(table)?, lookup)?;
-    let columns = row_columns(&desc);
-    let filter = filter(selection.as_ref(), &columns)?;
+    let desc = row_table(bind_target(table)?, lookup)?;
+    let columns = list_columns(&desc);
+    let filter = bind_filter(selection.as_ref(), &columns)?;
     Ok(Command::Delete { table: desc.name, filter })
 }
 
 /// The plain table name an UPDATE or DELETE targets.
-fn target(table: &TableWithJoins) -> Result<&ObjectName, SqlError> {
+fn bind_target(table: &TableWithJoins) -> Result<&ObjectName, SqlError> {
     let TableWithJoins { relation, joins } = table;
     if !joins.is_empty() {
         return Err(unsupported("joins in UPDATE or DELETE"));
@@ -250,7 +250,7 @@ fn target(table: &TableWithJoins) -> Result<&ObjectName, SqlError> {
     }
 }
 
-fn filter(
+fn bind_filter(
     selection: Option<&Expr>,
     columns: &[(String, LType)],
 ) -> Result<Option<LExpr>, SqlError> {
@@ -262,11 +262,11 @@ fn filter(
     Ok(Some(pred))
 }
 
-fn row_columns(desc: &TableDesc) -> Vec<(String, LType)> {
+fn list_columns(desc: &TableDesc) -> Vec<(String, LType)> {
     desc.columns.iter().map(|c| (c.name.clone(), c.ty)).collect()
 }
 
-fn column_index(desc: &TableDesc, name: &str) -> Result<usize, SqlError> {
+fn find_column(desc: &TableDesc, name: &str) -> Result<usize, SqlError> {
     desc.columns
         .iter()
         .position(|c| c.name == name)
@@ -274,7 +274,7 @@ fn column_index(desc: &TableDesc, name: &str) -> Result<usize, SqlError> {
 }
 
 /// Whether `value` may be stored in column `index`: the same type, or NULL.
-fn assignable(desc: &TableDesc, index: usize, value: &LExpr) -> Result<(), SqlError> {
+fn check_assignable(desc: &TableDesc, index: usize, value: &LExpr) -> Result<(), SqlError> {
     let column = &desc.columns[index];
     match value.ty() {
         LType::Unknown => Ok(()),

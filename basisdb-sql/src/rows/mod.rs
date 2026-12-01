@@ -12,7 +12,13 @@ mod order;
 
 use basisdb_mvcc::Value;
 
-pub(crate) use eval::{eval, literal};
+pub(crate) use eval::{eval, to_value};
+
+/// Whether a WHERE or HAVING predicate keeps `row`. Only TRUE keeps it, so
+/// NULL drops it like FALSE.
+pub(crate) fn keeps(pred: &crate::logical::LExpr, row: &[Value]) -> Result<bool, RowError> {
+    Ok(eval(pred, row)? == Value::Bool(true))
+}
 
 use crate::logical::Logical;
 
@@ -69,7 +75,7 @@ pub fn run(plan: &Logical, rows: Vec<Vec<Value>>) -> Result<Vec<Vec<Value>>, Row
         Logical::Filter { input, pred } => {
             let mut kept = Vec::new();
             for row in run(input, rows)? {
-                if eval(pred, &row)? == Value::Bool(true) {
+                if keeps(pred, &row)? {
                     kept.push(row);
                 }
             }
