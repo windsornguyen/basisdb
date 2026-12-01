@@ -26,8 +26,8 @@ use std::fmt::Display;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use basisdb_mvcc::{Events, KeyRange, Pin, Store, Txn, TxnOutcome, Version};
-use basisdb_storage::{Engine, EngineOptions, EnginePin, Error, Snapshot, Snapshots};
+use basisdb_mvcc::{Events, KeyRange, Op, Pin, Store, Txn, TxnOutcome, Version};
+use basisdb_storage::{Engine, EngineOptions, EnginePin, Error, Snapshot, Snapshots, Span};
 use common::crash::CrashStore;
 use common::draw;
 use futures_util::TryStreamExt;
@@ -41,6 +41,7 @@ use object_store::path::Path;
 #[derive(Debug, Clone)]
 enum Entry {
     Apply { version: Version, txn: Txn, outcome: TxnOutcome },
+    Expire { version: Version, span: Span },
     Watermark(Version),
 }
 
@@ -180,6 +181,9 @@ impl Model {
                         .expect("a logged entry replays");
                     assert_eq!(replayed, outcome, "{context}: replay at {version}");
                 }
+                Entry::Expire { version, span } if version > applied => {
+                    engine.apply_range_tombstone(version, span).expect("a logged expiry replays");
+                }
                 Entry::Watermark(below) if below > engine.reader().watermark() => {
                     engine.compact(below).expect("a logged watermark replays");
                 }
@@ -215,6 +219,20 @@ async fn open(objects: &Arc<CrashStore>) -> Result<Engine, Error> {
 
 #[hegel::state_machine]
 impl Model {
+    /// A scheduled delete has the visibility and events of an ordinary range delete.
+    #[rule(weight = 2.0)]
+    fn expire(&mut self, tc: TestCase) {
+        let keys = draw::range(&tc);
+        let span = Span::of(&keys);
+        let version = self.last + 1;
+        let success = vec![Op::DeleteRange { keys }];
+        self.store.apply(version, Txn { success, ..Txn::default() }, Events::Collect).unwrap();
+        self.engine.apply_range_tombstone(version, span.clone()).unwrap();
+        self.last = version;
+        self.log.push(Entry::Expire { version, span });
+        self.check_all("after expiry");
+    }
+
     /// Apply one transaction to both. One draw in eight reuses an old
     /// version, which both must refuse.
     #[rule(weight = 5.0)]

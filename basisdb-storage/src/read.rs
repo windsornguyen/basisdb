@@ -133,7 +133,7 @@ impl View {
         Ok(count)
     }
 
-    async fn next_visible(
+    pub(crate) async fn next_visible(
         &self,
         merged: &mut Merged,
         at: Revision,

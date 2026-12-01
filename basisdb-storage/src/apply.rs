@@ -37,11 +37,7 @@ impl Engine {
         txn: Txn,
         events: Events,
     ) -> Result<TxnOutcome, Error> {
-        self.check_writer()?;
-        let last = self.reader().applied();
-        if version <= last {
-            return Err(Conflict::VersionNotIncreasing { version, last }.into());
-        }
+        let last = self.check_apply_version(version)?;
         check_writes(&txn.success)?;
         check_writes(&txn.failure)?;
         let view = self.shared.view();
@@ -71,6 +67,26 @@ impl Engine {
         // Stable, so the keys one op writes keep their order.
         events.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(TxnOutcome { succeeded, responses, events })
+    }
+
+    /// Apply a committed range tombstone without reading the covered keys.
+    /// Historical event reads expand it into per-key deletes on demand.
+    pub fn apply_range_tombstone(&mut self, version: Revision, span: Span) -> Result<(), Error> {
+        self.check_apply_version(version)?;
+        if !span.is_empty() {
+            self.active().insert_range(span, version);
+        }
+        self.shared.applied.store(version, Ordering::Release);
+        Ok(())
+    }
+
+    fn check_apply_version(&self, version: Revision) -> Result<Revision, Error> {
+        self.check_writer()?;
+        let last = self.reader().applied();
+        if version <= last {
+            return Err(Conflict::VersionNotIncreasing { version, last }.into());
+        }
+        Ok(last)
     }
 }
 
