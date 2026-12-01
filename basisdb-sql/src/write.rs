@@ -64,7 +64,6 @@ impl<'a> Plan<'a> {
         found
     }
 
-    /// Every live key in `range`.
     /// Every live key in `range`. The commit requires none changed or new.
     fn scan(&mut self, range: KeyRange) -> Vec<KeyValue> {
         let newer = Target::Mod(self.pin.version() + 1);

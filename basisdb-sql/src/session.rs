@@ -46,6 +46,11 @@ pub enum Tag {
 /// Runs `statement`, reading only what it needs. Document tables and row
 /// tables may live in different ranges with different leaders, so a node
 /// that can read one serves every statement that needs only that one.
+///
+/// A query first binds against document tables, so a document table shadows
+/// a row table of the same name for SELECT while writes still reach the row
+/// table. CREATE TABLE refuses a document table's name, but ingest does not
+/// yet refuse a row table's name.
 pub async fn execute<D: Catalog + Kv>(db: &D, statement: &Statement) -> Result<Output, ServeError> {
     let (documents, pin) = tokio::join!(db.tables(), db.snapshot());
 
