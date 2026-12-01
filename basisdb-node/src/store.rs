@@ -84,7 +84,13 @@ pub(crate) struct RaftWal {
     /// The highest entry index each segment holds, so a compaction knows which segments it covers.
     highest: BTreeMap<u64, LogIndex>,
     #[cfg(test)]
-    sync_faults: Option<std::sync::mpsc::Receiver<WalError>>,
+    faults: Option<std::sync::mpsc::Receiver<WalFault>>,
+}
+
+#[cfg(test)]
+pub(crate) enum WalFault {
+    Append(WalError),
+    Sync(WalError),
 }
 
 pub(crate) struct RaftStore {
@@ -112,7 +118,7 @@ impl RaftStore {
             compaction_kind,
             highest: BTreeMap::new(),
             #[cfg(test)]
-            sync_faults: None,
+            faults: None,
         };
         let durable = wal.recover(initial)?;
         Ok(Self { staged: Staged { durable }, wal })
@@ -192,10 +198,10 @@ impl Compaction {
 
 impl RaftWal {
     #[cfg(test)]
-    pub(crate) fn install_sync_faults(&mut self) -> std::sync::mpsc::Sender<WalError> {
-        let (faults, sync_faults) = std::sync::mpsc::channel();
-        self.sync_faults = Some(sync_faults);
-        faults
+    pub(crate) fn install_faults(&mut self) -> std::sync::mpsc::Sender<WalFault> {
+        let (sender, faults) = std::sync::mpsc::channel();
+        self.faults = Some(faults);
+        sender
     }
 
     /// §3.8: the record's term, vote and entries are on stable storage before this returns.
@@ -206,6 +212,12 @@ impl RaftWal {
     /// Write records in staged order with one sync: group commit (§10.2.1). A synced
     /// compaction then deletes the segments it covers.
     pub(crate) fn write_all(&mut self, records: &[Record]) -> Result<(), StoreError> {
+        #[cfg(test)]
+        let sync_error = match self.faults.as_ref().and_then(|faults| faults.try_recv().ok()) {
+            Some(WalFault::Append(error)) => return Err(error.into()),
+            Some(WalFault::Sync(error)) => Some(error),
+            None => None,
+        };
         let mut compacted = None;
         for Record { compaction, delta } in records {
             if let Some(compaction) = compaction {
@@ -218,7 +230,7 @@ impl RaftWal {
             self.note(lsn.segment_id, delta);
         }
         #[cfg(test)]
-        if let Some(error) = self.sync_faults.as_ref().and_then(|faults| faults.try_recv().ok()) {
+        if let Some(error) = sync_error {
             return Err(error.into());
         }
         self.wal.sync()?;
@@ -284,6 +296,23 @@ impl RaftWal {
 
 fn decode<T: for<'de> Deserialize<'de>>(payload: &[u8]) -> Result<T, StoreError> {
     postcard::from_bytes(payload).map_err(StoreError::Decode)
+}
+
+#[cfg(test)]
+pub(crate) fn find_wal_entry(
+    wal: &Wal,
+    index: LogIndex,
+) -> Result<Option<basisdb_wal::Lsn>, StoreError> {
+    for stored in wal.records()? {
+        let stored = stored?;
+        if stored.record.kind.get() == RAFT_STATE_KIND {
+            let delta: PersistentDelta = decode(&stored.record.payload)?;
+            if delta.entries.iter().any(|entry| entry.index == index) {
+                return Ok(Some(stored.lsn));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {

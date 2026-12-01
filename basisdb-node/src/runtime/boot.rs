@@ -39,8 +39,8 @@ pub(super) struct Parked {
 
 impl RaftRuntime {
     #[cfg(test)]
-    pub(crate) fn install_wal_sync_faults(&self) -> Option<mpsc::Sender<basisdb_wal::WalError>> {
-        super::lock_std(&self.parked).as_mut().map(|parked| parked.wal.install_sync_faults())
+    pub(crate) fn install_wal_faults(&self) -> Option<mpsc::Sender<crate::store::WalFault>> {
+        super::lock_std(&self.parked).as_mut().map(|parked| parked.wal.install_faults())
     }
 
     /// The Raft state stored for this range, which the node reads from every
