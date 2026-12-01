@@ -413,6 +413,10 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
 /// the leader admits, and never the applier, so replicas whose limits
 /// differ still apply the same log.
 pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), ConnectError> {
+    // A full range must admit deletes so it can reclaim space.
+    if bytes == 0 {
+        return Ok(());
+    }
     let used = range.state.read().await.store.bytes();
     let limit = range.runtime.config().store.max_bytes;
     if used.saturating_add(bytes as u64) > limit {

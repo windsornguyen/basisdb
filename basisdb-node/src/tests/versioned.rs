@@ -20,7 +20,7 @@ use super::cluster::Cluster;
 use super::{not_leader, outcome_unknown, until, wait_for_cluster_leader};
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::StoreConfig;
-use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS};
+use crate::txn::{MAX_TXN_BYTES, MAX_TXN_OPS, admit};
 
 pub(super) const ALL: [usize; 3] = [0, 1, 2];
 
@@ -328,8 +328,8 @@ async fn invariant_txn_limits_admit_what_fits_one_message() -> Result<()> {
 
 /// The invariant: past `max_store_bytes` the leader refuses puts from Txn
 /// and v1 alike, yet admits the delete and compaction that free the space.
-/// The witness is a refused put, an admitted delete and compact, the store
-/// back to zero bytes, and the refused put admitted again.
+/// The witness is refused puts both below and above the limit, an admitted
+/// delete and compact while over the limit, and a successful put after reclaiming space.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -356,6 +356,17 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
     assert_eq!(429, refused.0, "{}", refused.1);
     assert!(refused.1.contains("database is full"), "{}", refused.1);
 
+    // Model a replicated write already admitted under a higher limit.
+    let (accepted, _) = admit(&more)?;
+    let applied = cluster
+        .group(&ALL)
+        .propose(KvCommand::Txn { client_id: 0, sequence: 0, txn: accepted })
+        .await?;
+    assert!(matches!(applied, KvApplyResult::Txn(response) if response.succeeded));
+    let refused =
+        cluster.group(&ALL).call(|node| cluster.apis[node].txn_apply(more.clone())).await?;
+    assert_refused(refused, ErrorCode::ResourceExhausted, "database is full: 10012 of 8192 bytes");
+
     let delete = DeleteRangeOp {
         key: b"full/".to_vec(),
         range_end: b"full0".to_vec(),
@@ -378,7 +389,6 @@ async fn invariant_full_store_refuses_puts_and_admits_deletes() -> Result<()> {
         let bytes = || async { Ok(cluster.states[node].read().await.store.bytes() == 0) };
         until(&[&cluster.runtimes[node]], bytes).await?;
     }
-    let more = TxnRequest { success: vec![put(b"full/b", &[2; 4000])], ..Default::default() };
     assert!(txn(&cluster, &ALL, more).await?.succeeded);
     Ok(())
 }
