@@ -67,6 +67,13 @@ impl RaftRuntime {
         consensus.id = member.node();
         let (store, stale) = open_store(&config, &consensus, &boot)?;
         let mut persistent = store.persistent().clone();
+        let gc = config.run_store_dir.as_ref().map(|root| {
+            super::snapshot_gc::SnapshotGc::new(
+                root.join("ranges").join(range.to_string()).join("shared"),
+                member.node().0.to_string(),
+            )
+        });
+        let _snapshot_hold = super::snapshot_gc::SnapshotGc::acquire(gc.clone()).await?;
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
         let saved = crate::snapshot::read(&config.snapshot_dir())?;
         let mut runs = super::runs::RunStore::open(&config, range, member).await?;
@@ -112,7 +119,16 @@ impl RaftRuntime {
             ended: watch::Sender::new(false),
             stopped: StdMutex::new(None),
         });
-        let snapshot = SnapshotFile::new(config.snapshot_dir(), node.snapshot_meta().index);
+        let mut snapshot = SnapshotFile::new(config.snapshot_dir(), node.snapshot_meta().index);
+        snapshot.gc = gc;
+        if let Some(gc) = &snapshot.gc {
+            let _hold = gc.hold()?;
+            if let Some(digest) = super::snapshot_gc::SnapshotGc::digest(
+                &crate::snapshot::current_path(&snapshot.dir),
+            )? {
+                gc.protect(None, digest)?;
+            }
+        }
         let (staged, wal) = store.split();
         Ok(Self {
             config,

@@ -103,6 +103,7 @@ impl PeerTransport {
         from: NodeId,
         term: Term,
         path: PathBuf,
+        gc: Option<crate::runtime::snapshot_gc::SnapshotGc>,
     ) {
         let Some(addr) = self.address(to) else {
             warn!(to = to.0, "failed to send Raft snapshot to a node with no known address");
@@ -111,6 +112,14 @@ impl PeerTransport {
         };
         let transport = self.clone();
         tokio::spawn(async move {
+            let hold = match crate::runtime::snapshot_gc::SnapshotGc::acquire(gc).await {
+                Ok(hold) => hold,
+                Err(error) => {
+                    warn!(%error, "could not protect snapshot transfer");
+                    transport.report(range, (to, SnapshotOutcome::Failed));
+                    return;
+                }
+            };
             let (key, delay) = (&transport.key, transport.snapshot_chunk_delay);
             let envelope = Envelope { range, from, raft_addr: transport.raft_addr, term };
             let outcome = match post_snapshot(addr, key, &envelope, &path, delay).await {
@@ -124,6 +133,7 @@ impl PeerTransport {
                 }
             };
             transport.report(range, (to, outcome));
+            drop(hold);
         });
     }
 }
