@@ -8,7 +8,8 @@ checks, the randomness it draws and the faults it stops.
 
 Each property prints one JSON line to stdout the first time it holds and the
 first time it fails, so a long run logs every property without logging every
-call. A failed `always` or a reached `unreachable` makes the process exit 1
+call. BASISDB_PROPERTY_LOG=every prints a line for every call instead, so a
+run can be counted. A failed `always` or a reached `unreachable` makes the process exit 1
 when it ends, so the smoke and Jepsen scripts fail on it. A run submitted to
 the fault-injection service replaces this module with one that reports to the
 service."""
@@ -26,6 +27,7 @@ Details = Mapping[str, object] | None
 Kind = Literal["always", "sometimes", "reachable", "unreachable"]
 
 _lock = Lock()
+_every = os.environ.get("BASISDB_PROPERTY_LOG") == "every"
 _reported: set[tuple[str, bool]] = set()
 _violated = False
 
@@ -33,7 +35,7 @@ _violated = False
 def _report(kind: Kind, message: str, holds: bool, details: Details) -> None:
     global _violated
     with _lock:
-        if (message, holds) in _reported:
+        if (message, holds) in _reported and not _every:
             return
         _reported.add((message, holds))
         if not holds and kind in ("always", "unreachable"):
