@@ -112,6 +112,8 @@ pub(crate) struct KvState {
     /// A received snapshot references the checkpoint by its digest.
     #[serde(skip)]
     pub(crate) snapshot_runs: Option<[u8; 32]>,
+    #[serde(skip)]
+    pub(crate) snapshot_hold: Option<Arc<fs_err::File>>,
     /// The index of the last applied entry. Entries that write no key leave
     /// the store's version behind it.
     pub(crate) applied: LogIndex,

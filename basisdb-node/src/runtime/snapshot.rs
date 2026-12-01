@@ -23,12 +23,13 @@ use crate::store::sync_dir;
 /// a newer snapshot.
 pub(super) struct SnapshotFile {
     pub(super) dir: PathBuf,
+    pub(super) gc: Option<super::snapshot_gc::SnapshotGc>,
     index: StdMutex<LogIndex>,
 }
 
 impl SnapshotFile {
     pub(super) fn new(dir: PathBuf, index: LogIndex) -> Self {
-        Self { dir, index: StdMutex::new(index) }
+        Self { dir, index: StdMutex::new(index), gc: None }
     }
 
     /// Rename the synced snapshot `file` through `index` into place unless a newer one is
@@ -39,7 +40,21 @@ impl SnapshotFile {
             if *current >= index {
                 return Ok(());
             }
+            let digest = if let Some(gc) = &self.gc {
+                let digest = super::snapshot_gc::SnapshotGc::digest(file)?
+                    .ok_or(snapshot::SnapshotError::StoreMismatch)?;
+                let previous =
+                    super::snapshot_gc::SnapshotGc::digest(&snapshot::current_path(&self.dir))?;
+                gc.protect(previous, digest)?;
+                Some(digest)
+            } else {
+                None
+            };
             snapshot::place(&self.dir, file)?;
+            sync_dir(&self.dir).map_err(snapshot::SnapshotError::Io)?;
+            if let (Some(gc), Some(digest)) = (&self.gc, digest) {
+                gc.protect(None, digest)?;
+            }
             *current = index;
         }
         sync_dir(&self.dir).map_err(snapshot::SnapshotError::Io)?;
@@ -59,10 +74,12 @@ impl RaftRuntime {
             return Err(RuntimeError::Failed);
         }
         let path = incoming.path().to_path_buf();
+        let hold = super::snapshot_gc::SnapshotGc::acquire(self.snapshot.gc.clone()).await?;
         // Decoding a whole state is long blocking work, and the receive holds the file until then.
-        let (_, state) = tokio::task::spawn_blocking(move || snapshot::read_file(&path))
+        let (_, mut state) = tokio::task::spawn_blocking(move || snapshot::read_file(&path))
             .await
             .map_err(|_| RuntimeError::WorkerPanicked)??;
+        state.snapshot_hold = hold.map(std::sync::Arc::new);
         if state.snapshot_runs.is_some() != self.config.run_store_dir.is_some() {
             return Err(snapshot::SnapshotError::StoreMismatch.into());
         }

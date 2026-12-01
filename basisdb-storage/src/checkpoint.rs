@@ -5,9 +5,11 @@
 
 //! Shared snapshots name immutable objects by SHA-256.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures_util::TryStreamExt;
 use object_store::path::Path;
 use object_store::{CopyMode, CopyOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions};
 use sha2::{Digest, Sha256};
@@ -86,6 +88,45 @@ impl Engine {
 }
 
 impl RunCheckpoint {
+    /// Collect shared objects unreachable from protected snapshots. The caller
+    /// must exclude concurrent publication, restore, and changes to protection.
+    pub async fn collect_shared(
+        &self,
+        shared_root: &Path,
+        protected: &[[u8; 32]],
+    ) -> Result<(), Error> {
+        let store = &*self.shared.store;
+        let mut live = HashSet::new();
+        for digest in protected {
+            let path = shared_root.clone().join(SNAPSHOTS).join(hex(digest));
+            let got = store.get(&path).await.map_err(|error| Error::store(&path, error))?;
+            let bytes = got.bytes().await.map_err(|error| Error::store(&path, error))?;
+            if Sha256::digest(&bytes).as_slice() != digest {
+                return Err(Error::corrupt(&path, Corruption::FileDigest));
+            }
+            let manifest =
+                Manifest::decode(&bytes).map_err(|reason| Error::corrupt(&path, reason))?;
+            live.insert(path);
+            live.extend(
+                manifest.runs.iter().map(|file| join_path(shared_root, &shared_run(&file.sha256))),
+            );
+        }
+        for directory in [SNAPSHOTS, RUNS] {
+            let prefix = shared_root.clone().join(directory);
+            let objects: Vec<_> = store
+                .list(Some(&prefix))
+                .try_collect()
+                .await
+                .map_err(|error| Error::store(&prefix, error))?;
+            for object in objects {
+                if !live.contains(&object.location) {
+                    crate::engine::delete(store, &object.location).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Copy runs to a shared root disjoint from every replica's private root,
     /// then publish the manifest. The returned digest addresses the manifest.
     pub async fn publish(&self, shared_root: &Path) -> Result<[u8; 32], Error> {

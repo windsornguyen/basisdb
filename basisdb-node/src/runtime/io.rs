@@ -42,7 +42,14 @@ impl Io for Disk {
     fn send_snapshot(&mut self, to: NodeId, term: Term) {
         let path = crate::snapshot::current_path(&self.snapshot.dir);
         let from = self.member.node();
-        self.shared.transport.send_snapshot(self.shared.range, to, from, term, path);
+        self.shared.transport.send_snapshot(
+            self.shared.range,
+            to,
+            from,
+            term,
+            path,
+            self.snapshot.gc.clone(),
+        );
     }
 
     fn write(&mut self, seq: u64, record: Record, durable: &Persistent) {

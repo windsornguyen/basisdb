@@ -278,15 +278,21 @@ pub(super) fn write_images(
     executor: &tokio::runtime::Handle,
 ) -> Result<(), RuntimeError> {
     while let Ok(job) = images.recv() {
-        let image = match job {
-            ImageJob::Memory(image) => image,
+        let hold = snapshot.gc.as_ref().map(super::snapshot_gc::SnapshotGc::hold).transpose()?;
+        let (image, published) = match job {
+            ImageJob::Memory(image) => (image, None),
             ImageJob::Runs(meta, checkpoint, root) => {
-                Image::reference(meta, executor.block_on(checkpoint.publish(&root))?)
+                let image = Image::reference(meta, executor.block_on(checkpoint.publish(&root))?);
+                (image, Some((checkpoint, root)))
             }
         };
         let index = image.meta.index;
         let temp = crate::snapshot::write_temp(&snapshot.dir, &image)?;
         snapshot.place(&temp, index)?;
+        drop(hold);
+        if let (Some(gc), Some((checkpoint, root))) = (&snapshot.gc, published) {
+            gc.collect(&checkpoint, &root, executor)?;
+        }
         imaging.store(false, Ordering::Release);
         let _ = inputs.send(Input::Compacted(index));
     }

@@ -18,6 +18,7 @@ mod ready;
 mod retention;
 mod runs;
 mod snapshot;
+pub(crate) mod snapshot_gc;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
