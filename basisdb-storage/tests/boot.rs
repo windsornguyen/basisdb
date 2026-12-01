@@ -275,6 +275,75 @@ async fn reclaim_expired_part_of_run_and_replay_delete_events() {
     assert_eq!(value.record.value, Value::Bytes(b"backfill".to_vec()));
 }
 
+/// Reclaiming a month of daily runs to one week frees their stored bytes.
+#[tokio::test]
+async fn reduce_a_month_of_runs_to_one_week_on_disk() {
+    const DAYS: u64 = 30;
+    const KEEP: u64 = 7;
+    const ROWS: u64 = 32;
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    let directory = tempfile::tempdir().unwrap();
+    let backing = object_store::local::LocalFileSystem::new_with_prefix(directory.path())
+        .unwrap()
+        .with_fsync(true);
+    let spy = Arc::new(SpyStore::new(Arc::new(backing)));
+    let root = Path::from("replica");
+    let options = EngineOptions::default();
+    let open = || Engine::open(spy.clone(), root.clone(), options.clone());
+    let key = |timestamp: u64| [b"log/".as_slice(), &timestamp.to_be_bytes()].concat();
+    let mut engine = open().await.unwrap();
+    for day in 0..DAYS {
+        let success = (0..ROWS)
+            .map(|row| Op::Put {
+                key: key(day * DAY_MS + row),
+                value: Value::Bytes(vec![42; 4096]),
+            })
+            .collect();
+        engine.apply(day + 1, Txn { success, ..Txn::default() }, Events::Skip).await.unwrap();
+        engine.flush(day + 1).await.unwrap();
+    }
+    let cutoff = key((DAYS - KEEP) * DAY_MS);
+    let before: u64 = engine.manifest().runs.iter().map(|file| file.bytes).sum();
+    let expired: Vec<_> = engine
+        .manifest()
+        .runs
+        .iter()
+        .filter(|file| file.keys.end.as_ref().is_some_and(|end| end <= &cutoff))
+        .map(|file| format!("replica/{}", file.location))
+        .collect();
+    assert_eq!(expired.len() as u64, DAYS - KEEP);
+    drop(engine);
+
+    let revision = DAYS + 1;
+    let mut engine = open().await.unwrap();
+    let span = Span { start: b"log/".to_vec(), end: Some(cutoff.clone()) };
+    engine.apply_range_tombstone(revision, span.clone()).unwrap();
+    assert_eq!(spy.count_prefix("replica/runs/"), 0);
+    engine.compact(revision).unwrap();
+    engine.flush(revision).await.unwrap();
+    engine.compact_runs(0..engine.manifest().runs.len()).await.unwrap();
+    for location in expired {
+        assert_eq!(spy.count(&location), 2, "{location} only had its metadata read");
+    }
+    let remaining: Vec<_> = spy.list(Some(&root.clone().join("runs"))).try_collect().await.unwrap();
+    let after: u64 = remaining.iter().map(|file| file.size).sum();
+    assert!(after * 4 <= before, "month bytes {before}, retained bytes {after}");
+    drop(engine);
+
+    let engine = open().await.unwrap();
+    let expired = engine.reader().scan(&span, revision, 1).await.unwrap();
+    assert_eq!(expired.kvs, Vec::new());
+    let retained = engine.reader().scan(&Span::all(), revision, usize::MAX).await.unwrap();
+    let original = Value::Bytes(vec![42; 4096]);
+    assert!(retained.kvs.iter().all(|entry| entry.record.value == original));
+    let keys: Vec<_> = retained.kvs.into_iter().map(|entry| entry.key).collect();
+    let expected: Vec<_> = (DAYS - KEEP..DAYS)
+        .flat_map(|day| (0..ROWS).map(move |row| key(day * DAY_MS + row)))
+        .collect();
+    assert_eq!(keys, expected);
+}
+
 #[tokio::test]
 async fn prune_older_manifests_across_crash() {
     let backing: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
