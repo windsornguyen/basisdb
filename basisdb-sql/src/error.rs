@@ -25,6 +25,16 @@ pub enum SqlError {
     AggregateNotAllowed(&'static str),
     #[error("The argument of {clause} must be boolean, not {ty}.")]
     NotBoolean { clause: &'static str, ty: LType },
+    #[error("Column {0} is named more than once.")]
+    DuplicateColumn(String),
+    #[error("{0}")]
+    InvalidTableDefinition(String),
+    #[error(
+        "The table name {0} must be lower-case letters, digits and underscores, starting with a letter or underscore, at most 63 bytes."
+    )]
+    InvalidName(String),
+    #[error("Column {column} is of type {expected} but the expression is of type {found}.")]
+    DatatypeMismatch { column: String, expected: LType, found: LType },
 }
 
 impl SqlError {
@@ -37,7 +47,10 @@ impl SqlError {
             Self::UnknownColumn(_) => "42703",
             Self::Operator { .. } => "42883",
             Self::Ungrouped(_) | Self::AggregateNotAllowed(_) => "42803",
-            Self::NotBoolean { .. } => "42804",
+            Self::NotBoolean { .. } | Self::DatatypeMismatch { .. } => "42804",
+            Self::DuplicateColumn(_) => "42701",
+            Self::InvalidTableDefinition(_) => "42P16",
+            Self::InvalidName(_) => "42602",
         }
     }
 }
