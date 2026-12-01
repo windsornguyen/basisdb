@@ -161,6 +161,7 @@ class LivenessRules:
             node: Delivery(url, key, revision) for node, url in enumerate(replicas(), 1)
         }
         self.check_members(key, revision, deliveries)
+        self.check_retention()
 
     def write_within_bound(self, key: bytes) -> int | None:
         """The revision of a put that commits within the bound, freeing the
@@ -243,11 +244,33 @@ class LivenessRules:
             "A fresh watch on every member receives a committed write",
             {"range": holding.range_id, "revision": revision, "missing": missing},
         )
-        for group in groups.values():
+        for start, group in groups.items():
             if JOINING_NODE in group.voters + group.learners:
                 LivenessRules.check_joining_node(group)
-            digests = agree(group.leader, group.range_id)
-            check_agreement(group.leader, digests, "Replicas are compared after faults stop")
+            LivenessRules.check_digests(group, start)
+
+    @staticmethod
+    def check_digests(group: Members, start: bytes) -> None:
+        """Compare every member at a fresh revision before retention compacts it."""
+        outcome: dict[str, object] = {"range": group.range_id}
+
+        def compared() -> bool:
+            try:
+                at = run(0, lambda url: progress(url, start), start)
+            except Unavailable:
+                return False
+            digests = agree(at.applied, group.range_id)
+            outcome.update(revision=at.applied, digests=digests)
+            if not set(group.voters + group.learners).issubset(digests):
+                return False
+            check_agreement(at.applied, digests, "Replicas are compared after faults stop")
+            return True
+
+        properties.always(
+            until(BOUND_SECONDS, compared),
+            "Every member serves a digest after faults stop",
+            outcome,
+        )
 
     @staticmethod
     def check_joining_node(group: Members) -> None:

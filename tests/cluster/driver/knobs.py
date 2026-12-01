@@ -47,10 +47,18 @@ def draw(integer: Draw) -> Knobs:
 
 def write(node: int, knobs: Knobs) -> None:
     """Write the node's file whole, so a node never starts from half of it."""
+    retention = ""
+    if os.environ.get("BASISDB_RETENTION") == "1":
+        retention = (
+            'run_store_dir = "/runs"\n'
+            '[[storage.prefix_retention]]\nprefix = "retention/"\n'
+            'retention = "7d"\nperiod = "1s"\n'
+        )
     lines = (
         f"snapshot_entries = {knobs.snapshot_entries}\n"
         f"retain_versions = {knobs.retain_versions}\n"
         f"max_store_bytes = {knobs.max_store_bytes}\n"
+        f"{retention}"
         f"[testing]\nwatch_buffer = {knobs.watch_buffer}\n"
     )
     partial = KNOBS / f"node-{node}.toml.partial"
