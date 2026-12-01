@@ -36,7 +36,7 @@ impl Kv for KvApi {
 
 /// The Txn RPC request that runs `txn`. SQL writes only put bytes, delete
 /// ranges, and compare revisions.
-fn request_of(txn: &Txn) -> Result<TxnRequest, KvError> {
+pub(crate) fn request_of(txn: &Txn) -> Result<TxnRequest, KvError> {
     if !txn.failure.is_empty() {
         return Err(KvError::Internal("a SQL transaction has no failure branch".into()));
     }
