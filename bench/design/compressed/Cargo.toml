@@ -1,0 +1,17 @@
+[package]
+name = "design-compressed"
+version = "0.1.0"
+license = "MIT"
+publish = false
+edition = "2021"
+
+[dependencies]
+bitpacking = "0.9"
+rand = "0.8"
+bytemuck = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[workspace]

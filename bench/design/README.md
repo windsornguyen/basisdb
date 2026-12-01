@@ -11,6 +11,7 @@ records what it measured. None is part of the workspace or the product.
 | `codecs` | Does bit-packing beat zstd for integer columns? | Yes, 24x to 81x faster decode |
 | `selfsort` | Does sorting each segment by its low-cardinality columns pay? | Yes, grouped counts read runs instead of rows |
 | `seal` | How cheap can that sort be? | A counting sort cuts the seal premium from 17 ms to 4 ms |
+| `compressed` | Can filters run on bit-packed codes without decoding? | Yes, 1.4x to 2.1x faster with AVX-512 |
 
 Run any experiment from its directory:
 
@@ -18,4 +19,4 @@ Run any experiment from its directory:
 cargo run --release
 ```
 
-`codecs`, `selfsort` and `seal` were measured with `RUSTFLAGS='-C target-cpu=native'`.
+`codecs`, `selfsort`, `seal` and `compressed` were measured with `RUSTFLAGS='-C target-cpu=native'`.
