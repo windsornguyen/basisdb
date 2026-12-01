@@ -7,6 +7,7 @@
 //! and on an oracle, SQLite or Postgres, and every outcome must agree.
 
 pub mod engine;
+pub mod exec;
 pub mod generate;
 
 use engine::{Engine, Outcome, agree};

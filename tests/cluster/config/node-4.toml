@@ -3,6 +3,7 @@ id = 4
 host = "10.237.0.14"
 client_port = 19090
 raft_port = 19091
+sql_port = 5433
 
 [durability]
 disk = "stable"

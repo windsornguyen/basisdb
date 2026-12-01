@@ -1,7 +1,12 @@
+# The node image, built first, holds the SQL checker the driver runs.
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE} AS node
+
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends curl jq openssl \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir hegeltest==0.5.3
+COPY --from=node /usr/local/bin/bdb-sqlcheck /usr/local/bin/
 WORKDIR /driver
 COPY *.py ./
 COPY --chmod=755 first_start_workload serial_driver_wait /opt/harness/test/v1/main/

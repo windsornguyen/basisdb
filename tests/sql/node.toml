@@ -1,0 +1,25 @@
+[node]
+id = 1
+host = "127.0.0.1"
+listen = "0.0.0.0"
+client_port = 19090
+raft_port = 19091
+sql_port = 5433
+
+[storage]
+data_dir = "/data"
+
+[durability]
+disk = "stable"
+
+[cluster]
+raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+peers = [
+  { id = 1, host = "127.0.0.1", client_port = 19090, raft_port = 19091 },
+]
+
+[auth]
+mode = "token"
+# Digests of the fixed test tokens in tests/cluster/driver/kv.py.
+client_token_sha256 = "2a8abfa8cb9906290437854193ca6bca41d4d4e26d1d454bd66a35158095e737"
+admin_token_sha256 = "8588cdfcd6d2b0d521bcf0bf5e7017c06a3f4a10a172d9af1436205e3af205ad"

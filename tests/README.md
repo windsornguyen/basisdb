@@ -94,6 +94,32 @@ a client identity. Python and Jepsen verify node names and present the client
 certificate. All certificate material belongs to the test volume and is
 removed with the run. These CAs and identities are for isolated tests only.
 
+## SQL
+
+Each cluster node serves SQL over the Postgres protocol on port 5433, with the
+client token as the password. The range from `s/` holds every SQL key, under
+`sql/`, so its leader serves statements on SQL tables. CREATE TABLE, and a
+statement naming a table that is not a SQL table, also read the list of
+ingested tables, which the first range holds, so they need a node that leads
+both. A node that cannot read what a statement needs refuses with SQLSTATE
+`57P03` before it reads or writes.
+
+`tests/sql/` compares BasisDB with Postgres and SQLite on one node:
+
+```sh
+tests/cluster/build.sh
+tests/sql/diff.sh 200
+```
+
+For each seed, `bdb-sqlcheck diff` generates a stream of statements and runs
+each on BasisDB and on Postgres, then on BasisDB and on SQLite, and stops at
+the first outcome that differs. Postgres runs in the C locale, so text compares
+bytewise as in BasisDB. The script prints every stream's report, then how
+many streams of each oracle matched, were cut short by an outcome the checker
+cannot know, and mismatched. Nothing injects faults here, so it exits 1 on
+any stream cut short as well as on any mismatch. `bdb-sqlcheck exec --target URL SQL` runs one statement and prints
+`{"ok", "rows", "affected", "sqlstate", "message"}` as one JSON line.
+
 ## Fault-injection runs
 
 The same Compose config runs under a fault-injection service, which injects
@@ -166,6 +192,29 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 | `fill_store` | Puts values of up to 64 KiB until the store refuses one, and sometimes deletes them all | `A put is refused because the store is full` |
 | `slow_watch` | Watches a drawn range from up to 2,000 revisions back on a thread, pausing up to 5 ms between messages | `A watcher lags 1,000 revisions and catches up`, `A compaction passes a live watch`, `A follower installs a snapshot while a watch is open on it` |
 | `eventually` | Now and then, in a group of its own: stops faults, waits for every replica, then checks within 10 s each that a write commits, a fresh watch on every member receives it, no member campaigns, every member applies through the leader's index and node 4 agrees on its membership, and that replicas agree. It then ends the timeline | `The liveness check ran` and one `always` each |
+
+The SQL rules run statements through `bdb-sqlcheck exec` on the nodes in a
+drawn order, moving on while a node answers `57P03`. A `40001` conflict wrote
+nothing and the rule skips. A `40003`, a lost connection or a call past 30 s
+may have applied, so it counts as possibly applied and never as success or
+failure. Any other refusal fails `A valid SQL statement is never refused`,
+unless the rule expects that code as an answer, such as `42P07` when it
+creates a table that may exist. A checker that crashes fails it too, so a
+rule cannot stop checking without a failed property.
+
+| Rule | What it does | Properties |
+|---|---|---|
+| `sql_transfer` | Moves a drawn amount between two of 8 accounts that open at 100, in one UPDATE | `A SQL transfer commits` |
+| `sql_audit` | Sums the bank | `SQL transfers conserve the bank's total`, `A SQL audit reads the bank` |
+| `sql_increment` | Increments one of 4 counters, then reads it: at least the increments acknowledged before the read, at most those that may have applied by its end | `SQL increments are never lost or invented`, `A SQL counter is read after an increment` |
+| `sql_increment` | Also compares each read with the largest value any read completed before it started | `SQL reads never go back in time`, `A SQL read is checked against an earlier read` |
+| `sql_unique` | Inserts a key that other workers draw too, then counts it | `A primary key holds at most one row`, `An acknowledged SQL insert is readable`, `A SQL primary key is checked after an insert` |
+| `sql_insert_fresh`, `sql_read_fresh` | Inserts a new key, then reads an acknowledged one, asking the node that wrote it last | `SQL reads see every acknowledged write`, `A SQL read on another node sees an acknowledged write` |
+| `sql_delete_fresh`, `sql_read_deleted` | Deletes an acknowledged key, then counts a key whose delete was acknowledged | `A deleted SQL row never comes back`, `A deleted SQL row is checked` |
+| `sql_refused_insert` | Inserts two new ids around one already taken, expects `23505`, then counts the new ids | `A refused SQL statement writes nothing`, `A refused SQL statement is checked` |
+| `sql_drop`, `sql_read_dropped` | Creates, fills and drops a table, then runs a statement on a dropped one | `A dropped table is never readable`, `A dropped SQL table is checked` |
+| `sql_skew` | Inserts a fresh pair of rows, runs two updates whose predicates each read the row the other writes at once on one node, then reads and deletes the pair | `Concurrent predicate updates are serializable`, `Concurrent predicate updates are checked`, `A concurrent predicate update conflicts` |
+| `sql_differential` | Runs 30 generated statements on a serving node and on SQLite, until an outcome is unknown | `SQL answers match SQLite`, `SQL answers match SQLite under faults` |
 
 `BASISDB_EVENTUALLY=off` turns the eventually off, as `soak.sh` does, and
 `BASISDB_EVENTUALLY_AFTER=<seconds>` runs it after that much workload.

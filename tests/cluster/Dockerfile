@@ -19,13 +19,15 @@ RUN --mount=type=cache,id=basisdb-cargo-registry,target=/usr/local/cargo/registr
         linker=x86_64-linux-gnu-gcc; strip_binary=x86_64-linux-gnu-strip; \
     fi; \
     target=x86_64-unknown-linux-gnu; \
-    cargo build --locked --release --bin bdb --target "$target" \
+    cargo build --locked --release --bin bdb --bin bdb-sqlcheck --target "$target" \
         --config "target.$target.linker = \"$linker\"" \
-    && "$strip_binary" -o /usr/local/bin/bdb "target/$target/release/bdb"
+    && for binary in bdb bdb-sqlcheck; do \
+        "$strip_binary" -o "/usr/local/bin/$binary" "target/$target/release/$binary"; \
+    done
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /usr/local/bin/bdb /usr/local/bin/
+COPY --from=build /usr/local/bin/bdb /usr/local/bin/bdb-sqlcheck /usr/local/bin/
 COPY --chmod=755 tests/cluster/start-node.sh /usr/local/bin/start-node
 ENTRYPOINT ["bdb", "start", "--config", "/etc/basisdb.toml"]

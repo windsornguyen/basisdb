@@ -8,6 +8,7 @@
 #![allow(clippy::print_stdout, clippy::exit)]
 
 use basisdb_sqltest::engine::{Engine, InProcess, Pg, Sqlite};
+use basisdb_sqltest::exec::exec;
 use basisdb_sqltest::{Verdict, check};
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result};
@@ -42,6 +43,13 @@ enum Command {
         #[arg(long, default_value = "t")]
         prefix: String,
     },
+    /// Run one statement on a `postgres://` URL and print what it did as
+    /// one JSON line. Exits 0 when it succeeded and 1 when it did not.
+    Exec {
+        #[arg(long)]
+        target: String,
+        sql: String,
+    },
 }
 
 fn engine(spec: &str) -> Result<Box<dyn Engine>> {
@@ -53,11 +61,34 @@ fn engine(spec: &str) -> Result<Box<dyn Engine>> {
 }
 
 fn main() -> Result<()> {
-    let Command::Diff { target, oracle, seed, steps, prefix } = Cli::parse().command;
-    let (mut target, mut oracle) = (engine(&target)?, engine(&oracle)?);
+    match Cli::parse().command {
+        Command::Diff { target, oracle, seed, steps, prefix } => {
+            diff(&target, &oracle, seed, steps, &prefix)
+        }
+        Command::Exec { target, sql } => {
+            let answer = exec(&target, &sql).into_diagnostic()?;
+            println!("{}", serde_json::to_string(&answer).into_diagnostic()?);
+            std::process::exit(i32::from(!answer.ok))
+        }
+    }
+}
+
+fn diff(target: &str, oracle: &str, seed: u64, steps: usize, prefix: &str) -> Result<()> {
+    // An engine that cannot connect ran nothing, so the run says nothing either way.
+    let (mut target, mut oracle) = match (engine(target), engine(oracle)) {
+        (Ok(target), Ok(oracle)) => (target, oracle),
+        (Err(e), _) | (_, Err(e)) => {
+            let verdict = Verdict::Inconclusive { steps: 0, reason: e.to_string() };
+            return report(seed, &verdict);
+        }
+    };
     let verdict =
-        check(&mut *target, &mut *oracle, &mut StdRng::seed_from_u64(seed), &prefix, steps);
-    let (code, report) = match &verdict {
+        check(&mut *target, &mut *oracle, &mut StdRng::seed_from_u64(seed), prefix, steps);
+    report(seed, &verdict)
+}
+
+fn report(seed: u64, verdict: &Verdict) -> Result<()> {
+    let (code, report) = match verdict {
         Verdict::Agree { steps, tally } => {
             (0, serde_json::json!({ "seed": seed, "steps": steps, "tally": tally }))
         }
