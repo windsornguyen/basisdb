@@ -79,6 +79,8 @@ pub enum Error {
     CheckpointRequired,
     #[error("Checkpoint revision {through} does not match the applied revision {applied}.")]
     CheckpointOutOfDate { through: Revision, applied: Revision },
+    #[error("The received checkpoint precedes the engine's applied revision or watermark.")]
+    StaleCheckpoint,
     #[error("A flush through revision {through} is already pending.")]
     FlushPending { through: Revision },
     #[error("The written flush does not belong to this engine's pending flush.")]

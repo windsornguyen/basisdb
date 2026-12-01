@@ -348,3 +348,42 @@ async fn commit_checkpoint_with_its_run() {
     engine.compact_runs(0..1).await.unwrap();
     assert_eq!(&*open().await.unwrap().manifest().checkpoint, b"two");
 }
+
+/// A captured snapshot survives compaction and can be restored by digest.
+#[tokio::test]
+async fn restore_shared_checkpoint_after_source_sweeps() {
+    let store = Arc::new(InMemory::new());
+    let options = EngineOptions::default();
+    let shared = Path::from("shared");
+    let follower = Path::from("follower");
+    let mut leader = Engine::open(store.clone(), "leader".into(), options.clone()).await.unwrap();
+    leader.apply(1, put(&[(b"k", b"first")]), Events::Skip).await.unwrap();
+    let written = leader.freeze_checkpoint(1, b"state".to_vec()).unwrap().write().await.unwrap();
+    leader.install_flush(written).await.unwrap();
+    let snapshot = leader.capture_checkpoint().unwrap();
+
+    leader.apply(2, put(&[(b"k", b"second")]), Events::Skip).await.unwrap();
+    let written = leader.freeze_checkpoint(2, b"next".to_vec()).unwrap().write().await.unwrap();
+    leader.install_flush(written).await.unwrap();
+    leader.compact_runs(0..2).await.unwrap();
+    let digest = snapshot.publish(&shared).await.unwrap();
+    assert_eq!(snapshot.publish(&shared).await.unwrap(), digest);
+    drop(snapshot);
+    leader.sweep().await.unwrap();
+
+    let open = || Engine::open(store.clone(), follower.clone(), options.clone());
+    let mut replica = open().await.unwrap();
+    replica.restore_checkpoint(&shared, digest).await.unwrap();
+    assert_eq!(replica.reader().applied(), 1);
+    let version = open().await.unwrap();
+    assert_eq!(&*version.manifest().checkpoint, b"state");
+    assert_eq!(
+        version.reader().get(b"k", 1).await.unwrap().unwrap().record.value,
+        Value::Bytes(b"first".to_vec())
+    );
+    replica.apply(2, put(&[(b"k", b"second")]), Events::Skip).await.unwrap();
+    assert!(matches!(
+        replica.restore_checkpoint(&shared, digest).await,
+        Err(Error::StaleCheckpoint)
+    ));
+}

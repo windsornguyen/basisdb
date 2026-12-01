@@ -16,6 +16,7 @@
 mod apply;
 mod block;
 mod cache;
+mod checkpoint;
 mod codec;
 mod compact;
 mod document;
@@ -37,6 +38,7 @@ mod writer;
 use basisdb_core::SharedString;
 use serde::{Deserialize, Serialize};
 
+pub use checkpoint::RunCheckpoint;
 pub use engine::{Engine, EngineOptions, EnginePin, Reader};
 pub use error::{Corruption, Error};
 pub use flush::{Compacted, Compaction, FrozenFlush, WrittenFlush};
