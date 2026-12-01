@@ -55,10 +55,10 @@ SKEW_A = "UPDATE skew SET b = 1, n = n + 1 WHERE grp = {g} AND a = 1"
 SKEW_B = "UPDATE skew SET a = 1, n = n + 10 WHERE grp = {g} AND b = 1"
 # The pair's n by which updates were acknowledged, A then B.
 SKEW_OUTCOMES = {
-    (True, True): [[["10"], ["11"]], [["11"], ["1"]]],
-    (True, False): [[["0"], ["1"]]],
-    (False, True): [[["10"], ["0"]]],
-    (False, False): [[["0"], ["0"]]],
+    (True, True): [["10", "11"], ["11", "1"]],
+    (True, False): [["0", "1"]],
+    (False, True): [["10", "0"]],
+    (False, False): [["0", "0"]],
 }
 MAX_REMEMBERED = 256
 
@@ -371,12 +371,13 @@ class SqlRules:
         # Only a commit or a conflict says whether an update applied.
         if any(not answer.ok and answer.sqlstate != CONFLICT for answer in (a, b)):
             return
-        read = run(order(case), f"SELECT n FROM skew WHERE grp = {g} ORDER BY id")
+        read = run(order(case), f"SELECT id, n FROM skew WHERE grp = {g} ORDER BY id")
         if not read.ok:
             return
-        details = {"group": g, "a": a.details(), "b": b.details(), "read": read.details()}
+        n = [row[1] for row in read.rows]
+        details = {"group": g, "n": n, "a": a.details(), "b": b.details(), "read": read.details()}
         properties.always(
-            read.rows in SKEW_OUTCOMES[(a.ok, b.ok)],
+            n in SKEW_OUTCOMES[(a.ok, b.ok)],
             "Concurrent predicate updates are serializable",
             details,
         )
