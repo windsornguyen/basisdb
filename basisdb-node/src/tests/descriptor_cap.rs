@@ -24,8 +24,6 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::listener::{Capped, Connection};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// Refusals a fresh client may meet while the server drops the released socket.
-const FRESH_ATTEMPTS: usize = 1_000;
 
 struct Model {
     rt: Runtime,
@@ -188,7 +186,7 @@ fn capped_listener_enforces_cap_and_reuses_slots(tc: TestCase) {
 /// connections are closed without reaching handlers, and releasing a held handler lets a
 /// new request succeed once its connection closes. Witness: Hegel draws a cap 1..=6 and
 /// excess count 1..=4, holds `cap` handlers on oneshot gates, verifies excess clients see
-/// EOF, releases one gate, waits for its connection to close, and reads `"ok"` on a fresh
+/// EOF, releases one gate, waits for its connection permit, and reads `"ok"` on a fresh
 /// request.
 #[hegel::test(test_cases = 15)]
 fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
@@ -229,8 +227,10 @@ fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
+        let capped = Capped::new(listener, cap);
+        let slots = capped.slots();
         let server = tokio::spawn(async move {
-            let _ = axum::serve(Capped::new(listener, cap), app)
+            let _ = axum::serve(capped, app)
                 .with_graceful_shutdown(async move {
                     shutdown_signal.notified().await;
                 })
@@ -263,7 +263,7 @@ fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
         }
         assert!(peak.load(Ordering::SeqCst) <= cap, "active handlers exceeded cap {cap}");
 
-        // Release one held handler and wait for its full HTTP response and EOF so its slot frees.
+        // Release one held handler and verify that its full HTTP response arrives.
         hold_mode.store(false, Ordering::Release);
         let _ = releases.pop().expect("at least one").send(());
         let mut released = held_clients.pop().expect("at least one");
@@ -275,27 +275,24 @@ fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
         assert!(drained.ends_with("ok"));
         drop(released);
 
-        // The server frees the slot when it drops the socket, just after the client sees EOF, so a
-        // fresh client may be refused once more. Each attempt waits on its own reply, never a timer.
+        // The client can see EOF before the server returns the permit.
+        drop(
+            tokio::time::timeout(TIMEOUT, slots.acquire())
+                .await
+                .expect("closed connection frees its slot")
+                .expect("slots stay open"),
+        );
+        let mut fresh = TcpStream::connect(addr).await.expect("connect fresh");
+        fresh
+            .write_all(b"GET / HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write fresh");
         let mut reply = String::new();
-        let mut fresh = None;
-        for _ in 0..FRESH_ATTEMPTS {
-            let mut stream = TcpStream::connect(addr).await.expect("connect fresh");
-            stream
-                .write_all(b"GET / HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
-                .await
-                .expect("write fresh");
-            reply.clear();
-            tokio::time::timeout(TIMEOUT, stream.read_to_string(&mut reply))
-                .await
-                .expect("fresh request answered")
-                .expect("read fresh");
-            if reply.ends_with("ok") {
-                fresh = Some(stream);
-                break;
-            }
-        }
-        assert!(fresh.is_some(), "freed slot did not serve: {reply:?}");
+        tokio::time::timeout(TIMEOUT, fresh.read_to_string(&mut reply))
+            .await
+            .expect("fresh request answered")
+            .expect("read fresh");
+        assert!(reply.ends_with("ok"), "freed slot did not serve: {reply:?}");
 
         for release in releases {
             let _ = release.send(());
