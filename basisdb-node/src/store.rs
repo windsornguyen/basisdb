@@ -83,6 +83,8 @@ pub(crate) struct RaftWal {
     compaction_kind: RecordKind,
     /// The highest entry index each segment holds, so a compaction knows which segments it covers.
     highest: BTreeMap<u64, LogIndex>,
+    #[cfg(test)]
+    sync_faults: Option<std::sync::mpsc::Receiver<WalError>>,
 }
 
 pub(crate) struct RaftStore {
@@ -104,7 +106,14 @@ impl RaftStore {
         let wal = Wal::open(std::path::absolute(dir)?, options)?;
         let delta_kind = RecordKind::new(RAFT_STATE_KIND)?;
         let compaction_kind = RecordKind::new(RAFT_COMPACTION_KIND)?;
-        let mut wal = RaftWal { wal, delta_kind, compaction_kind, highest: BTreeMap::new() };
+        let mut wal = RaftWal {
+            wal,
+            delta_kind,
+            compaction_kind,
+            highest: BTreeMap::new(),
+            #[cfg(test)]
+            sync_faults: None,
+        };
         let durable = wal.recover(initial)?;
         Ok(Self { staged: Staged { durable }, wal })
     }
@@ -182,6 +191,13 @@ impl Compaction {
 }
 
 impl RaftWal {
+    #[cfg(test)]
+    pub(crate) fn install_sync_faults(&mut self) -> std::sync::mpsc::Sender<WalError> {
+        let (faults, sync_faults) = std::sync::mpsc::channel();
+        self.sync_faults = Some(sync_faults);
+        faults
+    }
+
     /// §3.8: the record's term, vote and entries are on stable storage before this returns.
     pub(crate) fn write(&mut self, record: &Record) -> Result<(), StoreError> {
         self.write_all(std::slice::from_ref(record))
@@ -200,6 +216,10 @@ impl RaftWal {
             let encoded = postcard::to_stdvec(delta).map_err(StoreError::Encode)?;
             let lsn = self.wal.append(self.delta_kind, encoded)?;
             self.note(lsn.segment_id, delta);
+        }
+        #[cfg(test)]
+        if let Some(error) = self.sync_faults.as_ref().and_then(|faults| faults.try_recv().ok()) {
+            return Err(error.into());
         }
         self.wal.sync()?;
         if let Some((index, segment)) = compacted {
