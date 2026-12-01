@@ -213,6 +213,23 @@ impl Engine {
         })
     }
 
+    /// Compact through the oldest run that may contain partially expired data.
+    pub async fn prepare_retention_compaction(&self) -> Result<Option<Compaction>, Error> {
+        self.check_writer()?;
+        let view = self.shared.view();
+        let fragments = compact::fragment_window(&view.runs).await?;
+        let watermark = self.manifest.watermark;
+        let last = view.runs.iter().rposition(|run| {
+            run.file.entries > 0
+                && fragments.list().any(|(span, revision)| {
+                    revision <= watermark
+                        && revision > run.file.timestamps.0
+                        && span.overlaps(&run.file.keys)
+                })
+        });
+        last.map(|last| self.prepare_compaction(0..last + 1)).transpose()
+    }
+
     /// Replace a compaction's inputs with its output in the manifest and
     /// the view.
     pub async fn install(&mut self, compacted: Compacted) -> Result<(), Error> {

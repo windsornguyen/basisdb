@@ -327,6 +327,10 @@ async fn reduce_a_month_of_runs_to_one_week_on_disk() {
     for location in expired {
         assert_eq!(spy.count(&location), 2, "{location} only had its metadata read");
     }
+    assert!(engine.prepare_retention_compaction().await.unwrap().is_none());
+    for file in engine.manifest().runs.iter().filter(|file| file.entries > 0) {
+        assert_eq!(spy.count(&format!("replica/{}", file.location)), 2);
+    }
     let remaining: Vec<_> = spy.list(Some(&root.clone().join("runs"))).try_collect().await.unwrap();
     let after: u64 = remaining.iter().map(|file| file.size).sum();
     assert!(after * 4 <= before, "month bytes {before}, retained bytes {after}");

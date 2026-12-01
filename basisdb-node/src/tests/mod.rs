@@ -40,6 +40,7 @@ mod listener;
 mod ranges;
 mod ready;
 mod recover;
+mod retention;
 mod rollback_ranges;
 mod runtime;
 mod session_model;
