@@ -163,15 +163,21 @@ The SQL rules run statements through `bdb-sqlcheck exec` on the nodes in a
 drawn order, moving on while a node answers `57P03`. A `40001` conflict wrote
 nothing and the rule skips. A `40003`, a lost connection or a call past 30 s
 may have applied, so it counts as possibly applied and never as success or
-failure.
+failure. Any other refusal fails `A valid SQL statement is never refused`,
+unless the rule expects that code as an answer, such as `42P07` when it
+creates a table that may exist. A checker that crashes fails it too, so a
+rule cannot stop checking without a failed property.
 
 | Rule | What it does | Properties |
 |---|---|---|
 | `sql_transfer` | Moves a drawn amount between two of 8 accounts that open at 100, in one UPDATE | `A SQL transfer commits` |
 | `sql_audit` | Sums the bank | `SQL transfers conserve the bank's total`, `A SQL audit reads the bank` |
 | `sql_increment` | Increments one of 4 counters, then reads it: at least the increments acknowledged before the read, at most those that may have applied by its end | `SQL increments are never lost or invented`, `A SQL counter is read after an increment` |
+| `sql_increment` | Also compares each read with the largest value any read completed before it started | `SQL reads never go back in time`, `A SQL read is checked against an earlier read` |
 | `sql_unique` | Inserts a key that other workers draw too, then counts it | `A primary key holds at most one row`, `An acknowledged SQL insert is readable`, `A SQL primary key is checked after an insert` |
 | `sql_insert_fresh`, `sql_read_fresh` | Inserts a new key, then reads an acknowledged one, asking the node that wrote it last | `SQL reads see every acknowledged write`, `A SQL read on another node sees an acknowledged write` |
+| `sql_delete_fresh`, `sql_read_deleted` | Deletes an acknowledged key, then counts a key whose delete was acknowledged | `A deleted SQL row never comes back`, `A deleted SQL row is checked` |
+| `sql_refused_insert` | Inserts two new ids around one already taken, expects `23505`, then counts the new ids | `A refused SQL statement writes nothing`, `A refused SQL statement is checked` |
 | `sql_drop`, `sql_read_dropped` | Creates, fills and drops a table, then runs a statement on a dropped one | `A dropped table is never readable`, `A dropped SQL table is checked` |
 | `sql_skew` | Inserts a fresh pair of rows, runs two updates whose predicates each read the row the other writes at once on one node, then reads and deletes the pair | `Concurrent predicate updates are serializable`, `Concurrent predicate updates are checked`, `A concurrent predicate update conflicts` |
 | `sql_differential` | Runs 30 generated statements on a serving node and on SQLite, until an outcome is unknown | `SQL answers match SQLite`, `SQL answers match SQLite under faults` |
