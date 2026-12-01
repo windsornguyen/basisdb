@@ -1,0 +1,461 @@
+{
+  "arch": "aarch64",
+  "os": "macos",
+  "threads": 1,
+  "rounds": 7,
+  "seed": 11400714819323198485,
+  "zstd_version": "1.6.0",
+  "bitpacking_version": "0.9.3",
+  "results": [
+    {
+      "column": "dictionary_40",
+      "rows": 1048576,
+      "logical_width": 4,
+      "zstd_stored_raw": false,
+      "segment_encoding": "Packed",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 1082393,
+          "iterations_per_round": 32,
+          "nanoseconds_per_decode": [
+            4267358.0625,
+            4229889.3125,
+            4211395.84375,
+            4243976.5625,
+            4234451.8125,
+            4300506.53125,
+            4483662.78125
+          ],
+          "median_gbps": 0.9882957500427997,
+          "best_gbps": 0.9959415252367299
+        },
+        {
+          "method": "simd_preallocated",
+          "encoded_bytes": 794624,
+          "iterations_per_round": 1024,
+          "nanoseconds_per_decode": [
+            90703.857421875,
+            93260.82421875,
+            92416.30078125,
+            94447.2255859375,
+            91846.8828125,
+            91581.990234375,
+            98046.9560546875
+          ],
+          "median_gbps": 45.384893839539686,
+          "best_gbps": 46.24173788433018
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 868352,
+          "iterations_per_round": 128,
+          "nanoseconds_per_decode": [
+            967199.5390625,
+            1028548.5,
+            973807.2890625,
+            987756.1796874999,
+            989529.953125,
+            989499.0234375,
+            1003177.078125
+          ],
+          "median_gbps": 4.238815704364287,
+          "best_gbps": 4.336544663850347
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 1082393,
+          "iterations_per_round": 32,
+          "nanoseconds_per_decode": [
+            4111014.3125000005,
+            4425212.25,
+            4237289.0625,
+            4308243.5,
+            4149772.1250000005,
+            4160813.78125,
+            4442834.625
+          ],
+          "median_gbps": 0.9898555274691033,
+          "best_gbps": 1.020260130753315
+        }
+      ]
+    },
+    {
+      "column": "dictionary_300000",
+      "rows": 1048576,
+      "logical_width": 4,
+      "zstd_stored_raw": false,
+      "segment_encoding": "Packed",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 3053940,
+          "iterations_per_round": 64,
+          "nanoseconds_per_decode": [
+            3109904.296875,
+            3105748.046875,
+            3092900.390625,
+            3122594.390625,
+            3123679.6875,
+            3120962.25,
+            3084093.75
+          ],
+          "median_gbps": 1.348692306774412,
+          "best_gbps": 1.3599794104832255
+        },
+        {
+          "method": "simd_preallocated",
+          "encoded_bytes": 2498560,
+          "iterations_per_round": 1024,
+          "nanoseconds_per_decode": [
+            112965.005859375,
+            113013.5498046875,
+            110324.9921875,
+            113504.19140625,
+            109884.033203125,
+            112310.4248046875,
+            113568.685546875
+          ],
+          "median_gbps": 37.12923279286417,
+          "best_gbps": 38.17027713431907
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 2572288,
+          "iterations_per_round": 128,
+          "nanoseconds_per_decode": [
+            967141.9296875,
+            1033345.375,
+            1036015.9531250001,
+            1036256.8359374999,
+            1035563.1484374999,
+            1036099.28125,
+            1040214.84375
+          ],
+          "median_gbps": 4.0484936427363465,
+          "best_gbps": 4.336802977154812
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 3053940,
+          "iterations_per_round": 32,
+          "nanoseconds_per_decode": [
+            3101733.0625,
+            2966365.875,
+            3128391.90625,
+            3120093.75,
+            3026813.8125,
+            3133921.875,
+            3137670.5625
+          ],
+          "median_gbps": 1.3442878118646275,
+          "best_gbps": 1.4139536984796253
+        }
+      ]
+    },
+    {
+      "column": "timestamp_delta",
+      "rows": 1048576,
+      "logical_width": 8,
+      "zstd_stored_raw": false,
+      "segment_encoding": "Delta",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 2133484,
+          "iterations_per_round": 32,
+          "nanoseconds_per_decode": [
+            6075779.9375,
+            6074526.03125,
+            6033609.375,
+            6056802.09375,
+            5992408.84375,
+            6000078.125,
+            6057742.1875
+          ],
+          "median_gbps": 1.3849896150075938,
+          "best_gbps": 1.3998724417392185
+        },
+        {
+          "method": "delta_simd_preallocated",
+          "encoded_bytes": 1384448,
+          "iterations_per_round": 256,
+          "nanoseconds_per_decode": [
+            395605.79296875,
+            391787.109375,
+            395846.3515625,
+            394381.8359375,
+            391031.90234375,
+            392874.3515625,
+            387999.51171875
+          ],
+          "median_gbps": 21.351885066148196,
+          "best_gbps": 21.620150919366793
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 1523712,
+          "iterations_per_round": 128,
+          "nanoseconds_per_decode": [
+            932986.65625,
+            911345.375,
+            919319.3359375,
+            927859.703125,
+            930157.2265625,
+            926394.8515625,
+            931435.546875
+          ],
+          "median_gbps": 9.040815084163535,
+          "best_gbps": 9.204642093015504
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 2133484,
+          "iterations_per_round": 32,
+          "nanoseconds_per_decode": [
+            6014445.3125,
+            6075382.8125,
+            5932545.5625,
+            6041040.375,
+            6051864.59375,
+            6039118.46875,
+            6023270.8125
+          ],
+          "median_gbps": 1.389045113687976,
+          "best_gbps": 1.4139980741193001
+        }
+      ]
+    },
+    {
+      "column": "random_u64",
+      "rows": 1048576,
+      "logical_width": 8,
+      "zstd_stored_raw": true,
+      "segment_encoding": "Raw",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 8388608,
+          "iterations_per_round": 1024,
+          "nanoseconds_per_decode": [
+            179747.2734375,
+            179813.8017578125,
+            178977.4169921875,
+            180315.0634765625,
+            179294.0673828125,
+            180715.291015625,
+            179734.0498046875
+          ],
+          "median_gbps": 46.66890261852459,
+          "best_gbps": 46.86964501429903
+        },
+        {
+          "method": "raw_copy_preallocated",
+          "encoded_bytes": 8388608,
+          "iterations_per_round": 1024,
+          "nanoseconds_per_decode": [
+            180287.3125,
+            179679.240234375,
+            181373.6572265625,
+            176270.466796875,
+            180726.359375,
+            178307.0478515625,
+            179587.9716796875
+          ],
+          "median_gbps": 46.686573190413284,
+          "best_gbps": 47.58941274982042
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 8388608,
+          "iterations_per_round": 64,
+          "nanoseconds_per_decode": [
+            2640121.75,
+            2681997.390625,
+            2605637.359375,
+            2703565.109375,
+            2685894.53125,
+            2662508.46875,
+            2633604.15625
+          ],
+          "median_gbps": 3.150640870614132,
+          "best_gbps": 3.2194073245910664
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 8388608,
+          "iterations_per_round": 1024,
+          "nanoseconds_per_decode": [
+            181746.4189453125,
+            175181.396484375,
+            180427.24609375,
+            180651.6513671875,
+            180969.482421875,
+            181859.66015625,
+            181781.8603515625
+          ],
+          "median_gbps": 46.35371603950619,
+          "best_gbps": 47.88526731917111
+        }
+      ]
+    },
+    {
+      "column": "dictionary_40_u64",
+      "rows": 1048576,
+      "logical_width": 8,
+      "zstd_stored_raw": false,
+      "segment_encoding": "Packed",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 963047,
+          "iterations_per_round": 16,
+          "nanoseconds_per_decode": [
+            7069895.8125,
+            6744276.0625,
+            7171333.375,
+            7118497.4375,
+            7122414.0625,
+            6575143.25,
+            7034539.0625
+          ],
+          "median_gbps": 1.1865249817640082,
+          "best_gbps": 1.275806120269699
+        },
+        {
+          "method": "simd_expand_u64_preallocated",
+          "encoded_bytes": 794624,
+          "iterations_per_round": 512,
+          "nanoseconds_per_decode": [
+            242636.71875,
+            245394.28710937497,
+            245894.369140625,
+            242847.98046875,
+            244943.033203125,
+            235402.099609375,
+            237916.015625
+          ],
+          "median_gbps": 34.54263026527189,
+          "best_gbps": 35.63523016115834
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 868352,
+          "iterations_per_round": 128,
+          "nanoseconds_per_decode": [
+            1029044.5937499999,
+            1033978.84375,
+            971510.7421875,
+            1029842.1171874999,
+            1021922.5312499999,
+            1019170.5781249999,
+            1017317.0625
+          ],
+          "median_gbps": 8.208653536329397,
+          "best_gbps": 8.634601384964421
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 963047,
+          "iterations_per_round": 16,
+          "nanoseconds_per_decode": [
+            7139974.0,
+            7130346.375,
+            7125867.1875,
+            7127843.75,
+            6770880.1875,
+            6558328.125,
+            7061369.75
+          ],
+          "median_gbps": 1.177205212962019,
+          "best_gbps": 1.2790772038414897
+        }
+      ]
+    },
+    {
+      "column": "dictionary_300000_u64",
+      "rows": 1048576,
+      "logical_width": 8,
+      "zstd_stored_raw": false,
+      "segment_encoding": "Packed",
+      "measurements": [
+        {
+          "method": "zstd_1_preallocated",
+          "encoded_bytes": 3395838,
+          "iterations_per_round": 16,
+          "nanoseconds_per_decode": [
+            12166968.75,
+            12180565.125,
+            12207447.9375,
+            12162895.8125,
+            12312442.75,
+            12332361.9375,
+            12159182.3125
+          ],
+          "median_gbps": 0.6886879150445,
+          "best_gbps": 0.6898990231749599
+        },
+        {
+          "method": "simd_expand_u64_preallocated",
+          "encoded_bytes": 2498560,
+          "iterations_per_round": 512,
+          "nanoseconds_per_decode": [
+            257336.66992187503,
+            258626.87109375,
+            261007.24218749997,
+            262414.712890625,
+            260007.89453125,
+            258240.31445312503,
+            261591.064453125
+          ],
+          "median_gbps": 32.2628973059577,
+          "best_gbps": 32.59779495299563
+        },
+        {
+          "method": "segment_decoder_allocating_u64",
+          "encoded_bytes": 2572288,
+          "iterations_per_round": 128,
+          "nanoseconds_per_decode": [
+            1037306.3125,
+            1024388.0234375,
+            1021428.7109375001,
+            1038013.34375,
+            1031375.0,
+            1035071.2890625001,
+            1034554.359375
+          ],
+          "median_gbps": 8.108426516193665,
+          "best_gbps": 8.212622095085486
+        },
+        {
+          "method": "zstd_1_allocating",
+          "encoded_bytes": 3395838,
+          "iterations_per_round": 16,
+          "nanoseconds_per_decode": [
+            12407802.0625,
+            12188234.375,
+            12404023.4375,
+            12447921.875,
+            12252335.9375,
+            12352479.1875,
+            12427158.875
+          ],
+          "median_gbps": 0.6762812116784184,
+          "best_gbps": 0.6882545692759539
+        }
+      ]
+    }
+  ],
+  "cpu_affinity": "not pinned; one active benchmark thread",
+  "methodology": "seven interleaved rounds with rotating method order; reusable output for kernel baselines; allocation included in separate segment and zstd baselines",
+  "seed_hex": "0x9e3779b97f4a7c15",
+  "implementation_phase": "before raw decoder fix",
+  "notes": [
+    "Deterministic synthetic inputs, BitPacker4x NEON, one active worker, no CPU affinity or guaranteed cache residency.",
+    "Dictionary IDs are uniform modulo xorshift; timestamp gaps are 0..999 microseconds.",
+    "Seven interleaved timing rounds rotate method order. Encoding and full equality checks are outside timing.",
+    "Kernel and zstd baselines reuse output buffers. The current decoder and allocating zstd baselines include allocation.",
+    "Current decoder measurements exclude I/O, Arrow array construction and null expansion.",
+    "The incompressible control uses raw storage. Absolute throughput depends on hardware, input distribution and host load."
+  ]
+}

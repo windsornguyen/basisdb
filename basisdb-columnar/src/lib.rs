@@ -10,6 +10,10 @@
 //! [`segment::Segment`] shreds documents into typed Arrow columns, and
 //! [`store`] keeps them in segment files with bit-packed integers and zstd strings.
 
+#[cfg(test)]
+mod codec_bench;
+#[cfg(test)]
+mod decode_bench;
 mod document;
 pub mod exec;
 mod ipc;
