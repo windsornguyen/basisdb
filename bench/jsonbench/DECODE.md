@@ -54,6 +54,11 @@ The u64 sensitivity cases and every timed round are retained in the JSON.
 The initial raw decoder reaches 3.15 GB/s versus a contemporaneous 46.35 GB/s
 allocating-copy baseline. The runtime-width per-value copy is a bottleneck.
 
+Fixed 4-byte and 8-byte chunk decoding removes that bottleneck. A follow-up
+capture reaches 50.50 GB/s versus a 51.63 GB/s allocating-copy baseline.
+Compare each decoder with its contemporaneous baseline, since host load
+varies between captures. Round-trip and query differential tests pass.
+
 ## Reproduce
 
 ```text

@@ -82,14 +82,16 @@ pub(crate) fn decode(
         if bytes.len() != rows * width {
             return Err("an integer buffer has the wrong length".into());
         }
-        return Ok(bytes
-            .chunks_exact(width)
-            .map(|chunk| {
-                let mut value = [0; 8];
-                value[..width].copy_from_slice(chunk);
-                u64::from_le_bytes(value)
-            })
-            .collect());
+        return match width {
+            4 => Ok(bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&value| u64::from(u32::from_le_bytes(value)))
+                .collect()),
+            8 => Ok(bytes.as_chunks::<8>().0.iter().copied().map(u64::from_le_bytes).collect()),
+            _ => Err("an integer buffer has an unsupported width".into()),
+        };
     }
     let packer = BitPacker4x::new();
     let mut out = Vec::with_capacity(rows);

@@ -457,5 +457,79 @@
     "Kernel and zstd baselines reuse output buffers. The current decoder and allocating zstd baselines include allocation.",
     "Current decoder measurements exclude I/O, Arrow array construction and null expansion.",
     "The incompressible control uses raw storage. Absolute throughput depends on hardware, input distribution and host load."
-  ]
+  ],
+  "raw_control_after_fix": {
+    "column": "random_u64",
+    "rows": 1048576,
+    "logical_width": 8,
+    "zstd_stored_raw": true,
+    "segment_encoding": "Raw",
+    "measurements": [
+      {
+        "method": "zstd_1_preallocated",
+        "encoded_bytes": 8388608,
+        "iterations_per_round": 1024,
+        "nanoseconds_per_decode": [
+          161169.392578125,
+          165484.130859375,
+          162966.390625,
+          163556.5595703125,
+          165811.4423828125,
+          159313.8837890625,
+          159602.294921875
+        ],
+        "median_gbps": 51.47446640886172,
+        "best_gbps": 52.654594819286615
+      },
+      {
+        "method": "raw_copy_preallocated",
+        "encoded_bytes": 8388608,
+        "iterations_per_round": 1024,
+        "nanoseconds_per_decode": [
+          163293.5390625,
+          160903.9716796875,
+          160298.54296875,
+          165540.4873046875,
+          164193.603515625,
+          157613.56640625,
+          159937.8662109375
+        ],
+        "median_gbps": 52.1342507113451,
+        "best_gbps": 53.22262665117486
+      },
+      {
+        "method": "segment_decoder_allocating_u64",
+        "encoded_bytes": 8388608,
+        "iterations_per_round": 1024,
+        "nanoseconds_per_decode": [
+          167819.009765625,
+          166976.603515625,
+          152737.1015625,
+          167603.1904296875,
+          165961.2626953125,
+          166102.05078125,
+          161305.5419921875
+        ],
+        "median_gbps": 50.50273588161457,
+        "best_gbps": 54.92187500079922
+      },
+      {
+        "method": "zstd_1_allocating",
+        "encoded_bytes": 8388608,
+        "iterations_per_round": 1024,
+        "nanoseconds_per_decode": [
+          167078.8974609375,
+          163339.7626953125,
+          169770.1015625,
+          160514.9736328125,
+          162477.701171875,
+          161564.453125,
+          160708.8623046875
+        ],
+        "median_gbps": 51.62928783148043,
+        "best_gbps": 52.26059482269509
+      }
+    ]
+  },
+  "raw_fix": "Specialize raw integer decoding to fixed 4-byte and 8-byte chunks, instead of copying each runtime-width value into a temporary array."
 }
