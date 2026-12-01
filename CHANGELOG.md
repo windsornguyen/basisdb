@@ -5,6 +5,14 @@ All notable changes to BasisDB will be documented in this file (or folder, in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.4](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.3...v0.1.0-alpha.4) (2026-12-01)
+
+
+### Performance
+
+* **node:** run each range on one Ready loop ([#76](https://github.com/dedalus-labs/basisdb/issues/76)) ([191c8f9](https://github.com/dedalus-labs/basisdb/commit/191c8f98c151c0812b1d4e4de91cda47fb9133c2))
+* **node:** take compaction off the paths writes wait on ([#80](https://github.com/dedalus-labs/basisdb/issues/80)) ([f309f04](https://github.com/dedalus-labs/basisdb/commit/f309f043eeeecb0627c6b6830537691c38230391))
+
 ## [0.1.0-alpha.3](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.2...v0.1.0-alpha.3) (2026-11-30)
 
 
