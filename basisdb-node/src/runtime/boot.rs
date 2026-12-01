@@ -31,6 +31,7 @@ use crate::watch::Changes;
 
 /// What the threads take when the runtime starts.
 pub(super) struct Parked {
+    pub(super) runs: Option<super::runs::RunStore>,
     pub(super) node: RaftNode,
     pub(super) staged: Staged,
     pub(super) wal: RaftWal,
@@ -67,12 +68,24 @@ impl RaftRuntime {
         let (store, stale) = open_store(&config, &consensus, &boot)?;
         let mut persistent = store.persistent().clone();
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
-        if let Some((meta, mut restored)) = crate::snapshot::read(&config.snapshot_dir())? {
+        let saved = crate::snapshot::read(&config.snapshot_dir())?;
+        let mut runs = super::runs::RunStore::open(&config, range, member).await?;
+        let restored = if let Some(runs) = &mut runs {
+            let mut restored =
+                runs.recover(&config, &mut persistent, saved).await?.unwrap_or_else(KvState::new);
+            restored.runs = Some(runs.engine.reader().clone());
+            Some(restored)
+        } else if let Some((meta, restored)) = saved {
             if restored.snapshot_runs.is_some() {
                 return Err(crate::snapshot::SnapshotError::StoreMismatch.into());
             }
-            restored.changes = Changes::new(config.store.watch_buffer);
             restore_snapshot(&mut persistent, meta)?;
+            Some(restored)
+        } else {
+            None
+        };
+        if let Some(mut restored) = restored {
+            restored.changes = Changes::new(config.store.watch_buffer);
             *state.write().await = restored;
         }
         let node = RaftNode::restore(consensus, persistent);
@@ -109,7 +122,7 @@ impl RaftRuntime {
             shared,
             state,
             inputs,
-            parked: StdMutex::new(Some(Parked { node, staged, wal, inputs: receiver })),
+            parked: StdMutex::new(Some(Parked { node, staged, wal, inputs: receiver, runs })),
             snapshot: Arc::new(snapshot),
             proposals,
             next_rx: AtomicU64::new(0),

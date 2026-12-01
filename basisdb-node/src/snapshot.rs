@@ -138,6 +138,10 @@ enum Contents {
 }
 
 impl Image {
+    pub(crate) fn reference(meta: SnapshotMeta, digest: [u8; 32]) -> Self {
+        Self { meta, contents: Contents::Runs(digest) }
+    }
+
     pub(crate) fn new(meta: SnapshotMeta, state: &KvState) -> Result<Self, VersionError> {
         let contents = match state.snapshot_runs {
             Some(digest) => Contents::Runs(digest),

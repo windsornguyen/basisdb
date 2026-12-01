@@ -15,6 +15,7 @@ mod identity;
 mod inputs;
 mod io;
 mod ready;
+mod runs;
 mod snapshot;
 
 use std::collections::BTreeMap;
@@ -59,6 +60,14 @@ pub(crate) enum RuntimeError {
     Snapshot(#[from] SnapshotError),
     #[error("applying a committed command to the store failed")]
     ApplyStorage(#[source] connectrpc::ConnectError),
+    #[error(transparent)]
+    RunStorage(#[from] basisdb_storage::Error),
+    #[error("opening the shared run object store failed")]
+    RunObjects(#[source] object_store::Error),
+    #[error("encoding or decoding the run checkpoint state failed")]
+    RunCheckpointCodec(#[source] postcard::Error),
+    #[error("the durable run checkpoint does not cover the expected Raft position")]
+    MissingRunCheckpoint,
     #[error("the store cannot pin its watermark for a snapshot")]
     Pin(#[from] basisdb_mvcc::VersionError),
     #[error(transparent)]

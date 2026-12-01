@@ -21,6 +21,7 @@ use tracing::warn;
 use super::calls::encode;
 use super::inputs::{Input, Refusal, Reply};
 use super::ready::{Applying, Batch};
+use super::runs::{self, RunStore};
 use super::snapshot::SnapshotFile;
 use super::{RuntimeError, Shared};
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
@@ -30,11 +31,11 @@ use crate::snapshot::Image;
 
 pub(super) struct Applier {
     pub(super) executor: tokio::runtime::Handle,
-    pub(super) engine: Option<basisdb_storage::Engine>,
+    pub(super) runs: Option<RunStore>,
     pub(super) state: Arc<RwLock<KvState>>,
     pub(super) shared: Arc<Shared>,
     pub(super) inputs: Sender<Input>,
-    pub(super) images: Sender<Image>,
+    pub(super) images: Sender<ImageJob>,
     pub(super) config: NodeConfig,
     /// Set from handing an image to the writer until it finishes, so one is written at a time.
     pub(super) imaging: Arc<AtomicBool>,
@@ -55,9 +56,10 @@ impl Applier {
                     self.waiters.insert(index, (term, reply));
                 }
                 Applying::Fail(above) => self.fail(above),
-                Applying::Install(meta, state) => self.install(meta, *state),
+                Applying::Install(meta, state) => self.install(meta, *state)?,
                 Applying::Apply(batch) => self.apply(batch)?,
                 Applying::Imaged => self.image()?,
+                Applying::RunWritten(meta, result) => self.install_run(meta, *result)?,
                 Applying::Stop => break,
             }
         }
@@ -70,8 +72,14 @@ impl Applier {
         }
     }
 
-    fn install(&mut self, meta: SnapshotMeta, mut restored: KvState) {
+    fn install(&mut self, meta: SnapshotMeta, mut restored: KvState) -> Result<(), RuntimeError> {
         let index = meta.index;
+        let mut state = self.state.blocking_write();
+        if let Some(runs) = &mut self.runs {
+            let digest =
+                restored.snapshot_runs.ok_or(crate::snapshot::SnapshotError::StoreMismatch)?;
+            restored = self.executor.block_on(runs.restore(&meta, digest))?;
+        }
         for (slot, addr) in &restored.peers {
             self.shared.transport.add(*slot, *addr);
         }
@@ -79,7 +87,6 @@ impl Applier {
             self.shared.route_client(*slot, *addr);
         }
         restored.changes = crate::watch::Changes::new(self.config.store.watch_buffer);
-        let mut state = self.state.blocking_write();
         restored.snapshots_installed = state.snapshots_installed + 1;
         *state = restored;
         drop(state);
@@ -89,6 +96,7 @@ impl Applier {
         }
         self.imaged = self.imaged.max(index);
         let _ = self.inputs.send(Input::Applied(index));
+        Ok(())
     }
 
     /// Apply each entry past `applied` once, in log order, completing its waiter.
@@ -114,14 +122,47 @@ impl Applier {
     /// Image the state once enough entries applied past the last image and no write is in
     /// flight. A write finishing wakes this again, so the tail is imaged without a new entry.
     fn image(&mut self) -> Result<(), RuntimeError> {
-        if self.applied.saturating_sub(self.imaged) < self.config.snapshot_entries
+        let full = self
+            .runs
+            .as_ref()
+            .is_some_and(|runs| runs.engine.memtable_bytes() >= runs::FLUSH_BYTES);
+        if self.applied <= self.imaged
+            || (!full && self.applied - self.imaged < self.config.snapshot_entries)
             || self.imaging.swap(true, Ordering::AcqRel)
         {
             return Ok(());
         }
-        let image = Image::new(self.meta.clone(), &self.state.blocking_read())?;
         self.imaged = self.applied;
-        let _ = self.images.send(image);
+        let state = self.state.blocking_read();
+        if let Some(runs) = &mut self.runs {
+            let checkpoint = postcard::to_stdvec(&(&self.meta, &*state))
+                .map_err(RuntimeError::RunCheckpointCodec)?;
+            let frozen =
+                runs.engine.freeze_checkpoint(runs.engine.reader().applied(), checkpoint)?;
+            let (meta, inputs) = (self.meta.clone(), self.inputs.clone());
+            self.executor.spawn(async move {
+                let _ = inputs.send(Input::RunWritten(meta, Box::new(frozen.write().await)));
+            });
+        } else {
+            let image = Image::new(self.meta.clone(), &state)?;
+            let _ = self.images.send(ImageJob::Memory(image));
+        }
+        Ok(())
+    }
+
+    fn install_run(
+        &mut self,
+        meta: SnapshotMeta,
+        result: Result<basisdb_storage::WrittenFlush, basisdb_storage::Error>,
+    ) -> Result<(), RuntimeError> {
+        if meta.index != self.imaged {
+            self.imaging.store(false, Ordering::Release);
+            return self.image();
+        }
+        let runs = self.runs.as_mut().ok_or(RuntimeError::MissingRunCheckpoint)?;
+        runs::installed(self.executor.block_on(runs.engine.install_flush(result?)))?;
+        let checkpoint = runs.engine.capture_checkpoint()?;
+        let _ = self.images.send(ImageJob::Runs(meta, checkpoint, runs.shared.clone()));
         Ok(())
     }
 
@@ -136,7 +177,7 @@ impl Applier {
             &mut self.state.blocking_write(),
             index,
             command,
-            self.engine.as_mut(),
+            self.runs.as_mut().map(|runs| &mut runs.engine),
         ));
         if let Err(error) = &applied.result
             && error.source_arc().is_some_and(|source| source.is::<basisdb_storage::Error>())
@@ -187,13 +228,25 @@ pub(crate) fn answer(
 
 /// Write each image and put it in place unless a newer snapshot is there, then let the log drop
 /// what it covers. The file lands first, so on restart it never trails the WAL.
+pub(super) enum ImageJob {
+    Memory(Image),
+    Runs(SnapshotMeta, basisdb_storage::RunCheckpoint, object_store::path::Path),
+}
+
 pub(super) fn write_images(
-    images: &Receiver<Image>,
+    images: &Receiver<ImageJob>,
     snapshot: &SnapshotFile,
     imaging: &AtomicBool,
     inputs: &Sender<Input>,
+    executor: &tokio::runtime::Handle,
 ) -> Result<(), RuntimeError> {
-    while let Ok(image) = images.recv() {
+    while let Ok(job) = images.recv() {
+        let image = match job {
+            ImageJob::Memory(image) => image,
+            ImageJob::Runs(meta, checkpoint, root) => {
+                Image::reference(meta, executor.block_on(checkpoint.publish(&root))?)
+            }
+        };
         let index = image.meta.index;
         let temp = crate::snapshot::write_temp(&snapshot.dir, &image)?;
         snapshot.place(&temp, index)?;

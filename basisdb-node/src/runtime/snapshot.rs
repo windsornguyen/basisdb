@@ -63,7 +63,7 @@ impl RaftRuntime {
         let (_, state) = tokio::task::spawn_blocking(move || snapshot::read_file(&path))
             .await
             .map_err(|_| RuntimeError::WorkerPanicked)??;
-        if state.snapshot_runs.is_some() {
+        if state.snapshot_runs.is_some() != self.config.run_store_dir.is_some() {
             return Err(snapshot::SnapshotError::StoreMismatch.into());
         }
         self.send(Input::Install(Box::new(Received { message, state, file: incoming })))

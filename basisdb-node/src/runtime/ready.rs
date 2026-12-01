@@ -68,6 +68,7 @@ pub(crate) enum Applying {
     Fail(LogIndex),
     /// The image writer finished, so the applier may image the state again.
     Imaged,
+    RunWritten(SnapshotMeta, Box<Result<basisdb_storage::WrittenFlush, basisdb_storage::Error>>),
     Stop,
 }
 
@@ -218,6 +219,7 @@ impl<I: Io> Ready<I> {
             }
             Input::Applied(index) => self.node.advance(index),
             Input::Compacted(index) => self.compact(index),
+            Input::RunWritten(meta, result) => self.io.hand(Applying::RunWritten(meta, result)),
             Input::Written(seq, index) => self.written(seq, index),
             Input::Stop => self.stopping = true,
         }

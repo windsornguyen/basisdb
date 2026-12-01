@@ -46,6 +46,8 @@ pub struct NodeConfig {
     pub raft_key: RaftKey,
     /// Durable storage configuration.
     pub storage: StorageOptions,
+    /// Dedicated filesystem directory shared by all replicas of this cluster.
+    pub run_store_dir: Option<PathBuf>,
     /// Raft state-machine configuration; the runtime sets `id` to the member it boots as.
     pub consensus: ConsensusConfig,
     /// Whether the disk keeps every acknowledged write.
