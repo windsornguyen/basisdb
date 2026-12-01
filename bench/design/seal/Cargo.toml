@@ -1,0 +1,17 @@
+[package]
+name = "design-seal"
+version = "0.1.0"
+license = "MIT"
+publish = false
+edition = "2021"
+
+[dependencies]
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+debug = false
+
+[workspace]

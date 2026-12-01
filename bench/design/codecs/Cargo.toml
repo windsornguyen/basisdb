@@ -1,0 +1,19 @@
+[package]
+name = "design-codecs"
+version = "0.1.0"
+license = "MIT"
+publish = false
+edition = "2021"
+
+[dependencies]
+zstd = "0.13"
+bitpacking = "0.9"
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+rand = "0.8"
+bytemuck = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[workspace]
