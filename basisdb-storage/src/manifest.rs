@@ -171,9 +171,8 @@ pub(crate) async fn load(store: &dyn ObjectStore, root: &Path) -> Result<Manifes
     Ok(manifest)
 }
 
-/// Make `next` current, then delete every older manifest. `next` must carry
-/// the sequence after the current one.
-pub(crate) async fn swap(
+/// Make `next` current. It must carry the sequence after the current one.
+pub(crate) async fn commit(
     store: &dyn ObjectStore,
     root: &Path,
     next: &Manifest,
@@ -187,8 +186,12 @@ pub(crate) async fn swap(
         }
         Err(error) => return Err(Error::store(&path, error)),
     }
+    Ok(())
+}
+
+pub(crate) async fn prune(store: &dyn ObjectStore, root: &Path, current: u64) -> Result<(), Error> {
     for (sequence, meta) in list(store, root).await? {
-        if sequence < next.sequence {
+        if sequence < current {
             delete(store, &meta.location).await?;
         }
     }

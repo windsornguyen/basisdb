@@ -60,11 +60,17 @@ pub enum Error {
     },
     #[error("Manifest {sequence} already exists, so another writer holds this replica's path.")]
     Fenced { sequence: u64 },
+    #[error("A manifest commit did not confirm its outcome. Reopen the engine before writing.")]
+    CommitUncertain,
     #[error(
         "A flush through revision {through} must lie between the last flush {flushed} and the \
          last applied revision {applied}."
     )]
     FlushOutOfRange { through: Revision, flushed: Revision, applied: Revision },
+    #[error("A flush through revision {through} is already pending.")]
+    FlushPending { through: Revision },
+    #[error("The written flush does not belong to this engine's pending flush.")]
+    FlushSuperseded,
     #[error("The compaction window {start}..{end} is not a nonempty range of the {runs} runs.")]
     Window { start: usize, end: usize, runs: usize },
     #[error("The compaction's inputs are no longer adjacent runs of the current view.")]

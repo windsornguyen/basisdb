@@ -23,6 +23,7 @@ use crate::Revision;
 use crate::cache::BlockCache;
 use crate::error::Error;
 use crate::events;
+use crate::flush::Frozen;
 use crate::manifest::{self, FileRef, Manifest};
 use crate::memtable::Memtable;
 use crate::read::View;
@@ -91,6 +92,9 @@ pub struct Engine {
     pub(crate) manifest: Manifest,
     /// Runs a swap retired, deleted once no read holds them.
     pub(crate) retired: Vec<Arc<Run>>,
+    pub(crate) frozen: Option<Frozen>,
+    /// A cancelled or failed commit may still reach the store.
+    committing: bool,
 }
 
 impl Engine {
@@ -120,7 +124,14 @@ impl Engine {
             cache,
         });
         let reader = Reader { shared: shared.clone() };
-        Ok(Engine { shared, reader, manifest, retired: Vec::new() })
+        Ok(Engine {
+            shared,
+            reader,
+            manifest,
+            retired: Vec::new(),
+            frozen: None,
+            committing: false,
+        })
     }
 
     /// A handle for reads and pins from any task.
@@ -138,8 +149,7 @@ impl Engine {
         self.shared.view().active().clone()
     }
 
-    /// The memtable's bytes, entry overhead included, which tell the caller
-    /// when to flush.
+    /// The active memtable's bytes, entry overhead included, for flush scheduling.
     pub fn memtable_bytes(&self) -> u64 {
         self.active().bytes()
     }
@@ -147,6 +157,7 @@ impl Engine {
     /// Raise the watermark to `below`. A compaction removes what no read at
     /// or above it can see, and the next manifest swap records it.
     pub fn compact(&mut self, below: Revision) -> Result<(), Error> {
+        self.check_writer()?;
         let applied = self.reader.applied();
         if below > applied {
             return Err(VersionError::Future { requested: below, applied }.into());
@@ -162,6 +173,7 @@ impl Engine {
     /// Delete every retired run no read holds, and every run file the
     /// manifest does not name, which a crash or a dropped compaction left.
     pub async fn sweep(&mut self) -> Result<(), Error> {
+        self.check_writer()?;
         let (held, doomed): (Vec<_>, Vec<_>) =
             self.retired.drain(..).partition(|run| Arc::strong_count(run) > 1);
         self.retired = held;
@@ -171,6 +183,9 @@ impl Engine {
         let mut live: HashSet<Path> =
             self.retired.iter().map(|run| run.location().clone()).collect();
         live.extend(self.shared.view().runs.iter().map(|run| run.location().clone()));
+        if let Some(path) = self.frozen.as_ref().and_then(|frozen| frozen.output.upgrade()) {
+            live.insert((*path).clone());
+        }
         let prefix = self.shared.root.clone().join(RUNS);
         let listed: Vec<_> = self
             .shared
@@ -182,6 +197,19 @@ impl Engine {
         for meta in listed.into_iter().filter(|meta| !live.contains(&meta.location)) {
             delete(&*self.shared.store, &meta.location).await?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_writer(&self) -> Result<(), Error> {
+        if self.committing { Err(Error::CommitUncertain) } else { Ok(()) }
+    }
+
+    pub(crate) async fn commit(&mut self, next: Manifest) -> Result<(), Error> {
+        self.check_writer()?;
+        self.committing = true;
+        manifest::commit(&*self.shared.store, &self.shared.root, &next).await?;
+        self.manifest = next;
+        self.committing = false;
         Ok(())
     }
 }
