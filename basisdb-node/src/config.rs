@@ -48,6 +48,8 @@ pub struct NodeConfig {
     pub storage: StorageOptions,
     /// Dedicated filesystem directory shared by all replicas of this cluster.
     pub run_store_dir: Option<PathBuf>,
+    /// Expiration policies for time-ordered prefixes.
+    pub retention: Vec<RetentionPolicy>,
     /// Raft state-machine configuration; the runtime sets `id` to the member it boots as.
     pub consensus: ConsensusConfig,
     /// Whether the disk keeps every acknowledged write.
@@ -66,6 +68,18 @@ pub struct NodeConfig {
     pub snapshot_chunk_delay: Duration,
     /// Limits on the versioned key store.
     pub store: StoreConfig,
+}
+
+/// Expire keys with an eight-byte, big-endian Unix millisecond timestamp
+/// immediately after the prefix.
+#[derive(Debug, Clone)]
+pub struct RetentionPolicy {
+    /// Raw bytes preceding the timestamp.
+    pub prefix: Vec<u8>,
+    /// The minimum age of an expired key in milliseconds.
+    pub retain_ms: u64,
+    /// How often the range leader proposes expiration, in milliseconds.
+    pub period_ms: u64,
 }
 
 /// The `[storage]` settings of the versioned key store. Every node of a
@@ -96,6 +110,12 @@ pub(crate) enum ConfigError {
     DuplicatePeerAddress { address: SocketAddr },
     #[error("storage.snapshot_entries must be at least 1")]
     ZeroSnapshotEntries,
+    #[error("prefix retention requires a sorted-run store")]
+    RetentionRequiresRuns,
+    #[error("retention policies require nonempty prefixes and positive durations")]
+    InvalidRetention,
+    #[error("retention policy prefixes must not overlap")]
+    OverlappingRetention,
 }
 
 impl NodeConfig {
@@ -103,6 +123,24 @@ impl NodeConfig {
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
         if self.snapshot_entries == 0 {
             return Err(ConfigError::ZeroSnapshotEntries);
+        }
+        if !self.retention.is_empty() && self.run_store_dir.is_none() {
+            return Err(ConfigError::RetentionRequiresRuns);
+        }
+        let mut prefixes = Vec::new();
+        for policy in &self.retention {
+            if policy.prefix.is_empty()
+                || policy.period_ms == 0
+                || policy.retain_ms == 0
+                || policy.prefix.len() + 8 > crate::versioned::MAX_STORE_KEY_BYTES
+            {
+                return Err(ConfigError::InvalidRetention);
+            }
+            prefixes.push(policy.prefix.as_slice());
+        }
+        prefixes.sort_unstable();
+        if prefixes.windows(2).any(|pair| pair[1].starts_with(pair[0])) {
+            return Err(ConfigError::OverlappingRetention);
         }
         if self.peers.get(&self.slot) != Some(&self.raft_addr) {
             return Err(ConfigError::InvalidSelfPeer {

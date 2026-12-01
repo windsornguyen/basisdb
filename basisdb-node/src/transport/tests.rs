@@ -234,6 +234,7 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
         client_peers: BTreeMap::new(),
         raft_key: RaftKey::from_hex(&"01".repeat(32))?,
         run_store_dir: None,
+        retention: Vec::new(),
         storage: StorageOptions {
             name: SharedString::literal("test"),
             data_dir: SharedString::from(dir.to_string_lossy()),

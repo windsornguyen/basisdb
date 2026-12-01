@@ -10,6 +10,15 @@ data_dir = "./basisdb-data"
 # All replicas must use the same dedicated filesystem directory.
 # run_store_dir = "./basisdb-runs"
 
+# Optional retention for raw keys beginning with a prefix followed immediately
+# by an eight-byte big-endian Unix millisecond timestamp.
+# Use the same policies on all replicas and keep other keys outside these prefixes.
+# Durations use a positive integer followed by ms, s, m, h, d, or w.
+# [[storage.prefix_retention]]
+# prefix = "logs/"
+# retention = "30d"
+# period = "1h"
+
 [durability]
 disk = "stable"
 

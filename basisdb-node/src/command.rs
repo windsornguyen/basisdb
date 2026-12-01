@@ -79,6 +79,13 @@ pub(crate) enum KvCommand {
     Compact {
         below: LogIndex,
     },
+    /// Expire the time-ordered prefix within this range's bounds.
+    ExpirePrefix {
+        prefix: Vec<u8>,
+        start: Vec<u8>,
+        end: Option<Vec<u8>>,
+        retain_ms: u64,
+    },
 }
 
 pub(crate) enum KvApplyResult {
@@ -89,6 +96,7 @@ pub(crate) enum KvApplyResult {
     Ingest { index: LogIndex, rows: usize },
     Txn(TxnResponse),
     Compact(CompactResponse),
+    Expired,
 }
 
 /// A clone shares the store, which a snapshot image reads while the applier goes on.
@@ -208,6 +216,23 @@ impl KvState {
                 self.apply_txn(index, client_id, sequence, txn, engine).await
             }
             KvCommand::Compact { below } => self.apply_compact(below, engine),
+            KvCommand::ExpirePrefix { mut prefix, start, end, retain_ms } => {
+                if let Some(cutoff) = self.clock_ms.checked_sub(retain_ms) {
+                    prefix.extend_from_slice(&cutoff.to_be_bytes());
+                    let span = basisdb_storage::Span {
+                        start,
+                        end: end.filter(|end| end < &prefix).or(Some(prefix)),
+                    };
+                    let engine = engine.ok_or_else(|| {
+                        ConnectError::failed_precondition("prefix retention requires sorted runs")
+                    })?;
+                    if !span.is_empty() {
+                        engine.apply_range_tombstone(index, span.clone()).map_err(storage_error)?;
+                        self.changes.replay_deletes(index, span);
+                    }
+                }
+                Ok(KvApplyResult::Expired)
+            }
         }
     }
 
