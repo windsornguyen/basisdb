@@ -99,11 +99,9 @@ class Delivery:
     """The revisions a fresh watch on one replica delivers for one key, until
     it delivers `expected` or the bound passes."""
 
-    def __init__(self, url: str, key: bytes) -> None:
+    def __init__(self, url: str, key: bytes, revision: int) -> None:
         self.revisions: list[int] = []
-        self.expected: int | None = None
-        start = answers(url, key)
-        revision = start.applied + 1 if start else 0
+        self.expected = revision
         self.thread = Thread(target=self.follow, args=(url, key, revision), daemon=True)
         self.thread.start()
 
@@ -155,10 +153,13 @@ class LivenessRules:
         properties.reachable("The liveness check ran", details)
         print("Liveness: checking", flush=True)
         key = LIVENESS + str(next(self.writes)).encode()
-        deliveries = {node: Delivery(url, key) for node, url in enumerate(replicas(), 1)}
         revision = self.write_within_bound(key)
         if revision is None:
             return
+        # Freeing space may compact older cursors before the probe write commits.
+        deliveries = {
+            node: Delivery(url, key, revision) for node, url in enumerate(replicas(), 1)
+        }
         self.check_members(key, revision, deliveries)
 
     def write_within_bound(self, key: bytes) -> int | None:
@@ -229,7 +230,6 @@ class LivenessRules:
             caught_up, "Every member applies through the leader's applied index", state
         )
         for delivery in deliveries.values():
-            delivery.expected = revision
             delivery.thread.join(BOUND_SECONDS)
         if not groups:
             return
