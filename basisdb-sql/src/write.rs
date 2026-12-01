@@ -6,17 +6,21 @@
 //! Lowers each SQL statement to reads at one snapshot and, for a write, one
 //! KV transaction.
 //!
-//! One rule makes every statement serializable: each key it writes or looks
-//! up by key compares its version as read, absent included. A failed compare
-//! means another statement got there first, and the client retries. Nothing
-//! here retries or waits.
+//! One rule makes every statement serializable: each read is validated at
+//! commit. A read by key compares that key's version as seen, absent
+//! included. A read of the whole table compares that nothing in it is newer
+//! than the snapshot, which catches every change and every new row. A delete
+//! hides from that range compare, so each written key also compares its own
+//! version.
 //!
-//! Rows a statement scans but leaves alone need no compare. A statement
-//! names one table, and its predicates and assignments read only the row at
-//! hand, so a scanned row decides nothing but whether that row is written.
-//! Two statements therefore conflict only on keys both touch. A statement
-//! that reads rows to decide about other rows, such as a subquery or a
-//! multi-statement transaction, must compare its scans as well.
+//! A row a statement reads but leaves alone still counts. A concurrent write
+//! can turn it into a row the filter keeps, so skipping the check lets two
+//! updates each miss the other's change. A filter that pins the primary key
+//! reads only those keys, so such statements conflict only on the keys they
+//! name.
+//!
+//! A failed compare means another statement got there first, and the client
+//! retries. Nothing here retries or waits.
 
 use std::collections::BTreeSet;
 use std::ops::Bound;
@@ -61,7 +65,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Every live key in `range`.
-    fn scan(&self, range: KeyRange) -> Vec<KeyValue> {
+    /// Every live key in `range`. The commit requires none changed or new.
+    fn scan(&mut self, range: KeyRange) -> Vec<KeyValue> {
+        let newer = Target::Mod(self.pin.version() + 1);
+        self.compares.push(Compare {
+            keys: range.clone(),
+            target: newer,
+            result: CompareResult::Less,
+        });
+
         let mut start = range.0.clone();
         let mut out = Vec::new();
         loop {
@@ -125,19 +137,30 @@ impl<'a> Plan<'a> {
         self.describe(name)?.ok_or_else(|| RowError::UndefinedTable(name.to_owned()))
     }
 
-    /// The rows in the key ranges `filter` allows, which hold every row it
-    /// keeps. The caller still applies the filter.
+    /// The rows that can pass `filter`: those at the primary keys it pins,
+    /// or else the whole table. The caller still applies the filter.
     pub(crate) fn read(
         &mut self,
         desc: &TableDesc,
         filter: Option<&LExpr>,
     ) -> Result<Vec<(KeyValue, Vec<Value>)>, RowError> {
-        let mut rows = Vec::new();
-        for range in select_ranges(desc, filter)? {
-            for kv in self.scan(range) {
-                let row = keys::decode_row(&kv.record.value)?;
-                rows.push((kv, row));
+        let found = match filter.map(|pred| pin_keys(desc, pred)).transpose()?.flatten() {
+            Some(keys) => {
+                if keys.len() > MAX_STATEMENT_ROWS {
+                    return Err(RowError::TooManyRows {
+                        rows: keys.len(),
+                        limit: MAX_STATEMENT_ROWS,
+                    });
+                }
+                keys.into_iter().filter_map(|key| self.get(key)).collect()
             }
+            None => self.scan(keys::rows(&desc.name)),
+        };
+
+        let mut rows = Vec::with_capacity(found.len());
+        for kv in found {
+            let row = keys::decode_row(&kv.record.value)?;
+            rows.push((kv, row));
         }
         Ok(rows)
     }
@@ -241,18 +264,9 @@ pub(crate) fn delete(
     Ok(matched.len() as u64)
 }
 
-/// The key ranges that hold every row `filter` can keep. A filter that pins
-/// the primary key to literals reads only those keys. Any other reads the
-/// whole table. The filter still runs on every row read, so a range only
-/// needs to cover what it keeps.
-fn select_ranges(desc: &TableDesc, filter: Option<&LExpr>) -> Result<Vec<KeyRange>, RowError> {
-    match filter.map(|pred| pin_keys(desc, pred)).transpose()?.flatten() {
-        Some(keys) => Ok(keys.into_iter().map(keys::single).collect()),
-        None => Ok(vec![keys::rows(&desc.name)]),
-    }
-}
-
-/// The primary keys `pred` allows, when it allows only finitely many.
+/// The primary keys `pred` allows, when it allows only finitely many. The
+/// filter still runs on every row read, so the keys only need to cover the
+/// rows it keeps.
 fn pin_keys(desc: &TableDesc, pred: &LExpr) -> Result<Option<BTreeSet<Vec<u8>>>, RowError> {
     let is_pk = |e: &LExpr| matches!(e, LExpr::Column { index, .. } if *index == desc.primary_key);
     // A NULL literal matches no key.
