@@ -242,7 +242,7 @@ impl Engine {
         self.prune_manifests().await
     }
 
-    async fn prune_manifests(&self) -> Result<(), Error> {
+    pub(crate) async fn prune_manifests(&self) -> Result<(), Error> {
         let sequence = self.manifest.sequence;
         manifest::prune(&*self.shared.store, &self.shared.root, sequence)
             .await
@@ -269,7 +269,7 @@ impl Engine {
 
 #[derive(Debug)]
 pub(crate) struct Frozen {
-    through: Revision,
+    pub(crate) through: Revision,
     watermark: Revision,
     partial: bool,
     sealed: Arc<Memtable>,
