@@ -22,12 +22,12 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     AtomicOp, AtomicOpResult, Compare as WireCompare, DeleteRangeOpResult, Op as WireOp, OpResult,
     PutOpResult, TxnRequest, TxnResponse, atomic_op, compare,
 };
-use basisdb_storage::Snapshot;
+use basisdb_storage::{Engine, Snapshot};
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, storage_error};
+use crate::command::{KvApplyResult, KvCommand, KvState, storage_error};
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
@@ -236,6 +236,7 @@ impl KvState {
         client_id: u64,
         sequence: u64,
         command: TxnCommand,
+        engine: Option<&mut Engine>,
     ) -> Result<KvApplyResult, ConnectError> {
         let request = (client_id != 0).then(|| MutationRequest::Txn(command.clone()));
         if let Some(request) = &request {
@@ -251,10 +252,7 @@ impl KvState {
         let before = store.applied();
         let previous =
             [previous_keys(&txn.success, &success), previous_keys(&txn.failure, &failure)];
-        let outcome = self
-            .store
-            .apply(index, txn, self.changes.events())
-            .map_err(|conflict| conflict_error(&conflict))?;
+        let outcome = self.apply_operations(index, txn, engine).await?;
         let (reports, previous) =
             if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
         let mut responses = Vec::with_capacity(reports.len());

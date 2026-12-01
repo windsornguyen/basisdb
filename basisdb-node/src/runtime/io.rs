@@ -145,6 +145,7 @@ fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError>
     let shared = runtime.shared.clone();
     let mut applier = Applier {
         executor: tokio::runtime::Handle::current(),
+        engine: None,
         state: runtime.state.clone(),
         shared: shared.clone(),
         inputs: runtime.inputs.clone(),

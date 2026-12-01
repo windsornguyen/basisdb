@@ -30,6 +30,7 @@ use crate::snapshot::Image;
 
 pub(super) struct Applier {
     pub(super) executor: tokio::runtime::Handle,
+    pub(super) engine: Option<basisdb_storage::Engine>,
     pub(super) state: Arc<RwLock<KvState>>,
     pub(super) shared: Arc<Shared>,
     pub(super) inputs: Sender<Input>,
@@ -97,7 +98,7 @@ impl Applier {
             if index <= self.applied {
                 continue;
             }
-            let result = self.apply_one(index, &command, leading);
+            let result = self.apply_one(index, &command, leading)?;
             if let Some((waited, reply)) = self.waiters.remove(&index) {
                 let _ = reply.send(answer(waited, term, result));
             }
@@ -129,10 +130,19 @@ impl Applier {
         index: LogIndex,
         command: &Command,
         leading: bool,
-    ) -> Result<KvApplyResult, connectrpc::ConnectError> {
+    ) -> Result<Result<KvApplyResult, connectrpc::ConnectError>, RuntimeError> {
         // The apply thread runs each command to completion before releasing the state.
-        let applied =
-            self.executor.block_on(apply_entry(&mut self.state.blocking_write(), index, command));
+        let applied = self.executor.block_on(apply_entry(
+            &mut self.state.blocking_write(),
+            index,
+            command,
+            self.engine.as_mut(),
+        ));
+        if let Err(error) = &applied.result
+            && error.source_arc().is_some_and(|source| source.is::<basisdb_storage::Error>())
+        {
+            return Err(RuntimeError::ApplyStorage(error.clone()));
+        }
         if leading {
             self.compact_history(applied.before, applied.after);
         }
@@ -140,7 +150,7 @@ impl Applier {
             self.shared.transport.add(slot, raft_addr);
             self.shared.route_client(slot, client_addr);
         }
-        applied.result
+        Ok(applied.result)
     }
 
     /// Each time the store's revision passes a multiple of a tenth of `retain_versions`, propose
@@ -210,8 +220,13 @@ struct Applied {
     result: Result<KvApplyResult, ConnectError>,
 }
 
-async fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
-    let before = state.store.applied();
+async fn apply_entry(
+    state: &mut KvState,
+    index: LogIndex,
+    command: &Command,
+    engine: Option<&mut basisdb_storage::Engine>,
+) -> Applied {
+    let before = state.read_store().applied();
     let Ok(entry) = postcard::from_bytes::<KvEntry>(&command.0) else {
         let result = Err(ConnectError::internal("invalid Raft command payload"));
         return Applied { before, after: before, route: None, result };
@@ -222,6 +237,6 @@ async fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) ->
         }
         _ => None,
     };
-    let result = state.apply(index, entry).await;
-    Applied { before, after: state.store.applied(), route, result }
+    let result = state.apply_command(index, entry, engine).await;
+    Applied { before, after: state.read_store().applied(), route, result }
 }
