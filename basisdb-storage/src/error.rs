@@ -42,6 +42,8 @@ pub enum Corruption {
     FoldedDeltaWithoutBase { folds: u64 },
     #[error("The manifest named {name} holds sequence {found}.")]
     ManifestName { name: String, found: u64 },
+    #[error("The manifest has bytes after its checkpoint.")]
+    ManifestTrailingBytes,
 }
 
 #[derive(Debug, Error)]
@@ -62,11 +64,21 @@ pub enum Error {
     Fenced { sequence: u64 },
     #[error("A manifest commit did not confirm its outcome. Reopen the engine before writing.")]
     CommitUncertain,
+    #[error("Manifest {sequence} committed, but older manifests could not be pruned.")]
+    PruneFailed {
+        sequence: u64,
+        #[source]
+        source: Box<Error>,
+    },
     #[error(
         "A flush through revision {through} must lie between the last flush {flushed} and the \
          last applied revision {applied}."
     )]
     FlushOutOfRange { through: Revision, flushed: Revision, applied: Revision },
+    #[error("This flush requires checkpoint state.")]
+    CheckpointRequired,
+    #[error("Checkpoint revision {through} does not match the applied revision {applied}.")]
+    CheckpointOutOfDate { through: Revision, applied: Revision },
     #[error("A flush through revision {through} is already pending.")]
     FlushPending { through: Revision },
     #[error("The written flush does not belong to this engine's pending flush.")]

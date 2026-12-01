@@ -96,6 +96,26 @@ impl Engine {
     /// Rotate the active memtable. If writing fails or its handle is dropped,
     /// freeze the same revision again to retry the sealed memtable.
     pub fn freeze_flush(&mut self, through: Revision) -> Result<FrozenFlush, Error> {
+        if !self.manifest.checkpoint.is_empty() {
+            return Err(Error::CheckpointRequired);
+        }
+        self.freeze(through, Arc::default())
+    }
+
+    /// Freeze the current applied revision with its caller state. To retry a
+    /// failed upload, pass the original revision and checkpoint again.
+    pub fn freeze_checkpoint(
+        &mut self,
+        through: Revision,
+        checkpoint: Vec<u8>,
+    ) -> Result<FrozenFlush, Error> {
+        if checkpoint.is_empty() {
+            return Err(Error::CheckpointRequired);
+        }
+        self.freeze(through, checkpoint.into())
+    }
+
+    fn freeze(&mut self, through: Revision, checkpoint: Arc<[u8]>) -> Result<FrozenFlush, Error> {
         self.check_writer()?;
         let (flushed, applied) = (self.manifest.applied, self.reader().applied());
         if through < flushed || through > applied {
@@ -103,10 +123,17 @@ impl Engine {
         }
         let view = self.shared.view();
         let (sealed, watermark, partial) = match &self.frozen {
-            Some(frozen) if frozen.through != through || frozen.output.upgrade().is_some() => {
+            Some(frozen)
+                if frozen.through != through
+                    || frozen.output.upgrade().is_some()
+                    || frozen.checkpoint != checkpoint =>
+            {
                 return Err(Error::FlushPending { through: frozen.through });
             }
             Some(frozen) => (frozen.sealed.clone(), frozen.watermark, frozen.partial),
+            None if !checkpoint.is_empty() && through != applied => {
+                return Err(Error::CheckpointOutOfDate { through, applied });
+            }
             None => {
                 let sealed = view.active().clone();
                 self.shared.publish_view(View {
@@ -126,15 +153,16 @@ impl Engine {
             through,
             watermark,
             partial,
+            checkpoint: checkpoint.clone(),
             sealed: sealed.clone(),
             output: Arc::downgrade(&output.path),
         });
-        Ok(FrozenFlush { view, sealed, output, through, flushed, watermark, partial })
+        Ok(FrozenFlush { view, sealed, output, through, flushed, watermark, partial, checkpoint })
     }
 
     /// Make the run durable in the manifest, then publish it to readers.
     pub async fn install_flush(&mut self, written: WrittenFlush) -> Result<(), Error> {
-        let WrittenFlush { through, watermark, path, built, tail } = written;
+        let WrittenFlush { through, watermark, path, built, tail, checkpoint } = written;
         let pending = self.frozen.as_ref().and_then(|frozen| frozen.output.upgrade());
         if !pending.is_some_and(|pending| Arc::ptr_eq(&pending, &path)) {
             return Err(Error::FlushSuperseded);
@@ -152,6 +180,7 @@ impl Engine {
         let mut next = Manifest {
             sequence: self.manifest.sequence + 1,
             applied: through,
+            checkpoint,
             ..self.manifest.clone()
         };
         next.watermark = next.watermark.max(watermark);
@@ -163,7 +192,7 @@ impl Engine {
         self.commit(next).await?;
         self.frozen = None;
         self.shared.publish_view(View { memtables: vec![active], runs });
-        manifest::prune(&*self.shared.store, &self.shared.root, self.manifest.sequence).await
+        self.prune_manifests().await
     }
 
     /// Take the adjacent runs at `window` of the newest-first run list for
@@ -210,7 +239,14 @@ impl Engine {
         self.commit(next).await?;
         self.retired.extend(inputs);
         self.shared.publish_view(View { memtables: view.memtables.clone(), runs });
-        manifest::prune(&*self.shared.store, &self.shared.root, self.manifest.sequence).await
+        self.prune_manifests().await
+    }
+
+    async fn prune_manifests(&self) -> Result<(), Error> {
+        let sequence = self.manifest.sequence;
+        manifest::prune(&*self.shared.store, &self.shared.root, sequence)
+            .await
+            .map_err(|source| Error::PruneFailed { sequence, source: Box::new(source) })
     }
 
     /// Merge the adjacent runs at `window` into one, install the output and
@@ -237,6 +273,7 @@ pub(crate) struct Frozen {
     watermark: Revision,
     partial: bool,
     sealed: Arc<Memtable>,
+    checkpoint: Arc<[u8]>,
     pub(crate) output: Weak<Path>,
 }
 
@@ -250,6 +287,7 @@ pub struct FrozenFlush {
     flushed: Revision,
     watermark: Revision,
     partial: bool,
+    checkpoint: Arc<[u8]>,
 }
 
 /// A finished run awaiting installation in its original engine.
@@ -261,12 +299,22 @@ pub struct WrittenFlush {
     watermark: Revision,
     built: Option<(FileRef, Parts)>,
     tail: Option<Memtable>,
+    checkpoint: Arc<[u8]>,
 }
 
 impl FrozenFlush {
     /// Write the sealed revisions and retain any tail above the flush point.
     pub async fn write(self) -> Result<WrittenFlush, Error> {
-        let FrozenFlush { view, sealed, mut output, through, flushed, watermark, partial } = self;
+        let FrozenFlush {
+            view,
+            sealed,
+            mut output,
+            through,
+            flushed,
+            watermark,
+            partial,
+            checkpoint,
+        } = self;
         let tombstones = Fragments::build(
             sealed.copy_tombstones().list().filter(|(_, revision)| *revision <= through),
         );
@@ -277,7 +325,7 @@ impl FrozenFlush {
             .then(|| sealed.split_above(through))
             .transpose()
             .map_err(|reason| Error::corrupt("memtable", reason))?;
-        Ok(WrittenFlush { path, through, watermark, built, tail })
+        Ok(WrittenFlush { path, through, watermark, built, tail, checkpoint })
     }
 }
 
