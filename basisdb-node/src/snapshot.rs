@@ -31,6 +31,7 @@ const CURRENT_FILE: &str = "current";
 const TEMP_FILE: &str = "current.tmp";
 const INCOMING_FILE: &str = "incoming";
 const VERSION_TAG: u8 = 1;
+const RUNS_TAG: u8 = 2;
 const END_TAG: u8 = 0;
 const META_LEN_BYTES: usize = 4;
 
@@ -48,6 +49,10 @@ pub(crate) enum SnapshotError {
     },
     #[error("snapshot {path} ends before its last store version")]
     Truncated { path: PathBuf },
+    #[error("snapshot {path} has an invalid sorted-run checkpoint reference")]
+    RunReference { path: PathBuf },
+    #[error("the snapshot storage type does not match the configured store")]
+    StoreMismatch,
     #[error(transparent)]
     Import(#[from] basisdb_mvcc::ImportError),
     #[error("the store cannot pin its watermark for a snapshot")]
@@ -73,22 +78,46 @@ pub(crate) fn write_temp(dir: &Path, image: &Image) -> Result<PathBuf, SnapshotE
         u32::try_from(meta.len()).map_err(|_| io::Error::other("snapshot meta over 4 GiB"))?;
     writer.write_all(&meta_len.to_le_bytes())?;
     writer.write_all(&meta)?;
-    let head = StoreHead { watermark: image.pin.version(), applied: image.through };
+    match &image.contents {
+        Contents::Memory { state, pin, through } => {
+            let head = StoreHead { watermark: pin.version(), applied: *through };
+            write_versions(&mut writer, &head, state, pin)?;
+        }
+        Contents::Runs(digest) => {
+            let head = StoreHead { watermark: 0, applied: 0 };
+            writer.write_all(&encode_state(&head, &KvState::default())?)?;
+            writer.write_all(&[RUNS_TAG])?;
+            writer.write_all(digest)?;
+        }
+    }
+    let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
+    file.sync_all()?;
+    Ok(temp)
+}
+
+fn encode_state(head: &StoreHead, state: &KvState) -> Result<Vec<u8>, SnapshotError> {
+    let encoded = postcard::to_stdvec(head).map_err(SnapshotError::Encode)?;
+    postcard::to_extend(state, encoded).map_err(SnapshotError::Encode)
+}
+
+fn write_versions(
+    writer: &mut BufWriter<File>,
+    head: &StoreHead,
+    state: &KvState,
+    pin: &SharedPin,
+) -> Result<(), SnapshotError> {
     // Encoding into a buffer, not the writer, because writing a value to an
     // io::Write flushes it, a syscall for every version.
-    let mut encoded = postcard::to_stdvec(&head).map_err(SnapshotError::Encode)?;
-    encoded = postcard::to_extend(&image.state, encoded).map_err(SnapshotError::Encode)?;
+    let mut encoded = encode_state(head, state)?;
     writer.write_all(&encoded)?;
-    for version in image.pin.export(image.through) {
+    for version in pin.export(head.applied) {
         encoded.clear();
         encoded.push(VERSION_TAG);
         encoded = postcard::to_extend(&version, encoded).map_err(SnapshotError::Encode)?;
         writer.write_all(&encoded)?;
     }
     writer.write_all(&[END_TAG])?;
-    let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
-    file.sync_all()?;
-    Ok(temp)
+    Ok(())
 }
 
 /// Make a synced snapshot file `dir/current`. The caller syncs `dir` to make it durable.
@@ -100,16 +129,25 @@ pub(crate) fn place(dir: &Path, file: &Path) -> Result<(), SnapshotError> {
 /// serializes while later entries apply.
 pub(crate) struct Image {
     pub(crate) meta: SnapshotMeta,
-    state: KvState,
-    /// Holds the store's history at the watermark until the image is written.
-    pin: SharedPin,
-    through: Version,
+    contents: Contents,
+}
+
+enum Contents {
+    Memory { state: Box<KvState>, pin: SharedPin, through: Version },
+    Runs([u8; 32]),
 }
 
 impl Image {
     pub(crate) fn new(meta: SnapshotMeta, state: &KvState) -> Result<Self, VersionError> {
-        let pin = state.store.pin_shared(state.store.watermark())?;
-        Ok(Self { meta, state: state.clone(), pin, through: state.store.applied() })
+        let contents = match state.snapshot_runs {
+            Some(digest) => Contents::Runs(digest),
+            None => Contents::Memory {
+                state: Box::new(state.clone()),
+                pin: state.store.pin_shared(state.store.watermark())?,
+                through: state.store.applied(),
+            },
+        };
+        Ok(Self { meta, contents })
     }
 }
 
@@ -186,6 +224,17 @@ pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), Snapshot
     let meta = postcard::from_bytes(meta).map_err(decode)?;
     let (head, rest) = postcard::take_from_bytes::<StoreHead>(rest).map_err(decode)?;
     let (mut state, mut rest) = postcard::take_from_bytes::<KvState>(rest).map_err(decode)?;
+    if let Some((&RUNS_TAG, digest)) = rest.split_first() {
+        if head.watermark != 0 || head.applied != 0 {
+            return Err(SnapshotError::RunReference { path: path.to_path_buf() });
+        }
+        state.snapshot_runs = Some(
+            digest
+                .try_into()
+                .map_err(|_| SnapshotError::RunReference { path: path.to_path_buf() })?,
+        );
+        return Ok((meta, state));
+    }
     let mut versions = Vec::new();
     loop {
         match rest.split_first() {
@@ -222,4 +271,30 @@ fn split_meta<'a>(bytes: &'a [u8], path: &Path) -> Result<(&'a [u8], &'a [u8]), 
         return Err(truncated());
     }
     Ok(rest.split_at(len))
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use dedalus_raft::RaftNode;
+
+    use super::*;
+    use crate::incarnation::{MemberId, Slot};
+
+    #[test]
+    fn transfer_snapshot_position_and_run_digest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let voter = MemberId::first(Slot(0)).node();
+        let node = RaftNode::new(crate::raft_config(Slot(0)), &[voter]);
+        let meta = node.snapshot_meta().clone();
+        let mut marker = KvState::default();
+        marker.snapshot_runs = Some([42; 32]);
+        let image = Image::new(meta.clone(), &marker)?;
+        let path = write_temp(dir.path(), &image)?;
+        assert_eq!(read_meta(&path)?, meta);
+        let (_, decoded) = read_file(&path)?;
+        assert_eq!(decoded.snapshot_runs, marker.snapshot_runs);
+        assert_eq!(decoded.store.bytes(), 0);
+        Ok(())
+    }
 }
