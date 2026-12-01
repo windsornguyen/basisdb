@@ -138,14 +138,14 @@ impl Threads {
 
 /// Start the Ready loop, the applier and the image writer on their own threads.
 fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError> {
-    let Parked { node, staged, wal, inputs } = parked;
+    let Parked { node, staged, wal, inputs, runs } = parked;
     let (applies, applying) = mpsc::channel();
     let (images, imaged) = mpsc::channel();
     let imaging = Arc::new(AtomicBool::new(false));
     let shared = runtime.shared.clone();
     let mut applier = Applier {
         executor: tokio::runtime::Handle::current(),
-        engine: None,
+        runs,
         state: runtime.state.clone(),
         shared: shared.clone(),
         inputs: runtime.inputs.clone(),
@@ -198,10 +198,13 @@ fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError>
             .inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     let (snapshot, inputs) = (runtime.snapshot.clone(), runtime.inputs.clone());
+    let executor = tokio::runtime::Handle::current();
+    let failed = runtime.shared.clone();
     let image = spawn(format!("image-{range}"), move || {
         let _held = ending;
         yield_to_the_loop();
-        write_images(&imaged, &snapshot, &imaging, &inputs)
+        write_images(&imaged, &snapshot, &imaging, &inputs, &executor)
+            .inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     Ok(Threads { ready, apply, wal, image })
 }

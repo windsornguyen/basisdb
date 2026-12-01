@@ -266,6 +266,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         peers: BTreeMap::from([(slot, raft_addr)]),
         client_peers: BTreeMap::new(),
         raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
+        run_store_dir: None,
         storage: StorageOptions {
             name: SharedString::literal("test"),
             data_dir: SharedString::from(path.to_string_lossy()),

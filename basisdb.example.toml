@@ -6,6 +6,9 @@ raft_port = 19091
 
 [storage]
 data_dir = "./basisdb-data"
+# Set this on a fresh cluster to keep KV history in sorted runs.
+# All replicas must use the same dedicated filesystem directory.
+# run_store_dir = "./basisdb-runs"
 
 [durability]
 disk = "stable"

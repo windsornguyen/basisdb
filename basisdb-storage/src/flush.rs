@@ -52,7 +52,7 @@ impl Output {
         Output { shared: shared.clone(), path, location, expected, writer: None }
     }
 
-    async fn open_writer(&self) -> Result<RunWriter, Error> {
+    async fn open_writer(&mut self) -> Result<RunWriter, Error> {
         let block_bytes = self.shared.options.block_bytes;
         RunWriter::create(&self.shared.store, &self.path, self.expected, block_bytes).await
     }

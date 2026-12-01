@@ -103,3 +103,27 @@ async fn invariant_snapshot_carries_history_to_a_late_node() -> Result<()> {
     assert_eq!(expected.kvs, late.kvs, "the late node's history differs from the leader's");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_run_checkpoint_carries_history_to_a_late_node() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cluster = Cluster::start_runs(dir.path(), &[2]).await?;
+    let appended = append_all(&cluster, &[0, 1], 1..=40, 0).await?;
+    let old = appended[4];
+    let expected = cluster
+        .group(&[0, 1])
+        .call(|node| cluster.apis[node].range_at(range(b"s/", b"s0", old)))
+        .await??;
+    assert_eq!(expected.kvs.len(), 6);
+    cluster.launch(2)?;
+    let last = appended[appended.len() - 1];
+    until(&[&cluster.runtimes[2]], || async {
+        let state = cluster.states[2].read().await;
+        Ok(state.snapshots_installed > 0 && state.applied >= last)
+    })
+    .await?;
+    let found = cluster.apis[2].range_at(range(b"s/", b"s0", old)).await?;
+    assert_eq!(expected.kvs, found.kvs);
+    assert_eq!(cluster.states[2].read().await.store.bytes(), 0);
+    Ok(())
+}

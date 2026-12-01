@@ -140,6 +140,7 @@ struct NodeSection {
 #[derive(Debug, Deserialize, Serialize)]
 struct StorageSection {
     data_dir: String,
+    run_store_dir: Option<std::path::PathBuf>,
     #[serde(default = "default_snapshot_entries")]
     snapshot_entries: u64,
     /// Key and value bytes of every stored version, past which puts are refused.
@@ -235,6 +236,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         peers,
         client_peers,
         raft_key,
+        run_store_dir: config.storage.run_store_dir,
         storage: StorageOptions {
             name: SharedString::from("default"),
             data_dir: SharedString::from(config.storage.data_dir),

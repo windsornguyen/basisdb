@@ -47,9 +47,6 @@ impl Engine {
         digest: [u8; 32],
     ) -> Result<(), Error> {
         self.check_writer()?;
-        if let Some(frozen) = &self.frozen {
-            return Err(Error::FlushPending { through: frozen.through });
-        }
         let path = shared_root.clone().join(SNAPSHOTS).join(hex(&digest));
         let store = &*self.shared.store;
         let got = store.get(&path).await.map_err(|error| Error::store(&path, error))?;
@@ -79,6 +76,7 @@ impl Engine {
         }
         let prior = self.shared.view();
         self.commit(next).await?;
+        self.frozen = None;
         self.retired.extend(prior.runs.iter().cloned());
         self.shared.watermark.store(self.manifest.watermark, Ordering::Release);
         self.shared.publish_view(View { memtables: vec![Arc::default()], runs });

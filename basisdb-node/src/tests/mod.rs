@@ -215,6 +215,66 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_sorted_runs_and_wal_recover_a_crashed_node() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut config = test_config(&dir.path().join("node"));
+    config.run_store_dir = Some(dir.path().join("runs"));
+    config.snapshot_entries = 3;
+    let (_, runtime, _) = Ranges::open_first(&config).await?;
+    let driver = tokio::spawn(runtime.clone().run());
+    wait_for_runtime_leader(&runtime).await?;
+    let client_id = registered_session(&runtime).await?;
+    let KvApplyResult::Put(first) = runtime.propose(put_command(client_id, 1, false)).await? else {
+        bail!("unexpected put response");
+    };
+    let snapshot_dir = runtime.config().snapshot_dir();
+    tokio::time::timeout(WAIT_LIMIT, async {
+        while !crate::snapshot::read(&snapshot_dir).ok().flatten().is_some_and(|(meta, state)| {
+            meta.index >= first.generation && state.snapshot_runs.is_some()
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    runtime.stop();
+    driver.await??;
+    drop(runtime);
+
+    config.snapshot_entries = u64::MAX;
+    let (_, runtime, state) = Ranges::open_first(&config).await?;
+    let driver = tokio::spawn(runtime.clone().run());
+    wait_for_runtime_leader(&runtime).await?;
+    let name = KvName::new("test", "key")?;
+    assert_eq!(state.read().await.record(&name).await?.unwrap().generation, first.generation);
+    let mut tail = put_command(client_id, 2, false);
+    if let KvCommand::Put { key, body, .. } = &mut tail {
+        "tail".clone_into(key);
+        *body = b"wal".to_vec();
+    }
+    runtime.propose(tail.clone()).await?;
+    runtime.crash();
+    driver.await??;
+    drop(runtime);
+
+    let (_, recovered, state) = Ranges::open_first(&config).await?;
+    let tail_name = KvName::new("test", "tail")?;
+    assert!(state.read().await.record(&tail_name).await?.is_none(), "tail is only in the WAL");
+    let driver = tokio::spawn(recovered.clone().run());
+    wait_for_runtime_leader(&recovered).await?;
+    recovered.read_index().await?;
+    let record = state.read().await.record(&tail_name).await?.unwrap();
+    assert_eq!(record.body, b"wal");
+    let KvApplyResult::Put(retry) = recovered.propose(tail).await? else {
+        bail!("unexpected retry response");
+    };
+    assert_eq!(retry.generation, record.generation);
+    assert_eq!(state.read().await.store.bytes(), 0, "the memory store stays empty");
+    recovered.stop();
+    driver.await??;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -243,6 +303,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             peers: peers.clone(),
             client_peers: BTreeMap::new(),
             raft_key: key.clone(),
+            run_store_dir: None,
             storage: StorageOptions {
                 name: SharedString::literal("test"),
                 data_dir: SharedString::from(dir.path().join(id.to_string()).to_string_lossy()),
@@ -306,6 +367,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         peers: std::collections::BTreeMap::from([(slot, raft_addr)]),
         client_peers: std::collections::BTreeMap::from([(slot, client_addr)]),
         raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
+        run_store_dir: None,
         storage: StorageOptions {
             name: SharedString::literal("test"),
             data_dir: SharedString::from(path.to_string_lossy()),

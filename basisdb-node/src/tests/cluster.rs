@@ -51,12 +51,16 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
     ) -> Result<Self> {
-        Self::open(dir, snapshot_entries, store, late, &[]).await
+        Self::open(dir, snapshot_entries, store, late, &[], None).await
     }
 
     /// Three nodes whose keyspace is cut into ranges at `split_keys`.
     pub(super) async fn start_split(dir: &std::path::Path, split_keys: &[&str]) -> Result<Self> {
-        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys).await
+        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, None).await
+    }
+
+    pub(super) async fn start_runs(dir: &std::path::Path, late: &[usize]) -> Result<Self> {
+        Self::open(dir, 8, StoreConfig::default(), late, &[], Some(dir.join("runs"))).await
     }
 
     async fn open(
@@ -65,6 +69,7 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
         split_keys: &[&str],
+        run_store_dir: Option<std::path::PathBuf>,
     ) -> Result<Self> {
         let mut listeners = Vec::new();
         for _ in 0..3 {
@@ -101,6 +106,7 @@ impl Cluster {
                 peers: peers.clone(),
                 client_peers: client_peers.clone(),
                 raft_key: key.clone(),
+                run_store_dir: run_store_dir.clone(),
                 storage: StorageOptions {
                     name: SharedString::literal("test"),
                     data_dir: SharedString::from(dir.join(id.to_string()).to_string_lossy()),
