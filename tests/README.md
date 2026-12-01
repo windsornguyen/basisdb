@@ -83,9 +83,10 @@ tests/sql/diff.sh 200
 For each seed, `bdb-sqlcheck diff` generates a stream of statements and runs
 each on BasisDB and on Postgres, then on BasisDB and on SQLite, and stops at
 the first outcome that differs. Postgres runs in the C locale, so text compares
-bytewise as in BasisDB. The script prints how many streams matched, were cut
-short by an outcome it cannot know, and mismatched, and exits 1 on any
-mismatch. `bdb-sqlcheck exec --target URL SQL` runs one statement and prints
+bytewise as in BasisDB. The script prints every stream's report, then how
+many streams of each oracle matched, were cut short by an outcome the checker
+cannot know, and mismatched. Nothing injects faults here, so it exits 1 on
+any stream cut short as well as on any mismatch. `bdb-sqlcheck exec --target URL SQL` runs one statement and prints
 `{"ok", "rows", "affected", "sqlstate", "message"}` as one JSON line.
 
 ## Fault-injection runs

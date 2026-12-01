@@ -6,8 +6,10 @@
 
 # Run seeded SQL statement streams on one BasisDB node and check every
 # outcome against Postgres, then against SQLite. Usage: diff.sh [seeds],
-# 200 by default. Exits 1 if any stream disagrees. Build the node image with
-# tests/cluster/build.sh first.
+# 200 by default. Prints each stream's report, then each oracle's counts.
+# Exits 1 if any stream disagrees or is cut short: nothing injects faults
+# here, so an outcome the checker cannot know is a failure too. Build the
+# node image with tests/cluster/build.sh first.
 set -euo pipefail
 
 readonly SEEDS=${1:-200}
@@ -24,7 +26,8 @@ readonly -a CHECK=("${COMPOSE[@]}" run --rm --no-deps -T check)
 readonly TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 readonly TARGET="postgres://bdb:$TOKEN@bdb:5433/bdb?connect_timeout=5"
 readonly POSTGRES="postgres://postgres@pg:5432/postgres?connect_timeout=5"
-readonly -a ORACLES=("$POSTGRES" sqlite)
+# Each oracle by name, and the letter its streams' tables start with.
+readonly -A ORACLES=([postgres]="$POSTGRES" [sqlite]=sqlite)
 
 # Codes that mean the server did not run the statement yet: it could not be
 # reached, or it is still starting.
@@ -58,22 +61,25 @@ await() {
 await "$TARGET"
 await "$POSTGRES"
 
-matched=0 inconclusive=0 mismatched=0
+declare -A matched=() inconclusive=() mismatched=()
 for seed in $(seq 1 "$SEEDS"); do
-  for oracle in "${ORACLES[@]}"; do
+  for name in postgres sqlite; do
     status=0
-    report=$("${CHECK[@]}" diff --target "$TARGET" --oracle "$oracle" --seed "$seed" \
-      --steps 60 --prefix "s${seed}${oracle:0:1}") || status=$?
+    report=$("${CHECK[@]}" diff --target "$TARGET" --oracle "${ORACLES[$name]}" \
+      --seed "$seed" --steps 60 --prefix "s${seed}${name:0:1}") || status=$?
+    printf '%s %s\n' "$name" "$report"
     case $status in
-      0) matched=$((matched + 1)) ;;
-      2) inconclusive=$((inconclusive + 1)) ;;
-      *)
-        mismatched=$((mismatched + 1))
-        printf '%s\n' "$report" >&2
-        ;;
+      0) matched[$name]=$((${matched[$name]:-0} + 1)) ;;
+      2) inconclusive[$name]=$((${inconclusive[$name]:-0} + 1)) ;;
+      *) mismatched[$name]=$((${mismatched[$name]:-0} + 1)) ;;
     esac
   done
 done
 
-printf 'matched %d, inconclusive %d, mismatched %d\n' "$matched" "$inconclusive" "$mismatched"
-(( mismatched == 0 ))
+failed=0
+for name in postgres sqlite; do
+  printf '%s: matched %d, inconclusive %d, mismatched %d\n' "$name" \
+    "${matched[$name]:-0}" "${inconclusive[$name]:-0}" "${mismatched[$name]:-0}"
+  failed=$((failed + ${inconclusive[$name]:-0} + ${mismatched[$name]:-0}))
+done
+(( failed == 0 ))
