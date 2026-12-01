@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use basisdb_mvcc::KeyRange;
+use basisdb_storage::Snapshot;
 
 use connectrpc::ConnectError;
 
-use crate::command::{KvState, version_error};
+use crate::command::storage_error;
 use crate::v1::{
     KvName, KvRecord, MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, body_len, namespace_key, prefix_range,
 };
@@ -52,12 +53,11 @@ pub(crate) fn validate_list(
 
 /// Namespaces after `start_after`, with their key counts. Store keys with no
 /// v1 name belong to no namespace.
-pub(crate) fn namespaces(
-    state: &KvState,
+pub(crate) async fn namespaces(
+    pin: &impl Snapshot,
     start_after: &str,
     limit: usize,
 ) -> Result<ListNamespacesResponse, ConnectError> {
-    let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
     // Every key of a later namespace sorts at or after `start_after` then byte 1,
     // and every key of `start_after` itself before it.
     let mut from = match start_after {
@@ -66,7 +66,9 @@ pub(crate) fn namespaces(
     };
     let mut page: Vec<Namespace> = Vec::new();
     let mut next_start_after = String::new();
-    while let Some(first) = pin.scan(&(from.clone(), Bound::Unbounded), 1).kvs.pop() {
+    while let Some(first) =
+        pin.scan(&(from.clone(), Bound::Unbounded), 1).await.map_err(storage_error)?.kvs.pop()
+    {
         let Some(name) = KvName::from_store_key(&first.key) else {
             from = Bound::Excluded(first.key);
             continue;
@@ -78,7 +80,7 @@ pub(crate) fn namespaces(
         let keys = prefix_range(namespace_key(&name.namespace, ""));
         from = keys.1.clone();
         page.push(Namespace {
-            key_count: usize_to_u64(pin.count(&keys))?,
+            key_count: usize_to_u64(pin.count(&keys).await.map_err(storage_error)?)?,
             name: name.namespace,
             ..Default::default()
         });
@@ -120,8 +122,8 @@ pub(crate) fn list_range(namespace: &str, prefix: &str) -> KeyRange {
     prefix_range(namespace_key(namespace, prefix))
 }
 
-pub(crate) fn entries(
-    state: &KvState,
+pub(crate) async fn entries(
+    pin: &impl Snapshot,
     namespace: &str,
     prefix: &str,
     start_after: &str,
@@ -133,8 +135,7 @@ pub(crate) fn entries(
     } else {
         start
     };
-    let at = state.store.applied();
-    let found = state.store.scan(&(start, end), at, limit).map_err(version_error)?;
+    let found = pin.scan(&(start, end), limit).await.map_err(storage_error)?;
     let mut page: Vec<HeadResponse> = Vec::new();
     for kv in found.kvs {
         let Some(name) = KvName::from_store_key(&kv.key) else { continue };
@@ -162,57 +163,58 @@ fn usize_to_u64(value: usize) -> Result<u64, ConnectError> {
 
 #[cfg(test)]
 mod tests {
-    use basisdb_mvcc::{Events, Op, Txn, Value};
+    use basisdb_mvcc::{Events, Op, Store, Txn, Value};
 
     use super::*;
 
-    fn fixture() -> KvState {
-        let state = KvState::new();
+    fn fixture() -> Store {
+        let store = Store::new();
         let mut version = 0;
         for namespace in ["alpha", "beta", "gamma"] {
             for key in ["user/2", "user/1", "config", "user/3"] {
                 version += 1;
                 let key = KvName::new(namespace, key).unwrap().store_key();
                 let put = Op::Put { key, value: Value::Bytes(vec![42; 4]) };
-                state
-                    .store
+                store
                     .apply(version, Txn { success: vec![put], ..Txn::default() }, Events::Skip)
                     .unwrap();
             }
         }
-        state
+        store
     }
 
-    #[test]
-    fn invariant_pages_partition_matching_keys_without_value_bodies() {
-        let state = fixture();
-        let first = entries(&state, "beta", "user/", "", 2).unwrap();
+    #[tokio::test]
+    async fn invariant_pages_partition_matching_keys_without_value_bodies() {
+        let store = fixture();
+        let pin = store.pin(store.applied()).unwrap();
+        let first = entries(&pin, "beta", "user/", "", 2).await.unwrap();
         assert_eq!(
             first.entries.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
             ["user/1", "user/2"]
         );
         assert_eq!(first.next_start_after, "user/2");
         assert!(first.entries.iter().all(|row| row.namespace == "beta" && row.size == 4));
-        let second = entries(&state, "beta", "user/", &first.next_start_after, 2).unwrap();
+        let second = entries(&pin, "beta", "user/", &first.next_start_after, 2).await.unwrap();
         assert_eq!(second.entries.len(), 1);
         assert_eq!(second.entries[0].key, "user/3");
         assert_eq!(second.next_start_after, "");
-        assert_eq!(entries(&state, "beta", "user/", "zzz", 2).unwrap().entries, Vec::new());
+        assert_eq!(entries(&pin, "beta", "user/", "zzz", 2).await.unwrap().entries, Vec::new());
     }
 
-    #[test]
-    fn invariant_namespace_pages_count_complete_namespaces() {
-        let state = fixture();
-        let first = namespaces(&state, "", 2).unwrap();
+    #[tokio::test]
+    async fn invariant_namespace_pages_count_complete_namespaces() {
+        let store = fixture();
+        let pin = store.pin(store.applied()).unwrap();
+        let first = namespaces(&pin, "", 2).await.unwrap();
         assert_eq!(
             first.namespaces.iter().map(|ns| ns.name.as_str()).collect::<Vec<_>>(),
             ["alpha", "beta"]
         );
         assert!(first.namespaces.iter().all(|ns| ns.key_count == 4));
-        let second = namespaces(&state, &first.next_start_after, 2).unwrap();
+        let second = namespaces(&pin, &first.next_start_after, 2).await.unwrap();
         assert_eq!(second.namespaces[0].name, "gamma");
         assert_eq!(second.next_start_after, "");
-        assert_eq!(namespaces(&state, "zzz", 2).unwrap().namespaces, Vec::new());
+        assert_eq!(namespaces(&pin, "zzz", 2).await.unwrap().namespaces, Vec::new());
     }
 
     #[test]

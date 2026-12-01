@@ -115,6 +115,29 @@ impl View {
     ) -> Result<Page, Error> {
         let mut merged = Merged::new(self, span, at);
         let mut kvs = Vec::new();
+        while let Some(kv) = self.next_visible(&mut merged, at).await? {
+            if kvs.len() == limit {
+                return Ok(Page { kvs, more: true });
+            }
+            kvs.push(kv);
+        }
+        Ok(Page { kvs, more: false })
+    }
+
+    pub(crate) async fn count(&self, span: &Span, at: Revision) -> Result<usize, Error> {
+        let mut merged = Merged::new(self, span, at);
+        let mut count = 0;
+        while self.next_visible(&mut merged, at).await?.is_some() {
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    async fn next_visible(
+        &self,
+        merged: &mut Merged,
+        at: Revision,
+    ) -> Result<Option<KeyValue>, Error> {
         while let Some((user_key, versions)) = merged.next_key().await? {
             let hidden = self.cover(&user_key, at).await?;
             let mut chain = Vec::new();
@@ -123,17 +146,13 @@ impl View {
                     break;
                 }
             }
-            let Some(kv) =
-                fold(&user_key, &chain).map_err(|reason| Error::corrupt(MEMTABLE, reason))?
-            else {
-                continue;
-            };
-            if kvs.len() == limit {
-                return Ok(Page { kvs, more: true });
+            let visible =
+                fold(&user_key, &chain).map_err(|reason| Error::corrupt(MEMTABLE, reason))?;
+            if visible.is_some() {
+                return Ok(visible);
             }
-            kvs.push(kv);
         }
-        Ok(Page { kvs, more: false })
+        Ok(None)
     }
 }
 
