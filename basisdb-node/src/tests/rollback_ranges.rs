@@ -81,7 +81,7 @@ async fn invariant_clean_shutdown_resumes_every_range() -> Result<()> {
         runtime.read_index().await?;
         let state = resumed.ranges.get(RangeId(id)).map(|hosted| hosted.state.clone());
         let Some(state) = state else { bail!("range {id} is missing") };
-        let record = state.read().await.record(&KvName::new(namespace, "key")?)?;
+        let record = state.read().await.record(&KvName::new(namespace, "key")?).await?;
         assert!(record.is_some(), "range {id} lost its key");
     }
     drop(resumed.stop().await?);

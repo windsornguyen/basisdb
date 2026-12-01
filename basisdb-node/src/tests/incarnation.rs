@@ -50,7 +50,7 @@ async fn invariant_clean_shutdown_resumes_exactly_once() -> Result<()> {
     assert_eq!(MemberId::first(Slot(0)), resumed.runtime.member());
     wait_for_runtime_leader(&resumed.runtime).await?;
     resumed.runtime.read_index().await?;
-    assert!(resumed.state.read().await.record(&KvName::new("test", "key")?)?.is_some());
+    assert!(resumed.state.read().await.record(&KvName::new("test", "key")?).await?.is_some());
     drop(resumed.stop().await?);
 
     fs::remove_dir_all(data_dir(&config))?;
@@ -223,7 +223,7 @@ async fn invariant_clean_reboot_of_every_member_resumes_the_cluster() -> Result<
     };
     let leader = group.call(read).await??;
     let state = resumed[leader].state.read().await;
-    assert!(state.record(&KvName::new("test", "key")?)?.is_some());
+    assert!(state.record(&KvName::new("test", "key")?).await?.is_some());
     drop(state);
     for node in resumed {
         drop(node.stop().await?);
@@ -424,7 +424,7 @@ pub(super) async fn wait_for_voters(
 async fn wait_for_body(member: &Running, body: &[u8]) -> Result<()> {
     let name = KvName::new("test", "key")?;
     until(&[&member.runtime], || async {
-        Ok(member.state.read().await.record(&name)?.is_some_and(|record| record.body == body))
+        Ok(member.state.read().await.record(&name).await?.is_some_and(|record| record.body == body))
     })
     .await
     .context("the rejoined member never received the write it missed")

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use connectrpc::ErrorCode;
 use dedalus_raft::{LogIndex, RaftNode, SnapshotMeta};
+use futures_util::FutureExt;
 use hegel::TestCase;
 use hegel::generators as gs;
 
@@ -139,6 +140,8 @@ impl Model {
         let result = self
             .state
             .apply(index, KvEntry { at_ms, command: KvCommand::RegisterSession })
+            .now_or_never()
+            .expect("MVCC apply resolves immediately")
             .expect("register succeeds");
         let KvApplyResult::RegisterSession(resp) = result else {
             panic!("unexpected apply result");
@@ -178,7 +181,11 @@ impl Model {
         let index = self.advance(at_ms);
         let cmd =
             KvCommand::Ingest { client_id, sequence, table: table.clone(), lines: lines.clone() };
-        let actual = self.state.apply(index, KvEntry { at_ms, command: cmd });
+        let actual = self
+            .state
+            .apply(index, KvEntry { at_ms, command: cmd })
+            .now_or_never()
+            .expect("MVCC apply resolves immediately");
         let req = RefReq::Ingest { table: table.clone(), lines: lines.clone() };
 
         if client_id == 0 || sequence == 0 {
@@ -255,7 +262,11 @@ impl Model {
             if_match: String::new(),
             if_none_match: false,
         };
-        let actual = self.state.apply(index, KvEntry { at_ms, command: cmd });
+        let actual = self
+            .state
+            .apply(index, KvEntry { at_ms, command: cmd })
+            .now_or_never()
+            .expect("MVCC apply resolves immediately");
         let req = RefReq::Put { key: key.clone(), body: body.clone() };
         if client_id == 0 || sequence == 0 || !self.sessions.contains_key(&client_id) {
             assert_eq!(actual.err().expect("invalid session").code, ErrorCode::InvalidArgument);

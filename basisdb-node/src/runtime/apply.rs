@@ -29,6 +29,7 @@ use crate::incarnation::Slot;
 use crate::snapshot::Image;
 
 pub(super) struct Applier {
+    pub(super) executor: tokio::runtime::Handle,
     pub(super) state: Arc<RwLock<KvState>>,
     pub(super) shared: Arc<Shared>,
     pub(super) inputs: Sender<Input>,
@@ -129,8 +130,9 @@ impl Applier {
         command: &Command,
         leading: bool,
     ) -> Result<KvApplyResult, connectrpc::ConnectError> {
-        // Held for one entry, so a reader waits behind one entry and never a batch.
-        let applied = apply_entry(&mut self.state.blocking_write(), index, command);
+        // The apply thread runs each command to completion before releasing the state.
+        let applied =
+            self.executor.block_on(apply_entry(&mut self.state.blocking_write(), index, command));
         if leading {
             self.compact_history(applied.before, applied.after);
         }
@@ -208,7 +210,7 @@ struct Applied {
     result: Result<KvApplyResult, ConnectError>,
 }
 
-fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
+async fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Applied {
     let before = state.store.applied();
     let Ok(entry) = postcard::from_bytes::<KvEntry>(&command.0) else {
         let result = Err(ConnectError::internal("invalid Raft command payload"));
@@ -220,6 +222,6 @@ fn apply_entry(state: &mut KvState, index: LogIndex, command: &Command) -> Appli
         }
         _ => None,
     };
-    let result = state.apply(index, entry);
+    let result = state.apply(index, entry).await;
     Applied { before, after: state.store.applied(), route, result }
 }

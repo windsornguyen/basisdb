@@ -77,19 +77,19 @@ fn meta() -> SnapshotMeta {
 /// mutation and session kind: each entry re-encodes to its own bytes, and a
 /// state restored from a snapshot at entry 120 and then fed the rest writes
 /// a snapshot byte for byte equal to the one the full replay writes.
-#[test]
-fn invariant_binary_formats_round_trip_to_identical_replicas() -> Result<()> {
+#[tokio::test]
+async fn invariant_binary_formats_round_trip_to_identical_replicas() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut full = KvState::new();
-    let client_id = registered_client(&mut full, 1)?;
+    let client_id = registered_client(&mut full, 1).await?;
     let mut restored: Option<KvState> = None;
     for n in 2..=ENTRIES {
         let encoded = postcard::to_stdvec(&entry(command(client_id, n)))?;
         let decoded: KvEntry = postcard::from_bytes(&encoded)?;
         assert_eq!(encoded, postcard::to_stdvec(&decoded)?, "entry {n} did not round-trip");
-        let _ = full.apply(n, decoded.clone());
+        let _ = full.apply(n, decoded.clone()).await;
         if let Some(state) = &mut restored {
-            let _ = state.apply(n, decoded);
+            let _ = state.apply(n, decoded).await;
         }
         if n == SPLIT {
             snapshot_bytes(&dir.path().join("split"), &meta(), &full)?;

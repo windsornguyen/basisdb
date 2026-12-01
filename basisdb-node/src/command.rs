@@ -130,7 +130,7 @@ impl KvState {
     }
 
     /// Apply the entry at `index`, which every key it writes takes as its revision.
-    pub(crate) fn apply(
+    pub(crate) async fn apply(
         &mut self,
         index: LogIndex,
         entry: KvEntry,
@@ -167,7 +167,7 @@ impl KvState {
                 if_none_match,
             ),
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
-                self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match)
+                self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match).await
             }
             KvCommand::SetPeer { slot, raft_addr, client_addr, member } => {
                 self.set_peer(slot, raft_addr, client_addr, member)
@@ -176,7 +176,7 @@ impl KvState {
                 self.apply_ingest(index, client_id, sequence, table, lines)
             }
             KvCommand::Txn { client_id, sequence, txn } => {
-                self.apply_txn(index, client_id, sequence, txn)
+                self.apply_txn(index, client_id, sequence, txn).await
             }
             KvCommand::Compact { below } => self.apply_compact(below),
         }
@@ -238,6 +238,14 @@ pub(crate) fn version_error(error: VersionError) -> ConnectError {
         }
     };
     ConnectError::out_of_range(message)
+}
+
+pub(crate) fn storage_error(error: basisdb_storage::Error) -> ConnectError {
+    match error {
+        basisdb_storage::Error::Version(error) => version_error(error),
+        basisdb_storage::Error::Conflict(conflict) => conflict_error(&conflict),
+        error => ConnectError::internal("versioned storage failed").with_source(error),
+    }
 }
 
 /// A transaction the store refuses before writing anything.

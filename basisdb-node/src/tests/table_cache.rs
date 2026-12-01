@@ -21,9 +21,9 @@ use crate::tables::SegmentCache;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-fn state_with_table(table: &str, rows: usize) -> Arc<RwLock<KvState>> {
+async fn state_with_table(table: &str, rows: usize) -> Arc<RwLock<KvState>> {
     let mut state = KvState::new();
-    let _ = state.apply(1, KvEntry { at_ms: 0, command: KvCommand::RegisterSession });
+    let _ = state.apply(1, KvEntry { at_ms: 0, command: KvCommand::RegisterSession }).await;
     let lines: Vec<String> = (0..rows).map(|i| format!("{{\"n\":{i}}}")).collect();
     state
         .apply(
@@ -38,6 +38,7 @@ fn state_with_table(table: &str, rows: usize) -> Arc<RwLock<KvState>> {
                 },
             },
         )
+        .await
         .expect("ingest succeeds");
     Arc::new(RwLock::new(state))
 }
@@ -49,8 +50,8 @@ fn state_with_table(table: &str, rows: usize) -> Arc<RwLock<KvState>> {
 async fn scan_unrelated_while_first_stalls(rows_a: usize, rows_b: usize) {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = Arc::new(SegmentCache::new(dir.path().to_path_buf()));
-    let state_a = state_with_table("table_a", rows_a);
-    let state_b = state_with_table("table_b", rows_b);
+    let state_a = state_with_table("table_a", rows_a).await;
+    let state_b = state_with_table("table_b", rows_b).await;
 
     // Hold state_a's write guard so scanning table_a pauses inside rows_from.
     let guard_a = state_a.write().await;
@@ -115,7 +116,7 @@ fn segment_cache_survives_concurrent_and_cancelled_scans(tc: TestCase) {
     rt.block_on(async move {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut state = KvState::new();
-        let _ = state.apply(1, KvEntry { at_ms: 0, command: KvCommand::RegisterSession });
+        let _ = state.apply(1, KvEntry { at_ms: 0, command: KvCommand::RegisterSession }).await;
         let mut expected_rows = Vec::with_capacity(table_count);
         for t in 0..table_count {
             let rows = tc.draw(gs::integers::<usize>().min_value(1).max_value(64));
@@ -134,6 +135,7 @@ fn segment_cache_survives_concurrent_and_cancelled_scans(tc: TestCase) {
                         },
                     },
                 )
+                .await
                 .expect("ingest");
             expected_rows.push(rows);
         }

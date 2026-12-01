@@ -118,7 +118,8 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
 
     let name = KvName::new("test", "key")?;
     let installed = until(&[&runtimes[2]], || async {
-        let generation = states[2].read().await.record(&name)?.map(|record| record.generation);
+        let generation =
+            states[2].read().await.record(&name).await?.map(|record| record.generation);
         Ok(generation == Some(last.generation))
     })
     .await

@@ -14,11 +14,12 @@ use std::ops::Bound;
 
 use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, Target, Txn, Value};
 use basisdb_proto::generated::basisdb::kv::v1::{DeleteResponse, PutResponse};
+use basisdb_storage::Snapshots;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{KvApplyResult, KvState, conflict_error, version_error};
+use crate::command::{KvApplyResult, KvState, conflict_error, storage_error};
 use crate::session::{MutationRejection, MutationRequest, MutationResult};
 
 pub(crate) use basisdb_mvcc::MAX_VALUE_BYTES;
@@ -115,9 +116,9 @@ pub(crate) fn value_bytes(value: Value) -> Result<Vec<u8>, ConnectError> {
 
 impl KvState {
     /// The newest record of `name`.
-    pub(crate) fn record(&self, name: &KvName) -> Result<Option<KvRecord>, ConnectError> {
-        let found = self.store.get(&name.store_key(), self.store.applied());
-        found.map_err(version_error)?.map(KvRecord::new).transpose()
+    pub(crate) async fn record(&self, name: &KvName) -> Result<Option<KvRecord>, ConnectError> {
+        let found = Snapshots::get(&*self.store, &name.store_key(), self.store.applied()).await;
+        found.map_err(storage_error)?.map(KvRecord::new).transpose()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -173,7 +174,7 @@ impl KvState {
         Ok(KvApplyResult::Put(response))
     }
 
-    pub(crate) fn apply_delete(
+    pub(crate) async fn apply_delete(
         &mut self,
         index: LogIndex,
         client_id: u64,
@@ -194,7 +195,7 @@ impl KvState {
         let Some(compares) = preconditions(&name, if_match, false) else {
             return self.reject(client_id, sequence, request, MutationRejection::EtagMismatch);
         };
-        let previous = self.record(&name)?;
+        let previous = self.record(&name).await?;
         let key = name.store_key();
         let delete = Op::DeleteRange { keys: (Bound::Included(key.clone()), Bound::Included(key)) };
         let txn = Txn { compares, success: vec![delete], failure: Vec::new() };

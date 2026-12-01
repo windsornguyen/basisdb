@@ -56,40 +56,42 @@ mod watch_model;
 /// Outer hang guard for every event-driven test wait.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-#[test]
-fn invariant_committed_failure_is_idempotent() -> Result<()> {
+#[tokio::test]
+async fn invariant_committed_failure_is_idempotent() -> Result<()> {
     let mut state = KvState::new();
-    let client_one = registered_client(&mut state, 1)?;
-    let client_two = registered_client(&mut state, 2)?;
-    state.apply(3, entry(put_command(client_one, 1, false)))?;
+    let client_one = registered_client(&mut state, 1).await?;
+    let client_two = registered_client(&mut state, 2).await?;
+    state.apply(3, entry(put_command(client_one, 1, false))).await?;
 
-    assert!(state.apply(4, entry(put_command(client_one, 2, true))).is_err());
-    state.apply(
-        5,
-        entry(KvCommand::Delete {
-            client_id: client_two,
-            sequence: 1,
-            namespace: "test".to_owned(),
-            key: "key".to_owned(),
-            if_match: String::new(),
-        }),
-    )?;
+    assert!(state.apply(4, entry(put_command(client_one, 2, true))).await.is_err());
+    state
+        .apply(
+            5,
+            entry(KvCommand::Delete {
+                client_id: client_two,
+                sequence: 1,
+                namespace: "test".to_owned(),
+                key: "key".to_owned(),
+                if_match: String::new(),
+            }),
+        )
+        .await?;
 
-    assert!(state.apply(6, entry(put_command(client_one, 2, true))).is_err());
-    assert!(state.record(&KvName::new("test", "key")?)?.is_none());
+    assert!(state.apply(6, entry(put_command(client_one, 2, true))).await.is_err());
+    assert!(state.record(&KvName::new("test", "key")?).await?.is_none());
     Ok(())
 }
 
-#[test]
-fn invariant_oversized_values_never_enter_the_state_machine() -> Result<()> {
+#[tokio::test]
+async fn invariant_oversized_values_never_enter_the_state_machine() -> Result<()> {
     let mut state = KvState::new();
-    let client_id = registered_client(&mut state, 1)?;
+    let client_id = registered_client(&mut state, 1).await?;
     let mut command = put_command(client_id, 1, false);
     if let KvCommand::Put { body, .. } = &mut command {
         *body = vec![0; MAX_VALUE_BYTES + 1];
     }
 
-    assert!(state.apply(2, entry(command)).is_err());
+    assert!(state.apply(2, entry(command)).await.is_err());
     assert_eq!(0, state.store.bytes());
     Ok(())
 }
@@ -203,7 +205,8 @@ async fn invariant_restart_recovers_committed_state() -> Result<()> {
 
     let state = recovered_state.read().await;
     let record = state
-        .record(&KvName::new("test", "key")?)?
+        .record(&KvName::new("test", "key")?)
+        .await?
         .ok_or_else(|| anyhow::anyhow!("recovered key is missing"))?;
     assert_eq!(b"replacement", record.body.as_slice());
     assert_eq!(second.etag, record.etag);
@@ -274,7 +277,8 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     runtimes[replacement].read_index().await?;
     let state = states[replacement].read().await;
     let record = state
-        .record(&KvName::new("test", "key")?)?
+        .record(&KvName::new("test", "key")?)
+        .await?
         .ok_or_else(|| anyhow::anyhow!("replacement leader is missing the replicated key"))?;
     assert_eq!(b"value", record.body.as_slice());
     assert_eq!(put.etag, record.etag);
@@ -332,8 +336,8 @@ fn entry(command: KvCommand) -> KvEntry {
     KvEntry { at_ms: 0, command }
 }
 
-fn registered_client(state: &mut KvState, index: u64) -> Result<u64> {
-    match state.apply(index, entry(KvCommand::RegisterSession))? {
+async fn registered_client(state: &mut KvState, index: u64) -> Result<u64> {
+    match state.apply(index, entry(KvCommand::RegisterSession)).await? {
         KvApplyResult::RegisterSession(response) => Ok(response.client_id),
         _ => {
             bail!("session command returned the wrong result")
@@ -437,9 +441,12 @@ async fn wait_for_replicated_key(
         states
             .iter()
             .all(|state| {
-                state
-                    .try_read()
-                    .is_ok_and(|state| state.record(&name).is_ok_and(|record| record.is_some()))
+                state.try_read().is_ok_and(|state| {
+                    state
+                        .store
+                        .get(&name.store_key(), state.store.applied())
+                        .is_ok_and(|record| record.is_some())
+                })
             })
             .then_some(())
     });

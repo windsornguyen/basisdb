@@ -74,7 +74,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
     assert_eq!(recovered.member, leader.runtime.member());
     wait_for_runtime_leader(&leader.runtime).await?;
     leader.runtime.read_index().await?;
-    assert!(leader.state.read().await.record(&KvName::new("test", "key")?)?.is_some());
+    assert!(leader.state.read().await.record(&KvName::new("test", "key")?).await?.is_some());
     let mut rejoined = Vec::new();
     for node in &crashed {
         rejoined.push(Running::boot(configs[*node].clone(), &sockets[*node]).await?);

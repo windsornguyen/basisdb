@@ -385,7 +385,7 @@ impl KvApi {
     async fn read(&self, name: &KvName) -> Result<KvRecord, ConnectError> {
         let range = self.ranges.for_key(&name.store_key());
         range.runtime.read_index().await?;
-        range.state.read().await.record(name)?.ok_or_else(key_not_found)
+        range.state.read().await.record(name).await?.ok_or_else(key_not_found)
     }
 }
 
