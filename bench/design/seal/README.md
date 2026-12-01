@@ -1,20 +1,18 @@
-# Self-sorted seal
+# Sealing a self-sorted segment
 
-Self-sorting a segment by `kind, operation, collection` cost 14.9 ms more per
-1,048,576 rows than sealing in arrival order, most of it a comparison sort.
-The three columns have 3 × 4 × 41 = 492 combinations, so one packed key and a
-counting sort replace it.
+**Before.** A comparison sort, 17.1 ms on top of a 7.2 ms seal of 1,048,576
+rows.
 
-| Seal, per segment | Total | Premium over arrival |
-|---|---|---|
-| Arrival order | 7.2 ms | |
-| Comparison sort | 24.3 ms | 17.1 ms |
-| Counting sort | 14.7 ms | 7.5 ms |
-| Counting sort, run-length columns read from the counts | 11.5 ms | 4.4 ms |
+**Approach.** The sort columns have 492 combinations: pack them into one key,
+count, take a prefix sum, scatter, and read the runs from the counts.
 
-Packing and counting take 0.8 ms and the run-length columns 4 µs. The rest of
-the premium is one pass that scatters the remaining columns into sorted order.
-Every variant produced identical columns and query results.
+| Seal | Extra over arrival order |
+|---|---|
+| Comparison sort | 17.1 ms |
+| Counting sort | 7.5 ms |
+| Counting sort, runs from the counts | 4.4 ms |
 
-AMD Threadripper 9980X (Zen 5), shared lab workstation. Repro:
+**Adopted.** The fused counting sort.
+
+AMD Threadripper 9980X (Zen 5), shared.
 `RUSTFLAGS='-C target-cpu=native' cargo run --release`.

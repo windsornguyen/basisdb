@@ -1,18 +1,20 @@
-# Plan choice in an e-graph
+# Choosing a plan across engines
 
-Engine requirements are markers pushed down one operator per rewrite. One rule
-crosses from sorted runs to columnar through a cut. Extraction picks the
-cheapest plan, and an operator with no physical rule extracts at infinite cost.
+**Before.** One fixed plan shape, one engine.
 
-| Operators | Median | p99 | E-nodes |
-|---|---|---|---|
-| 5 | 23 µs | 31 µs | 31 |
-| 20 | 142 µs | 181 µs | 116 |
-| 50 | 502 µs | 788 µs | 272 |
+**Approach.** `egg` 0.11: rewrites push an engine requirement down one operator
+at a time, a cut moves rows between engines, extraction returns the cheapest
+plan, and an unplannable operator extracts at infinite cost.
 
-With an index the filter runs on sorted runs; without one the plan is all
-columnar. Saturation takes about one iteration per plan level, so the
-iteration limit comes from plan depth: at the default of 30, 76 of 200 plans
-of 50 operators returned no plan.
+| Operators | Median | p99 |
+|---|---|---|
+| 5 | 23 µs | 31 µs |
+| 20 | 142 µs | 181 µs |
+| 50 | 502 µs | 788 µs |
 
-`egg` 0.11, Apple M5 Max. Repro: `cargo run --release`.
+At the default limit of 30 iterations, 76 of 200 plans of 50 operators stopped
+early with no plan.
+
+**Adopted.** The e-graph, with its iteration limit set from plan depth.
+
+Apple M5 Max. `cargo run --release`.

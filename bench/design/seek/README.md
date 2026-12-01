@@ -1,17 +1,17 @@
-# Seek in a dense sequence
+# Seeking a position in a stream
 
-A stream numbers its records 1, 2, 3 and stores them in batches keyed by
-their last sequence number. Finding the batch that holds record `s` costs one
-round trip per read.
+**Before.** Batches are keyed by their last sequence number, and a seek
+binary-searches the batch keys, one read per probe.
 
-| Records | Binary search, reads | Tile index, reads | Ordered range read |
+**Approach.** A tile index of the batch boundaries of every 1,024 records,
+against one ordered read for the first batch key at or after the target.
+
+| Records | Binary search | Tile index | Ordered read |
 |---|---|---|---|
-| 10^3 | 3 | 2 | 1 |
+| 10^3 | 3 reads | 2 | 1 |
 | 10^6 | 12 | 2 | 1 |
 | 10^8 | 19 | 2 | 1 |
 
-A tile index of 1,024 records costs 0.07% more bytes written. The first key at
-or after `s` is the target batch, so one range read with a limit of 1 needs no
-index at all. All 60,000 random seeks agreed across strategies.
+**Adopted.** One range read with a limit of 1.
 
-Simulated in memory, Apple M5 Max. Repro: `cargo run --release`.
+Simulated in memory, Apple M5 Max. `cargo run --release`.

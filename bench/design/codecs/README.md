@@ -1,13 +1,17 @@
-# Bit-packing against zstd
+# Decoding integer columns
 
-One segment of 1,048,576 values per column, one core, cache-resident, every
-round trip verified.
+**Before.** zstd on every column.
 
-| Column | zstd-1 decode | Bit-packed decode | Size against zstd |
+**Approach.** Bit-packing at each block's minimal width, timestamps
+delta-coded first. One segment of 1,048,576 values, one core.
+
+| Column | zstd decode | Bit-packed decode | Size |
 |---|---|---|---|
 | 40-key dictionary | 1.29 GB/s | 105 GB/s | 16% smaller |
 | 300,000-key dictionary | 1.86 GB/s | 77 GB/s | 15% larger |
-| Timestamps, delta then bit-packed | 1.44 GB/s | 34 GB/s | 38% smaller |
+| Timestamps | 1.44 GB/s | 34 GB/s | 38% smaller |
 
-AMD Threadripper 9980X (Zen 5), shared lab workstation. Repro:
+**Adopted.** Bit-packed integers, zstd for strings.
+
+AMD Threadripper 9980X (Zen 5), shared.
 `RUSTFLAGS='-C target-cpu=native' cargo run --release`.
