@@ -4,7 +4,6 @@
 //===----------------------------------------------------------------------===//
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,7 @@ use basisdb_storage::StorageOptions;
 use basisdb_wal::{Corruption, Lsn, RecordKind, Wal, WalError, WalOptions};
 use connectrpc::ErrorCode;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
+use fs_err::OpenOptions;
 use rustix::io::Errno;
 
 use dedalus_raft::raft::Message;
@@ -203,9 +203,9 @@ async fn invariant_node_refuses_corruption_of_acknowledged_wal() -> Result<()> {
     drop(wal);
     let segment = OpenOptions::new().read(true).write(true).open(wal_segment(&wal_dir, target))?;
     let mut magic = [0];
-    segment.read_exact_at(&mut magic, target.offset)?;
+    segment.file().read_exact_at(&mut magic, target.offset)?;
     magic[0] ^= 1;
-    segment.write_all_at(&magic, target.offset)?;
+    segment.file().write_all_at(&magic, target.offset)?;
     segment.sync_all()?;
     drop(segment);
 
