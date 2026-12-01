@@ -698,6 +698,38 @@ $ curl -sS http://127.0.0.1:19092/basisdb.kv.v1.KvService/Range \
 | `out_of_range` | `revision` is ahead of what the node applied (`revision 9 is ahead of applied 5`), or below the compaction watermark (`revision 2 is compacted; the compaction watermark is 3`). |
 | `unavailable` | The read index was not confirmed in time. |
 
+### Document field comparisons
+
+A transaction's `Compare` may select a field with `path`, a sequence of
+map-key steps (`{"key":"balance"}`) and zero-based list-index steps
+(`{"index":"0"}`). Only `TARGET_VALUE` accepts a path. An empty path
+compares the whole value.
+
+Use `typedValue` on a compare or transaction put for a document value.
+Its kind is one of `nullValue` (presence selects null), `boolValue`,
+`intValue` (signed 64-bit), `floatValue`, `stringValue`, `bytesValue`,
+`listValue` (with `values`) or `mapValue` (with `fields`).
+For example, `{"mapValue":{"fields":{"balance":{"intValue":"25"}}}}`
+stores an account document. Reads, previous-value responses and watch events
+return document values in `typedValue`. Existing byte values use `value`.
+
+A balance guard uses `target: "TARGET_VALUE"`, `path: [{"key":"balance"}]`,
+`result: "RESULT_GREATER"` and `typedValue: {"intValue":"9"}` to require
+an integer balance of at least ten. Operands follow the value type order
+null, boolean, integer, float, string, bytes, list, map, then order within
+that type. Integers and floats remain distinct types.
+
+A missing field, wrong container type or out-of-bounds index fails every
+field comparison, including inequality. An explicit null can equal a null
+operand. Metadata comparisons retain their existing missing-key rules.
+Paths accept at most 64 segments. Typed values accept at most 64 nested
+containers and 64 KiB including structural accounting. All paths and
+operands count toward the transaction's existing 256 KiB limit.
+
+A compare must choose either its existing byte operand or `typedValue`.
+A put with `typedValue` must leave `value` empty. A failed guard selects
+the transaction's failure branch before any success-branch write occurs.
+
 ### Watch
 
 Streams every put and delete in a range from `startRevision` on, one message per revision, in
