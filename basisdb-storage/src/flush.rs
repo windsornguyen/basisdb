@@ -6,12 +6,15 @@
 //! Flushes and compactions: each writes its file whole, then swaps the
 //! manifest to name it, then publishes the view readers load.
 //!
+//! A flush rotates the memtable before writing, so applies can continue
+//! until the finished run is installed.
+//!
 //! A compaction runs in three steps. `prepare_compaction` takes the window,
 //! `Compaction::run` merges it while the writer keeps applying, and
 //! `install` swaps the output in.
 
 use std::ops::{Bound, Range};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use object_store::path::Path;
 
@@ -30,7 +33,7 @@ use crate::writer::{Parts, RunWriter};
 /// A run file being written, created on its first entry.
 struct Output {
     shared: Arc<Shared>,
-    path: Path,
+    path: Arc<Path>,
     location: String,
     expected: u64,
     writer: Option<RunWriter>,
@@ -45,7 +48,7 @@ impl Output {
     ) -> Output {
         let id = shared.claim_id();
         let location = format!("{RUNS}/{:020}-{:020}-{sequence:020}-{id}", span.0, span.1);
-        let path = join_path(&shared.root, &location);
+        let path = Arc::new(join_path(&shared.root, &location));
         Output { shared: shared.clone(), path, location, expected, writer: None }
     }
 
@@ -86,38 +89,87 @@ impl Engine {
     /// Seal every version at or below `through` into a level-0 run and make
     /// the manifest name it with `through` applied.
     pub async fn flush(&mut self, through: Revision) -> Result<(), Error> {
+        let written = self.freeze_flush(through)?.write().await?;
+        self.install_flush(written).await
+    }
+
+    /// Rotate the active memtable. If writing fails or its handle is dropped,
+    /// freeze the same revision again to retry the sealed memtable.
+    pub fn freeze_flush(&mut self, through: Revision) -> Result<FrozenFlush, Error> {
+        self.check_writer()?;
         let (flushed, applied) = (self.manifest.applied, self.reader().applied());
         if through < flushed || through > applied {
             return Err(Error::FlushOutOfRange { through, flushed, applied });
         }
         let view = self.shared.view();
-        let active = view.active().clone();
-        let watermark = self.reader().watermark().min(through);
-        let sequence = self.manifest.sequence + 1;
-        let tombstones = Fragments::build(
-            active.copy_tombstones().list().filter(|(_, revision)| *revision <= through),
+        let (sealed, watermark, partial) = match &self.frozen {
+            Some(frozen) if frozen.through != through || frozen.output.upgrade().is_some() => {
+                return Err(Error::FlushPending { through: frozen.through });
+            }
+            Some(frozen) => (frozen.sealed.clone(), frozen.watermark, frozen.partial),
+            None => {
+                let sealed = view.active().clone();
+                self.shared.publish_view(View {
+                    memtables: vec![Arc::default(), sealed.clone()],
+                    runs: view.runs.clone(),
+                });
+                (sealed, self.reader().watermark().min(through), through < applied)
+            }
+        };
+        let output = Output::new(
+            &self.shared,
+            (flushed, through),
+            self.manifest.sequence + 1,
+            sealed.len() as u64,
         );
-        let mut output =
-            Output::new(&self.shared, (flushed, through), sequence, active.len() as u64);
-        write_sealed(&view, &active, through, watermark, &mut output).await?;
-        let built = output.finish(tombstones, 0, (flushed, through)).await?;
-        let rest = active.split_above(through).map_err(|r| Error::corrupt("memtable", r))?;
-        let mut next = Manifest { sequence, applied: through, ..self.manifest.clone() };
+        self.frozen = Some(Frozen {
+            through,
+            watermark,
+            partial,
+            sealed: sealed.clone(),
+            output: Arc::downgrade(&output.path),
+        });
+        Ok(FrozenFlush { view, sealed, output, through, flushed, watermark, partial })
+    }
+
+    /// Make the run durable in the manifest, then publish it to readers.
+    pub async fn install_flush(&mut self, written: WrittenFlush) -> Result<(), Error> {
+        let WrittenFlush { through, watermark, path, built, tail } = written;
+        let pending = self.frozen.as_ref().and_then(|frozen| frozen.output.upgrade());
+        if !pending.is_some_and(|pending| Arc::ptr_eq(&pending, &path)) {
+            return Err(Error::FlushSuperseded);
+        }
+        let view = self.shared.view();
+        // Only historical flushes need to join a tail. A flush at the apply
+        // boundary reuses the active memtable.
+        let active = match tail {
+            Some(tail) => {
+                view.active().copy_into(&tail);
+                Arc::new(tail)
+            }
+            None => view.active().clone(),
+        };
+        let mut next = Manifest {
+            sequence: self.manifest.sequence + 1,
+            applied: through,
+            ..self.manifest.clone()
+        };
         next.watermark = next.watermark.max(watermark);
         let mut runs = view.runs.clone();
         if let Some((file, parts)) = built {
             next.runs.insert(0, file.clone());
             runs.insert(0, Arc::new(self.shared.adopt(file, parts)));
         }
-        manifest::swap(&*self.shared.store, &self.shared.root, &next).await?;
-        self.manifest = next;
-        self.shared.publish_view(View { memtables: vec![Arc::new(rest)], runs });
-        Ok(())
+        self.commit(next).await?;
+        self.frozen = None;
+        self.shared.publish_view(View { memtables: vec![active], runs });
+        manifest::prune(&*self.shared.store, &self.shared.root, self.manifest.sequence).await
     }
 
     /// Take the adjacent runs at `window` of the newest-first run list for
     /// a compaction at the current watermark.
     pub fn prepare_compaction(&self, window: Range<usize>) -> Result<Compaction, Error> {
+        self.check_writer()?;
         let view = self.shared.view();
         let runs = view.runs.len();
         if window.is_empty() || window.end > runs {
@@ -155,11 +207,10 @@ impl Engine {
             built.map(|(file, parts)| (file.clone(), Arc::new(self.shared.adopt(file, parts))));
         next.runs.splice(window.clone(), replacement.iter().map(|(file, _)| file.clone()));
         runs.splice(window, replacement.into_iter().map(|(_, run)| run));
-        manifest::swap(&*self.shared.store, &self.shared.root, &next).await?;
-        self.manifest = next;
+        self.commit(next).await?;
         self.retired.extend(inputs);
         self.shared.publish_view(View { memtables: view.memtables.clone(), runs });
-        Ok(())
+        manifest::prune(&*self.shared.store, &self.shared.root, self.manifest.sequence).await
     }
 
     /// Merge the adjacent runs at `window` into one, install the output and
@@ -177,6 +228,56 @@ impl Engine {
         let Some(window) = compact::pick_tiered(&sizes) else { return Ok(false) };
         self.compact_runs(window).await?;
         Ok(true)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Frozen {
+    through: Revision,
+    watermark: Revision,
+    partial: bool,
+    sealed: Arc<Memtable>,
+    pub(crate) output: Weak<Path>,
+}
+
+/// A sealed memtable whose run can be written without borrowing the engine.
+#[must_use]
+pub struct FrozenFlush {
+    view: Arc<View>,
+    sealed: Arc<Memtable>,
+    output: Output,
+    through: Revision,
+    flushed: Revision,
+    watermark: Revision,
+    partial: bool,
+}
+
+/// A finished run awaiting installation in its original engine.
+#[derive(Debug)]
+#[must_use]
+pub struct WrittenFlush {
+    path: Arc<Path>,
+    through: Revision,
+    watermark: Revision,
+    built: Option<(FileRef, Parts)>,
+    tail: Option<Memtable>,
+}
+
+impl FrozenFlush {
+    /// Write the sealed revisions and retain any tail above the flush point.
+    pub async fn write(self) -> Result<WrittenFlush, Error> {
+        let FrozenFlush { view, sealed, mut output, through, flushed, watermark, partial } = self;
+        let tombstones = Fragments::build(
+            sealed.copy_tombstones().list().filter(|(_, revision)| *revision <= through),
+        );
+        write_sealed(&view, &sealed, through, watermark, &mut output).await?;
+        let path = output.path.clone();
+        let built = output.finish(tombstones, 0, (flushed, through)).await?;
+        let tail = partial
+            .then(|| sealed.split_above(through))
+            .transpose()
+            .map_err(|reason| Error::corrupt("memtable", reason))?;
+        Ok(WrittenFlush { path, through, watermark, built, tail })
     }
 }
 

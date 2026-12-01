@@ -212,6 +212,7 @@ async fn prune_older_manifests_across_crash() {
     engine.apply(3, put(&[(b"k3", b"v3")]), Events::Skip).await.unwrap();
     objects.arm(2);
     assert!(engine.flush(3).await.is_err(), "crash aborts the prune delete");
+    assert_eq!(engine.manifest().applied, 3, "publish before pruning");
     assert_eq!(list_manifests(&*backing, &root).await, vec![2, 3]);
 
     objects.disarm();
@@ -232,4 +233,71 @@ async fn prune_older_manifests_across_crash() {
     reopened.flush(5).await.unwrap();
     stale.apply(5, put(&[(b"k5", b"other")]), Events::Skip).await.unwrap();
     assert!(matches!(stale.flush(5).await, Err(Error::Fenced { sequence: 5 })));
+    assert!(matches!(stale.sweep().await, Err(Error::CommitUncertain)));
+
+    objects.arm(2);
+    assert!(reopened.compact_runs(0..2).await.is_err(), "compaction prune fails");
+    assert_eq!(reopened.manifest().sequence, 6, "the committed run is published");
+    objects.disarm();
+    reopened.sweep().await.unwrap();
+    let restored = Engine::open(objects, root, EngineOptions::default()).await.unwrap();
+    assert_eq!(
+        restored.reader().get(b"k5", 5).await.unwrap().unwrap().record.value,
+        Value::Bytes(b"v5".to_vec())
+    );
+}
+
+#[tokio::test]
+async fn install_frozen_flush_preserves_newer_applies() {
+    let backing = Arc::new(InMemory::new());
+    let root = Path::from("replica");
+    let options = EngineOptions::default();
+    let mut engine = Engine::open(backing.clone(), root.clone(), options.clone()).await.unwrap();
+    engine.apply(1, put(&[(b"k", b"sealed")]), Events::Skip).await.unwrap();
+    engine.apply(2, put(&[(b"k", b"tail")]), Events::Skip).await.unwrap();
+    let pinned = engine.reader().pin(2).unwrap();
+    let frozen = engine.freeze_flush(1).unwrap();
+    assert_eq!(engine.memtable_bytes(), 0, "new writes use a fresh memtable");
+    engine.apply(3, put(&[(b"k", b"active")]), Events::Skip).await.unwrap();
+    let written = frozen.write().await.unwrap();
+    engine.sweep().await.unwrap();
+
+    let before = Engine::open(backing.clone(), root.clone(), options.clone()).await.unwrap();
+    assert_eq!(before.manifest().applied, 0, "writing a run does not commit it");
+    engine.install_flush(written).await.unwrap();
+    for (at, value) in [(1, &b"sealed"[..]), (2, b"tail"), (3, b"active")] {
+        let found = engine.reader().get(b"k", at).await.unwrap().unwrap();
+        assert_eq!(found.record.value, Value::Bytes(value.to_vec()));
+    }
+    assert_eq!(
+        pinned.get(b"k").await.unwrap().unwrap().record.value,
+        Value::Bytes(b"tail".to_vec())
+    );
+    let mut after = Engine::open(backing, root, options).await.unwrap();
+    assert_eq!(after.manifest().applied, 1);
+    after.apply(2, put(&[(b"k", b"tail")]), Events::Skip).await.unwrap();
+    after.apply(3, put(&[(b"k", b"active")]), Events::Skip).await.unwrap();
+    assert_eq!(
+        after.reader().get(b"k", 3).await.unwrap(),
+        engine.reader().get(b"k", 3).await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn retry_failed_flush_without_losing_its_memtable() {
+    let backing = Arc::new(InMemory::new());
+    let objects = Arc::new(CrashStore::new(backing));
+    let root = Path::from("replica");
+    let mut engine = Engine::open(objects.clone(), root, EngineOptions::default()).await.unwrap();
+    engine.apply(1, put(&[(b"k", b"sealed")]), Events::Skip).await.unwrap();
+    objects.arm(0);
+    assert!(engine.freeze_flush(1).unwrap().write().await.is_err());
+    engine.apply(2, put(&[(b"k", b"active")]), Events::Skip).await.unwrap();
+    assert!(matches!(engine.freeze_flush(2), Err(Error::FlushPending { through: 1 })));
+    objects.disarm();
+    engine.flush(1).await.unwrap();
+    engine.flush(2).await.unwrap();
+    assert_eq!(engine.manifest().applied, 2);
+    let found = engine.reader().get(b"k", 1).await.unwrap().unwrap();
+    assert_eq!(found.record.value, Value::Bytes(b"sealed".to_vec()));
 }

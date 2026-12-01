@@ -37,6 +37,7 @@ impl Engine {
         txn: Txn,
         events: Events,
     ) -> Result<TxnOutcome, Error> {
+        self.check_writer()?;
         let last = self.reader().applied();
         if version <= last {
             return Err(Conflict::VersionNotIncreasing { version, last }.into());
