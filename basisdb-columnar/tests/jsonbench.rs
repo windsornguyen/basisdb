@@ -141,7 +141,7 @@ fn write_table(lines: &[String], dir: &std::path::Path) {
     let mut catalog = Catalog::default();
     for (index, chunk) in lines.chunks(SEGMENT_LINES).enumerate() {
         let built = Segment::build(chunk, index * SEGMENT_LINES + 1, InvalidLines::Reject);
-        let file = format!("segment-{index:06}.arrow");
+        let file = format!("segment-{index:06}.bdb");
         write_segment(&built.expect("shreds").segment, &dir.join(&file)).expect("writes");
         catalog.segments.push(SegmentEntry { file, rows: chunk.len() });
     }

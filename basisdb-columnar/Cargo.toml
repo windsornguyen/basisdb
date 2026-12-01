@@ -24,8 +24,9 @@ arrow-array = "60.2"
 arrow-buffer = "60.2"
 arrow-ipc = { version = "60.2", features = ["zstd"] }
 arrow-ord = "60.2"
-arrow-schema = "60.2"
+arrow-schema = { version = "60.2", features = ["serde"] }
 arrow-select = "60.2"
+bitpacking = "0.9.3"
 clap = { workspace = true }
 flate2 = "1"
 foldhash = "0.2"
@@ -33,6 +34,7 @@ fs-err = { version = "3", default-features = false }
 hashbrown = "0.17"
 memchr = "2"
 miette = { workspace = true }
+postcard = { workspace = true }
 rayon = "1.12"
 serde = { workspace = true }
 serde_json = { workspace = true }

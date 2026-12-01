@@ -5,20 +5,18 @@
 
 //! Segment files and the catalog that lists them.
 //!
-//! A segment is one Arrow IPC file with zstd, `segment-NNNNNN.arrow`, holding
-//! record batches of `BATCH_ROWS` rows that share the segment's dictionaries.
+//! A segment is `segment-NNNNNN.bdb`, holding encoded integer buffers and zstd IPC
+//! batches of `BATCH_ROWS` rows that share the segment's dictionaries.
 //! `catalog.json` lists the segments and their row counts.
 
 use std::collections::BTreeSet;
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufReader, Read};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arrow_array::{RecordBatch, RecordBatchOptions};
-use arrow_ipc::CompressionType;
-use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
-use arrow_schema::{ArrowError, Field, Schema};
+use arrow_array::RecordBatch;
+use arrow_schema::ArrowError;
 use arrow_select::concat::concat_batches;
 use flate2::read::MultiGzDecoder;
 use rayon::prelude::*;
@@ -78,7 +76,7 @@ pub enum StoreError {
     },
     #[error("{file} has a column named {name:?}, which is not a path and a type.")]
     ColumnName { file: PathBuf, name: String },
-    #[error("{file} is not a readable Arrow IPC file: {reason}.")]
+    #[error("{file} is not a readable columnar segment: {reason}.")]
     Ipc { file: PathBuf, reason: String },
     #[error("{file} holds no record batch, and a segment file holds at least one.")]
     NoBatches { file: PathBuf },
@@ -86,24 +84,7 @@ pub enum StoreError {
 
 /// Writes one segment file and returns its size in bytes.
 pub fn write_segment(segment: &Segment, file: &FsPath) -> Result<u64, StoreError> {
-    let fields: Vec<Field> = segment
-        .columns()
-        .iter()
-        .map(|column| Field::new(column.name(), column.array.data_type().clone(), true))
-        .collect();
-    let schema = Arc::new(Schema::new(fields));
-    let arrays = segment.columns().iter().map(|column| Arc::clone(&column.array)).collect();
-    let options = RecordBatchOptions::new().with_row_count(Some(segment.rows()));
-    let batch = RecordBatch::try_new_with_options(Arc::clone(&schema), arrays, &options)?;
-    let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
-    let out = BufWriter::new(fs_err::File::create(file)?);
-    let mut writer = FileWriter::try_new_with_options(out, &schema, options)?;
-    // Slices share their dictionaries' values, so each is written once.
-    for start in (0..segment.rows().max(1)).step_by(BATCH_ROWS) {
-        writer.write(&batch.slice(start, BATCH_ROWS.min(segment.rows() - start)))?;
-    }
-    writer.finish()?;
-    Ok(fs_err::metadata(file)?.len())
+    crate::ipc::write_segment(segment, file)
 }
 
 /// Reads one segment file whole. With `paths`, reads only the columns at
@@ -269,7 +250,7 @@ fn load_file(
     for (index, chunk) in lines.chunks(SEGMENT_ROWS).enumerate() {
         let built = Segment::build(chunk, index * SEGMENT_ROWS + 1, invalid)
             .map_err(|source| StoreError::Shred { input: input.to_owned(), source })?;
-        let file = format!("segment-{:06}.arrow", next.fetch_add(1, Ordering::Relaxed));
+        let file = format!("segment-{:06}.bdb", next.fetch_add(1, Ordering::Relaxed));
         let bytes = write_segment(&built.segment, &dir.join(&file))?;
         loaded.push(Loaded {
             entry: SegmentEntry { file, rows: built.segment.rows() },

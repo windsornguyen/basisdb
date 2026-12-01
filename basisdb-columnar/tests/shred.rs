@@ -113,7 +113,7 @@ fn round_trips_every_leaf() {
         let first_line = index * chunk + 1;
         let built = Segment::build(chunk_lines, first_line, InvalidLines::Reject).expect("shreds");
         assert_eq!(built.skipped, 0);
-        let file = dir.path().join(format!("segment-{index:06}.arrow"));
+        let file = dir.path().join(format!("segment-{index:06}.bdb"));
         write_segment(&built.segment, &file).expect("writes");
         let read = read_segment(&file, None).expect("reads");
         assert_eq!(read.rows(), chunk_lines.len());

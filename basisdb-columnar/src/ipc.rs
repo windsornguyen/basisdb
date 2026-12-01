@@ -3,269 +3,449 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Reading only some columns of an Arrow IPC file.
-//!
-//! Arrow's `FileReader` reads a record batch's whole body, every column,
-//! before it decodes the projected ones. This reader reads the footer, the
-//! dictionaries the projected columns use and the byte ranges of their
-//! buffers, then hands Arrow's `FileDecoder` a body in which only those
-//! ranges are filled. The decoder skips every other buffer, and the rest of
-//! the body stays zero pages the process never touches.
+//! Projected segment reads with independent integer and zstd IPC buffers.
 
-use std::collections::HashSet;
+use std::io::{BufWriter, Cursor, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
-use arrow_buffer::Buffer;
-use arrow_ipc::convert::try_fb_to_schema;
-use arrow_ipc::reader::{FileDecoder, read_footer_length};
-use arrow_ipc::{Block, Footer, Message, root_as_footer, root_as_message};
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+use arrow_array::cast::AsArray;
+use arrow_array::types::{Int32Type, Int64Type};
+use arrow_array::{
+    Array, ArrayRef, DictionaryArray, Int32Array, Int64Array, RecordBatch, RecordBatchOptions,
+};
+use arrow_buffer::{BooleanBuffer, NullBuffer};
+use arrow_ipc::CompressionType;
+use arrow_ipc::reader::FileReader;
+use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
+use arrow_schema::{DataType, Field, Schema};
+use serde::{Deserialize, Serialize};
 
-use crate::store::StoreError;
+use crate::packing::{self, Encoding};
+use crate::segment::{SEGMENT_ROWS, Segment};
+use crate::store::{BATCH_ROWS, StoreError};
 
-/// The footer length and the `ARROW1` magic end every IPC file.
-const FOOTER_TAIL: usize = 10;
+const MAGIC: &[u8; 8] = b"BDBCOL\0\0";
 
-/// Marks an encapsulated message whose length follows in the next 4 bytes.
-const CONTINUATION_MARKER: [u8; 4] = [0xff; 4];
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Extent {
+    offset: u64,
+    length: usize,
+}
 
-/// The projected columns of one IPC file's record batches, each decoded on
-/// demand.
+#[derive(Serialize, Deserialize)]
+enum Kind {
+    Int(Encoding),
+    Dictionary(Encoding, Extent),
+    Ipc(DataType),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Column {
+    name: String,
+    kind: Kind,
+    batches: Vec<Extent>,
+}
+
+impl Column {
+    fn field(&self) -> Field {
+        let ty = match &self.kind {
+            Kind::Int(_) => DataType::Int64,
+            Kind::Dictionary(..) => {
+                DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8))
+            }
+            Kind::Ipc(ty) => ty.clone(),
+        };
+        Field::new(&self.name, ty, true)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Footer {
+    rows: usize,
+    columns: Vec<Column>,
+}
+
+struct Output {
+    writer: BufWriter<fs_err::File>,
+    offset: u64,
+}
+
+impl Output {
+    fn append(&mut self, bytes: &[u8]) -> Result<Extent, StoreError> {
+        let extent = Extent { offset: self.offset, length: bytes.len() };
+        self.writer.write_all(bytes)?;
+        self.offset += bytes.len() as u64;
+        Ok(extent)
+    }
+}
+
+pub(crate) fn write_segment(segment: &Segment, path: &Path) -> Result<u64, StoreError> {
+    let mut out = Output { writer: BufWriter::new(fs_err::File::create(path)?), offset: 0 };
+    out.append(MAGIC)?;
+    let mut columns = Vec::new();
+    for column in segment.columns() {
+        let array = &column.array;
+        let (kind, values, width) = match array.data_type() {
+            DataType::Int64 => {
+                let values: Vec<_> = array
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .iter()
+                    .map(|&value| u64::from_ne_bytes(value.to_ne_bytes()))
+                    .collect();
+                (Kind::Int(choose(&values, array, 8)), values, 8)
+            }
+            DataType::Dictionary(..) => {
+                let dictionary = array.as_dictionary::<Int32Type>();
+                let values: Vec<_> = dictionary
+                    .keys()
+                    .values()
+                    .iter()
+                    .map(|&value| u64::from(u32::from_ne_bytes(value.to_ne_bytes())))
+                    .collect();
+                let extent = out.append(&encode_ipc(dictionary.values())?)?;
+                (Kind::Dictionary(choose(&values, array, 4), extent), values, 4)
+            }
+            ty => (Kind::Ipc(ty.clone()), Vec::new(), 0),
+        };
+        let mut batches = Vec::new();
+        for start in (0..segment.rows().max(1)).step_by(BATCH_ROWS) {
+            let rows = BATCH_ROWS.min(segment.rows() - start);
+            let slice = array.slice(start, rows);
+            let bytes = match kind {
+                Kind::Int(encoding) | Kind::Dictionary(encoding, _) => {
+                    let mut bytes = Vec::new();
+                    bytes.push(u8::from(slice.null_count() > 0));
+                    if slice.null_count() > 0 {
+                        let mut bitmap = vec![0; rows.div_ceil(8)];
+                        for row in 0..rows {
+                            bitmap[row / 8] |= u8::from(slice.is_valid(row)) << (row % 8);
+                        }
+                        bytes.extend(bitmap);
+                    }
+                    let values = &values[start..start + rows];
+                    let compact;
+                    let values = if slice.null_count() > 0 {
+                        compact = values
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(row, &value)| slice.is_valid(row).then_some(value))
+                            .collect::<Vec<_>>();
+                        &compact
+                    } else {
+                        values
+                    };
+                    bytes.extend(packing::encode(values, width, encoding));
+                    bytes
+                }
+                Kind::Ipc(_) => encode_ipc(&slice)?,
+            };
+            batches.push(out.append(&bytes)?);
+        }
+        columns.push(Column { name: column.name(), kind, batches });
+    }
+    let footer = postcard::to_stdvec(&Footer { rows: segment.rows(), columns })
+        .map_err(|error| corrupt(path, error.to_string()))?;
+    out.append(&footer)?;
+    out.append(&(footer.len() as u64).to_le_bytes())?;
+    out.append(MAGIC)?;
+    out.writer.flush()?;
+    Ok(out.offset)
+}
+
+fn choose(values: &[u64], array: &ArrayRef, width: usize) -> Encoding {
+    if array.null_count() == 0 {
+        packing::choose(&values.chunks(BATCH_ROWS), width)
+    } else {
+        let batches: Vec<Vec<_>> = values
+            .chunks(BATCH_ROWS)
+            .enumerate()
+            .map(|(batch, values)| {
+                values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, &value)| {
+                        array.is_valid(batch * BATCH_ROWS + row).then_some(value)
+                    })
+                    .collect()
+            })
+            .collect();
+        packing::choose(&batches.iter().map(Vec::as_slice), width)
+    }
+}
+
+fn encode_ipc(array: &ArrayRef) -> Result<Vec<u8>, StoreError> {
+    let schema = Arc::new(Schema::new(vec![Field::new("values", array.data_type().clone(), true)]));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::clone(array)])?;
+    let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
+    let mut bytes = Vec::new();
+    let mut writer = FileWriter::try_new_with_options(&mut bytes, &schema, options)?;
+    writer.write(&batch)?;
+    writer.finish()?;
+    drop(writer);
+    Ok(bytes)
+}
+
+fn decode_ipc(bytes: Vec<u8>, path: &Path) -> Result<ArrayRef, StoreError> {
+    let mut reader = FileReader::try_new(Cursor::new(bytes), None)?;
+    let batch =
+        reader.next().transpose()?.ok_or_else(|| corrupt(path, "an IPC buffer has no batch"))?;
+    if batch.num_columns() != 1 || reader.next().is_some() {
+        return Err(corrupt(path, "an IPC buffer must hold one column and batch"));
+    }
+    Ok(Arc::clone(batch.column(0)))
+}
+
+struct Projected {
+    column: usize,
+    dictionary: Option<ArrayRef>,
+}
+
 pub(crate) struct BatchReader {
     path: PathBuf,
     file: fs_err::File,
+    footer: Footer,
+    end: u64,
+    projection: Vec<Projected>,
     schema: Arc<Schema>,
-    projection: Vec<usize>,
-    decoder: FileDecoder,
-    blocks: Vec<Block>,
 }
 
 impl BatchReader {
-    /// Reads the footer of `path` and the dictionaries of the columns
-    /// `choose` accepts. The file holds at least one record batch.
     pub(crate) fn open(
         path: &Path,
         mut choose: impl FnMut(&Field) -> bool,
     ) -> Result<Self, StoreError> {
-        let corrupt = |reason: String| StoreError::Ipc { file: path.to_owned(), reason };
         let file = fs_err::File::open(path)?;
-        let footer_bytes = read_footer(&file).map_err(|error| error.into_store(path))?;
-        let footer = root_as_footer(&footer_bytes).map_err(|error| corrupt(error.to_string()))?;
-        let fb_schema =
-            footer.schema().ok_or_else(|| corrupt("its footer has no schema".into()))?;
-        let schema = Arc::new(try_fb_to_schema(fb_schema)?);
-        let projection: Vec<usize> =
-            (0..schema.fields().len()).filter(|&index| choose(&schema.fields()[index])).collect();
-        let decoder =
-            decoder(&file, &footer, &schema, &projection).map_err(|error| match error {
-                Decode::Read(error) => error.into_store(path),
-                Decode::Arrow(error) => StoreError::Arrow(error),
-            })?;
-        let blocks: Vec<Block> = footer.recordBatches().into_iter().flatten().copied().collect();
-        if blocks.is_empty() {
-            return Err(StoreError::NoBatches { file: path.to_owned() });
+        let length = file.metadata()?.len();
+        let tail_at =
+            length.checked_sub(16).ok_or_else(|| corrupt(path, "a segment is truncated"))?;
+        let tail = read(&file, Extent { offset: tail_at, length: 16 }, length, path)?;
+        if &tail[8..] != MAGIC
+            || read(&file, Extent { offset: 0, length: 8 }, length, path)? != MAGIC
+        {
+            return Err(corrupt(path, "a segment has invalid magic"));
         }
-        Ok(Self { path: path.to_owned(), file, schema, projection, decoder, blocks })
+        let mut size = [0; 8];
+        size.copy_from_slice(&tail[..8]);
+        let size = u64::from_le_bytes(size);
+        let end = tail_at
+            .checked_sub(size)
+            .filter(|&end| end >= 8)
+            .ok_or_else(|| corrupt(path, "a footer lies outside its segment"))?;
+        let footer_bytes = read(
+            &file,
+            Extent {
+                offset: end,
+                length: usize::try_from(size).map_err(|error| corrupt(path, error.to_string()))?,
+            },
+            tail_at,
+            path,
+        )?;
+        let footer: Footer = postcard::from_bytes(&footer_bytes)
+            .map_err(|error| corrupt(path, error.to_string()))?;
+        if footer.rows > SEGMENT_ROWS {
+            return Err(corrupt(path, "a segment exceeds its row limit"));
+        }
+        let batches = footer.rows.div_ceil(BATCH_ROWS).max(1);
+        let mut projection = Vec::new();
+        let mut fields = Vec::new();
+        for (index, column) in footer.columns.iter().enumerate() {
+            if column.batches.len() != batches {
+                return Err(corrupt(path, "a column has the wrong batch count"));
+            }
+            let field = column.field();
+            if choose(&field) {
+                let dictionary = match column.kind {
+                    Kind::Dictionary(_, extent) => {
+                        let array = decode_ipc(read(&file, extent, end, path)?, path)?;
+                        if array.data_type() != &DataType::Utf8 {
+                            return Err(corrupt(path, "a dictionary does not hold strings"));
+                        }
+                        Some(array)
+                    }
+                    _ => None,
+                };
+                fields.push(field);
+                projection.push(Projected { column: index, dictionary });
+            }
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+            footer,
+            end,
+            projection,
+            schema: Arc::new(Schema::new(fields)),
+        })
     }
 
     pub(crate) fn batches(&self) -> usize {
-        self.blocks.len()
+        self.footer.rows.div_ceil(BATCH_ROWS).max(1)
     }
 
-    /// Reads and decodes batch `index`, with only the projected columns.
     pub(crate) fn read(&self, index: usize) -> Result<RecordBatch, StoreError> {
-        let block = &self.blocks[index];
-        let body = read_columns(&self.file, block, &self.schema, &self.projection)
-            .map_err(|error| error.into_store(&self.path))?;
-        self.decoder
-            .read_record_batch(block, &body)?
-            .ok_or(StoreError::NoBatches { file: self.path.clone() })
-    }
-}
-
-/// The footer's bytes.
-fn read_footer(file: &fs_err::File) -> Result<Vec<u8>, Read> {
-    let length = file.metadata()?.len();
-    let tail_at = length
-        .checked_sub(FOOTER_TAIL as u64)
-        .ok_or(Read::Corrupt("it is shorter than an IPC footer".into()))?;
-    let mut tail = [0; FOOTER_TAIL];
-    file.file().read_exact_at(&mut tail, tail_at)?;
-    let footer_length =
-        read_footer_length(tail).map_err(|error| Read::Corrupt(error.to_string()))?;
-    let footer_at = tail_at
-        .checked_sub(footer_length as u64)
-        .ok_or(Read::Corrupt("its footer is longer than the file".into()))?;
-    Ok(read(file, footer_at, footer_length)?)
-}
-
-enum Decode {
-    Read(Read),
-    Arrow(ArrowError),
-}
-
-impl From<Read> for Decode {
-    fn from(error: Read) -> Self {
-        Self::Read(error)
-    }
-}
-
-impl From<ArrowError> for Decode {
-    fn from(error: ArrowError) -> Self {
-        Self::Arrow(error)
-    }
-}
-
-/// A decoder of the projected columns, holding the dictionaries they use,
-/// which every batch of the file shares.
-fn decoder(
-    file: &fs_err::File,
-    footer: &Footer<'_>,
-    schema: &Arc<Schema>,
-    projection: &[usize],
-) -> Result<FileDecoder, Decode> {
-    let fb_fields = footer
-        .schema()
-        .and_then(|schema| schema.fields())
-        .ok_or(Read::Corrupt("its schema has no fields".into()))?;
-    let dictionaries: HashSet<i64> = projection
-        .iter()
-        .filter_map(|&index| fb_fields.get(index).dictionary())
-        .map(|encoding| encoding.id())
-        .collect();
-    let mut decoder =
-        FileDecoder::new(Arc::clone(schema), footer.version()).with_projection(projection.to_vec());
-    for block in footer.dictionaries().into_iter().flatten() {
-        let (offset, metadata, body) =
-            extent(block).ok_or(Read::Corrupt("a block is negative".into()))?;
-        let id = message(&read(file, offset, metadata).map_err(Read::Io)?)
-            .map_err(Read::Corrupt)?
-            .header_as_dictionary_batch()
-            .ok_or(Read::Corrupt("a dictionary block holds no dictionary".into()))?
-            .id();
-        if dictionaries.contains(&id) {
-            let bytes = read(file, offset, metadata + body).map_err(Read::Io)?;
-            decoder.read_dictionary(block, &Buffer::from_vec(bytes))?;
+        if index >= self.batches() {
+            return Err(corrupt(&self.path, "a batch index is out of range"));
         }
-    }
-    Ok(decoder)
-}
-
-enum Read {
-    Io(std::io::Error),
-    Corrupt(String),
-}
-
-impl Read {
-    fn into_store(self, file: &Path) -> StoreError {
-        match self {
-            Self::Io(error) => StoreError::Io(error),
-            Self::Corrupt(reason) => StoreError::Ipc { file: file.to_owned(), reason },
+        let rows = BATCH_ROWS.min(self.footer.rows - index * BATCH_ROWS);
+        let mut arrays: Vec<ArrayRef> = Vec::new();
+        for projected in &self.projection {
+            let column = &self.footer.columns[projected.column];
+            let bytes = read(&self.file, column.batches[index], self.end, &self.path)?;
+            let array: ArrayRef = match column.kind {
+                Kind::Ipc(_) => decode_ipc(bytes, &self.path)?,
+                Kind::Int(encoding) | Kind::Dictionary(encoding, _) => {
+                    let (values, nulls) = decode_integers(
+                        &bytes,
+                        rows,
+                        if projected.dictionary.is_some() { 4 } else { 8 },
+                        encoding,
+                    )
+                    .map_err(|reason| corrupt(&self.path, reason))?;
+                    if let Some(dictionary) = &projected.dictionary {
+                        let keys = values
+                            .into_iter()
+                            .map(i32::try_from)
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|error| corrupt(&self.path, error.to_string()))?;
+                        Arc::new(DictionaryArray::<Int32Type>::try_new(
+                            Int32Array::new(keys.into(), nulls),
+                            Arc::clone(dictionary),
+                        )?)
+                    } else {
+                        let values: Vec<_> = values
+                            .into_iter()
+                            .map(|value| i64::from_ne_bytes(value.to_ne_bytes()))
+                            .collect();
+                        Arc::new(Int64Array::new(values.into(), nulls))
+                    }
+                }
+            };
+            if array.len() != rows || array.data_type() != column.field().data_type() {
+                return Err(corrupt(&self.path, "a decoded column has the wrong length or type"));
+            }
+            arrays.push(array);
         }
+        Ok(RecordBatch::try_new_with_options(
+            Arc::clone(&self.schema),
+            arrays,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )?)
     }
 }
 
-impl From<std::io::Error> for Read {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
+fn decode_integers(
+    bytes: &[u8],
+    rows: usize,
+    width: usize,
+    encoding: Encoding,
+) -> Result<(Vec<u64>, Option<NullBuffer>), String> {
+    let (&tag, mut bytes) = bytes.split_first().ok_or("an integer buffer has no validity tag")?;
+    let nulls = match tag {
+        0 => None,
+        1 => {
+            let (bitmap, rest) =
+                bytes.split_at_checked(rows.div_ceil(8)).ok_or("a validity bitmap is truncated")?;
+            bytes = rest;
+            Some(NullBuffer::new(BooleanBuffer::new(bitmap.to_vec().into(), 0, rows)))
+        }
+        _ => return Err("an integer buffer has an invalid validity tag".into()),
+    };
+    let count = nulls.as_ref().map_or(rows, |nulls| rows - nulls.null_count());
+    let values = packing::decode(bytes, count, width, encoding)?;
+    let values = if let Some(nulls) = &nulls {
+        let mut compact = values.into_iter();
+        (0..rows)
+            .map(|row| if nulls.is_valid(row) { compact.next().unwrap_or(0) } else { 0 })
+            .collect()
+    } else {
+        values
+    };
+    Ok((values, nulls))
+}
+
+fn read(file: &fs_err::File, extent: Extent, end: u64, path: &Path) -> Result<Vec<u8>, StoreError> {
+    if extent.offset.checked_add(extent.length as u64).is_none_or(|last| last > end) {
+        return Err(corrupt(path, "a buffer lies outside its segment"));
     }
-}
-
-/// A block's file offset, metadata length and body length.
-fn extent(block: &Block) -> Option<(u64, usize, usize)> {
-    Some((
-        u64::try_from(block.offset()).ok()?,
-        usize::try_from(block.metaDataLength()).ok()?,
-        usize::try_from(block.bodyLength()).ok()?,
-    ))
-}
-
-fn read(file: &fs_err::File, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
-    let mut bytes = vec![0; length];
-    file.file().read_exact_at(&mut bytes, offset)?;
+    let mut bytes = vec![0; extent.length];
+    file.file().read_exact_at(&mut bytes, extent.offset)?;
     Ok(bytes)
 }
 
-fn message(metadata: &[u8]) -> Result<Message<'_>, String> {
-    let flatbuffer = match metadata.get(..CONTINUATION_MARKER.len()) {
-        Some(marker) if marker == CONTINUATION_MARKER => metadata.get(8..),
-        _ => metadata.get(4..),
-    };
-    root_as_message(flatbuffer.ok_or("a message is truncated")?).map_err(|error| error.to_string())
+fn corrupt(path: &Path, reason: impl Into<String>) -> StoreError {
+    StoreError::Ipc { file: path.to_owned(), reason: reason.into() }
 }
 
-/// The buffers each column type has in an IPC record batch, per the Arrow
-/// columnar format: validity and values, plus offsets for strings. A
-/// dictionary column's batch holds its validity and keys.
-fn buffer_count(data_type: &DataType) -> Option<usize> {
-    match data_type {
-        DataType::Boolean | DataType::Int64 | DataType::Float64 | DataType::Dictionary(..) => {
-            Some(2)
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a failed operation fails the test")]
+    use super::*;
+    use crate::segment::{Column as SegmentColumn, ScalarType};
+    use crate::store::read_segment;
+
+    #[test]
+    fn round_trips_empty_null_constant_and_extreme_columns() {
+        for values in [
+            vec![],
+            vec![None; 129],
+            vec![Some(i64::MIN); 129],
+            vec![Some(i64::MIN), None, Some(i64::MAX), Some(-1), Some(0)],
+        ] {
+            let array: ArrayRef = Arc::new(Int64Array::from(values));
+            let segment = Segment::from_columns(
+                array.len(),
+                vec![SegmentColumn {
+                    path: vec!["n".into()],
+                    ty: ScalarType::Int,
+                    array: Arc::clone(&array),
+                }],
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("segment.bdb");
+            write_segment(&segment, &path).unwrap();
+            let read = read_segment(&path, None).unwrap();
+            assert_eq!(read.columns()[0].array.to_data(), array.to_data());
         }
-        DataType::Utf8 => Some(3),
-        _ => None,
-    }
-}
-
-/// The batch's metadata and the projected columns' buffers, at their places
-/// in an otherwise unread block.
-fn read_columns(
-    file: &fs_err::File,
-    block: &Block,
-    schema: &Schema,
-    projection: &[usize],
-) -> Result<Buffer, Read> {
-    let (offset, metadata, body) =
-        extent(block).ok_or(Read::Corrupt("a block is negative".into()))?;
-    // vec! of zeros allocates with calloc, whose fresh pages are zero
-    // without being touched, so unread columns cost no memory traffic.
-    let mut bytes = vec![0; metadata + body];
-    file.file().read_exact_at(&mut bytes[..metadata], offset)?;
-    let ranges = buffer_ranges(&bytes[..metadata], schema, projection)?;
-    for (start, length) in ranges {
-        let range = bytes
-            .get_mut(metadata + start..metadata + start + length)
-            .ok_or(Read::Corrupt("a buffer lies outside its block".into()))?;
-        file.file().read_exact_at(range, offset + (metadata + start) as u64)?;
-    }
-    Ok(Buffer::from_vec(bytes))
-}
-
-/// The body ranges of the projected columns' buffers.
-fn buffer_ranges(
-    metadata: &[u8],
-    schema: &Schema,
-    projection: &[usize],
-) -> Result<Vec<(usize, usize)>, Read> {
-    let batch = message(metadata)
-        .map_err(Read::Corrupt)?
-        .header_as_record_batch()
-        .ok_or(Read::Corrupt("the record batch block holds no record batch".into()))?;
-    let buffers = batch.buffers().ok_or(Read::Corrupt("the record batch has no buffers".into()))?;
-    let mut first = Vec::with_capacity(schema.fields().len());
-    let mut next = 0;
-    for field in schema.fields() {
-        let count = buffer_count(field.data_type()).ok_or_else(|| {
-            Read::Corrupt(format!("column {:?} has type {}", field.name(), field.data_type()))
-        })?;
-        first.push((next, count));
-        next += count;
-    }
-    let mut ranges = Vec::new();
-    for &column in projection {
-        let (start, count) = first[column];
-        for index in start..start + count {
-            if index >= buffers.len() {
-                return Err(Read::Corrupt("the batch has fewer buffers than its schema".into()));
-            }
-            let buffer = buffers.get(index);
-            let range =
-                usize::try_from(buffer.offset()).ok().zip(usize::try_from(buffer.length()).ok());
-            ranges.push(range.ok_or(Read::Corrupt("a buffer is negative".into()))?);
+        for rows in [0, 13, BATCH_ROWS + 1] {
+            let segment = Segment::from_columns(rows, vec![]);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("segment.bdb");
+            write_segment(&segment, &path).unwrap();
+            assert_eq!(read_segment(&path, None).unwrap().rows(), rows);
         }
     }
-    Ok(ranges)
+
+    #[test]
+    fn projection_does_not_decode_unselected_buffers() {
+        let lines = [r#"{"a":1,"b":2}"#, r#"{"a":3,"b":4}"#];
+        let segment =
+            Segment::build(&lines, 1, crate::segment::InvalidLines::Reject).unwrap().segment;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("segment.bdb");
+        write_segment(&segment, &path).unwrap();
+        let reader = BatchReader::open(&path, |_| true).unwrap();
+        let extent = reader.footer.columns[1].batches[0];
+        let file = fs_err::OpenOptions::new().write(true).open(&path).unwrap();
+        file.file().write_all_at(&[255], extent.offset).unwrap();
+        let projected = read_segment(&path, Some(&[vec!["a".into()]])).unwrap();
+        assert_eq!(projected.columns().len(), 1);
+        assert!(read_segment(&path, None).is_err());
+    }
+
+    #[test]
+    fn rejects_truncated_footer_and_invalid_integer_width() {
+        assert!(packing::decode(&[0; 9], 128, 8, Encoding::Packed).is_err());
+        let mut bad = vec![0; 10];
+        bad[8] = 33;
+        assert!(packing::decode(&bad, 128, 8, Encoding::Packed).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("segment.bdb");
+        for bytes in [vec![], MAGIC.to_vec(), vec![0; 20]] {
+            fs_err::write(&path, bytes).unwrap();
+            assert!(BatchReader::open(&path, |_| true).is_err());
+        }
+    }
 }
