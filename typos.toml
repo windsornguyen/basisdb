@@ -76,3 +76,7 @@ extend-glob = ["*.md"]
 
 [type.toml]
 extend-glob = ["*.toml"]
+
+[type.json]
+# Captured profiles contain encoded Rust symbols, not prose.
+extend-ignore-re = ['\b_R[A-Z][A-Za-z0-9_]*\b']

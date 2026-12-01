@@ -1,0 +1,724 @@
+{
+  "platform": "macOS-arm64",
+  "machine": "arm64",
+  "threads": 6,
+  "files": 10,
+  "rounds": 3,
+  "method": "warm only, no affinity, best of interleaved rounds, wall seconds for all systems, ClickHouse engine seconds also recorded",
+  "sql_commit": "e63711f32fe8f15f47125c0aca755c40e3dd9c52",
+  "loads": {
+    "before": {
+      "rows": "9999994",
+      "skipped_lines": "6",
+      "segments": "10",
+      "columns": "224",
+      "bytes": "1066274639",
+      "seconds": 9.325643791991752
+    },
+    "after": {
+      "rows": "9999994",
+      "skipped_lines": "6",
+      "segments": "10",
+      "columns": "224",
+      "bytes": "1134846286",
+      "seconds": 15.978019333037082
+    },
+    "nohints": {
+      "bytes": 1123011231,
+      "rows": 9999994,
+      "parts": 10,
+      "seconds": 43.807348417001776
+    },
+    "hinted": {
+      "bytes": 1036345896,
+      "rows": 9999994,
+      "parts": 10,
+      "seconds": 30.08073250000598
+    }
+  },
+  "timings": [
+    {
+      "round": 0,
+      "query": 1,
+      "system": "before",
+      "wall_seconds": 0.044440124998800457,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 1,
+      "system": "after",
+      "wall_seconds": 0.04142904200125486,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 1,
+      "system": "nohints",
+      "wall_seconds": 1.5825183329870924,
+      "engine_seconds": 1.544
+    },
+    {
+      "round": 0,
+      "query": 1,
+      "system": "hinted",
+      "wall_seconds": 0.034617416036780924,
+      "engine_seconds": 0.004
+    },
+    {
+      "round": 0,
+      "query": 2,
+      "system": "before",
+      "wall_seconds": 0.1696675419807434,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 2,
+      "system": "after",
+      "wall_seconds": 0.1797585419844836,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 2,
+      "system": "nohints",
+      "wall_seconds": 1.3883113749907352,
+      "engine_seconds": 1.359
+    },
+    {
+      "round": 0,
+      "query": 2,
+      "system": "hinted",
+      "wall_seconds": 0.10558787500485778,
+      "engine_seconds": 0.078
+    },
+    {
+      "round": 0,
+      "query": 3,
+      "system": "before",
+      "wall_seconds": 0.05190324998693541,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 3,
+      "system": "after",
+      "wall_seconds": 0.04962112498469651,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 3,
+      "system": "nohints",
+      "wall_seconds": 0.8800827919621952,
+      "engine_seconds": 0.851
+    },
+    {
+      "round": 0,
+      "query": 3,
+      "system": "hinted",
+      "wall_seconds": 0.044209124986082315,
+      "engine_seconds": 0.017
+    },
+    {
+      "round": 0,
+      "query": 4,
+      "system": "before",
+      "wall_seconds": 0.04049550002673641,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 4,
+      "system": "after",
+      "wall_seconds": 0.03778641700046137,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 4,
+      "system": "nohints",
+      "wall_seconds": 0.18238620803458616,
+      "engine_seconds": 0.154
+    },
+    {
+      "round": 0,
+      "query": 4,
+      "system": "hinted",
+      "wall_seconds": 0.06325795798329636,
+      "engine_seconds": 0.028
+    },
+    {
+      "round": 0,
+      "query": 5,
+      "system": "before",
+      "wall_seconds": 0.08389912499114871,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 5,
+      "system": "after",
+      "wall_seconds": 0.07704249996459112,
+      "engine_seconds": null
+    },
+    {
+      "round": 0,
+      "query": 5,
+      "system": "nohints",
+      "wall_seconds": 0.1947681659949012,
+      "engine_seconds": 0.166
+    },
+    {
+      "round": 0,
+      "query": 5,
+      "system": "hinted",
+      "wall_seconds": 0.05257954198168591,
+      "engine_seconds": 0.022
+    },
+    {
+      "round": 1,
+      "query": 1,
+      "system": "before",
+      "wall_seconds": 0.042273250001017004,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 1,
+      "system": "after",
+      "wall_seconds": 0.03907012502895668,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 1,
+      "system": "nohints",
+      "wall_seconds": 1.3987205000012182,
+      "engine_seconds": 1.37
+    },
+    {
+      "round": 1,
+      "query": 1,
+      "system": "hinted",
+      "wall_seconds": 0.03088462504092604,
+      "engine_seconds": 0.004
+    },
+    {
+      "round": 1,
+      "query": 2,
+      "system": "before",
+      "wall_seconds": 0.16034733300330117,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 2,
+      "system": "after",
+      "wall_seconds": 0.15745454101124778,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 2,
+      "system": "nohints",
+      "wall_seconds": 1.399958375026472,
+      "engine_seconds": 1.369
+    },
+    {
+      "round": 1,
+      "query": 2,
+      "system": "hinted",
+      "wall_seconds": 0.09385895897867158,
+      "engine_seconds": 0.067
+    },
+    {
+      "round": 1,
+      "query": 3,
+      "system": "before",
+      "wall_seconds": 0.05155108403414488,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 3,
+      "system": "after",
+      "wall_seconds": 0.04791254102019593,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 3,
+      "system": "nohints",
+      "wall_seconds": 0.8668791659874842,
+      "engine_seconds": 0.839
+    },
+    {
+      "round": 1,
+      "query": 3,
+      "system": "hinted",
+      "wall_seconds": 0.043528375041205436,
+      "engine_seconds": 0.017
+    },
+    {
+      "round": 1,
+      "query": 4,
+      "system": "before",
+      "wall_seconds": 0.038617791957221925,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 4,
+      "system": "after",
+      "wall_seconds": 0.0365436669671908,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 4,
+      "system": "nohints",
+      "wall_seconds": 0.18464341695653275,
+      "engine_seconds": 0.156
+    },
+    {
+      "round": 1,
+      "query": 4,
+      "system": "hinted",
+      "wall_seconds": 0.04109304095618427,
+      "engine_seconds": 0.015
+    },
+    {
+      "round": 1,
+      "query": 5,
+      "system": "before",
+      "wall_seconds": 0.07751133304554969,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 5,
+      "system": "after",
+      "wall_seconds": 0.07425125001464039,
+      "engine_seconds": null
+    },
+    {
+      "round": 1,
+      "query": 5,
+      "system": "nohints",
+      "wall_seconds": 0.17594358295900747,
+      "engine_seconds": 0.149
+    },
+    {
+      "round": 1,
+      "query": 5,
+      "system": "hinted",
+      "wall_seconds": 0.049750791979022324,
+      "engine_seconds": 0.022
+    },
+    {
+      "round": 2,
+      "query": 1,
+      "system": "before",
+      "wall_seconds": 0.037774958997033536,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 1,
+      "system": "after",
+      "wall_seconds": 0.04009141703136265,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 1,
+      "system": "nohints",
+      "wall_seconds": 1.343420209013857,
+      "engine_seconds": 1.315
+    },
+    {
+      "round": 2,
+      "query": 1,
+      "system": "hinted",
+      "wall_seconds": 0.030687457998283207,
+      "engine_seconds": 0.004
+    },
+    {
+      "round": 2,
+      "query": 2,
+      "system": "before",
+      "wall_seconds": 0.1504668749985285,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 2,
+      "system": "after",
+      "wall_seconds": 0.14739749999716878,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 2,
+      "system": "nohints",
+      "wall_seconds": 1.1951397499651648,
+      "engine_seconds": 1.167
+    },
+    {
+      "round": 2,
+      "query": 2,
+      "system": "hinted",
+      "wall_seconds": 0.08920970797771588,
+      "engine_seconds": 0.061
+    },
+    {
+      "round": 2,
+      "query": 3,
+      "system": "before",
+      "wall_seconds": 0.05227033299161121,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 3,
+      "system": "after",
+      "wall_seconds": 0.04637104197172448,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 3,
+      "system": "nohints",
+      "wall_seconds": 0.7441323749953881,
+      "engine_seconds": 0.716
+    },
+    {
+      "round": 2,
+      "query": 3,
+      "system": "hinted",
+      "wall_seconds": 0.04410408396506682,
+      "engine_seconds": 0.017
+    },
+    {
+      "round": 2,
+      "query": 4,
+      "system": "before",
+      "wall_seconds": 0.0380754999932833,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 4,
+      "system": "after",
+      "wall_seconds": 0.034620125021319836,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 4,
+      "system": "nohints",
+      "wall_seconds": 0.17383779102237895,
+      "engine_seconds": 0.145
+    },
+    {
+      "round": 2,
+      "query": 4,
+      "system": "hinted",
+      "wall_seconds": 0.04160595795838162,
+      "engine_seconds": 0.014
+    },
+    {
+      "round": 2,
+      "query": 5,
+      "system": "before",
+      "wall_seconds": 0.0770294580142945,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 5,
+      "system": "after",
+      "wall_seconds": 0.06930400000419468,
+      "engine_seconds": null
+    },
+    {
+      "round": 2,
+      "query": 5,
+      "system": "nohints",
+      "wall_seconds": 0.17858462501317263,
+      "engine_seconds": 0.152
+    },
+    {
+      "round": 2,
+      "query": 5,
+      "system": "hinted",
+      "wall_seconds": 0.042384250031318516,
+      "engine_seconds": 0.016
+    },
+    {
+      "round": 3,
+      "query": 1,
+      "system": "before",
+      "wall_seconds": 0.037537749973125756,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 1,
+      "system": "after",
+      "wall_seconds": 0.037472791969776154,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 1,
+      "system": "nohints",
+      "wall_seconds": 1.3801339579513296,
+      "engine_seconds": 1.352
+    },
+    {
+      "round": 3,
+      "query": 1,
+      "system": "hinted",
+      "wall_seconds": 0.03110287501476705,
+      "engine_seconds": 0.003
+    },
+    {
+      "round": 3,
+      "query": 2,
+      "system": "before",
+      "wall_seconds": 0.19459629198536277,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 2,
+      "system": "after",
+      "wall_seconds": 0.1654624170041643,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 2,
+      "system": "nohints",
+      "wall_seconds": 1.5464946670108475,
+      "engine_seconds": 1.515
+    },
+    {
+      "round": 3,
+      "query": 2,
+      "system": "hinted",
+      "wall_seconds": 0.09949966601561755,
+      "engine_seconds": 0.065
+    },
+    {
+      "round": 3,
+      "query": 3,
+      "system": "before",
+      "wall_seconds": 0.09920083300676197,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 3,
+      "system": "after",
+      "wall_seconds": 0.05358904099557549,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 3,
+      "system": "nohints",
+      "wall_seconds": 1.0503182079992257,
+      "engine_seconds": 1.02
+    },
+    {
+      "round": 3,
+      "query": 3,
+      "system": "hinted",
+      "wall_seconds": 0.053717374976258725,
+      "engine_seconds": 0.022
+    },
+    {
+      "round": 3,
+      "query": 4,
+      "system": "before",
+      "wall_seconds": 0.048355915991123766,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 4,
+      "system": "after",
+      "wall_seconds": 0.04974737495649606,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 4,
+      "system": "nohints",
+      "wall_seconds": 0.23081379203358665,
+      "engine_seconds": 0.193
+    },
+    {
+      "round": 3,
+      "query": 4,
+      "system": "hinted",
+      "wall_seconds": 0.0717978750471957,
+      "engine_seconds": 0.02
+    },
+    {
+      "round": 3,
+      "query": 5,
+      "system": "before",
+      "wall_seconds": 0.11753204197157174,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 5,
+      "system": "after",
+      "wall_seconds": 0.10158729198155925,
+      "engine_seconds": null
+    },
+    {
+      "round": 3,
+      "query": 5,
+      "system": "nohints",
+      "wall_seconds": 0.2514295000000857,
+      "engine_seconds": 0.218
+    },
+    {
+      "round": 3,
+      "query": 5,
+      "system": "hinted",
+      "wall_seconds": 0.06845370901282877,
+      "engine_seconds": 0.027
+    }
+  ],
+  "checks": [
+    {
+      "query": 1,
+      "system": "after",
+      "matches": true
+    },
+    {
+      "query": 1,
+      "system": "nohints",
+      "matches": true
+    },
+    {
+      "query": 1,
+      "system": "hinted",
+      "matches": true
+    },
+    {
+      "query": 2,
+      "system": "after",
+      "matches": true
+    },
+    {
+      "query": 2,
+      "system": "nohints",
+      "matches": true
+    },
+    {
+      "query": 2,
+      "system": "hinted",
+      "matches": true
+    },
+    {
+      "query": 3,
+      "system": "after",
+      "matches": true
+    },
+    {
+      "query": 3,
+      "system": "nohints",
+      "matches": true
+    },
+    {
+      "query": 3,
+      "system": "hinted",
+      "matches": true
+    },
+    {
+      "query": 4,
+      "system": "after",
+      "matches": true
+    },
+    {
+      "query": 4,
+      "system": "nohints",
+      "matches": true
+    },
+    {
+      "query": 4,
+      "system": "hinted",
+      "matches": true
+    },
+    {
+      "query": 5,
+      "system": "after",
+      "matches": true
+    },
+    {
+      "query": 5,
+      "system": "nohints",
+      "matches": true
+    },
+    {
+      "query": 5,
+      "system": "hinted",
+      "matches": true
+    }
+  ],
+  "binary_sha256": {
+    "before": "8ac84f3f9d585c5f6bddeadb14446cb26c9669ccc0a1c90fa8d4320aa9687573",
+    "after": "2447ff32e079aed9a664dae326e7f95fd88830a109ca95b8a81cd6bbc158fd93",
+    "clickhouse": "6d86093cc104a6ecc001e074f4fa58c87e8e4d5e3e85ef6ec42f88f662250ced"
+  },
+  "clickhouse_version": "26.12.1.1318",
+  "profile": {
+    "before": {
+      "method": "macOS sample, 5 seconds, 1ms interval, six rayon workers, repeated Q5 in one process",
+      "zstd_decompress_sequences_leaf_samples": 6607,
+      "top_stack_excerpt": [
+        "        ZSTD_decompressSequences  (in bdb-before)        6607",
+        "        __psynch_cvwait  (in libsystem_kernel.dylib)        4683",
+        "        _platform_memcmp  (in libsystem_platform.dylib)        2103",
+        "        HUF_decompress4X2_usingDTable_internal  (in bdb-before)        1412",
+        "        _RNvMs_NtNtCsj3mU0bBdMz9_16basisdb_columnar4exec5tableNtB4_10GroupTable5entry  (in bdb-before)        1054",
+        "        _RINvMNtCseLQB7ShpSnO_10arrow_data4dataNtB3_9ArrayData12check_boundslEB5_  (in bdb-before)        935",
+        "        _RNvCsjfrUfuN5ccD_8foldhash15hash_bytes_long  (in bdb-before)        923",
+        "        _RNvMNtCsj3mU0bBdMz9_16basisdb_columnar4execNtB2_11SegmentPlan9aggregate  (in bdb-before)        664",
+        "        _platform_memmove  (in libsystem_platform.dylib)        636",
+        "        _xzm_free  (in libsystem_malloc.dylib)        562",
+        "        pread  (in libsystem_kernel.dylib)        555",
+        "        _RINvMs6_NtCsksP19XvzAW8_9hashbrown3rawINtB6_8RawTablejE14reserve_rehashNCNvMs_NtNtCsj3mU0bBdMz9_16basisdb_columnar4exec5tableNtB1e_10GroupTable5entrys_0EB1i_  (in bdb-before)        412",
+        "        ZSTD_buildFSETable  (in bdb-before)        320"
+      ]
+    },
+    "after": {
+      "method": "macOS sample, 5 seconds, 1ms interval, six rayon workers, repeated Q5 in one process",
+      "zstd_decompress_sequences_leaf_samples": 616,
+      "top_stack_excerpt": [
+        "        __psynch_cvwait  (in libsystem_kernel.dylib)        4715",
+        "        _platform_memcmp  (in libsystem_platform.dylib)        2330",
+        "        _RNvXs_NtNtCsknDr5v74dwp_5alloc3vec21spec_from_iter_nestedINtB6_3VecyEINtB4_18SpecFromIterNestedyINtNtNtNtCsaHfKWZq67oM_4core4iter8adapters3map3MapINtNtNtB1F_3ops5range5RangejENCNvNtCs6CVSnkcNDPC_16basisdb_columnar3ipc15decode_integerss_0EE9from_iterB2T_  (in bdb-after)        1881",
+        "        _RNvNtCs6CVSnkcNDPC_16basisdb_columnar7packing6decode  (in bdb-after)        1566",
+        "        _RNvMs_NtNtCs6CVSnkcNDPC_16basisdb_columnar4exec5tableNtB4_10GroupTable5entry  (in bdb-after)        1279",
+        "        _RNvXs_NtNtCsknDr5v74dwp_5alloc3vec16in_place_collectINtB6_3VeclEINtNtB6_14spec_from_iter12SpecFromIterlINtNtNtCsaHfKWZq67oM_4core4iter8adapters12GenericShuntINtNtB1G_3map3MapINtNtB6_9into_iter8IntoIteryENvYlINtNtB1K_7convert7TryFromyE8try_fromEINtNtB1K_6result6ResultzNtNtNtB1K_3num5error15TryFromIntErrorEEE9from_iterCs6CVSnkcNDPC_16basisdb_columnar  (in bdb-after)        1219",
+        "        HUF_decompress4X2_usingDTable_internal  (in bdb-after)        1009",
+        "        _platform_memmove  (in libsystem_platform.dylib)        934",
+        "        _RNvCsjfrUfuN5ccD_8foldhash15hash_bytes_long  (in bdb-after)        927",
+        "        _RNvMNtCs6CVSnkcNDPC_16basisdb_columnar4execNtB2_11SegmentPlan9aggregate  (in bdb-after)        875",
+        "        _xzm_free  (in libsystem_malloc.dylib)        719",
+        "        ZSTD_decompressSequences  (in bdb-after)        616",
+        "        _RNvMs_NtNtCs9dosG9Bavim_11arrow_array5array16dictionary_arrayINtB4_15DictionaryArrayNtNtB8_5types9Int32TypeE7try_newCs6CVSnkcNDPC_16basisdb_columnar  (in bdb-after)        609"
+      ]
+    }
+  }
+}
