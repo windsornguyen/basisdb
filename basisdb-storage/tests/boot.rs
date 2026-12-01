@@ -34,8 +34,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use basisdb_mvcc::{Events, Op, Txn, Value};
-use basisdb_storage::{Engine, EngineOptions, Error};
+use basisdb_mvcc::{Conflict, Events, Op, Txn, Value};
+use basisdb_storage::{Engine, EngineOptions, Error, Span};
 use common::crash::CrashStore;
 use futures_util::TryStreamExt;
 use futures_util::stream::BoxStream;
@@ -189,6 +189,90 @@ async fn load_runs_lazily_on_first_read() {
     let found = reader.get(b"z2", 2).await.unwrap().expect("z2 exists");
     assert_eq!(found.record.value, Value::Bytes(b"v5".to_vec()));
     assert_eq!(spy.count(&run_z), 4, "second run reuses cached metadata");
+}
+
+/// A blind range tombstone and reclamation of a covered run read no data blocks.
+#[tokio::test]
+async fn reclaim_expired_run_without_reading_its_data() {
+    let backing = Arc::new(InMemory::new());
+    let root = Path::from("replica");
+    let options = EngineOptions { block_bytes: 30, cache_bytes: 4096 };
+    let mut engine = Engine::open(backing.clone(), root.clone(), options.clone()).await.unwrap();
+    engine
+        .apply(1, put(&[(b"log/01", b"first"), (b"log/02", b"second")]), Events::Skip)
+        .await
+        .unwrap();
+    engine.flush(1).await.unwrap();
+    let expired = format!("replica/{}", engine.manifest().runs[0].location);
+    drop(engine);
+
+    let spy = Arc::new(SpyStore::new(backing));
+    let mut engine = Engine::open(spy.clone(), root, options).await.unwrap();
+    let span = Span { start: b"log/".to_vec(), end: Some(b"log/03".to_vec()) };
+    engine.apply_range_tombstone(2, span.clone()).unwrap();
+    assert_eq!(spy.count_prefix("replica/runs/"), 0, "apply needs no run reads");
+    engine.compact(2).unwrap();
+    engine.flush(2).await.unwrap();
+    engine.compact_runs(0..2).await.unwrap();
+    assert_eq!(spy.count(&expired), 2, "only the footer and metadata were read");
+    assert!(engine.manifest().runs.is_empty(), "both the expired run and its tombstone are gone");
+    assert!(spy.list(Some(&Path::from("replica/runs"))).try_next().await.unwrap().is_none());
+    let result = engine.reader().scan(&span, 2, 10).await.unwrap();
+    assert_eq!(result.kvs, Vec::new());
+}
+
+/// Retention preserves the cutoff key, younger keys and later writes to the expired span.
+#[tokio::test]
+async fn reclaim_expired_part_of_run_and_replay_delete_events() {
+    let backing = Arc::new(InMemory::new());
+    let root = Path::from("replica");
+    let options = EngineOptions::default();
+    let open = || Engine::open(backing.clone(), root.clone(), options.clone());
+    let mut engine = open().await.unwrap();
+    engine
+        .apply(
+            1,
+            put(&[(b"log/01", b"expired"), (b"log/02", b"cutoff"), (b"log/03", b"younger")]),
+            Events::Skip,
+        )
+        .await
+        .unwrap();
+    engine.flush(1).await.unwrap();
+    let expired = Span { start: b"log/".to_vec(), end: Some(b"log/02".to_vec()) };
+    engine.apply_range_tombstone(2, expired.clone()).unwrap();
+    assert!(matches!(
+        engine.apply_range_tombstone(2, Span::all()),
+        Err(Error::Conflict(Conflict::VersionNotIncreasing { version: 2, last: 2 }))
+    ));
+    engine.apply_range_tombstone(3, expired).unwrap();
+    engine.flush(3).await.unwrap();
+    drop(engine);
+
+    let mut engine = open().await.unwrap();
+    assert!(engine.reader().get(b"log/01", 1).await.unwrap().is_some());
+    assert!(engine.reader().get(b"log/01", 3).await.unwrap().is_none());
+    let events = engine.reader().events(&Span::all(), 2..=3).await.unwrap();
+    assert_eq!(events.len(), 1, "repeating retention does not emit another delete");
+    assert_eq!(events[0].key, b"log/01");
+    assert_eq!(events[0].revision, 2);
+    assert!(events[0].record.is_none());
+
+    engine.apply(4, put(&[(b"log/01", b"backfill")]), Events::Skip).await.unwrap();
+    engine.flush(4).await.unwrap();
+    engine.compact(3).unwrap();
+    engine.compact_runs(0..3).await.unwrap();
+    let keys: Vec<_> = engine
+        .reader()
+        .scan(&Span::all(), 3, 10)
+        .await
+        .unwrap()
+        .kvs
+        .into_iter()
+        .map(|kv| kv.key)
+        .collect();
+    assert_eq!(keys, [b"log/02".to_vec(), b"log/03".to_vec()]);
+    let value = open().await.unwrap().reader().get(b"log/01", 4).await.unwrap().unwrap();
+    assert_eq!(value.record.value, Value::Bytes(b"backfill".to_vec()));
 }
 
 #[tokio::test]

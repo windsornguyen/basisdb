@@ -43,8 +43,11 @@ pub(crate) async fn collect(
     for (revision, spans) in collect_range_deletes(view, span, start, through).await? {
         let mut deleted = std::collections::BTreeSet::new();
         for deleted_span in spans {
-            let page = view.scan(&deleted_span, revision - 1, usize::MAX).await?;
-            deleted.extend(page.kvs.into_iter().map(|kv| kv.key));
+            let before = revision - 1;
+            let mut visible = Merged::new(view, &deleted_span, before);
+            while let Some(kv) = view.next_visible(&mut visible, before).await? {
+                deleted.insert(kv.key);
+            }
         }
         events.extend(deleted.into_iter().map(|key| Event { key, revision, record: None }));
     }
