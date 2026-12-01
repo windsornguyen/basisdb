@@ -9,7 +9,8 @@
 //! and every effect a loop has on the world is checked as it happens.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -21,11 +22,13 @@ use crate::command::KvState;
 use crate::config::raft_config;
 use crate::incarnation::{MemberId, Slot};
 use crate::runtime::{Applying, Input, Io, Ready, Received, Refusal, RuntimeError};
-use crate::store::{RaftStore, Record};
+use basisdb_wal::WalOptions;
+
+use crate::store::{RaftStore, RaftWal, Record};
 
 mod rules;
 
-use rules::{Seen, check, check_turn};
+use rules::{Seen, check, check_recovery, check_turn};
 
 const REPLICAS: usize = 3;
 const STEPS: usize = 4_000;
@@ -34,6 +37,14 @@ const SEEDS: u64 = 24;
 const STALL_TICKS: usize = 25;
 /// Entries applied past the last snapshot before a replica snapshots.
 const SNAPSHOT_EVERY: LogIndex = 20;
+/// How far behind what it applied a snapshot may be, at most.
+const IMAGE_LAG: usize = 10;
+/// WAL segments small enough that compactions delete some in every seed.
+const SEGMENT_BYTES: u64 = 8 * 1024;
+/// Entries one append carries at most, and the bytes of each command, so the entries a snapshot
+/// leaves behind often straddle a segment boundary.
+const MAX_ENTRIES_PER_APPEND: u64 = 8;
+const COMMAND_BYTES: usize = 96;
 
 /// A small deterministic generator, so a failing seed replays exactly.
 struct Rng(u64);
@@ -62,12 +73,25 @@ enum Effect {
     Failed,
     Applied(Vec<(LogIndex, Term)>, LogIndex),
     Installed(LogIndex),
+    /// The WAL refused a write.
+    Broken(String),
 }
 
 struct SimIo {
     effects: Rc<RefCell<Vec<Effect>>>,
     /// Where each write reports itself synced at once, while the loop runs on its own.
     instant: Option<mpsc::Sender<Input>>,
+    /// The replica's real WAL, which queued records reach only when the scheduler lands them.
+    wal: RaftWal,
+    queue: VecDeque<Record>,
+}
+
+impl SimIo {
+    /// Write and sync the oldest `count` queued records as one group commit.
+    fn sync(&mut self, count: usize) -> Result<()> {
+        let records: Vec<Record> = self.queue.drain(..count.min(self.queue.len())).collect();
+        Ok(self.wal.write_all(&records)?)
+    }
 }
 
 impl Io for SimIo {
@@ -79,9 +103,14 @@ impl Io for SimIo {
         self.effects.borrow_mut().push(Effect::SnapshotSent(to, term));
     }
 
-    fn write(&mut self, seq: u64, _record: Record, durable: &Persistent) {
+    fn write(&mut self, seq: u64, record: Record, durable: &Persistent) {
         self.effects.borrow_mut().push(Effect::Writing(seq, Box::new(durable.clone())));
-        if let Some(written) = &self.instant {
+        self.queue.push_back(record);
+        if let Some(written) = self.instant.clone() {
+            let queued = self.queue.len();
+            if let Err(error) = self.sync(queued) {
+                self.effects.borrow_mut().push(Effect::Broken(error.to_string()));
+            }
             let _ = written.send(Input::Written(seq, durable.log.last_index()));
         }
     }
@@ -116,7 +145,6 @@ struct Replica {
     led: bool,
     /// Reads asked of this replica, with the term it was asked in.
     reads: Vec<Read>,
-    dir: tempfile::TempDir,
 }
 
 type Read = tokio::sync::oneshot::Receiver<Result<(), Refusal>>;
@@ -129,29 +157,36 @@ fn slot_of(id: NodeId) -> usize {
     MemberId::from(id).slot().0 as usize
 }
 
-fn boot(slot: usize, durable: Option<Persistent>, file: LogIndex) -> Result<Replica> {
+/// Start a replica from what its WAL and snapshot file hold. After a crash, what the WAL
+/// recovers must be what its last landed record left.
+fn boot(slot: usize, dir: &Path, file: LogIndex, landed: Option<&Persistent>) -> Result<Replica> {
     let voters: Vec<NodeId> = (0..REPLICAS).map(node_id).collect();
-    let config = raft_config(Slot(u32::try_from(slot)?))
+    let mut config = raft_config(Slot(u32::try_from(slot)?))
         .with_election_timeout(10, 20)
         .with_heartbeat_interval(3);
-    let initial = durable
-        .clone()
-        .unwrap_or_else(|| RaftNode::new(config.clone(), &voters).persistent().clone());
-    let dir = tempfile::tempdir()?;
-    let (staged, _wal) = RaftStore::open(dir.path(), initial.clone())?.split();
-    let mut node = RaftNode::restore(config, initial);
+    // Short appends keep each WAL record far smaller than a segment.
+    config.max_entries_per_msg = MAX_ENTRIES_PER_APPEND;
+    let initial = RaftNode::new(config.clone(), &voters).persistent().clone();
+    let options = WalOptions { segment_size: SEGMENT_BYTES, ..WalOptions::default() };
+    let (staged, wal) = RaftStore::open_with(&dir.join("raft"), initial, options)?.split();
+    let recovered = staged.persistent().clone();
+    if let Some(landed) = landed {
+        check_recovery(slot, &recovered, landed)?;
+    }
+    let mut node = RaftNode::restore(config, recovered.clone());
     node.advance(file);
     let effects = Rc::new(RefCell::new(Vec::new()));
-    let ready = Ready::new(node, staged, SimIo { effects: effects.clone(), instant: None });
+    let io = SimIo { effects: effects.clone(), instant: None, wal, queue: VecDeque::new() };
+    let ready = Ready::new(node, staged, io);
     let mut seen = Seen { votes: BTreeMap::new(), file, applied: file, ..Seen::default() };
-    if let Some(durable) = durable {
-        seen.land(durable);
-    }
-    Ok(Replica { ready, effects, seen, led: false, reads: Vec::new(), dir })
+    seen.land(recovered);
+    Ok(Replica { ready, effects, seen, led: false, reads: Vec::new() })
 }
 
 struct Cluster {
     replicas: Vec<Option<Replica>>,
+    /// Each replica's data directory, which outlives its crashes.
+    dirs: Vec<tempfile::TempDir>,
     network: Vec<Message>,
     /// Every applied `(index, term)`, which all replicas must agree on.
     log: BTreeMap<LogIndex, Term>,
@@ -162,10 +197,13 @@ struct Cluster {
 
 impl Cluster {
     fn new(seed: u64) -> Result<Self> {
-        let replicas =
-            (0..REPLICAS).map(|slot| boot(slot, None, 0).map(Some)).collect::<Result<_>>()?;
+        let dirs = (0..REPLICAS).map(|_| tempfile::tempdir()).collect::<Result<Vec<_>, _>>()?;
+        let replicas = (0..REPLICAS)
+            .map(|slot| boot(slot, dirs[slot].path(), 0, None).map(Some))
+            .collect::<Result<_>>()?;
         Ok(Self {
             replicas,
+            dirs,
             network: Vec::new(),
             log: BTreeMap::new(),
             rng: Rng(seed | 1),
@@ -260,7 +298,7 @@ impl Cluster {
             replica.ready.input(Input::Message(message));
             return self.turn(slot);
         }
-        let file = crate::snapshot::Incoming::new(replica.dir.path(), self.proposals);
+        let file = crate::snapshot::Incoming::new(self.dirs[slot].path(), self.proposals);
         let received = Received { message: message.clone(), state: KvState::new(), file };
         replica.ready.input(Input::Install(Box::new(received)));
         self.turn(slot)?;
@@ -298,9 +336,18 @@ impl Cluster {
             return Ok(());
         }
         let synced = 1 + self.rng.below(queued);
+        let restart = self.rng.below(2) == 0;
         let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
+        replica.ready.io.sync(synced)?;
+        let before =
+            replica.seen.durable.as_ref().map_or(0, |durable| durable.log.snapshot_index());
         for _ in 0..synced {
             replica.seen.land_next();
+        }
+        let after = replica.seen.durable.as_ref().map_or(0, |durable| durable.log.snapshot_index());
+        // A compaction just deleted segments, so read back what the WAL kept half the time.
+        if after > before && restart {
+            return self.restart(slot);
         }
         if let Some(durable) = &replica.seen.durable {
             replica.ready.input(Input::Written(replica.seen.landed, durable.log.last_index()));
@@ -314,7 +361,9 @@ impl Cluster {
         });
         let Some(slot) = leader else { return Ok(()) };
         self.proposals += 1;
-        let command = Command(self.proposals.to_le_bytes().to_vec());
+        let mut command = self.proposals.to_le_bytes().to_vec();
+        command.resize(COMMAND_BYTES, 0);
+        let command = Command(command);
         let (reply, _answer) = tokio::sync::oneshot::channel();
         if let Some(replica) = self.replicas[slot].as_mut() {
             replica.ready.input(Input::Propose(command, reply));
@@ -331,30 +380,40 @@ impl Cluster {
         self.turn(slot)
     }
 
-    /// Snapshot a replica far enough past its last one: the file lands, then the log may drop it.
+    /// Snapshot a replica far enough past its last one. The image covers an index a little
+    /// behind what it applied, as one taken while later entries kept applying, so the WAL holds
+    /// entries past the snapshot that were written before the compaction. The file lands, then
+    /// the log may drop what it covers.
     fn compact(&mut self) -> Result<()> {
         let slot = self.rng.below(REPLICAS);
+        let lag = LogIndex::try_from(self.rng.below(IMAGE_LAG))?;
         let Some(replica) = self.replicas[slot].as_mut() else { return Ok(()) };
         let applied = replica.seen.applied;
         if applied < replica.seen.file + SNAPSHOT_EVERY {
             return Ok(());
         }
-        replica.seen.file = applied;
-        replica.ready.input(Input::Compacted(applied));
+        let index = applied - lag;
+        replica.seen.file = index;
+        replica.ready.input(Input::Compacted(index));
         self.turn(slot)
     }
 
     /// Restart a replica from what its WAL and snapshot file hold, losing everything else.
     fn crash(&mut self) -> Result<()> {
         let slot = self.rng.below(REPLICAS);
+        self.restart(slot)
+    }
+
+    fn restart(&mut self, slot: usize) -> Result<()> {
         let Some(replica) = self.replicas[slot].take() else { return Ok(()) };
         let file = replica.seen.file;
-        let durable = replica.seen.durable;
+        let landed = replica.seen.durable.clone();
+        drop(replica);
         let (lost, kept) = std::mem::take(&mut self.network)
             .into_iter()
             .partition(|message| slot_of(message.to) == slot);
         self.network = kept;
-        self.replicas[slot] = Some(boot(slot, durable, file)?);
+        self.replicas[slot] = Some(boot(slot, self.dirs[slot].path(), file, landed.as_ref())?);
         lost.iter().try_for_each(|message: &Message| self.report(message, SnapshotOutcome::Failed))
     }
 
@@ -375,6 +434,8 @@ impl Cluster {
                 inputs.send(Input::Message(message))?;
             }
             if !replica.seen.pending.is_empty() {
+                let queued = replica.ready.io.queue.len();
+                replica.ready.io.sync(queued)?;
                 replica.seen.land_all();
                 let index =
                     replica.seen.durable.as_ref().map_or(0, |durable| durable.log.last_index());

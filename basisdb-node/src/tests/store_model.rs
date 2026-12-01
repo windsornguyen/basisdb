@@ -7,15 +7,24 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+use basisdb_wal::WalOptions;
 use dedalus_raft::raft::{Entry, EntryPayload, Persistent};
 use dedalus_raft::{Command, RaftNode};
-use fs_err as fs;
 use hegel::TestCase;
 use hegel::generators as gs;
 use tempfile::TempDir;
 
 use crate::incarnation::{MemberId, Slot};
 use crate::store::RaftStore;
+
+/// Segments small enough that compactions delete some within a run.
+fn options() -> WalOptions {
+    WalOptions { segment_size: 16 * 1024, ..WalOptions::default() }
+}
+
+fn open(dir: &std::path::Path) -> RaftStore {
+    RaftStore::open_with(dir, initial_persistent(), options()).expect("open")
+}
 
 fn initial_persistent() -> Persistent {
     let voter = MemberId::first(Slot(0)).node();
@@ -58,7 +67,7 @@ impl Model {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let initial = initial_persistent();
-        let store = RaftStore::open(&dir.path().join("raft"), initial.clone()).expect("open");
+        let store = open(&dir.path().join("raft"));
         Self { dir, store: Some(store), reference: initial, pending: Vec::new() }
     }
 
@@ -180,47 +189,27 @@ impl Model {
         self.pending.clear();
         assert_persistent_eq(staged.persistent(), &self.reference, "after group commit");
         drop((staged, wal));
-        let reopened =
-            RaftStore::open(&self.raft_dir(), initial_persistent()).expect("reopen after group");
+        let reopened = open(&self.raft_dir());
         assert_persistent_eq(reopened.persistent(), &self.reference, "reopened after group");
         self.store = Some(reopened);
     }
 
-    /// Close, optionally leave a crash artifact beside the WAL directory, and reopen.
+    /// Close and reopen: recovery starts the log at the last compaction and replays the
+    /// segments compactions left.
     #[rule(weight = 3.0)]
-    fn reopen(&mut self, tc: TestCase) {
+    fn reopen(&mut self, _tc: TestCase) {
         drop(self.store.take());
-        let dir = self.raft_dir();
-        // Occasionally simulate a leftover `.next` or `.old` directory from a mid-swap crash.
-        match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
-            0 => {
-                let stale_next = dir.with_extension("next");
-                fs::create_dir_all(&stale_next).expect("create stale next");
-            }
-            1 => {
-                let stale_old = dir.with_extension("old");
-                fs::create_dir_all(&stale_old).expect("create stale old");
-            }
-            2 => {
-                // Simulate a crash after renaming `raft` to `raft.old` and before renaming `raft.next`.
-                let next = dir.with_extension("next");
-                fs::rename(&dir, &next).expect("rename raft to next");
-            }
-            _ => {}
-        }
-        let reopened = RaftStore::open(&dir, initial_persistent()).expect("reopen succeeds");
+        let reopened = open(&self.raft_dir());
         assert_persistent_eq(reopened.persistent(), &self.reference, "recovered state");
-        assert!(!dir.with_extension("next").exists(), "finish_swap left raft.next");
-        assert!(!dir.with_extension("old").exists(), "finish_swap left raft.old");
         self.store = Some(reopened);
     }
 }
 
-/// Invariant: incremental delta application in `Staged`, group commits, log compactions,
-/// and mid-swap crash recovery keep the persisted Raft state identical to full WAL
-/// recovery after any sequence of operations. Witness: Hegel drives `RaftStore` through
-/// random term bumps, appends, suffix truncations, compactions, group commits, and
-/// reopens, checking both staged memory and recovered disk state against a model.
+/// Invariant: incremental delta application in `Staged`, group commits, log compactions and
+/// the segments compactions delete keep the persisted Raft state identical to full WAL
+/// recovery after any sequence of operations. Witness: Hegel drives `RaftStore` over 16 KiB
+/// segments through random term bumps, appends, suffix truncations, compactions, group commits
+/// and reopens, checking both staged memory and recovered disk state against a model.
 #[hegel::test]
 fn raft_store_matches_reference_across_deltas_and_compactions(tc: TestCase) {
     hegel::stateful::machine(Model::new()).steps(80).run(tc);
