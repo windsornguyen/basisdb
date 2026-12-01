@@ -8,7 +8,7 @@
 //! API of whichever node leads the range a call routes to, as a client that
 //! follows `NotLeader` would.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use basisdb_proto::generated::basisdb::kv::v1::{CrossRange, RangeResponse, TxnRequest};
 use connectrpc::ErrorCode;
 
@@ -132,7 +132,13 @@ async fn invariant_ranges_elect_independently() -> Result<()> {
     let target = (leaders[1] + 1) % 3;
     let moved = range_group(&cluster, 2, &all)?;
     moved.runtime(leaders[1]).transfer_leadership(moved.runtime(target).member().node()).await?;
-    assert_eq!(target, range_group(&cluster, 2, &all)?.leader().await?);
+    // The transfer replies when the old leader steps down, before statuses may reflect it.
+    let runtimes = all.map(|node| moved.runtime(node));
+    until(&runtimes, || async {
+        Ok(all.iter().all(|&node| (moved.runtime(node).mode() == "leader") == (node == target)))
+    })
+    .await
+    .context("range 2 did not elect the transfer target as its sole leader")?;
     for (index, leader) in leaders.iter().enumerate().filter(|(index, _)| *index != 1) {
         let id = index as u64 + 1;
         assert_eq!(*leader, range_group(&cluster, id, &all)?.leader().await?, "range {id}");
