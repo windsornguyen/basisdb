@@ -63,6 +63,22 @@ curl -s -X POST -H 'Content-Type: application/json' \
   http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
 ```
 
+## Prefix retention
+
+Use `tests/cluster/config/docker-compose.retention.yaml` alongside the base
+Compose file to exercise retention with a shared sorted-run store. The
+driver configures every replica with a seven-day window and a one-second
+period on `retention/`. It writes immutable keys inside the window and
+already-expired keys, checks retained values during the workload, and checks
+expiry after faults stop. Other workload properties remain enabled.
+
+Retention keys encode a Unix timestamp in milliseconds as eight big-endian
+bytes immediately after the configured prefix, followed by an optional
+suffix. Configure the same policies and shared `storage.run_store_dir` on
+every replica. Changes to policies take effect when nodes restart. Logical
+expiry is replicated once per period; physical reclamation waits for the
+history watermark and for snapshots and transfers to release old runs.
+
 ## Fault-injection runs
 
 The same Compose config runs under a fault-injection service, which injects

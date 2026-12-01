@@ -1,0 +1,15 @@
+# Retention uses one shared run store and the same policy on every replica.
+services:
+  node-1:
+    volumes: [runs:/runs]
+  node-2:
+    volumes: [runs:/runs]
+  node-3:
+    volumes: [runs:/runs]
+  node-4:
+    volumes: [runs:/runs]
+  driver:
+    environment:
+      BASISDB_RETENTION: "1"
+volumes:
+  runs:
