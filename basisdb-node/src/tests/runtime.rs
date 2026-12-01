@@ -4,16 +4,20 @@
 //===----------------------------------------------------------------------===//
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use basisdb_core::SharedString;
 use basisdb_proto::generated::basisdb::kv::v1::{RegisterSessionResponse, TxnRequest};
 use basisdb_storage::StorageOptions;
-use basisdb_wal::WalError;
+use basisdb_wal::{Corruption, Lsn, RecordKind, Wal, WalError, WalOptions};
 use connectrpc::ErrorCode;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
+use rustix::io::Errno;
 
 use dedalus_raft::raft::Message;
 
@@ -23,10 +27,10 @@ use crate::RaftKey;
 use crate::command::{KvApplyResult, KvCommand};
 use crate::config::{ConfigError, NodeConfig, StoreConfig};
 use crate::incarnation::{Durability, MemberId, Slot};
-use crate::range::Ranges;
+use crate::range::{RangeError, RangeId, Ranges};
 use crate::runtime::{Refusal, RuntimeError, answer};
 use crate::service::KvApi;
-use crate::store::StoreError;
+use crate::store::{StoreError, WalFault, find_wal_entry};
 
 /// The invariant: a waiter completes only for the entry it proposed. The witness is a proposal
 /// made in term 1 whose index applied an entry from term 2, as after a new leader overwrote it,
@@ -128,30 +132,119 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
 /// A single replica witnesses this by acknowledging one put before the next sync returns EIO.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_wal_sync_failure_preserves_acknowledged_writes() -> Result<()> {
+    assert_wal_failure_preserves_acknowledged_write(WalFault::Sync, Errno::IO).await
+}
+
+/// A disk that fills during append cannot acknowledge the write or lose a previously synced put.
+/// A single replica witnesses this by acknowledging one put before the next append returns ENOSPC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_wal_disk_full_preserves_acknowledged_writes() -> Result<()> {
+    assert_wal_failure_preserves_acknowledged_write(WalFault::Append, Errno::NOSPC).await
+}
+
+async fn assert_wal_failure_preserves_acknowledged_write(
+    fault: fn(WalError) -> WalFault,
+    errno: Errno,
+) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = test_config(dir.path());
     let (ranges, runtime, _) = Ranges::open_first(&config).await?;
-    let faults = runtime.install_wal_sync_faults().context("the WAL writer has already started")?;
+    let faults = runtime.install_wal_faults().context("the WAL writer has already started")?;
     let api = KvApi::new(ranges);
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
+    acknowledge_put(&api).await?;
 
-    let acknowledged =
-        TxnRequest { success: vec![put(b"durable", b"first")], ..Default::default() };
-    assert!(api.txn_apply(acknowledged).await?.succeeded);
-
-    faults.send(WalError::Io { path: config.raft_dir(), source: rustix::io::Errno::IO.into() })?;
+    faults.send(fault(WalError::Io { path: runtime.config().raft_dir(), source: errno.into() }))?;
     let pending = TxnRequest { success: vec![put(b"pending", b"second")], ..Default::default() };
-    let error = api.txn_apply(pending).await.expect_err("a failed sync cannot acknowledge a put");
+    let error = api.txn_apply(pending).await.expect_err("a WAL failure cannot acknowledge a put");
     assert_eq!(error.code, ErrorCode::Internal);
     let stopped = tokio::time::timeout(WAIT_LIMIT, driver).await??;
     assert!(
         matches!(stopped, Err(RuntimeError::Store(StoreError::Wal(WalError::Io { source, .. })))
-        if source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()))
+        if source.raw_os_error() == Some(errno.raw_os_error()))
     );
     tokio::time::timeout(WAIT_LIMIT, runtime.ended()).await?;
+    assert_restarted_read(&config).await
+}
 
-    let (ranges, recovered, _) = Ranges::open_first(&config).await?;
+/// Restart keeps the acknowledged prefix when a crash cuts an unsynced record short.
+/// A single replica witnesses this with a partial header after its last acknowledged put.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_node_restarts_after_torn_wal_tail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = test_config(dir.path());
+    stop_after_acknowledged_put(&config).await?;
+
+    let wal_dir = config.for_range(RangeId(1)).raft_dir();
+    let mut wal = Wal::open(&wal_dir, WalOptions::default())?;
+    let tail = wal.append(RecordKind::new(1)?, b"unfinished")?;
+    drop(wal);
+    let segment = OpenOptions::new().write(true).open(wal_segment(&wal_dir, tail))?;
+    segment.set_len(tail.offset + 1)?;
+    segment.sync_all()?;
+    drop(segment);
+
+    assert_restarted_read(&config).await
+}
+
+/// A node refuses to reopen when a bit flip damages a synced record's header.
+/// A single replica witnesses this by flipping one bit in the record for its acknowledged put.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_node_refuses_corruption_of_acknowledged_wal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = test_config(dir.path());
+    let revision = stop_after_acknowledged_put(&config).await?;
+
+    let wal_dir = config.for_range(RangeId(1)).raft_dir();
+    let wal = Wal::open(&wal_dir, WalOptions::default())?;
+    let target =
+        find_wal_entry(&wal, revision)?.context("the WAL contains the acknowledged put")?;
+    drop(wal);
+    let segment = OpenOptions::new().read(true).write(true).open(wal_segment(&wal_dir, target))?;
+    let mut magic = [0];
+    segment.read_exact_at(&mut magic, target.offset)?;
+    magic[0] ^= 1;
+    segment.write_all_at(&magic, target.offset)?;
+    segment.sync_all()?;
+    drop(segment);
+
+    let result = Ranges::open_first(&config).await;
+    assert!(matches!(
+        result,
+        Err(RangeError::Runtime(RuntimeError::Store(StoreError::Wal(WalError::CorruptRecord {
+            lsn,
+            reason: Corruption::BadMagic { .. },
+        })))) if lsn == target
+    ));
+    Ok(())
+}
+
+fn wal_segment(dir: &Path, lsn: Lsn) -> PathBuf {
+    dir.join(format!("{:020}.wal", lsn.segment_id))
+}
+
+async fn acknowledge_put(api: &KvApi) -> Result<u64> {
+    let acknowledged =
+        TxnRequest { success: vec![put(b"durable", b"first")], ..Default::default() };
+    let written = api.txn_apply(acknowledged).await?;
+    assert!(written.succeeded);
+    Ok(written.revision)
+}
+
+async fn stop_after_acknowledged_put(config: &NodeConfig) -> Result<u64> {
+    let (ranges, runtime, _) = Ranges::open_first(config).await?;
+    let driver = tokio::spawn(runtime.clone().run());
+    wait_for_runtime_leader(&runtime).await?;
+    let revision = acknowledge_put(&KvApi::new(ranges)).await?;
+    runtime.stop();
+    tokio::time::timeout(WAIT_LIMIT, driver).await???;
+    tokio::time::timeout(WAIT_LIMIT, runtime.ended()).await?;
+    Ok(revision)
+}
+
+async fn assert_restarted_read(config: &NodeConfig) -> Result<()> {
+    let (ranges, recovered, _) = Ranges::open_first(config).await?;
     let driver = tokio::spawn(recovered.clone().run());
     wait_for_runtime_leader(&recovered).await?;
     let read = KvApi::new(ranges).range_at(range(b"durable", b"", 0)).await?;
