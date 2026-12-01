@@ -6,7 +6,8 @@
 """SQL tables under faults: a bank whose total never changes, counters whose
 increments are never lost or invented, a primary key that holds one row,
 acknowledged inserts read on another node, dropped tables that stay dropped,
-and generated statements checked against SQLite.
+concurrent predicate updates that serialize, and generated statements
+checked against SQLite.
 
 Every statement goes through `bdb-sqlcheck exec`, which prints one JSON line,
 to the nodes in a drawn order until one does not refuse as not serving. A
@@ -17,6 +18,7 @@ reply, is counted as possibly applied and never as success or failure."""
 import json
 import subprocess
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from threading import Lock
 from typing import NamedTuple
@@ -46,6 +48,18 @@ COUNTERS = 4
 UNIQUE_KEYS = 8
 UNIQUE_ROUND_CALLS = 32
 DIFF_STEPS = 30
+# Two updates whose predicates each read the row the other writes. Run in
+# either order they leave n as one of two pairs, so both committing from one
+# snapshot, write skew, leaves a third.
+SKEW_A = "UPDATE skew SET b = 1, n = n + 1 WHERE grp = {g} AND a = 1"
+SKEW_B = "UPDATE skew SET a = 1, n = n + 10 WHERE grp = {g} AND b = 1"
+# The pair's n by which updates were acknowledged, A then B.
+SKEW_OUTCOMES = {
+    (True, True): [[["10"], ["11"]], [["11"], ["1"]]],
+    (True, False): [[["0"], ["1"]]],
+    (False, True): [[["10"], ["0"]]],
+    (False, False): [[["0"], ["0"]]],
+}
 MAX_REMEMBERED = 256
 
 
@@ -128,6 +142,7 @@ class SqlRules:
         self.fresh: deque[Fresh] = deque(maxlen=MAX_REMEMBERED)
         self.dropped_ids = count()
         self.stream_ids = count()
+        self.skew_groups = count()
         self.dropped: deque[int] = deque(maxlen=MAX_REMEMBERED)
 
     def set_up(self, nodes: list[int], table: str, create: str, fill: str | None) -> bool:
@@ -335,3 +350,37 @@ class SqlRules:
             properties.always(done.returncode == 0, "SQL answers match SQLite", details)
         if done.returncode == 0:
             properties.reachable("SQL answers match SQLite under faults", details)
+
+    @hegel.rule(weight=1)
+    def sql_skew(self, case: hegel.TestCase) -> None:
+        """Run two updates that read each other's writes, at once on one
+        node, over a fresh pair of rows, then read the pair and delete it."""
+        nodes = order(case)
+        columns = "id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, a BIGINT NOT NULL, "
+        columns += "b BIGINT NOT NULL, n BIGINT NOT NULL"
+        if not self.set_up(nodes, "skew", f"CREATE TABLE skew ({columns})", None):
+            return
+        with self.sql_lock:
+            g = next(self.skew_groups)
+        rows = f"({2 * g}, {g}, 0, 1, 0), ({2 * g + 1}, {g}, 1, 0, 0)"
+        pair = run(nodes, f"INSERT INTO skew VALUES {rows}")
+        if not pair.ok:
+            return
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a, b = pool.map(lambda sql: exec_on(pair.node, sql.format(g=g)), [SKEW_A, SKEW_B])
+        # Only a commit or a conflict says whether an update applied.
+        if any(not answer.ok and answer.sqlstate != CONFLICT for answer in (a, b)):
+            return
+        read = run(order(case), f"SELECT n FROM skew WHERE grp = {g} ORDER BY id")
+        if not read.ok:
+            return
+        details = {"group": g, "a": a.details(), "b": b.details(), "read": read.details()}
+        properties.always(
+            read.rows in SKEW_OUTCOMES[(a.ok, b.ok)],
+            "Concurrent predicate updates are serializable",
+            details,
+        )
+        properties.reachable("Concurrent predicate updates are checked", details)
+        if CONFLICT in (a.sqlstate, b.sqlstate):
+            properties.reachable("A concurrent predicate update conflicts", details)
+        run(nodes, f"DELETE FROM skew WHERE grp = {g}")

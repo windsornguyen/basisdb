@@ -67,9 +67,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 
 Each cluster node serves SQL over the Postgres protocol on port 5433, with the
 client token as the password. The range from `s/` holds every SQL key, under
-`sql/`, and a statement also reads the list of ingested tables, which the
-first range holds. A node that leads both answers. Any other node refuses
-with SQLSTATE `57P03` before it reads or writes.
+`sql/`, so its leader serves statements on SQL tables. CREATE TABLE, and a
+statement naming a table that is not a SQL table, also read the list of
+ingested tables, which the first range holds, so they need a node that leads
+both. A node that cannot read what a statement needs refuses with SQLSTATE
+`57P03` before it reads or writes.
 
 `tests/sql/` compares BasisDB with Postgres and SQLite on one node:
 
@@ -171,6 +173,7 @@ failure.
 | `sql_unique` | Inserts a key that other workers draw too, then counts it | `A primary key holds at most one row`, `An acknowledged SQL insert is readable`, `A SQL primary key is checked after an insert` |
 | `sql_insert_fresh`, `sql_read_fresh` | Inserts a new key, then reads an acknowledged one, asking the node that wrote it last | `SQL reads see every acknowledged write`, `A SQL read on another node sees an acknowledged write` |
 | `sql_drop`, `sql_read_dropped` | Creates, fills and drops a table, then runs a statement on a dropped one | `A dropped table is never readable`, `A dropped SQL table is checked` |
+| `sql_skew` | Inserts a fresh pair of rows, runs two updates whose predicates each read the row the other writes at once on one node, then reads and deletes the pair | `Concurrent predicate updates are serializable`, `Concurrent predicate updates are checked`, `A concurrent predicate update conflicts` |
 | `sql_differential` | Runs 30 generated statements on a serving node and on SQLite, until an outcome is unknown | `SQL answers match SQLite`, `SQL answers match SQLite under faults` |
 
 `BASISDB_EVENTUALLY=off` turns the eventually off, as `soak.sh` does, and
