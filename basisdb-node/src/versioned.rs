@@ -17,7 +17,7 @@ use basisdb_mvcc::{KeyRange, KeyValue, Page};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, KeyValue as WireKeyValue, RangeRequest, RangeResponse,
 };
-use basisdb_storage::Snapshot;
+use basisdb_storage::{Engine, Snapshot};
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 
@@ -154,10 +154,19 @@ impl KvState {
 
     /// Discard history below `below`, or below the store's revision when
     /// that is lower, since no write separates the two.
-    pub(crate) fn apply_compact(&mut self, below: LogIndex) -> Result<KvApplyResult, ConnectError> {
-        self.store.compact(below.min(self.store.applied())).map_err(version_error)?;
+    pub(crate) fn apply_compact(
+        &mut self,
+        below: LogIndex,
+        engine: Option<&mut Engine>,
+    ) -> Result<KvApplyResult, ConnectError> {
+        let store = self.read_store();
+        let below = below.min(store.applied());
+        match engine {
+            Some(engine) => engine.compact(below).map_err(storage_error)?,
+            None => self.store.compact(below).map_err(version_error)?,
+        }
         Ok(KvApplyResult::Compact(CompactResponse {
-            revision: self.store.watermark(),
+            revision: store.watermark(),
             ..Default::default()
         }))
     }

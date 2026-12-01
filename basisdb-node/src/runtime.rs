@@ -57,6 +57,8 @@ pub(crate) enum RuntimeError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Snapshot(#[from] SnapshotError),
+    #[error("applying a committed command to the store failed")]
+    ApplyStorage(#[source] connectrpc::ConnectError),
     #[error("the store cannot pin its watermark for a snapshot")]
     Pin(#[from] basisdb_mvcc::VersionError),
     #[error(transparent)]

@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use basisdb_mvcc::{Conflict, Store, VersionError};
+use basisdb_mvcc::{Conflict, Store, Txn, TxnOutcome, VersionError};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactResponse, DeleteResponse, PutResponse, RegisterSessionResponse, TxnResponse,
 };
+use basisdb_storage::Engine;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
@@ -140,10 +141,20 @@ impl KvState {
     }
 
     /// Apply the entry at `index`, which every key it writes takes as its revision.
+    #[cfg(test)]
     pub(crate) async fn apply(
         &mut self,
         index: LogIndex,
         entry: KvEntry,
+    ) -> Result<KvApplyResult, ConnectError> {
+        self.apply_command(index, entry, None).await
+    }
+
+    pub(crate) async fn apply_command(
+        &mut self,
+        index: LogIndex,
+        entry: KvEntry,
+        engine: Option<&mut Engine>,
     ) -> Result<KvApplyResult, ConnectError> {
         self.applied = index;
         // Log time only moves forward, even when a new leader's clock lags the old one's.
@@ -166,18 +177,23 @@ impl KvState {
                 body,
                 if_match,
                 if_none_match,
-            } => self.apply_put(
-                index,
-                client_id,
-                sequence,
-                &namespace,
-                &key,
-                body,
-                &if_match,
-                if_none_match,
-            ),
+            } => {
+                self.apply_put(
+                    index,
+                    client_id,
+                    sequence,
+                    &namespace,
+                    &key,
+                    body,
+                    &if_match,
+                    if_none_match,
+                    engine,
+                )
+                .await
+            }
             KvCommand::Delete { client_id, sequence, namespace, key, if_match } => {
-                self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match).await
+                self.apply_delete(index, client_id, sequence, &namespace, &key, &if_match, engine)
+                    .await
             }
             KvCommand::SetPeer { slot, raft_addr, client_addr, member } => {
                 self.set_peer(slot, raft_addr, client_addr, member)
@@ -186,9 +202,22 @@ impl KvState {
                 self.apply_ingest(index, client_id, sequence, table, lines)
             }
             KvCommand::Txn { client_id, sequence, txn } => {
-                self.apply_txn(index, client_id, sequence, txn).await
+                self.apply_txn(index, client_id, sequence, txn, engine).await
             }
-            KvCommand::Compact { below } => self.apply_compact(below),
+            KvCommand::Compact { below } => self.apply_compact(below, engine),
+        }
+    }
+
+    pub(crate) async fn apply_operations(
+        &self,
+        index: LogIndex,
+        txn: Txn,
+        engine: Option<&mut Engine>,
+    ) -> Result<TxnOutcome, ConnectError> {
+        let events = self.changes.events();
+        match engine {
+            Some(engine) => engine.apply(index, txn, events).await.map_err(storage_error),
+            None => self.store.apply(index, txn, events).map_err(|error| conflict_error(&error)),
         }
     }
 
@@ -264,5 +293,43 @@ pub(crate) fn conflict_error(conflict: &Conflict) -> ConnectError {
         Conflict::DuplicateKey { .. } => ConnectError::invalid_argument(conflict.to_string()),
         Conflict::NotBytes { .. } => ConnectError::failed_precondition(conflict.to_string()),
         Conflict::VersionNotIncreasing { .. } => ConnectError::internal(conflict.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use basisdb_storage::EngineOptions;
+    use object_store::memory::InMemory;
+
+    use super::*;
+    use crate::v1::KvName;
+
+    #[tokio::test]
+    async fn run_applies_keep_sessions_and_use_only_the_disk_engine() -> Result<()> {
+        let mut engine =
+            Engine::open(Arc::new(InMemory::new()), "replica".into(), EngineOptions::default())
+                .await?;
+        let mut state = KvState::new();
+        state.runs = Some(engine.reader().clone());
+        let entry = |command| KvEntry { at_ms: 0, command };
+        state.apply_command(1, entry(KvCommand::RegisterSession), Some(&mut engine)).await?;
+        let command = KvCommand::Put {
+            client_id: 1,
+            sequence: 1,
+            namespace: "test".into(),
+            key: "key".into(),
+            body: b"value".to_vec(),
+            if_match: String::new(),
+            if_none_match: true,
+        };
+        state.apply_command(2, entry(command.clone()), Some(&mut engine)).await?;
+        engine.flush(2).await?;
+        let result = state.apply_command(3, entry(command), Some(&mut engine)).await?;
+        assert!(matches!(result, KvApplyResult::Put(reply) if reply.generation == 2));
+        assert_eq!(state.store.bytes(), 0);
+        let name = KvName::new("test", "key")?;
+        assert_eq!(state.record(&name).await?.unwrap().body, b"value");
+        Ok(())
     }
 }
