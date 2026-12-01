@@ -122,10 +122,11 @@ impl Applier {
     /// Image the state once enough entries applied past the last image and no write is in
     /// flight. A write finishing wakes this again, so the tail is imaged without a new entry.
     fn image(&mut self) -> Result<(), RuntimeError> {
-        let full = self
-            .runs
-            .as_ref()
-            .is_some_and(|runs| runs.engine.memtable_bytes() >= runs::FLUSH_BYTES);
+        let full = self.runs.as_ref().is_some_and(|runs| {
+            runs.engine.memtable_bytes() >= runs::FLUSH_BYTES
+                || (!self.config.retention.is_empty()
+                    && runs.engine.reader().watermark() > runs.engine.manifest().watermark)
+        });
         if self.applied <= self.imaged
             || (!full && self.applied - self.imaged < self.config.snapshot_entries)
             || self.imaging.swap(true, Ordering::AcqRel)
@@ -160,7 +161,14 @@ impl Applier {
             return self.image();
         }
         let runs = self.runs.as_mut().ok_or(RuntimeError::MissingRunCheckpoint)?;
+        let previous_watermark = runs.engine.manifest().watermark;
         runs::installed(self.executor.block_on(runs.engine.install_flush(result?)))?;
+        if !self.config.retention.is_empty() {
+            if previous_watermark < runs.engine.manifest().watermark {
+                runs::installed(self.executor.block_on(runs.engine.reclaim_covered_runs()))?;
+            }
+            self.executor.block_on(runs.engine.sweep())?;
+        }
         let checkpoint = runs.engine.capture_checkpoint()?;
         let _ = self.images.send(ImageJob::Runs(meta, checkpoint, runs.shared.clone()));
         Ok(())

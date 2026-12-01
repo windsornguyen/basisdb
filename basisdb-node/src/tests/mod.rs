@@ -304,6 +304,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
             client_peers: BTreeMap::new(),
             raft_key: key.clone(),
             run_store_dir: None,
+            retention: Vec::new(),
             storage: StorageOptions {
                 name: SharedString::literal("test"),
                 data_dir: SharedString::from(dir.path().join(id.to_string()).to_string_lossy()),
@@ -368,6 +369,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         client_peers: std::collections::BTreeMap::from([(slot, client_addr)]),
         raft_key: RaftKey::from_hex(&"01".repeat(32)).unwrap(),
         run_store_dir: None,
+        retention: Vec::new(),
         storage: StorageOptions {
             name: SharedString::literal("test"),
             data_dir: SharedString::from(path.to_string_lossy()),

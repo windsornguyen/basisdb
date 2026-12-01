@@ -60,6 +60,7 @@ async fn invariant_slow_snapshot_transfer_still_installs() -> Result<()> {
             client_peers: BTreeMap::new(),
             raft_key: key.clone(),
             run_store_dir: None,
+            retention: Vec::new(),
             storage: StorageOptions {
                 name: SharedString::literal("test"),
                 data_dir: SharedString::from(dir.path().join(id.to_string()).to_string_lossy()),

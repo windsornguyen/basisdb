@@ -86,6 +86,9 @@ impl RunStore {
             sync_dir(&dir).map_err(SnapshotError::Io)?;
         }
         restore_snapshot(persistent, meta)?;
+        if !config.retention.is_empty() {
+            installed(self.engine.reclaim_covered_runs().await)?;
+        }
         self.engine.sweep().await?;
         Ok(Some(state))
     }

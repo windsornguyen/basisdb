@@ -20,7 +20,7 @@ use tokio::task::AbortHandle;
 use super::group::Group;
 use crate::RaftKey;
 use crate::command::KvState;
-use crate::config::{NodeConfig, StoreConfig};
+use crate::config::{NodeConfig, RetentionPolicy, StoreConfig};
 use crate::incarnation::{Durability, Slot};
 use crate::range::Ranges;
 use crate::runtime::RaftRuntime;
@@ -51,16 +51,16 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
     ) -> Result<Self> {
-        Self::open(dir, snapshot_entries, store, late, &[], None).await
+        Self::open(dir, snapshot_entries, store, late, &[], None, &[]).await
     }
 
     /// Three nodes whose keyspace is cut into ranges at `split_keys`.
     pub(super) async fn start_split(dir: &std::path::Path, split_keys: &[&str]) -> Result<Self> {
-        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, None).await
+        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, None, &[]).await
     }
 
     pub(super) async fn start_runs(dir: &std::path::Path, late: &[usize]) -> Result<Self> {
-        Self::open(dir, 8, StoreConfig::default(), late, &[], Some(dir.join("runs"))).await
+        Self::open(dir, 8, StoreConfig::default(), late, &[], Some(dir.join("runs")), &[]).await
     }
 
     async fn open(
@@ -70,6 +70,7 @@ impl Cluster {
         late: &[usize],
         split_keys: &[&str],
         run_store_dir: Option<std::path::PathBuf>,
+        retention: &[RetentionPolicy],
     ) -> Result<Self> {
         let mut listeners = Vec::new();
         for _ in 0..3 {
@@ -107,6 +108,7 @@ impl Cluster {
                 client_peers: client_peers.clone(),
                 raft_key: key.clone(),
                 run_store_dir: run_store_dir.clone(),
+                retention: retention.to_vec(),
                 storage: StorageOptions {
                     name: SharedString::literal("test"),
                     data_dir: SharedString::from(dir.join(id.to_string()).to_string_lossy()),

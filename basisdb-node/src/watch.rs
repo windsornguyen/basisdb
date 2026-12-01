@@ -23,6 +23,7 @@ use basisdb_mvcc::{Event, Events, KeyRange, Version};
 use basisdb_proto::generated::basisdb::kv::v1::{
     Event as WireEvent, KeyValue as WireKeyValue, WatchRequest, WatchResponse, event::EventType,
 };
+use basisdb_storage::Span;
 use connectrpc::{ConnectError, ServiceStream};
 use futures_util::stream;
 use tokio::sync::RwLock;
@@ -41,7 +42,11 @@ pub(crate) const CHANGES_BUFFER: usize = 4096;
 const CATCH_UP_REVISIONS: Version = 4096;
 
 /// What one applied entry wrote, every event at the entry's revision.
-type Changed = Arc<Vec<Event>>;
+#[derive(Clone)]
+enum Changed {
+    Events(Arc<Vec<Event>>),
+    Deletes { revision: Version, span: Arc<Span> },
+}
 
 /// The applier's feed of writes. Installing a snapshot replaces the state
 /// and this sender with it.
@@ -65,7 +70,11 @@ impl Changes {
             return;
         }
         // An error only means that no one is watching.
-        let _ = self.0.send(Arc::new(events));
+        let _ = self.0.send(Changed::Events(Arc::new(events)));
+    }
+
+    pub(crate) fn replay_deletes(&self, revision: Version, span: Span) {
+        let _ = self.0.send(Changed::Deletes { revision, span: Arc::new(span) });
     }
 
     /// What the applier collects. A watcher subscribes under the state lock
@@ -138,11 +147,19 @@ impl Following {
                 continue;
             }
             match self.changes.recv().await {
-                Ok(changed) => {
+                Ok(Changed::Events(changed)) => {
                     if let Some(events) = self.pass(&changed) {
                         return response(&events);
                     }
                 }
+                Ok(Changed::Deletes { revision, span }) if revision > self.last => {
+                    if Span::of(&self.keys).overlaps(&span) {
+                        self.behind = true;
+                    } else {
+                        self.last = revision;
+                    }
+                }
+                Ok(Changed::Deletes { .. }) => {}
                 // The receiver resumes at the oldest entry it still holds.
                 Err(RecvError::Lagged(_)) => self.behind = true,
                 Err(RecvError::Closed) => {

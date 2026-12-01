@@ -82,7 +82,14 @@ impl RaftRuntime {
                 _ = ended.wait_for(|ended| *ended) => Ok(()),
             }
         };
-        let (finished, rejoined) = tokio::join!(threads.join(), rejoin);
+        let mut retention_ended = self.shared.ended.subscribe();
+        let retention = async {
+            tokio::select! {
+                () = super::retention::run(&self) => (),
+                _ = retention_ended.wait_for(|ended| *ended) => (),
+            }
+        };
+        let (finished, rejoined, ()) = tokio::join!(threads.join(), rejoin, retention);
         finished?;
         rejoined
     }

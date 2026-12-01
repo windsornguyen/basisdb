@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use basisdb_core::{SharedString, fs};
 use basisdb_node::{
-    AdminToken, ClientAuth, Durability, IncarnationStore, NodeConfig, RaftKey, Rollback, Slot,
-    StoreConfig, TokenDigest, raft_config,
+    AdminToken, ClientAuth, Durability, IncarnationStore, NodeConfig, RaftKey, RetentionPolicy,
+    Rollback, Slot, StoreConfig, TokenDigest, raft_config,
 };
 use basisdb_storage::StorageOptions;
 use dedalus_raft::ReadOnly;
@@ -141,6 +141,8 @@ struct NodeSection {
 struct StorageSection {
     data_dir: String,
     run_store_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prefix_retention: Vec<PrefixRetention>,
     #[serde(default = "default_snapshot_entries")]
     snapshot_entries: u64,
     /// Key and value bytes of every stored version, past which puts are refused.
@@ -149,6 +151,48 @@ struct StorageSection {
     /// Revisions of history kept before automatic compaction discards it.
     #[serde(default = "default_retain_versions")]
     retain_versions: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PrefixRetention {
+    prefix: String,
+    retention: String,
+    period: String,
+}
+
+impl PrefixRetention {
+    fn policy(self) -> Result<RetentionPolicy> {
+        let millis = |duration: &str| -> Result<u64> {
+            let split = duration.find(|c: char| !c.is_ascii_digit()).unwrap_or(duration.len());
+            let (count, unit) = duration.split_at(split);
+            let scale = match unit {
+                "ms" => 1,
+                "s" => 1000,
+                "m" => 60 * 1000,
+                "h" => 60 * 60 * 1000,
+                "d" => 24 * 60 * 60 * 1000,
+                "w" => 7 * 24 * 60 * 60 * 1000,
+                _ => return Err(miette::miette!("duration unit must be ms, s, m, h, d, or w")),
+            };
+            let millis = count
+                .parse::<u64>()
+                .into_diagnostic()?
+                .checked_mul(scale)
+                .ok_or_else(|| miette::miette!("retention duration overflows milliseconds"))?;
+            if millis == 0 {
+                return Err(miette::miette!(
+                    "retention durations must be at least one millisecond"
+                ));
+            }
+            Ok(millis)
+        };
+        Ok(RetentionPolicy {
+            prefix: self.prefix.into_bytes(),
+            retain_ms: millis(&self.retention)?,
+            period_ms: millis(&self.period)?,
+        })
+    }
 }
 
 fn default_max_store_bytes() -> u64 {
@@ -228,6 +272,15 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
     let (auth, admin_token) = auth(config.auth.as_ref(), binds.iter().flatten(), rollback)?;
     let durability = durability(&config, admin_token)?;
 
+    let retention: Vec<_> = config
+        .storage
+        .prefix_retention
+        .into_iter()
+        .map(PrefixRetention::policy)
+        .collect::<Result<_>>()?;
+    if !retention.is_empty() && config.storage.run_store_dir.is_none() {
+        return Err(miette::miette!("prefix retention requires storage.run_store_dir"));
+    }
     Ok(NodeConfig {
         slot,
         listen,
@@ -237,6 +290,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         client_peers,
         raft_key,
         run_store_dir: config.storage.run_store_dir,
+        retention,
         storage: StorageOptions {
             name: SharedString::from("default"),
             data_dir: SharedString::from(config.storage.data_dir),
@@ -396,6 +450,26 @@ mod tests {
 
         assert_eq!(config.slot, Slot(0));
         assert_eq!(config.peers.len(), 1);
+    }
+
+    #[test]
+    fn parse_prefix_retention_durations() {
+        let example = include_str!("../../basisdb.example.toml");
+        let enabled = example
+            .replace("# run_store_dir", "run_store_dir")
+            .replace("# [[storage.prefix_retention]]", "[[storage.prefix_retention]]")
+            .replace("# prefix =", "prefix =")
+            .replace("# retention =", "retention =")
+            .replace("# period =", "period =");
+        let config = parse_node_config(&enabled).unwrap();
+        let [policy] = config.retention.as_slice() else { panic!("expected one policy") };
+        assert_eq!(policy.prefix, b"logs/");
+        assert_eq!(policy.retain_ms, 30 * 24 * 60 * 60 * 1000);
+        assert_eq!(policy.period_ms, 60 * 60 * 1000);
+        let zero = enabled.replace("period = \"1h\"", "period = \"0ms\"");
+        assert!(parse_node_config(&zero).is_err());
+        let no_store = enabled.replace("run_store_dir =", "# run_store_dir =");
+        assert!(parse_node_config(&no_store).is_err());
     }
 
     #[test]
