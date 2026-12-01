@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Automatic prefix expiry and private run reclamation.
+//! Automatic prefix expiry and durable run reclamation.
 
 use std::time::Duration;
 
@@ -25,10 +25,17 @@ use crate::txn::{Report, TxnCommand};
 const DAY: u64 = 86_400_000;
 
 async fn put(runtime: &RaftRuntime, key: &[u8]) -> Result<u64> {
-    let put = Op::Put { key: key.to_vec(), value: Value::Bytes(vec![42; 4096]) };
+    put_keys(runtime, &[key.to_vec()]).await
+}
+
+async fn put_keys(runtime: &RaftRuntime, keys: &[Vec<u8>]) -> Result<u64> {
+    let puts = keys
+        .iter()
+        .map(|key| Op::Put { key: key.clone(), value: Value::Bytes(vec![42; 4096]) })
+        .collect();
     let txn = TxnCommand {
-        txn: Txn { success: vec![put], ..Txn::default() },
-        success: vec![Report::default()],
+        txn: Txn { success: puts, ..Txn::default() },
+        success: vec![Report::default(); keys.len()],
         failure: Vec::new(),
     };
     let KvApplyResult::Txn(response) =
@@ -60,10 +67,20 @@ fn bytes(dir: &std::path::Path) -> Result<u64> {
 }
 
 /// The scheduler expires only the old week boundary's predecessors,
-/// delivers one delete per key, and covered private runs leave disk.
+/// delivers one delete per key, and covered runs leave both stores.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::disallowed_types, reason = "the fixture chooses ages relative to the Raft clock")]
 async fn expire_a_prefix_automatically_and_reclaim_its_runs() -> Result<()> {
+    expire_prefix(false).await
+}
+
+/// Mixed-age runs rewrite only the surviving keys and recover after reclamation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reclaim_a_run_that_straddles_the_retention_boundary() -> Result<()> {
+    expire_prefix(true).await
+}
+
+#[expect(clippy::disallowed_types, reason = "the fixture chooses ages relative to the Raft clock")]
+async fn expire_prefix(mixed: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let runs = temp.path().join("runs");
     let mut config = test_config(&temp.path().join("node"));
@@ -78,12 +95,19 @@ async fn expire_a_prefix_automatically_and_reclaim_its_runs() -> Result<()> {
     let (_, runtime, _) = Ranges::open_first(&config).await?;
     let driver = tokio::spawn(runtime.clone().run());
     wait_for_runtime_leader(&runtime).await?;
-    for key in &keys {
-        wait_for_checkpoint(&runtime, put(&runtime, key).await?).await?;
+    if mixed {
+        wait_for_checkpoint(&runtime, put_keys(&runtime, &keys).await?).await?;
+    } else {
+        for key in &keys {
+            wait_for_checkpoint(&runtime, put(&runtime, key).await?).await?;
+        }
     }
     let replica =
         runs.join("ranges/1/replicas").join(runtime.member().node().0.to_string()).join("runs");
     let before = bytes(&replica)?;
+    let original: Vec<_> = fs_err::read_dir(&replica)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<_>>()?;
     runtime.stop();
     driver.await??;
     drop(runtime);
@@ -117,15 +141,34 @@ async fn expire_a_prefix_automatically_and_reclaim_its_runs() -> Result<()> {
     wait_for_checkpoint(&runtime, applied).await?;
     let after = bytes(&replica)?;
     assert!(after * 4 < before, "private bytes: {before} -> {after}");
+    assert_eq!(
+        original.iter().filter(|path| path.exists()).count(),
+        if mixed { 0 } else { 7 },
+        "daily runs inside the window must survive without being rewritten",
+    );
+    let shared = runs.join("ranges/1/shared/runs");
+    tokio::time::timeout(WAIT_LIMIT, async {
+        while !bytes(&shared).is_ok_and(|after| after * 4 < before) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let shared_after = bytes(&shared)?;
+    assert!(shared_after * 4 < before, "shared bytes: {before} -> {shared_after}");
 
+    runtime.stop();
+    driver.await??;
+    drop(api);
+    drop(runtime);
+    drop(state);
+    let (_, runtime, state) = Ranges::open_first(&config).await?;
     let store = state.read().await.read_store();
     let pin = store.pin(store.applied())?;
     for (index, key) in keys.iter().enumerate() {
         let value = pin.get(key).await?.map(|kv| kv.record.value);
         assert_eq!(value, (index >= 23).then(|| Value::Bytes(vec![42; 4096])));
     }
-    runtime.stop();
-    driver.await??;
+    drop(runtime);
     Ok(())
 }
 

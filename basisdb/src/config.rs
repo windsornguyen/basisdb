@@ -466,6 +466,21 @@ mod tests {
         assert_eq!(policy.prefix, b"logs/");
         assert_eq!(policy.retain_ms, 30 * 24 * 60 * 60 * 1000);
         assert_eq!(policy.period_ms, 60 * 60 * 1000);
+        for (duration, expected) in [
+            ("1ms", 1),
+            ("2s", 2000),
+            ("3m", 180_000),
+            ("4h", 14_400_000),
+            ("5d", 432_000_000),
+            ("6w", 3_628_800_000),
+        ] {
+            let valid = enabled.replace("period = \"1h\"", &format!("period = \"{duration}\""));
+            assert_eq!(parse_node_config(&valid).unwrap().retention[0].period_ms, expected);
+        }
+        for duration in ["", "1", "-1h", "1month", "1.5h", "18446744073709551615w"] {
+            let invalid = enabled.replace("period = \"1h\"", &format!("period = \"{duration}\""));
+            assert!(parse_node_config(&invalid).is_err(), "accepted {duration}");
+        }
         let zero = enabled.replace("period = \"1h\"", "period = \"0ms\"");
         assert!(parse_node_config(&zero).is_err());
         let no_store = enabled.replace("run_store_dir =", "# run_store_dir =");
