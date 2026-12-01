@@ -23,12 +23,13 @@ use basisdb_mvcc::{Event, Events, KeyRange, Version};
 use basisdb_proto::generated::basisdb::kv::v1::{
     Event as WireEvent, KeyValue as WireKeyValue, WatchRequest, WatchResponse, event::EventType,
 };
+use basisdb_storage::Snapshots;
 use connectrpc::{ConnectError, ServiceStream};
 use futures_util::stream;
 use tokio::sync::RwLock;
 use tokio::sync::broadcast::{self, Receiver, error::RecvError};
 
-use crate::command::{KvState, version_error};
+use crate::command::{KvState, storage_error};
 use crate::service::KvApi;
 use crate::v1::value_bytes;
 use crate::versioned::key_range;
@@ -157,10 +158,13 @@ impl Following {
     /// once the page reaches the applied revision.
     async fn catch_up(&mut self) -> Result<(), ConnectError> {
         let state = self.state.read().await;
-        let applied = state.store.applied();
+        let store = state.store.clone();
+        let applied = store.applied();
         let end = applied.min(self.last.saturating_add(CATCH_UP_REVISIONS));
-        let events = state.store.events(&self.keys, self.last + 1..=end).map_err(version_error)?;
         drop(state);
+        let events = Snapshots::events(&*store, &self.keys, self.last + 1..=end)
+            .await
+            .map_err(storage_error)?;
         self.ready.extend(by_revision(events));
         self.last = self.last.max(end);
         self.behind = end < applied;

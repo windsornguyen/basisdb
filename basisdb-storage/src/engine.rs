@@ -311,6 +311,6 @@ impl EnginePin {
 
     /// The live keys in `span`.
     pub async fn count(&self, span: &Span) -> Result<usize, Error> {
-        Ok(self.scan(span, usize::MAX).await?.kvs.len())
+        self.view.count(span, self.version).await
     }
 }

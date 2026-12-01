@@ -13,14 +13,15 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::{KeyRange, KeyValue, Page, Pin};
+use basisdb_mvcc::{KeyRange, KeyValue, Page};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, KeyValue as WireKeyValue, RangeRequest, RangeResponse,
 };
+use basisdb_storage::Snapshot;
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 
-use crate::command::{KvApplyResult, KvCommand, KvState, version_error};
+use crate::command::{KvApplyResult, KvCommand, KvState, storage_error, version_error};
 use crate::service::KvApi;
 use crate::v1::{MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, value_bytes};
 
@@ -105,10 +106,13 @@ impl KvApi {
         }
         let state = range.state.read().await;
         let at = state.readable(request.revision)?;
-        let pin = state.store.pin(at).map_err(version_error)?;
+        let store = state.store.clone();
+        let pin = store.pin(at).map_err(version_error)?;
+        drop(state);
         let revision = if request.revision == 0 { at } else { request.revision };
-        let page = read_page(&pin, &keys, &request);
-        range_response(revision, page, pin.count(&keys), request.keys_only, request.count_only)
+        let page = read_page(&pin, &keys, &request).await?;
+        let count = Snapshot::count(&pin, &keys).await.map_err(storage_error)?;
+        range_response(revision, page, count, request.keys_only, request.count_only)
     }
 
     pub(crate) async fn compact_below(
@@ -124,11 +128,15 @@ impl KvApi {
     }
 }
 
-fn read_page(pin: &Pin<'_>, keys: &KeyRange, request: &RangeRequest) -> Page {
+async fn read_page(
+    pin: &impl Snapshot,
+    keys: &KeyRange,
+    request: &RangeRequest,
+) -> Result<Page, ConnectError> {
     if request.count_only {
-        return Page::default();
+        return Ok(Page::default());
     }
-    pin.scan(keys, page_limit(request.limit))
+    pin.scan(keys, page_limit(request.limit)).await.map_err(storage_error)
 }
 
 impl KvState {

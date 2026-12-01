@@ -20,6 +20,7 @@ use basisdb_proto::generated::basisdb::kv::v1::{
     RangeResponse, RangeStatus, RegisterSessionRequest, RegisterSessionResponse, StatusRequest,
     StatusResponse, TxnRequest, TxnResponse, WatchRequest, WatchResponse,
 };
+use basisdb_storage::Snapshot;
 use connectrpc::{
     ConnectError, RequestContext, Response, Router as ConnectRouter, ServiceRequest, ServiceResult,
     ServiceStream,
@@ -30,7 +31,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
 use tracing::{info, instrument};
 
-use crate::command::{KvApplyResult, KvCommand, version_error};
+use crate::command::{KvApplyResult, KvCommand, storage_error, version_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
 use crate::listener::{Capped, client_connections};
@@ -194,7 +195,10 @@ impl KvService for KvApi {
         for range in self.ranges.iter() {
             range.runtime.read_index().await?;
             let state = range.state.read().await;
-            pages.push(crate::browse::namespaces(&state, request.start_after, limit)?);
+            let store = state.store.clone();
+            let pin = store.pin(store.applied()).map_err(version_error)?;
+            drop(state);
+            pages.push(crate::browse::namespaces(&pin, request.start_after, limit).await?);
         }
         Response::ok(crate::browse::merge_namespaces(pages, limit))
     }
@@ -210,13 +214,19 @@ impl KvService for KvApi {
             self.ranges.for_span(&crate::browse::list_range(request.namespace, request.prefix))?;
         range.runtime.read_index().await?;
         let state = range.state.read().await;
-        Response::ok(crate::browse::entries(
-            &state,
-            request.namespace,
-            request.prefix,
-            request.start_after,
-            limit,
-        )?)
+        let store = state.store.clone();
+        let pin = store.pin(store.applied()).map_err(version_error)?;
+        drop(state);
+        Response::ok(
+            crate::browse::entries(
+                &pin,
+                request.namespace,
+                request.prefix,
+                request.start_after,
+                limit,
+            )
+            .await?,
+        )
     }
 
     async fn register_session(
@@ -393,20 +403,27 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
     let mode = range.runtime.mode();
     let leader_slot = range.runtime.progress().leader_slot.unwrap_or(0);
     let state = range.state.read().await;
-    let pin = state.store.pin(state.store.applied()).map_err(version_error)?;
-    Ok(RangeStatus {
+    let store = state.store.clone();
+    let pin = store.pin(store.applied()).map_err(version_error)?;
+    let mut status = RangeStatus {
         range_id: range.id.0,
         start_key: range.span.start.clone(),
         end_key: range.span.end.clone().unwrap_or_default(),
         mode,
         leader_slot,
-        key_count: usize_to_u64(pin.count(&(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded)))?,
         store_bytes: state.store.bytes(),
         applied_index: state.applied,
         compaction_watermark: state.store.watermark(),
         snapshots_installed: state.snapshots_installed,
         ..Default::default()
-    })
+    };
+    drop(state);
+    status.key_count = usize_to_u64(
+        Snapshot::count(&pin, &(Bound::<Vec<u8>>::Unbounded, Bound::Unbounded))
+            .await
+            .map_err(storage_error)?,
+    )?;
+    Ok(status)
 }
 
 /// Refuse writes that would put a range's store past its size limit. Only
