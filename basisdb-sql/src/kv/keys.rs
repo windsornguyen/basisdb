@@ -13,11 +13,13 @@
 //!
 //! Primary keys encode so byte order is value order.
 
+use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use basisdb_mvcc::{KeyRange, Value};
 
-use crate::catalog::TableDesc;
+use crate::catalog::{ColumnDesc, TableDesc};
+use crate::logical::LType;
 use crate::rows::RowError;
 
 const DESCRIPTORS: &[u8] = b"sql/c/";
@@ -72,25 +74,104 @@ pub fn row(table: &str, key: &Value) -> Result<Vec<u8>, RowError> {
     Ok(out)
 }
 
-/// A row as the store holds it: its columns in table order, as bytes.
-pub fn encode_row(row: &[Value]) -> Result<Value, RowError> {
-    postcard::to_stdvec(row).map(Value::Bytes).map_err(|e| RowError::Corrupt(e.to_string()))
+/// A row as the store holds it: a map from column name to value, so every
+/// dialect reads it field by field.
+pub fn encode_row(desc: &TableDesc, row: &[Value]) -> Value {
+    let fields =
+        desc.columns.iter().zip(row).map(|(column, value)| (column.name.clone(), value.clone()));
+    Value::Map(fields.collect())
 }
 
-pub fn decode_row(value: &Value) -> Result<Vec<Value>, RowError> {
-    let Value::Bytes(bytes) = value else {
+/// A stored row's values in table order. A column the map lacks was added
+/// after the row was written, so it reads as NULL.
+pub fn decode_row(desc: &TableDesc, value: &Value) -> Result<Vec<Value>, RowError> {
+    let Value::Map(fields) = value else {
         return Err(RowError::Corrupt(format!("a row stored as {value:?}")));
     };
-    postcard::from_bytes(bytes).map_err(|e| RowError::Corrupt(e.to_string()))
+    let row =
+        desc.columns.iter().map(|column| fields.get(&column.name).cloned().unwrap_or(Value::Null));
+    Ok(row.collect())
 }
 
+/// A table's description as a map, so the catalog is data every dialect and
+/// tool can read.
 pub fn encode_descriptor(desc: &TableDesc) -> Result<Value, RowError> {
-    postcard::to_stdvec(desc).map(Value::Bytes).map_err(|e| RowError::Corrupt(e.to_string()))
+    let primary_key = desc.columns.get(desc.primary_key).ok_or_else(|| {
+        RowError::Corrupt(format!("{} has no column {}", desc.name, desc.primary_key))
+    })?;
+    let columns = desc.columns.iter().map(|column| {
+        Value::Map(BTreeMap::from([
+            (NAME.to_owned(), Value::Str(column.name.clone())),
+            (TYPE.to_owned(), Value::Str(column.ty.to_string())),
+            (NOT_NULL.to_owned(), Value::Bool(column.not_null)),
+        ]))
+    });
+    Ok(Value::Map(BTreeMap::from([
+        (NAME.to_owned(), Value::Str(desc.name.clone())),
+        (PRIMARY_KEY.to_owned(), Value::Str(primary_key.name.clone())),
+        (COLUMNS.to_owned(), Value::List(columns.collect())),
+    ])))
 }
 
 pub fn decode_descriptor(value: &Value) -> Result<TableDesc, RowError> {
-    let Value::Bytes(bytes) = value else {
-        return Err(RowError::Corrupt(format!("a table description stored as {value:?}")));
+    let name = text(value, NAME)?;
+    let Some(Value::List(entries)) = field(value, COLUMNS) else {
+        return Err(RowError::Corrupt(format!("the description of {name} lists no columns")));
     };
-    postcard::from_bytes(bytes).map_err(|e| RowError::Corrupt(e.to_string()))
+    let mut columns = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(&Value::Bool(not_null)) = field(entry, NOT_NULL) else {
+            return Err(RowError::Corrupt(format!("a column of {name} has no nullability")));
+        };
+        columns.push(ColumnDesc {
+            name: text(entry, NAME)?,
+            ty: ltype(&text(entry, TYPE)?)?,
+            not_null,
+        });
+    }
+    let key = text(value, PRIMARY_KEY)?;
+    let primary_key = columns
+        .iter()
+        .position(|column| column.name == key)
+        .ok_or_else(|| RowError::Corrupt(format!("{name} names the missing primary key {key}")))?;
+    Ok(TableDesc { name, columns, primary_key })
+}
+
+const NAME: &str = "name";
+const TYPE: &str = "type";
+const NOT_NULL: &str = "not_null";
+const PRIMARY_KEY: &str = "primary_key";
+const COLUMNS: &str = "columns";
+
+/// Every column type, so a stored type name maps back to exactly one.
+const TYPES: [LType; 8] = [
+    LType::Json,
+    LType::Text,
+    LType::Int,
+    LType::Numeric,
+    LType::Bool,
+    LType::Timestamptz,
+    LType::Interval,
+    LType::Unknown,
+];
+
+fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    match value {
+        Value::Map(fields) => fields.get(name),
+        _ => None,
+    }
+}
+
+fn text(value: &Value, name: &str) -> Result<String, RowError> {
+    match field(value, name) {
+        Some(Value::Str(s)) => Ok(s.clone()),
+        _ => Err(RowError::Corrupt(format!("a table description has no text field {name}"))),
+    }
+}
+
+fn ltype(name: &str) -> Result<LType, RowError> {
+    TYPES
+        .into_iter()
+        .find(|ty| ty.to_string() == name)
+        .ok_or_else(|| RowError::Corrupt(format!("a column has the unknown type {name}")))
 }

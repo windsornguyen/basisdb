@@ -8,8 +8,9 @@ increments are never lost or invented and whose reads never go back, a
 primary key that holds one row, acknowledged inserts read on another node,
 deleted rows and dropped tables that stay gone, refused statements that
 write nothing, concurrent predicate updates that serialize, and generated
-statements checked against SQLite. `sqlcalls` sends every statement and
-fails the run on any refusal no fault explains."""
+statements checked against SQLite, and rows that read the same through the
+KV API as through SQL. `sqlcalls` sends every statement and fails the run on
+any refusal no fault explains."""
 
 import subprocess
 from collections import deque
@@ -20,7 +21,9 @@ from typing import NamedTuple
 
 import hegel
 import properties
+import versioned
 from hegel import generators
+from kv import Unavailable
 from sqlcalls import (
     CALL_LIMIT_SECONDS,
     CHECKER,
@@ -248,6 +251,61 @@ class SqlRules:
             properties.reachable("A SQL read on another node sees an acknowledged write", details)
 
     @hegel.rule(weight=1)
+    def sql_row_through_kv(self, case: hegel.TestCase) -> None:
+        """Read an acknowledged SQL insert through the KV API, which sees the
+        stored value, not SQL's answer."""
+        with self.sql_lock:
+            written = list(self.fresh)
+        if not written:
+            return
+        fresh = case.draw(generators.sampled_from(written))
+        start = case.draw(generators.integers(0, 3))
+        key = fresh_key(fresh.id)
+        try:
+            response = versioned.run(start, lambda url: versioned.txn(url, read_key(key)), key)
+        except Unavailable:
+            return
+        with self.sql_lock:
+            deleting = fresh.id in self.deleting
+        kvs = response["responses"][0]["responseRange"].get("kvs", [])
+        if not kvs or deleting:
+            return
+        expected = typed_row(fresh.id, fresh.value)
+        details = {"written": fresh._asdict(), "stored": kvs[0]}
+        properties.always(
+            kvs[0].get("typedValue") == expected,
+            "A row written in one dialect reads the same in every dialect",
+            details,
+        )
+        properties.reachable("A SQL row is read through the KV API", details)
+
+    @hegel.rule(weight=1)
+    def kv_row_through_sql(self, case: hegel.TestCase) -> None:
+        """Write a row of the fresh table through the KV API, then read it
+        through SQL, which must decode what another dialect stored."""
+        nodes = order(case)
+        if not self.fresh_table("kv_row_through_sql", nodes):
+            return
+        with self.sql_lock:
+            key = next(self.fresh_ids)
+        value = case.draw(generators.integers(0, 1_000_000))
+        put = {"requestPut": {"key": versioned.b64(fresh_key(key)), "typedValue": typed_row(key, value)}}
+        try:
+            versioned.run(nodes[0], lambda url: versioned.txn(url, {"success": [put]}), fresh_key(key))
+        except Unavailable:
+            return
+        read = run("kv_row_through_sql", nodes, f"SELECT id, v FROM fresh WHERE id = {key}")
+        if not read.ok:
+            return
+        details = {"key": key, "value": value, "read": read.details()}
+        properties.always(
+            read.rows == [[str(key), str(value)]],
+            "A row written in one dialect reads the same in every dialect",
+            details,
+        )
+        properties.reachable("A KV row is read through SQL", details)
+
+    @hegel.rule(weight=1)
     def sql_delete_fresh(self, case: hegel.TestCase) -> None:
         """Delete an acknowledged insert. Only an acknowledged delete counts."""
         with self.sql_lock:
@@ -406,3 +464,20 @@ class SqlRules:
         if CONFLICT in (a.sqlstate, b.sqlstate):
             properties.reachable("A concurrent predicate update conflicts", details)
         run("sql_skew", nodes, f"DELETE FROM skew WHERE grp = {g}")
+
+
+def fresh_key(row: int) -> bytes:
+    """The store key of the fresh table's row `row`: SQL's row prefix, then the
+    integer tag and the value with its sign bit flipped, big-endian. Written
+    here independently of the Rust encoder, so the two must agree."""
+    return b"sql/r/fresh\x00\x01" + ((row + (1 << 63)) % (1 << 64)).to_bytes(8, "big")
+
+
+def typed_row(row: int, value: int) -> dict[str, object]:
+    """A fresh row as the KV API carries a typed map."""
+    fields = {"id": {"intValue": str(row)}, "v": {"intValue": str(value)}}
+    return {"mapValue": {"fields": fields}}
+
+
+def read_key(key: bytes) -> dict[str, object]:
+    return {"success": [{"requestRange": {"key": versioned.b64(key)}}]}

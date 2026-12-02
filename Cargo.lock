@@ -555,7 +555,6 @@ dependencies = [
  "futures",
  "miette",
  "pgwire",
- "postcard",
  "serde",
  "sqlparser",
  "thiserror",
