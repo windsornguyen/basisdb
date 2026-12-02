@@ -108,6 +108,7 @@ impl Cluster {
         for (id, (raft, client)) in listeners.into_iter().enumerate() {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
+                tls: None,
                 slot,
                 listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,

@@ -64,6 +64,7 @@ pub(crate) struct Capped {
 }
 
 impl Capped {
+    #[cfg(test)]
     pub(crate) fn new(inner: TcpListener, connections: usize) -> Self {
         Self::with_slots(inner, Arc::new(Semaphore::new(connections)))
     }

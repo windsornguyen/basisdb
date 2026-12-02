@@ -299,6 +299,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
     for (id, listener) in listeners.into_iter().enumerate() {
         let slot = Slot(u32::try_from(id)?);
         let config = NodeConfig {
+            tls: None,
             slot,
             listen: std::net::Ipv4Addr::LOCALHOST.into(),
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -365,6 +366,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
     let client_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090));
     let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
     NodeConfig {
+        tls: None,
         slot,
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
         client_addr,
