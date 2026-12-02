@@ -31,7 +31,6 @@ use tokio::sync::broadcast::{self, Receiver, error::RecvError};
 
 use crate::command::{KvState, storage_error};
 use crate::service::KvApi;
-use crate::v1::value_bytes;
 use crate::versioned::key_range;
 
 /// Applied entries a watcher may trail the feed by before it reads the store,
@@ -140,7 +139,7 @@ impl Following {
     async fn next(&mut self) -> Result<WatchResponse, ConnectError> {
         loop {
             if let Some(events) = self.ready.pop_front() {
-                return response(&events);
+                return Ok(response(&events));
             }
             if self.behind {
                 self.catch_up().await?;
@@ -149,7 +148,7 @@ impl Following {
             match self.changes.recv().await {
                 Ok(Changed::Events(changed)) => {
                     if let Some(events) = self.pass(&changed) {
-                        return response(&events);
+                        return Ok(response(&events));
                     }
                 }
                 Ok(Changed::Deletes { revision, span }) if revision > self.last => {
@@ -211,29 +210,25 @@ fn by_revision(events: Vec<Event>) -> Vec<Vec<Event>> {
 }
 
 /// One revision's events as a watch message.
-fn response(events: &[Event]) -> Result<WatchResponse, ConnectError> {
+fn response(events: &[Event]) -> WatchResponse {
     let revision = events.last().map_or(0, |event| event.revision);
-    let events = events.iter().cloned().map(wire_event).collect::<Result<_, _>>()?;
-    Ok(WatchResponse { revision, events, ..Default::default() })
+    let events = events.iter().cloned().map(wire_event).collect();
+    WatchResponse { revision, events, ..Default::default() }
 }
 
-fn wire_event(event: Event) -> Result<WireEvent, ConnectError> {
+fn wire_event(event: Event) -> WireEvent {
     let (r#type, kv) = match event.record {
         Some(record) => (
             EventType::EVENT_TYPE_PUT,
-            WireKeyValue {
-                key: event.key,
-                value: value_bytes(record.value)?,
-                create_revision: record.create_revision,
-                mod_revision: event.revision,
-                version: record.version,
-                ..Default::default()
-            },
+            crate::versioned::wire_key_value(
+                basisdb_mvcc::KeyValue { key: event.key, mod_revision: event.revision, record },
+                false,
+            ),
         ),
         None => (
             EventType::EVENT_TYPE_DELETE,
             WireKeyValue { key: event.key, mod_revision: event.revision, ..Default::default() },
         ),
     };
-    Ok(WireEvent { r#type: r#type.into(), kv: kv.into(), ..Default::default() })
+    WireEvent { r#type: r#type.into(), kv: kv.into(), ..Default::default() }
 }

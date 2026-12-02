@@ -13,7 +13,7 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::{KeyRange, KeyValue, Page};
+use basisdb_mvcc::{KeyRange, KeyValue, Page, Value};
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, KeyValue as WireKeyValue, RangeRequest, RangeResponse,
 };
@@ -23,7 +23,7 @@ use dedalus_raft::LogIndex;
 
 use crate::command::{KvApplyResult, KvCommand, KvState, storage_error, version_error};
 use crate::service::KvApi;
-use crate::v1::{MAX_KEY_BYTES, MAX_NAMESPACE_BYTES, value_bytes};
+use crate::v1::{MAX_KEY_BYTES, MAX_NAMESPACE_BYTES};
 
 /// Long enough for every v1 name, so a transaction can write any key v1 can.
 pub(crate) const MAX_STORE_KEY_BYTES: usize = MAX_NAMESPACE_BYTES + 1 + MAX_KEY_BYTES;
@@ -52,16 +52,24 @@ pub(crate) fn validate_key(key: &[u8]) -> Result<(), ConnectError> {
     Ok(())
 }
 
-pub(crate) fn wire_key_value(kv: KeyValue, keys_only: bool) -> Result<WireKeyValue, ConnectError> {
-    let value = if keys_only { Vec::new() } else { value_bytes(kv.record.value)? };
-    Ok(WireKeyValue {
+pub(crate) fn wire_key_value(kv: KeyValue, keys_only: bool) -> WireKeyValue {
+    let (value, typed_value) = if keys_only {
+        (Vec::new(), buffa::MessageField::default())
+    } else {
+        match kv.record.value {
+            Value::Bytes(bytes) => (bytes, buffa::MessageField::default()),
+            value => (Vec::new(), crate::value::wire_value(value).into()),
+        }
+    };
+    WireKeyValue {
         key: kv.key,
         value,
+        typed_value,
         create_revision: kv.record.create_revision,
         mod_revision: kv.mod_revision,
         version: kv.record.version,
         ..Default::default()
-    })
+    }
 }
 
 /// A page as a range response at `revision` that counts `count` keys.
@@ -71,19 +79,19 @@ pub(crate) fn range_response(
     count: usize,
     keys_only: bool,
     count_only: bool,
-) -> Result<RangeResponse, ConnectError> {
+) -> RangeResponse {
     let kvs = if count_only {
         Vec::new()
     } else {
-        page.kvs.into_iter().map(|kv| wire_key_value(kv, keys_only)).collect::<Result<_, _>>()?
+        page.kvs.into_iter().map(|kv| wire_key_value(kv, keys_only)).collect()
     };
-    Ok(RangeResponse {
+    RangeResponse {
         revision,
         kvs,
         more: page.more && !count_only,
         count: count as u64,
         ..Default::default()
-    })
+    }
 }
 
 /// Zero means no limit.
@@ -112,7 +120,7 @@ impl KvApi {
         let revision = if request.revision == 0 { at } else { request.revision };
         let page = read_page(&pin, &keys, &request).await?;
         let count = Snapshot::count(&pin, &keys).await.map_err(storage_error)?;
-        range_response(revision, page, count, request.keys_only, request.count_only)
+        Ok(range_response(revision, page, count, request.keys_only, request.count_only))
     }
 
     pub(crate) async fn compact_below(
