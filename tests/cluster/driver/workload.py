@@ -40,6 +40,7 @@ from kv import (
 from liveness import LivenessRules
 from probes import ProbeRules
 from retention import RetentionRules
+from sql import SqlRules
 from streams import Streams
 from tables import Tables
 
@@ -192,7 +193,14 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
 
 
 class Workload(
-    BankRules, CycleRules, CheckRules, ProbeRules, RetentionRules, LivenessRules, hegel.StateMachine
+    BankRules,
+    CycleRules,
+    CheckRules,
+    ProbeRules,
+    RetentionRules,
+    LivenessRules,
+    SqlRules,
+    hegel.StateMachine,
 ):
     def __init__(self) -> None:
         super().__init__()

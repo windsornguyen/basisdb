@@ -42,7 +42,9 @@ services:
     image: basisdb-test/driver:${BASISDB_IMAGE_TAG:-local}
     platform: linux/amd64
     container_name: bdb-driver
-    build: ../driver
+    build:
+      context: ../driver
+      args: {NODE_IMAGE: "basisdb-test/node:${BASISDB_IMAGE_TAG:-local}"}
     volumes: [knobs:/knobs]
     environment:
       BASISDB_NODES: http://10.237.0.11:19090,http://10.237.0.12:19090,http://10.237.0.13:19090,http://10.237.0.14:19090

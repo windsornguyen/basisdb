@@ -15,9 +15,11 @@ readonly CONFIG
 readonly COMPOSE_FILE=$CONFIG/docker-compose.yaml
 
 # The images a run needs: the replicas, the Hegel driver and Jepsen.
-# node-2 and node-3 share node-1's image.
-readonly -a IMAGES=(node-1 driver jepsen)
+# node-2 and node-3 share node-1's image, and the driver copies the SQL
+# checker from it, so it builds first.
+readonly -a IMAGES=(driver jepsen)
 
+docker compose -f "$COMPOSE_FILE" build node-1
 docker compose -f "$COMPOSE_FILE" build "${IMAGES[@]}"
 
 # The build host is shared, so remove only the cache mounts the Dockerfile

@@ -1,0 +1,24 @@
+name: basisdb-sql
+# One BasisDB node and one Postgres server, compared statement by statement by
+# the SQL checker from the node image. Build that image with
+# tests/cluster/build.sh, under the same BASISDB_IMAGE_TAG.
+
+services:
+  pg:
+    image: postgres:17.6-bookworm
+    environment:
+      # The C locale compares text bytewise, as BasisDB does.
+      POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+      POSTGRES_HOST_AUTH_METHOD: trust
+  bdb:
+    image: basisdb-test/node:${BASISDB_IMAGE_TAG:-local}
+    platform: linux/amd64
+    volumes: [./node.toml:/etc/basisdb.toml:ro, bdb:/data]
+  check:
+    image: basisdb-test/node:${BASISDB_IMAGE_TAG:-local}
+    platform: linux/amd64
+    entrypoint: [bdb-sqlcheck]
+    profiles: [check]
+
+volumes:
+  bdb:
