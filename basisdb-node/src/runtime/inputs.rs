@@ -32,7 +32,8 @@ pub(crate) enum Input {
     CaughtUp(NodeId, Reply<()>),
     /// The applier has applied through this index. A level, so the highest seen wins.
     Applied(LogIndex),
-    /// A synced snapshot file covers this index. A level, so the highest seen wins.
+    /// The log may drop entries through this index, which a synced snapshot file covers. A level,
+    /// so the highest seen wins.
     Compacted(LogIndex),
     RunWritten(
         dedalus_raft::SnapshotMeta,

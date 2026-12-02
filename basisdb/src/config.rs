@@ -145,6 +145,9 @@ struct StorageSection {
     prefix_retention: Vec<PrefixRetention>,
     #[serde(default = "default_snapshot_entries")]
     snapshot_entries: u64,
+    /// Log entries kept behind each snapshot for followers to catch up from.
+    #[serde(default = "default_snapshot_catch_up_entries")]
+    snapshot_catch_up_entries: u64,
     /// Key and value bytes of every stored version, past which puts are refused.
     #[serde(default = "default_max_store_bytes")]
     max_store_bytes: u64,
@@ -207,6 +210,13 @@ const DEFAULT_SNAPSHOT_ENTRIES: u64 = 8192;
 
 fn default_snapshot_entries() -> u64 {
     DEFAULT_SNAPSHOT_ENTRIES
+}
+
+/// Enough for a follower to ride out one snapshot install under steady writes.
+pub(crate) const DEFAULT_SNAPSHOT_CATCH_UP_ENTRIES: u64 = 5000;
+
+fn default_snapshot_catch_up_entries() -> u64 {
+    DEFAULT_SNAPSHOT_CATCH_UP_ENTRIES
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -300,6 +310,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         join: config.cluster.join,
         split_keys: config.cluster.split_keys.into_iter().map(String::into_bytes).collect(),
         snapshot_entries: config.storage.snapshot_entries,
+        snapshot_catch_up_entries: config.storage.snapshot_catch_up_entries,
         auth,
         sql_addr,
         snapshot_chunk_delay: Duration::ZERO,

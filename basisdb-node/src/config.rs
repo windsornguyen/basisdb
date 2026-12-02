@@ -60,6 +60,9 @@ pub struct NodeConfig {
     pub split_keys: Vec<Vec<u8>>,
     /// Applied entries past the last snapshot that trigger the next one.
     pub snapshot_entries: u64,
+    /// Log entries kept behind each snapshot, so a follower that lags by fewer catches up from
+    /// the log instead of installing a snapshot. A restart drops them until the next snapshot.
+    pub snapshot_catch_up_entries: u64,
     /// Who may call the client API and the SQL listener.
     pub auth: ClientAuth,
     /// Address for SQL over the Postgres wire protocol, if served.

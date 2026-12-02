@@ -126,6 +126,7 @@ impl Cluster {
                 join: false,
                 split_keys: split_keys.iter().map(|key| key.as_bytes().to_vec()).collect(),
                 snapshot_entries,
+                snapshot_catch_up_entries: 0,
                 auth: crate::ClientAuth::Open,
                 sql_addr: None,
                 snapshot_chunk_delay: Duration::ZERO,

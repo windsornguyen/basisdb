@@ -76,9 +76,13 @@ or the leader's appends.
 
 The applier closes the snapshot gap. Once `snapshot_entries` entries applied
 past the last image and no image is being written, it images the state and
-hands the image to the image writer. `Compacted(index)` lets the loop drop the
-log through `index` and hands `Imaged` back to the applier, which checks the
-gap again, so the tail of the log is imaged without waiting for a new entry.
+hands the image to the image writer. Once the image is synced, the writer sends
+`Compacted` with the image's index less `snapshot_catch_up_entries`, so the log
+keeps a tail that a lagging follower catches up from instead of installing a
+snapshot. A restart drops that tail until the next snapshot. `Compacted` lets
+the loop drop the log through its index and hands `Imaged` back to the
+applier, which checks the gap again, so the tail of the log is imaged without
+waiting for a new entry.
 
 ## Why the order is safe
 

@@ -277,6 +277,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
         join: false,
         split_keys: Vec::new(),
         snapshot_entries: 8192,
+        snapshot_catch_up_entries: 0,
         auth: crate::ClientAuth::Open,
         sql_addr: None,
         snapshot_chunk_delay: Duration::ZERO,

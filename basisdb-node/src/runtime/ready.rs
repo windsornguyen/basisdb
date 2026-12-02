@@ -298,8 +298,8 @@ impl<I: Io> Ready<I> {
         }
     }
 
-    /// The image writer synced a snapshot through `index`, so the log may drop what it covers
-    /// and the applier may image again.
+    /// A synced snapshot covers `index`, so the log may drop entries through it and the applier
+    /// may image again.
     fn compact(&mut self, index: LogIndex) {
         if let Ok(effects) = self.node.compact(index) {
             self.route(effects, self.node.is_leader());
