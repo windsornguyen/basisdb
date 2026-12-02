@@ -125,12 +125,18 @@ type Sealed = Arc<StdMutex<Option<Vec<Segment>>>>;
 /// The sealed segments of every table this node has scanned.
 pub(crate) struct SegmentCache {
     dir: PathBuf,
+    key: Option<basisdb_crypto::ClusterKey>,
     tables: StdMutex<HashMap<String, Sealed>>,
 }
 
 impl SegmentCache {
+    #[cfg(test)]
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, tables: StdMutex::new(HashMap::new()) }
+        Self::encrypted(dir, None)
+    }
+
+    pub(crate) fn encrypted(dir: PathBuf, key: Option<basisdb_crypto::ClusterKey>) -> Self {
+        Self { dir, key, tables: StdMutex::new(HashMap::new()) }
     }
 
     /// Every applied row of `table`, as segments. One blocking thread extends the table's
@@ -142,7 +148,9 @@ impl SegmentCache {
     ) -> Result<Vec<Segment>, TableError> {
         let sealed = lock_std(&self.tables).entry(table.to_owned()).or_default().clone();
         let (dir, table, state) = (self.dir.join(table), table.to_owned(), state.clone());
-        tokio::task::spawn_blocking(move || extend(&dir, &table, &state, &sealed)).await?
+        let key = self.key.clone();
+        tokio::task::spawn_blocking(move || extend(&dir, &table, &state, &sealed, key.as_ref()))
+            .await?
     }
 }
 
@@ -151,11 +159,12 @@ fn extend(
     table: &str,
     state: &RwLock<KvState>,
     sealed: &StdMutex<Option<Vec<Segment>>>,
+    key: Option<&basisdb_crypto::ClusterKey>,
 ) -> Result<Vec<Segment>, TableError> {
     let mut slot = lock_std(sealed);
     let sealed = match &mut *slot {
         Some(sealed) => sealed,
-        None => slot.insert(load(dir, table)?),
+        None => slot.insert(load(dir, table, key)?),
     };
     loop {
         let start = sealed.len() * SEAL_ROWS;
@@ -165,7 +174,7 @@ fn extend(
         if !full {
             return Ok(sealed.iter().cloned().chain([segment]).collect());
         }
-        persist(dir, table, sealed.len(), &segment)?;
+        persist(dir, table, sealed.len(), &segment, key)?;
         sealed.push(segment);
     }
 }
@@ -212,9 +221,13 @@ fn segment_file(index: usize) -> String {
 }
 
 /// The sealed segments in `dir`, or none if the cache was never written.
-fn load(dir: &Path, table: &str) -> Result<Vec<Segment>, TableError> {
+fn load(
+    dir: &Path,
+    table: &str,
+    key: Option<&basisdb_crypto::ClusterKey>,
+) -> Result<Vec<Segment>, TableError> {
     let store_error = |source| TableError::Store { table: table.to_owned(), source };
-    let catalog = match store::read_catalog(dir) {
+    let catalog = match store::read_catalog_with_key(dir, key) {
         Ok(catalog) => catalog,
         Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Vec::new());
@@ -232,21 +245,28 @@ fn load(dir: &Path, table: &str) -> Result<Vec<Segment>, TableError> {
                     rows: entry.rows,
                 });
             }
-            store::read_segment(&dir.join(&entry.file), None).map_err(store_error)
+            store::read_segment_with_key(&dir.join(&entry.file), None, key).map_err(store_error)
         })
         .collect()
 }
 
 /// Writes sealed segment `index`, then a catalog that lists it.
-fn persist(dir: &Path, table: &str, index: usize, segment: &Segment) -> Result<(), TableError> {
+fn persist(
+    dir: &Path,
+    table: &str,
+    index: usize,
+    segment: &Segment,
+    key: Option<&basisdb_crypto::ClusterKey>,
+) -> Result<(), TableError> {
     let store_error = |source| TableError::Store { table: table.to_owned(), source };
     fs_err::create_dir_all(dir).map_err(|error| store_error(error.into()))?;
-    store::write_segment(segment, &dir.join(segment_file(index))).map_err(store_error)?;
+    store::write_segment_with_key(segment, &dir.join(segment_file(index)), key)
+        .map_err(store_error)?;
     let catalog = store::Catalog {
         segments: (0..=index)
             .map(|index| SegmentEntry { file: segment_file(index), rows: SEAL_ROWS })
             .collect(),
         skipped_lines: 0,
     };
-    store::write_catalog(dir, &catalog).map_err(store_error)
+    store::write_catalog_with_key(dir, &catalog, key).map_err(store_error)
 }
