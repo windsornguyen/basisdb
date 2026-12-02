@@ -26,6 +26,9 @@
             [knossos.model :as model]
             [org.httpkit.client :as http])
   (:import (java.nio.charset StandardCharsets)
+           (java.security KeyStore)
+           (java.security.cert CertificateFactory)
+           (javax.net.ssl SSLContext KeyManagerFactory TrustManagerFactory)
            (java.util Base64))
   (:gen-class))
 
@@ -159,14 +162,45 @@
       {logfile     "basisdb.log"
        config-file "basisdb.toml"})))
 
+(def tls? (= "1" (System/getenv "BASISDB_TLS")))
+
+(def tls-context
+  (delay
+    (let [password (.toCharArray "test-only")
+          identity (KeyStore/getInstance "PKCS12")
+          roots (KeyStore/getInstance "PKCS12")
+          keys (KeyManagerFactory/getInstance (KeyManagerFactory/getDefaultAlgorithm))
+          trust (TrustManagerFactory/getInstance (TrustManagerFactory/getDefaultAlgorithm))
+          context (SSLContext/getInstance "TLS")]
+      (with-open [input (io/input-stream "/certs/client.p12")]
+        (.load identity input password))
+      (.load roots nil nil)
+      (with-open [input (io/input-stream "/certs/peer-ca.crt")]
+        (.setCertificateEntry roots "peer-ca"
+          (.generateCertificate (CertificateFactory/getInstance "X.509") input)))
+      (.init keys identity password)
+      (.init trust roots)
+      (.init context (.getKeyManagers keys) (.getTrustManagers trust) nil)
+      context)))
+
+(defn tls-options
+  [test node]
+  (when tls?
+    (let [engine (.createSSLEngine ^SSLContext @tls-context node (int (:client-port test)))
+          parameters (.getSSLParameters engine)]
+      (.setEndpointIdentificationAlgorithm parameters "HTTPS")
+      (.setSSLParameters engine parameters)
+      (.setUseClientMode engine true)
+      {:sslengine engine})))
+
 (defn rpc-url
   [test node method]
-  (str "http://" node ":" (:client-port test) "/" kv-service "/" method))
+  (str (if tls? "https://" "http://") node ":" (:client-port test) "/" kv-service "/" method))
 
 (defn rpc!
   [test node method body]
   (let [{:keys [status body error]} @(http/post (rpc-url test node method)
-                                                (merge rpc-timeouts
+                                                (merge rpc-timeouts (tls-options test node)
                                                        {:headers {"content-type"  "application/json"
                                                                   "authorization" (str "Bearer " client-token)}
                                                         :body    (json/generate-string body)}))
