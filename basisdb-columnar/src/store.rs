@@ -9,8 +9,9 @@
 //! batches of `BATCH_ROWS` rows that share the segment's dictionaries.
 //! `catalog.json` lists the segments and their row counts.
 
+use basisdb_crypto::{ClusterKey, Reader, Writer};
 use std::collections::BTreeSet;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -84,13 +85,31 @@ pub enum StoreError {
 
 /// Writes one segment file and returns its size in bytes.
 pub fn write_segment(segment: &Segment, file: &FsPath) -> Result<u64, StoreError> {
-    crate::ipc::write_segment(segment, file)
+    write_segment_with_key(segment, file, None)
+}
+
+/// Write a segment with a configured cluster key.
+pub fn write_segment_with_key(
+    segment: &Segment,
+    file: &FsPath,
+    key: Option<&ClusterKey>,
+) -> Result<u64, StoreError> {
+    crate::ipc::write_segment(segment, file, key)
 }
 
 /// Reads one segment file whole. With `paths`, reads only the columns at
 /// those paths, of every type, and leaves the other columns' bytes unread.
 pub fn read_segment(file: &FsPath, paths: Option<&[Path]>) -> Result<Segment, StoreError> {
-    let file = SegmentFile::open(file, paths)?;
+    read_segment_with_key(file, paths, None)
+}
+
+/// Read selected columns using the configured cluster key.
+pub fn read_segment_with_key(
+    file: &FsPath,
+    paths: Option<&[Path]>,
+    key: Option<&ClusterKey>,
+) -> Result<Segment, StoreError> {
+    let file = SegmentFile::open_encrypted(file, paths, key)?;
     let batches: Vec<RecordBatch> = (0..file.reader.batches())
         .map(|index| file.reader.read(index))
         .collect::<Result<_, _>>()?;
@@ -110,19 +129,31 @@ pub(crate) struct SegmentFile {
 
 impl SegmentFile {
     pub(crate) fn open(file: &FsPath, paths: Option<&[Path]>) -> Result<Self, StoreError> {
+        Self::open_encrypted(file, paths, None)
+    }
+
+    pub(crate) fn open_encrypted(
+        file: &FsPath,
+        paths: Option<&[Path]>,
+        key: Option<&ClusterKey>,
+    ) -> Result<Self, StoreError> {
         let mut keys = Vec::new();
         let mut bad_name = None;
-        let reader = BatchReader::open(file, |field| {
-            let Some((path, ty)) = parse_column_name(field.name()) else {
-                bad_name.get_or_insert_with(|| field.name().clone());
-                return false;
-            };
-            let wanted = paths.is_none_or(|paths| paths.contains(&path));
-            if wanted {
-                keys.push((path, ty));
-            }
-            wanted
-        })?;
+        let reader = BatchReader::open_encrypted(
+            file,
+            |field| {
+                let Some((path, ty)) = parse_column_name(field.name()) else {
+                    bad_name.get_or_insert_with(|| field.name().clone());
+                    return false;
+                };
+                let wanted = paths.is_none_or(|paths| paths.contains(&path));
+                if wanted {
+                    keys.push((path, ty));
+                }
+                wanted
+            },
+            key,
+        )?;
         if let Some(name) = bad_name {
             return Err(StoreError::ColumnName { file: file.to_owned(), name });
         }
@@ -159,14 +190,35 @@ pub(crate) fn segment_files(dir: &FsPath) -> Result<Vec<PathBuf>, StoreError> {
 }
 
 pub fn read_catalog(dir: &FsPath) -> Result<Catalog, StoreError> {
-    Ok(serde_json::from_slice(&fs_err::read(dir.join(CATALOG))?)?)
+    read_catalog_with_key(dir, None)
+}
+
+/// Read a catalog through the same encryption boundary as its segments.
+pub fn read_catalog_with_key(
+    dir: &FsPath,
+    key: Option<&ClusterKey>,
+) -> Result<Catalog, StoreError> {
+    let mut bytes = Vec::new();
+    Reader::open(&dir.join(CATALOG), key)?.read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// Replaces the catalog in `dir`. It lands under a temporary name first, so a
 /// crash leaves the old catalog or the new one, never part of either.
 pub fn write_catalog(dir: &FsPath, catalog: &Catalog) -> Result<(), StoreError> {
+    write_catalog_with_key(dir, catalog, None)
+}
+
+/// Encrypt a temporary catalog before publishing it by rename.
+pub fn write_catalog_with_key(
+    dir: &FsPath,
+    catalog: &Catalog,
+    key: Option<&ClusterKey>,
+) -> Result<(), StoreError> {
     let temp = dir.join(format!("{CATALOG}.tmp"));
-    fs_err::write(&temp, serde_json::to_vec_pretty(catalog)?)?;
+    let mut writer = Writer::create(&temp, key)?;
+    writer.write_all(&serde_json::to_vec_pretty(catalog)?)?;
+    writer.finish()?.sync_all()?;
     fs_err::rename(&temp, dir.join(CATALOG))?;
     Ok(())
 }
@@ -276,4 +328,44 @@ fn split_lines(text: &[u8]) -> Vec<&[u8]> {
         lines.push(&text[start..]);
     }
     lines
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod encryption_tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_segments_and_catalogs_preserve_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = ClusterKey::from_bytes(&[7; 32]).unwrap();
+        let lines = vec![r#"{"n":42,"secret":"columnar-confidential-value"}"#.to_owned(); 200];
+        let segment = Segment::build(&lines, 1, InvalidLines::Reject).unwrap().segment;
+        let path = dir.path().join("segment.bdb");
+        write_segment_with_key(&segment, &path, Some(&key)).unwrap();
+        let read = read_segment_with_key(&path, None, Some(&key)).unwrap();
+        assert_eq!(read.rows(), 200);
+        for (actual, expected) in read.columns().iter().zip(segment.columns()) {
+            assert_eq!(actual.array.to_data(), expected.array.to_data());
+        }
+        let projected =
+            read_segment_with_key(&path, Some(&[vec!["n".into()]]), Some(&key)).unwrap();
+        assert_eq!(projected.columns().len(), 1);
+        assert!(read_segment(&path, None).is_err());
+        let catalog = Catalog {
+            segments: vec![SegmentEntry { file: "segment.bdb".into(), rows: 200 }],
+            skipped_lines: 0,
+        };
+        write_catalog_with_key(dir.path(), &catalog, Some(&key)).unwrap();
+        assert_eq!(read_catalog_with_key(dir.path(), Some(&key)).unwrap().segments[0].rows, 200);
+        assert!(read_catalog(dir.path()).is_err());
+        for path in [path, dir.path().join(CATALOG)] {
+            let mut raw = fs_err::read(&path).unwrap();
+            assert!(!raw.windows(27).any(|bytes| bytes == b"columnar-confidential-value"));
+            raw[basisdb_crypto::HEADER_LEN + 5] ^= 1;
+            fs_err::write(&path, raw).unwrap();
+        }
+        assert!(read_segment_with_key(&dir.path().join("segment.bdb"), None, Some(&key)).is_err());
+        assert!(read_catalog_with_key(dir.path(), Some(&key)).is_err());
+    }
 }

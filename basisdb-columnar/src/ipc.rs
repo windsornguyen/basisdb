@@ -5,7 +5,9 @@
 
 //! Projected segment reads with independent integer and zstd IPC buffers.
 
+use basisdb_crypto::{ClusterKey, Reader, Writer};
 use std::io::{BufWriter, Cursor, Write};
+#[cfg(test)]
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,7 +70,7 @@ struct Footer {
 }
 
 struct Output {
-    writer: BufWriter<fs_err::File>,
+    writer: BufWriter<Writer>,
     offset: u64,
 }
 
@@ -81,8 +83,12 @@ impl Output {
     }
 }
 
-pub(crate) fn write_segment(segment: &Segment, path: &Path) -> Result<u64, StoreError> {
-    let mut out = Output { writer: BufWriter::new(fs_err::File::create(path)?), offset: 0 };
+pub(crate) fn write_segment(
+    segment: &Segment,
+    path: &Path,
+    key: Option<&ClusterKey>,
+) -> Result<u64, StoreError> {
+    let mut out = Output { writer: BufWriter::new(Writer::create(path, key)?), offset: 0 };
     out.append(MAGIC)?;
     let mut columns = Vec::new();
     for column in segment.columns() {
@@ -151,8 +157,9 @@ pub(crate) fn write_segment(segment: &Segment, path: &Path) -> Result<u64, Store
     out.append(&footer)?;
     out.append(&(footer.len() as u64).to_le_bytes())?;
     out.append(MAGIC)?;
-    out.writer.flush()?;
-    Ok(out.offset)
+    let file = out.writer.into_inner().map_err(std::io::IntoInnerError::into_error)?.finish()?;
+    file.sync_all()?;
+    Ok(file.metadata()?.len())
 }
 
 fn choose(values: &[u64], array: &ArrayRef, width: usize) -> Encoding {
@@ -205,7 +212,7 @@ struct Projected {
 
 pub(crate) struct BatchReader {
     path: PathBuf,
-    file: fs_err::File,
+    file: Reader,
     footer: Footer,
     end: u64,
     projection: Vec<Projected>,
@@ -213,12 +220,21 @@ pub(crate) struct BatchReader {
 }
 
 impl BatchReader {
+    #[cfg(test)]
     pub(crate) fn open(
         path: &Path,
-        mut choose: impl FnMut(&Field) -> bool,
+        choose: impl FnMut(&Field) -> bool,
     ) -> Result<Self, StoreError> {
-        let file = fs_err::File::open(path)?;
-        let length = file.metadata()?.len();
+        Self::open_encrypted(path, choose, None)
+    }
+
+    pub(crate) fn open_encrypted(
+        path: &Path,
+        mut choose: impl FnMut(&Field) -> bool,
+        key: Option<&ClusterKey>,
+    ) -> Result<Self, StoreError> {
+        let file = Reader::open(path, key)?;
+        let length = file.len();
         let tail_at =
             length.checked_sub(16).ok_or_else(|| corrupt(path, "a segment is truncated"))?;
         let tail = read(&file, Extent { offset: tail_at, length: 16 }, length, path)?;
@@ -366,12 +382,12 @@ fn decode_integers(
     Ok((values, nulls))
 }
 
-fn read(file: &fs_err::File, extent: Extent, end: u64, path: &Path) -> Result<Vec<u8>, StoreError> {
+fn read(file: &Reader, extent: Extent, end: u64, path: &Path) -> Result<Vec<u8>, StoreError> {
     if extent.offset.checked_add(extent.length as u64).is_none_or(|last| last > end) {
         return Err(corrupt(path, "a buffer lies outside its segment"));
     }
     let mut bytes = vec![0; extent.length];
-    file.file().read_exact_at(&mut bytes, extent.offset)?;
+    file.read_exact_at(&mut bytes, extent.offset)?;
     Ok(bytes)
 }
 
@@ -405,7 +421,7 @@ mod tests {
             );
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("segment.bdb");
-            write_segment(&segment, &path).unwrap();
+            write_segment(&segment, &path, None).unwrap();
             let read = read_segment(&path, None).unwrap();
             assert_eq!(read.columns()[0].array.to_data(), array.to_data());
         }
@@ -413,7 +429,7 @@ mod tests {
             let segment = Segment::from_columns(rows, vec![]);
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("segment.bdb");
-            write_segment(&segment, &path).unwrap();
+            write_segment(&segment, &path, None).unwrap();
             assert_eq!(read_segment(&path, None).unwrap().rows(), rows);
         }
     }
@@ -425,7 +441,7 @@ mod tests {
             Segment::build(&lines, 1, crate::segment::InvalidLines::Reject).unwrap().segment;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("segment.bdb");
-        write_segment(&segment, &path).unwrap();
+        write_segment(&segment, &path, None).unwrap();
         let reader = BatchReader::open(&path, |_| true).unwrap();
         let extent = reader.footer.columns[1].batches[0];
         let file = fs_err::OpenOptions::new().write(true).open(&path).unwrap();
