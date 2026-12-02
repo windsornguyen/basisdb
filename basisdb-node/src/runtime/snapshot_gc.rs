@@ -8,8 +8,10 @@
 use std::io;
 use std::path::PathBuf;
 
+use basisdb_crypto::{ClusterKey, Reader, Writer};
 use basisdb_storage::RunCheckpoint;
 use fs_err::File;
+use std::io::Read;
 
 use crate::snapshot::{self, SnapshotError};
 use crate::store::sync_dir;
@@ -18,6 +20,7 @@ use crate::store::sync_dir;
 pub(crate) struct SnapshotGc {
     directory: PathBuf,
     owner: String,
+    key: Option<ClusterKey>,
 }
 
 impl SnapshotGc {
@@ -27,8 +30,8 @@ impl SnapshotGc {
             .map_err(|error| SnapshotError::Io(io::Error::other(error)))?
     }
 
-    pub(crate) fn new(directory: PathBuf, owner: String) -> Self {
-        Self { directory, owner }
+    pub(crate) fn new(directory: PathBuf, owner: String, key: Option<ClusterKey>) -> Self {
+        Self { directory, owner, key }
     }
 
     pub(crate) fn hold(&self) -> Result<File, SnapshotError> {
@@ -56,9 +59,9 @@ impl SnapshotGc {
         let roots = previous.into_iter().chain([next]).collect::<Vec<_>>();
         let bytes = postcard::to_stdvec(&roots).map_err(SnapshotError::Encode)?;
         let temporary = self.root().with_extension("tmp");
-        let mut file = File::create(&temporary)?;
+        let mut file = Writer::create(&temporary, self.key.as_ref())?;
         std::io::Write::write_all(&mut file, &bytes)?;
-        file.sync_all()?;
+        file.finish()?.sync_all()?;
         fs_err::rename(temporary, self.root())?;
         sync_dir(&self.directory.join("roots"))?;
         Ok(())
@@ -100,7 +103,11 @@ impl SnapshotGc {
             if path.extension().is_some_and(|extension| extension == "tmp") {
                 continue;
             }
-            let bytes = fs_err::read(path).map_err(SnapshotError::Io)?;
+            let mut bytes = Vec::new();
+            Reader::open(&path, self.key.as_ref())
+                .map_err(SnapshotError::Io)?
+                .read_to_end(&mut bytes)
+                .map_err(SnapshotError::Io)?;
             let roots: Vec<[u8; 32]> =
                 postcard::from_bytes(&bytes).map_err(super::RuntimeError::RunCheckpointCodec)?;
             protected.extend(roots);
@@ -109,8 +116,11 @@ impl SnapshotGc {
         Ok(())
     }
 
-    pub(crate) fn digest(file: &std::path::Path) -> Result<Option<[u8; 32]>, SnapshotError> {
-        match snapshot::read_file(file) {
+    pub(crate) fn digest(
+        file: &std::path::Path,
+        key: Option<&basisdb_crypto::ClusterKey>,
+    ) -> Result<Option<[u8; 32]>, SnapshotError> {
+        match snapshot::read_file(file, key) {
             Ok((_, state)) => Ok(state.snapshot_runs),
             Err(SnapshotError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -133,8 +143,8 @@ mod tests {
     fn preserve_snapshot_until_its_last_root_and_transfer_release() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let shared = directory.path().join("ranges/1/shared");
-        let gc = SnapshotGc::new(shared.clone(), "1".into());
-        let lagging = SnapshotGc::new(shared.clone(), "2".into());
+        let gc = SnapshotGc::new(shared.clone(), "1".into(), None);
+        let lagging = SnapshotGc::new(shared.clone(), "2".into(), None);
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let store = Arc::new(LocalFileSystem::new_with_prefix(directory.path())?);
         let root = object_store::path::Path::from("ranges/1/shared");

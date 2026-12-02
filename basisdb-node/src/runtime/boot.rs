@@ -77,11 +77,12 @@ impl RaftRuntime {
             super::snapshot_gc::SnapshotGc::new(
                 root.join("ranges").join(range.to_string()).join("shared"),
                 member.node().0.to_string(),
+                config.encryption.clone(),
             )
         });
         let _snapshot_hold = super::snapshot_gc::SnapshotGc::acquire(gc.clone()).await?;
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
-        let saved = crate::snapshot::read(&config.snapshot_dir())?;
+        let saved = crate::snapshot::read(&config.snapshot_dir(), config.encryption.as_ref())?;
         let mut runs = super::runs::RunStore::open(&config, range, member).await?;
         let restored = if let Some(runs) = &mut runs {
             let mut restored =
@@ -125,12 +126,17 @@ impl RaftRuntime {
             ended: watch::Sender::new(false),
             stopped: StdMutex::new(None),
         });
-        let mut snapshot = SnapshotFile::new(config.snapshot_dir(), node.snapshot_meta().index);
+        let mut snapshot = SnapshotFile::new(
+            config.snapshot_dir(),
+            node.snapshot_meta().index,
+            config.encryption.clone(),
+        );
         snapshot.gc = gc;
         if let Some(gc) = &snapshot.gc {
             let _hold = gc.hold()?;
             if let Some(digest) = super::snapshot_gc::SnapshotGc::digest(
                 &crate::snapshot::current_path(&snapshot.dir),
+                config.encryption.as_ref(),
             )? {
                 gc.protect(None, digest)?;
             }

@@ -88,7 +88,11 @@ impl RunStore {
             }
             let digest = self.engine.capture_checkpoint()?.publish(&self.shared).await?;
             let dir = config.snapshot_dir();
-            let temp = snapshot::write_temp(&dir, &Image::reference(meta.clone(), digest))?;
+            let temp = snapshot::write_temp(
+                &dir,
+                &Image::reference(meta.clone(), digest),
+                config.encryption.as_ref(),
+            )?;
             snapshot::place(&dir, &temp)?;
             sync_dir(&dir).map_err(SnapshotError::Io)?;
         }

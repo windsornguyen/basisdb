@@ -191,7 +191,7 @@ fn load(home: &Path) -> Result<Option<Candidate>, RecoverError> {
     drop(store);
     let snapshot = current_path(&home.join(SNAPSHOT_DIR));
     if snapshot.exists() {
-        restore_snapshot(&mut persistent, read_meta(&snapshot)?)?;
+        restore_snapshot(&mut persistent, read_meta(&snapshot, None)?)?;
     }
     Ok(Some(Candidate { home: home.to_path_buf(), persistent }))
 }

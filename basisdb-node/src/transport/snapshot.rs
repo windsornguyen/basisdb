@@ -210,9 +210,9 @@ pub(super) async fn receive(
     let signer = runtime.config().raft_key.signer().ok_or(IncomingError::Signer)?;
     let chunks = futures_util::stream::iter([Ok(first)]).chain(chunks);
     let envelope = stream_incoming(signer, chunks, incoming.path()).await?;
-    let meta = snapshot::read_meta(incoming.path()).map_err(|error| {
-        ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error)))
-    })?;
+    let meta = snapshot::read_meta(incoming.path(), runtime.config().encryption.as_ref()).map_err(
+        |error| ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error))),
+    )?;
     let message = Message {
         from: envelope.from,
         to: runtime.member().node(),

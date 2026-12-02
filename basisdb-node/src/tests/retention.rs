@@ -50,7 +50,7 @@ async fn put_keys(runtime: &RaftRuntime, keys: &[Vec<u8>]) -> Result<u64> {
 async fn wait_for_checkpoint(runtime: &RaftRuntime, through: u64) -> Result<()> {
     let path = crate::snapshot::current_path(&runtime.config().snapshot_dir());
     tokio::time::timeout(WAIT_LIMIT, async {
-        while !crate::snapshot::read_meta(&path).is_ok_and(|meta| meta.index >= through) {
+        while !crate::snapshot::read_meta(&path, None).is_ok_and(|meta| meta.index >= through) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

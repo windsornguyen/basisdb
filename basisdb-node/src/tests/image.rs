@@ -46,7 +46,7 @@ async fn invariant_snapshot_holds_the_state_at_its_index() -> Result<()> {
     futures_util::future::try_join_all(writers).await?;
     let leader = wait_for_cluster_leader(&cluster.runtimes, &ALL).await?;
     let Some((_, held)) =
-        crate::snapshot::read(&cluster.configs[leader].for_range(RangeId(1)).snapshot_dir())?
+        crate::snapshot::read(&cluster.configs[leader].for_range(RangeId(1)).snapshot_dir(), None)?
     else {
         bail!("the leader wrote no snapshot");
     };
