@@ -56,6 +56,7 @@ pub struct Wal {
     total_len: u64,
     active: LogFile,
     key: Option<ClusterKey>,
+    seal_before_append: bool,
     poisoned: bool,
 }
 
@@ -105,16 +106,30 @@ impl Iterator for Records<'_> {
 impl Wal {
     /// Open or create a WAL directory.
     pub fn open(dir: impl AsRef<Path>, options: WalOptions) -> Result<Self> {
+        Self::open_key(dir.as_ref(), options, None)
+    }
+
+    /// Open encrypted segments, sealing the recovered segment before any new append.
+    pub fn open_encrypted(
+        dir: impl AsRef<Path>,
+        options: WalOptions,
+        key: ClusterKey,
+    ) -> Result<Self> {
+        Self::open_key(dir.as_ref(), options, Some(key))
+    }
+
+    fn open_key(dir: &Path, options: WalOptions, key: Option<ClusterKey>) -> Result<Self> {
         validate_options(&options)?;
-        let dir = absolute_path(dir.as_ref())?;
+        let dir = absolute_path(dir)?;
         segment::create_dir_all(&dir)?;
         let lock = segment::lock(&dir)?;
-        let (active_id, active_len) = segment::recover(&dir, options.segment_size, None)?;
+        let existed = !segment::segment_ids(&dir)?.is_empty();
+        let (active_id, active_len) = segment::recover(&dir, options.segment_size, key.as_ref())?;
         let total_len = segment::total_len(&dir)?;
         if total_len > options.max_size {
             return Err(WalError::WalFull { len: total_len, max_size: options.max_size });
         }
-        let active = segment::open_segment(&dir, active_id, None)?;
+        let active = segment::open_segment(&dir, active_id, key.as_ref())?;
         let mut wal = Self {
             dir,
             options,
@@ -125,7 +140,8 @@ impl Wal {
             allocated: active_len,
             total_len,
             active,
-            key: None,
+            seal_before_append: key.is_some() && existed,
+            key,
             poisoned: false,
         };
         wal.active.seek(SeekFrom::Start(active_len)).map_err(|source| {
@@ -226,32 +242,53 @@ impl Wal {
             len: u64::MAX,
             segment_size: self.options.segment_size,
         })?;
-        if self.active_len != 0 && next_len > self.options.segment_size {
-            // A sealed segment ends at its records, so recovery reads any zeros inside it as damage.
-            if let Err(source) = self.active.set_len(self.active_len) {
-                self.poisoned = true;
-                return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
-            }
-            self.total_len -= self.allocated - self.active_len;
-            self.allocated = self.active_len;
-            self.sync()?;
-            let active_id = self.active_id.checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
-            let active = segment::open_segment(&self.dir, active_id, self.key.as_ref())?;
-            segment::sync_dir(&self.dir)?;
-            self.active_id = active_id;
-            self.active = active;
-            self.active_len = 0;
-            self.synced = 0;
-            self.allocated = 0;
+        if self.seal_before_append || (self.active_len != 0 && next_len > self.options.segment_size)
+        {
+            self.rotate()?;
         }
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> Result<()> {
+        let next_total = self
+            .total_len
+            .saturating_sub(self.allocated - self.active_len)
+            .saturating_add(self.active.prefix());
+        if next_total > self.options.max_size {
+            return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
+        }
+        if let Err(source) =
+            self.active.set_len(self.active_len).and_then(|()| self.active.sync_all())
+        {
+            self.poisoned = true;
+            return Err(WalError::io(segment::segment_path(&self.dir, self.active_id), source));
+        }
+        self.total_len -= self.allocated - self.active_len;
+        self.allocated = self.active_len;
+        self.synced = self.active_len;
+        let active_id = self.active_id.checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
+        let active = segment::open_segment(&self.dir, active_id, self.key.as_ref())?;
+        // Publication may have succeeded before a directory sync failed, so this handle must stop.
+        self.poisoned = true;
+        segment::sync_dir(&self.dir)?;
+        self.total_len += active.prefix();
+        self.active_id = active_id;
+        self.active = active;
+        self.active_len = 0;
+        self.synced = 0;
+        self.allocated = 0;
+        self.poisoned = false;
+        self.seal_before_append = false;
         Ok(())
     }
 
     /// Bytes a record of `record_len` adds on disk past the active segment's allocated zeros.
     fn growth(&self, record_len: u64) -> u64 {
         let end = self.active_len.saturating_add(record_len);
-        if self.active_len != 0 && end > self.options.segment_size {
+        if self.seal_before_append || (self.active_len != 0 && end > self.options.segment_size) {
             record_len
+                .saturating_add(self.active.prefix())
+                .saturating_sub(self.allocated - self.active_len)
         } else {
             end.saturating_sub(self.allocated)
         }
