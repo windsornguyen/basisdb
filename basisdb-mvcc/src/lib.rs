@@ -13,6 +13,7 @@
 //! threads read it.
 
 pub mod export;
+pub mod json_update;
 pub mod mutation;
 pub mod pin;
 pub mod store;
