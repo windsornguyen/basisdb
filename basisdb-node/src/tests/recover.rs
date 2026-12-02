@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
+use futures_util::TryStreamExt;
 use object_store::memory::InMemory;
+use object_store::{ObjectStore, ObjectStoreExt};
 
 use super::incarnation::{Running, data_dir, rollback_configs, wait_for_mode, wait_for_voters};
 use super::{
@@ -31,9 +33,20 @@ const ADMIN: &str = "admin-token";
 /// incarnation 2, leaving three voters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> {
+    recover_cluster(None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_recovery_preserves_incarnations_and_rejoins_peers() -> Result<()> {
+    recover_cluster(Some(basisdb_crypto::ClusterKey::from_bytes(&[7; 32])?)).await
+}
+
+async fn recover_cluster(key: Option<basisdb_crypto::ClusterKey>) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut configs, sockets) = rollback_configs(dir.path(), &Arc::new(InMemory::new()), 3)?;
+    let counters = Arc::new(InMemory::new());
+    let (mut configs, sockets) = rollback_configs(dir.path(), &counters, 3)?;
     for config in &mut configs {
+        config.encryption = key.clone();
         config.auth = ClientAuth::Token {
             client: TokenDigest::of(CLIENT.as_bytes()),
             admin: TokenDigest::of(ADMIN.as_bytes()),
@@ -88,6 +101,12 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
         drop(node.stop().await?);
     }
     drop(leader.stop().await?);
+    if key.is_some() {
+        for meta in counters.list(None).try_collect::<Vec<_>>().await? {
+            let bytes = counters.get(&meta.location).await?.bytes().await?;
+            assert!(bytes.starts_with(b"BDBCRYPT"));
+        }
+    }
     Ok(())
 }
 

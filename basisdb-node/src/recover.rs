@@ -86,10 +86,16 @@ impl Candidate {
 /// one-voter cluster of this node, all at one new incarnation, and vouch for
 /// every range at once so the next boot resumes them together.
 pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recovered>> {
+    let mut config = config.clone();
+    config.durability = config.durability.with_key(config.encryption.as_ref());
+    let config = &config;
     let mut chosen = Vec::new();
     for (range, _) in spans(&config.split_keys)? {
         let range_config = config.for_range(range);
-        let candidate = most_advanced(&PathBuf::from(range_config.storage.data_dir.as_str()))?;
+        let candidate = most_advanced(
+            &PathBuf::from(range_config.storage.data_dir.as_str()),
+            config.encryption.as_ref(),
+        )?;
         chosen.push((range_config, candidate));
     }
     let reservation = match &config.durability {
@@ -140,7 +146,9 @@ fn recover(
     let persistent = alone(chosen.persistent, member);
     let raft_dir = config.raft_dir();
     let store_error = |source| RecoverError::Store { dir: raft_dir.clone(), source };
-    let mut store = RaftStore::open(&raft_dir, Persistent::default()).map_err(store_error)?;
+    let mut store =
+        RaftStore::open_encrypted(&raft_dir, Persistent::default(), config.encryption.as_ref())
+            .map_err(store_error)?;
     store.save(&persistent).map_err(store_error)?;
     warn!(%member, last_index, last_term, from = %chosen.home.display(), "forced a new cluster");
     let recovered = Recovered { member, from: chosen.home, last_index, last_term };
@@ -148,7 +156,10 @@ fn recover(
 }
 
 /// The live state and every retired one, by (last log term, last log index). A tie keeps the live one.
-fn most_advanced(data_dir: &Path) -> Result<Candidate, RecoverError> {
+fn most_advanced(
+    data_dir: &Path,
+    key: Option<&basisdb_crypto::ClusterKey>,
+) -> Result<Candidate, RecoverError> {
     let mut homes = vec![data_dir.to_path_buf()];
     let mut stale = Vec::new();
     for entry in fs::read_dir(data_dir).map_err(|source| RecoverError::Store {
@@ -167,7 +178,7 @@ fn most_advanced(data_dir: &Path) -> Result<Candidate, RecoverError> {
     homes.extend(stale);
     let mut best: Option<Candidate> = None;
     for home in homes {
-        let Some(candidate) = load(&home)? else {
+        let Some(candidate) = load(&home, key)? else {
             continue;
         };
         info!(dir = %home.display(), position = ?candidate.position(), "found Raft state");
@@ -180,18 +191,21 @@ fn most_advanced(data_dir: &Path) -> Result<Candidate, RecoverError> {
 }
 
 /// The Raft state in `home`, brought up to its snapshot as a boot would.
-fn load(home: &Path) -> Result<Option<Candidate>, RecoverError> {
+fn load(
+    home: &Path,
+    key: Option<&basisdb_crypto::ClusterKey>,
+) -> Result<Option<Candidate>, RecoverError> {
     let raft = home.join(RAFT_DIR);
     if !raft.exists() {
         return Ok(None);
     }
-    let store = RaftStore::open(&raft, Persistent::default())
+    let store = RaftStore::open_encrypted(&raft, Persistent::default(), key)
         .map_err(|source| RecoverError::Store { dir: raft.clone(), source })?;
     let mut persistent = store.persistent().clone();
     drop(store);
     let snapshot = current_path(&home.join(SNAPSHOT_DIR));
     if snapshot.exists() {
-        restore_snapshot(&mut persistent, read_meta(&snapshot, None)?)?;
+        restore_snapshot(&mut persistent, read_meta(&snapshot, key)?)?;
     }
     Ok(Some(Candidate { home: home.to_path_buf(), persistent }))
 }
