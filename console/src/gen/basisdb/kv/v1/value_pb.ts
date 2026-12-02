@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file basisdb/kv/v1/value.proto.
  */
 export const file_basisdb_kv_v1_value: GenFile = /*@__PURE__*/
-  fileDesc("ChliYXNpc2RiL2t2L3YxL3ZhbHVlLnByb3RvEg1iYXNpc2RiLmt2LnYxIkAKClR5cGVkVmFsdWUSFAoKbnVsbF92YWx1ZRgBIAEoCEgAEhQKCmJvb2xfdmFsdWUYAiABKAhIAEIGCgRraW5kYgZwcm90bzM");
+  fileDesc("ChliYXNpc2RiL2t2L3YxL3ZhbHVlLnByb3RvEg1iYXNpc2RiLmt2LnYxIpsBCgpUeXBlZFZhbHVlEhQKCm51bGxfdmFsdWUYASABKAhIABIUCgpib29sX3ZhbHVlGAIgASgISAASEwoJaW50X3ZhbHVlGAMgASgSSAASFQoLZmxvYXRfdmFsdWUYBCABKAFIABIWCgxzdHJpbmdfdmFsdWUYBSABKAlIABIVCgtieXRlc192YWx1ZRgGIAEoDEgAQgYKBGtpbmRiBnByb3RvMw");
 
 /**
  * A typed operand or document value.
@@ -38,6 +38,30 @@ export type TypedValue = Message<"basisdb.kv.v1.TypedValue"> & {
      */
     value: boolean;
     case: "boolValue";
+  } | {
+    /**
+     * @generated from field: sint64 int_value = 3;
+     */
+    value: bigint;
+    case: "intValue";
+  } | {
+    /**
+     * @generated from field: double float_value = 4;
+     */
+    value: number;
+    case: "floatValue";
+  } | {
+    /**
+     * @generated from field: string string_value = 5;
+     */
+    value: string;
+    case: "stringValue";
+  } | {
+    /**
+     * @generated from field: bytes bytes_value = 6;
+     */
+    value: Uint8Array;
+    case: "bytesValue";
   } | { case: undefined; value?: undefined };
 };
 
