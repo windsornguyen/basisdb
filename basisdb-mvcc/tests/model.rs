@@ -22,9 +22,9 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use basisdb_mvcc::{
-    Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation,
-    Op, OrderedF64, Page, PathSeg, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value,
-    Version, VersionError,
+    Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyRef, KeyValue, MAX_VALUE_BYTES,
+    Mutation, Op, OrderedF64, Page, PathSeg, Pin, Record, Response, Store, Target, Txn, TxnOutcome,
+    Value, Version, VersionError,
 };
 
 // Few keys, so transactions collide on keys and compares often hold.
@@ -56,19 +56,49 @@ fn run(
         return Err(Conflict::VersionNotIncreasing { version, last });
     }
     for branch in [&txn.success, &txn.failure] {
-        let mut puts = BTreeSet::new();
-        for op in branch {
-            let (Op::Put { key, .. } | Op::Atomic { key, .. }) = op else { continue };
-            let deleted = branch
-                .iter()
-                .any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
-            if deleted || !puts.insert(key.clone()) {
-                return Err(Conflict::DuplicateKey { key: key.clone() });
+        for (index, op) in branch.iter().enumerate() {
+            if let Op::PutRef { key, .. } = op
+                && !matches!(branch[..index].get(key.op as usize), Some(Op::CounterAdd { .. }))
+            {
+                return Err(Conflict::InvalidReference { index, op: key.op });
             }
         }
     }
+    for branch in [&txn.success, &txn.failure] {
+        check_model_keys(branch, &BTreeMap::new())?;
+    }
     let succeeded = txn.compares.iter().all(|compare| holds(state, compare));
     let ops = if succeeded { &txn.success } else { &txn.failure };
+    let mut counters = BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    for (index, op) in ops.iter().enumerate() {
+        match op {
+            Op::CounterAdd { key, delta } => {
+                let base = match state.get(key).map(|kv| &kv.record.value) {
+                    None => 0,
+                    Some(Value::Bytes(bytes)) if bytes.len() == 8 => {
+                        bytes.iter().rev().fold(0_i128, |n, byte| n * 256 + i128::from(*byte))
+                    }
+                    _ => return Err(Conflict::InvalidCounter { key: key.clone() }),
+                };
+                let total = u64::try_from(base + i128::from(*delta))
+                    .map_err(|_| Conflict::CounterOverflow { key: key.clone() })?;
+                counters.insert(index, total);
+            }
+            Op::PutRef { key, .. } => {
+                let total = i128::from(counters[&(key.op as usize)]) + i128::from(key.offset);
+                let total =
+                    u64::try_from(total).map_err(|_| Conflict::ReferenceOverflow { op: key.op })?;
+                let mut concrete = key.prefix.clone();
+                for position in (0..8).rev() {
+                    concrete.push((total >> (8 * position)).to_le_bytes()[0]);
+                }
+                keys.insert(index, concrete);
+            }
+            _ => {}
+        }
+    }
+    check_model_keys(ops, &keys)?;
     for op in ops {
         let Op::Atomic { key, .. } = op else { continue };
         if state.get(key).is_some_and(|kv| !matches!(kv.record.value, Value::Bytes(_))) {
@@ -78,7 +108,7 @@ fn run(
     let mut next = state.clone();
     let mut events = Vec::new();
     let mut responses = Vec::new();
-    for op in ops.iter().cloned() {
+    for (index, op) in ops.iter().cloned().enumerate() {
         let response = match op {
             Op::Atomic { key, mutation, param } => {
                 // The check above leaves only bytes or an absent key.
@@ -93,6 +123,22 @@ fn run(
             Op::Put { key, value } => {
                 put(&mut next, &mut events, key, value, version);
                 Response::Put
+            }
+            Op::CounterAdd { key, .. } => {
+                let total = counters[&index];
+                put(
+                    &mut next,
+                    &mut events,
+                    key,
+                    Value::Bytes(total.to_le_bytes().to_vec()),
+                    version,
+                );
+                Response::CounterAdd(total)
+            }
+            Op::PutRef { value, .. } => {
+                let key = keys[&index].clone();
+                put(&mut next, &mut events, key.clone(), value, version);
+                Response::PutRef(key)
             }
             Op::DeleteRange { keys } => {
                 let doomed: Vec<Vec<u8>> =
@@ -109,6 +155,23 @@ fn run(
     }
     events.sort_by(|a, b| a.key.cmp(&b.key));
     Ok((next, TxnOutcome { succeeded, responses, events: events.clone() }, events))
+}
+
+fn check_model_keys(ops: &[Op], generated: &BTreeMap<usize, Vec<u8>>) -> Result<(), Conflict> {
+    let mut puts = BTreeSet::new();
+    for (index, op) in ops.iter().enumerate() {
+        let key = match op {
+            Op::Put { key, .. } | Op::Atomic { key, .. } | Op::CounterAdd { key, .. } => key,
+            Op::PutRef { .. } if generated.contains_key(&index) => &generated[&index],
+            _ => continue,
+        };
+        let deleted =
+            ops.iter().any(|op| matches!(op, Op::DeleteRange { keys } if keys.contains(key)));
+        if deleted || !puts.insert(key) {
+            return Err(Conflict::DuplicateKey { key: key.clone() });
+        }
+    }
+    Ok(())
 }
 
 /// etcd: every live key in the range must pass. A range with no live key
@@ -245,6 +308,27 @@ fn draw_op(tc: &TestCase) -> Op {
         4 | 5 => Op::DeleteRange { keys: draw_range(tc) },
         _ => Op::Range { keys: draw_range(tc), limit: draw_limit(tc) },
     }
+}
+
+fn draw_branch(tc: &TestCase) -> Vec<Op> {
+    if draw_index(tc, 2) != 0 {
+        return (0..draw_index(tc, 3)).map(|_| draw_op(tc)).collect();
+    }
+    let key = if tc.draw(gs::booleans()) { draw_key(tc) } else { b"head".to_vec() };
+    let delta = if draw_index(tc, 5) == 0 { u64::MAX } else { u64::from(draw_index(tc, 5)) };
+    let mut ops = vec![Op::CounterAdd { key, delta }];
+    for _ in 0..=draw_index(tc, 3) {
+        let op = u32::from(draw_index(tc, 4) == 0);
+        let offset = i64::from(draw_index(tc, 5)) - 3;
+        ops.push(Op::PutRef {
+            key: KeyRef { prefix: b"seq/".to_vec(), op, offset },
+            value: draw_value(tc),
+        });
+    }
+    if tc.draw(gs::booleans()) {
+        ops.push(draw_op(tc));
+    }
+    ops
 }
 
 fn put(next: &mut State, events: &mut Vec<Event>, key: Vec<u8>, value: Value, version: Version) {
@@ -422,8 +506,8 @@ impl Model {
             compares: (0..draw_index(&tc, 2))
                 .map(|_| draw_compare(&tc, &latest, self.last))
                 .collect(),
-            success: (0..draw_index(&tc, 3)).map(|_| draw_op(&tc)).collect(),
-            failure: (0..draw_index(&tc, 2)).map(|_| draw_op(&tc)).collect(),
+            success: draw_branch(&tc),
+            failure: draw_branch(&tc),
         };
 
         let expected = run(&latest, self.last, version, &txn).map(|(_, outcome, _)| outcome);

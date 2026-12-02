@@ -12,8 +12,10 @@
 
 use std::ops::Bound;
 
+use basisdb_mvcc::txn::check_refs;
 use basisdb_mvcc::{
-    Compare, CompareResult, KeyRange, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn, Value,
+    Compare, CompareResult, KeyRange, KeyRef, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn,
+    Value,
 };
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op::Request;
@@ -27,7 +29,7 @@ use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{KvApplyResult, KvCommand, KvState, storage_error};
+use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, storage_error};
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
@@ -54,8 +56,11 @@ impl TxnCommand {
     /// Every key the transaction compares, reads or writes, as ranges.
     fn key_ranges(&self) -> Vec<KeyRange> {
         let ops = self.txn.success.iter().chain(&self.txn.failure).map(|op| match op {
-            Op::Put { key, .. } | Op::Atomic { key, .. } => {
+            Op::Put { key, .. } | Op::Atomic { key, .. } | Op::CounterAdd { key, .. } => {
                 (Bound::Included(key.clone()), Bound::Included(key.clone()))
+            }
+            Op::PutRef { key, .. } => {
+                (Bound::Included(key.encode(0)), Bound::Included(key.encode(u64::MAX)))
             }
             Op::DeleteRange { keys } | Op::Range { keys, .. } => keys.clone(),
         });
@@ -106,6 +111,8 @@ pub(crate) fn admit(request: &TxnRequest) -> Result<(TxnCommand, usize), Connect
             // The value an append grows is unknown until apply, so it counts as the largest.
             Op::Atomic { key, mutation: Mutation::AppendIfFits, .. } => key.len() + MAX_VALUE_BYTES,
             Op::Atomic { key, param, .. } => key.len() + param.len(),
+            Op::CounterAdd { key, .. } => key.len() + 8,
+            Op::PutRef { key, value } => key.prefix.len() + 8 + value.payload_bytes(),
             Op::DeleteRange { .. } | Op::Range { .. } => 0,
         })
         .sum();
@@ -171,17 +178,35 @@ fn compare_of(wire: &WireCompare, bytes: &mut usize) -> Result<Compare, ConnectE
 }
 
 fn branch(wire: &[WireOp], bytes: &mut usize) -> Result<(Vec<Op>, Vec<Report>), ConnectError> {
-    wire.iter()
-        .map(|op| op_of(op, bytes))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|ops| ops.into_iter().unzip())
+    let (ops, reports): (Vec<_>, Vec<_>) =
+        wire.iter().map(|op| op_of(op, bytes)).collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    check_refs(&ops).map_err(|error| conflict_error(&error))?;
+    Ok((ops, reports))
 }
 
 fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError> {
     match &wire.request {
         Some(Request::RequestPut(put)) => {
-            validate_key(&put.key)?;
-            *bytes += put.key.len();
+            let key_ref = if let Some(key) = put.key_ref.as_option() {
+                if !put.key.is_empty() {
+                    return Err(ConnectError::invalid_argument(
+                        "put has both a literal key and a key reference",
+                    ));
+                }
+                let key = KeyRef { prefix: key.prefix.clone(), op: key.op, offset: key.offset };
+                if key.prefix.len() > crate::versioned::MAX_STORE_KEY_BYTES - 8 {
+                    return Err(ConnectError::invalid_argument(
+                        "computed key exceeds the key size limit",
+                    ));
+                }
+                // Include the expanded suffix and space for the reference's wire fields.
+                *bytes += key.prefix.len() + 8 + 12;
+                Some(key)
+            } else {
+                validate_key(&put.key)?;
+                *bytes += put.key.len();
+                None
+            };
             let value = if put.typed_value.is_set() {
                 if !put.value.is_empty() {
                     return Err(ConnectError::invalid_argument(
@@ -194,7 +219,10 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
                 *bytes += put.value.len();
                 Value::Bytes(put.value.clone())
             };
-            let op = Op::Put { key: put.key.clone(), value };
+            let op = match key_ref {
+                Some(key) => Op::PutRef { key, value },
+                None => Op::Put { key: put.key.clone(), value },
+            };
             Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
         }
         Some(Request::RequestAtomic(atomic)) => {
@@ -229,6 +257,12 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
 
 fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
     let mutation = match wire.mutation.as_known() {
+        Some(atomic_op::Mutation::MUTATION_ADD_U64_CHECKED) => {
+            let bytes = wire.param.as_slice().try_into().map_err(|_| {
+                ConnectError::invalid_argument("checked counter add needs an eight-byte parameter")
+            })?;
+            return Ok(Op::CounterAdd { key: wire.key.clone(), delta: u64::from_le_bytes(bytes) });
+        }
         Some(atomic_op::Mutation::MUTATION_ADD) => Mutation::Add,
         Some(atomic_op::Mutation::MUTATION_MAX) => Mutation::Max,
         Some(atomic_op::Mutation::MUTATION_MIN) => Mutation::Min,
@@ -287,7 +321,13 @@ impl KvState {
             if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
         let mut responses = Vec::with_capacity(reports.len());
         for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
-            let prev = match keys {
+            let generated = match &response {
+                Response::PutRef(key) if report.prev_kv => {
+                    Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
+                }
+                _ => None,
+            };
+            let prev = match keys.as_ref().or(generated.as_ref()) {
                 Some(keys) => {
                     store
                         .pin(before)
@@ -330,7 +370,7 @@ fn previous_keys(ops: &[Op], reports: &[Report]) -> Vec<Option<KeyRange>> {
                 Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
             }
             Op::DeleteRange { keys } if report.prev_kv => Some(keys.clone()),
-            Op::Put { .. } | Op::Atomic { .. } | Op::DeleteRange { .. } | Op::Range { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -343,10 +383,13 @@ fn op_result(
 ) -> OpResult {
     let mut previous = previous.into_iter().map(|kv| wire_key_value(kv, false)).collect::<Vec<_>>();
     let response = match response {
-        Response::Put => {
+        Response::Put | Response::PutRef(_) => {
             WireResponse::from(PutOpResult { prev_kv: previous.pop().into(), ..Default::default() })
         }
         Response::Atomic => WireResponse::from(AtomicOpResult::default()),
+        Response::CounterAdd(counter) => {
+            WireResponse::from(AtomicOpResult { counter: Some(counter), ..Default::default() })
+        }
         Response::DeleteRange { deleted } => WireResponse::from(DeleteRangeOpResult {
             deleted,
             prev_kvs: previous,

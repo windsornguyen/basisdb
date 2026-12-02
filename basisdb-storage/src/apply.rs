@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use basisdb_mvcc::txn::check_writes;
+use basisdb_mvcc::txn::{check_refs, check_writes, needs_resolution, resolve_op};
 use basisdb_mvcc::{
     Compare, Conflict, Event, Events, Mutation, Op, Response, Txn, TxnOutcome, Value,
 };
@@ -38,6 +38,8 @@ impl Engine {
         events: Events,
     ) -> Result<TxnOutcome, Error> {
         let last = self.check_apply_version(version)?;
+        check_refs(&txn.success)?;
+        check_refs(&txn.failure)?;
         check_writes(&txn.success)?;
         check_writes(&txn.failure)?;
         let view = self.shared.view();
@@ -46,6 +48,24 @@ impl Engine {
             succeeded &= holds(&view, compare, last).await?;
         }
         let ops = if succeeded { txn.success } else { txn.failure };
+        let (ops, replies) = if needs_resolution(&ops) {
+            let mut resolved = Vec::with_capacity(ops.len());
+            let mut replies = Vec::with_capacity(ops.len());
+            for op in ops {
+                let current = if let Op::CounterAdd { key, .. } = &op {
+                    view.get(key, last).await?.map(|kv| kv.record.value)
+                } else {
+                    None
+                };
+                let (op, reply) = resolve_op(op, current.as_ref(), &replies)?;
+                resolved.push(op);
+                replies.push(reply);
+            }
+            check_writes(&resolved)?;
+            (resolved, replies)
+        } else {
+            (ops, Vec::new())
+        };
         check_atomic(&view, &ops, last).await?;
         // The branch writes a staging memtable that its own reads see, so a
         // cancelled apply leaves the shared memtable untouched.
@@ -58,8 +78,10 @@ impl Engine {
             Events::Skip => None,
         };
         let mut responses = Vec::with_capacity(ops.len());
+        let mut replies = replies.into_iter();
         for op in ops {
-            responses.push(execute(&staged, op, version, &mut written).await?);
+            let response = execute(&staged, op, version, &mut written).await?;
+            responses.push(replies.next().flatten().unwrap_or(response));
         }
         staging.copy_into(view.active());
         self.shared.applied.store(version, Ordering::Release);
@@ -138,6 +160,7 @@ async fn execute(
             write(view, key, delta, version, events).await?;
             Ok(Response::Atomic)
         }
+        Op::CounterAdd { .. } | Op::PutRef { .. } => unreachable!("operations were resolved"),
         Op::DeleteRange { keys } => delete(view, &Span::of(&keys), version, events).await,
         Op::Range { keys, limit } => {
             Ok(Response::Range(view.scan(&Span::of(&keys), version, limit).await?))

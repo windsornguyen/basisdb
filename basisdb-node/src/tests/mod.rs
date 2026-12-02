@@ -53,6 +53,7 @@ mod streams;
 mod table_cache;
 mod tables;
 mod tls;
+mod txn_refs;
 mod unknown_sender;
 mod versioned;
 mod watch;

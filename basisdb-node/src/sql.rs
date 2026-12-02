@@ -86,9 +86,11 @@ fn op_of(op: &Op) -> Result<WireOp, KvError> {
             let delete = DeleteRangeOp { key, range_end, ..Default::default() };
             Ok(WireOp { request: delete.into(), ..Default::default() })
         }
-        Op::Put { .. } | Op::Atomic { .. } | Op::Range { .. } => {
-            Err(KvError::Internal(format!("SQL never writes {op:?}")))
-        }
+        Op::Put { .. }
+        | Op::Atomic { .. }
+        | Op::Range { .. }
+        | Op::CounterAdd { .. }
+        | Op::PutRef { .. } => Err(KvError::Internal(format!("SQL never writes {op:?}"))),
     }
 }
 
