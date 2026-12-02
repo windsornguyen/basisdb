@@ -17,9 +17,9 @@ use miette::{Context, IntoDiagnostic, Result};
 use serde::Serialize;
 
 use super::{
-    AuthSection, ClusterSection, ConfigFile, ConsensusSection, DEFAULT_SNAPSHOT_ENTRIES, Disk,
-    DurabilitySection, NodeSection, PeerSection, StorageSection, TestingSection,
-    default_max_store_bytes, default_retain_versions, parse_node_config,
+    AuthSection, ClusterSection, ConfigFile, ConsensusSection, DEFAULT_SNAPSHOT_CATCH_UP_ENTRIES,
+    DEFAULT_SNAPSHOT_ENTRIES, Disk, DurabilitySection, NodeSection, PeerSection, StorageSection,
+    TestingSection, default_max_store_bytes, default_retain_versions, parse_node_config,
 };
 
 /// The tokens file holds secrets, so only its owner may read the directory.
@@ -91,6 +91,7 @@ pub(crate) fn write_cluster(cluster: &NewCluster, out: &Path) -> Result<Vec<Path
                 run_store_dir: None,
                 prefix_retention: Vec::new(),
                 snapshot_entries: DEFAULT_SNAPSHOT_ENTRIES,
+                snapshot_catch_up_entries: DEFAULT_SNAPSHOT_CATCH_UP_ENTRIES,
                 max_store_bytes: default_max_store_bytes(),
                 retain_versions: default_retain_versions(),
             },

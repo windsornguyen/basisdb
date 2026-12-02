@@ -212,12 +212,13 @@ fn start(runtime: &RaftRuntime, parked: Parked) -> Result<Threads, RuntimeError>
             .inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     let (snapshot, inputs) = (runtime.snapshot.clone(), runtime.inputs.clone());
+    let keep = runtime.config.snapshot_catch_up_entries;
     let executor = tokio::runtime::Handle::current();
     let failed = runtime.shared.clone();
     let image = spawn(format!("image-{range}"), move || {
         let _held = ending;
         yield_to_the_loop();
-        write_images(&imaged, &snapshot, &imaging, &inputs, &executor)
+        write_images(&imaged, &snapshot, &imaging, &inputs, &executor, keep)
             .inspect_err(|_| failed.failed.store(true, Ordering::Release))
     })?;
     Ok(Threads { ready, apply, wal, image })

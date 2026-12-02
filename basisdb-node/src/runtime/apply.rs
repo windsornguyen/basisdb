@@ -264,7 +264,8 @@ pub(crate) fn answer(
 }
 
 /// Write each image and put it in place unless a newer snapshot is there, then let the log drop
-/// what it covers. The file lands first, so on restart it never trails the WAL.
+/// what it covers, less `keep` entries a lagging follower can still catch up from. The file lands
+/// first, so on restart it never trails the WAL.
 pub(super) enum ImageJob {
     Memory(Image),
     Runs(SnapshotMeta, basisdb_storage::RunCheckpoint, object_store::path::Path),
@@ -276,6 +277,7 @@ pub(super) fn write_images(
     imaging: &AtomicBool,
     inputs: &Sender<Input>,
     executor: &tokio::runtime::Handle,
+    keep: u64,
 ) -> Result<(), RuntimeError> {
     while let Ok(job) = images.recv() {
         let hold = snapshot.gc.as_ref().map(super::snapshot_gc::SnapshotGc::hold).transpose()?;
@@ -294,7 +296,7 @@ pub(super) fn write_images(
             gc.collect(&checkpoint, &root, executor)?;
         }
         imaging.store(false, Ordering::Release);
-        let _ = inputs.send(Input::Compacted(index));
+        let _ = inputs.send(Input::Compacted(index.saturating_sub(keep)));
     }
     Ok(())
 }

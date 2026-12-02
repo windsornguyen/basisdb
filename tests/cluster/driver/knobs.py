@@ -29,6 +29,7 @@ Draw = Callable[[int, int], int]
 
 class Knobs(NamedTuple):
     snapshot_entries: int
+    snapshot_catch_up_entries: int
     retain_versions: int
     max_store_bytes: int
     watch_buffer: int
@@ -37,6 +38,8 @@ class Knobs(NamedTuple):
 def draw(integer: Draw) -> Knobs:
     return Knobs(
         snapshot_entries=integer(4, 64),
+        # A short tail still sends lagging followers through snapshot installs.
+        snapshot_catch_up_entries=integer(16, 8192),
         retain_versions=integer(8, 1000),
         # A power of two, so a 1 MiB store is drawn as often as a 64 MiB one.
         max_store_bytes=MIB << integer(0, 6),
@@ -56,6 +59,7 @@ def write(node: int, knobs: Knobs) -> None:
         )
     lines = (
         f"snapshot_entries = {knobs.snapshot_entries}\n"
+        f"snapshot_catch_up_entries = {knobs.snapshot_catch_up_entries}\n"
         f"retain_versions = {knobs.retain_versions}\n"
         f"max_store_bytes = {knobs.max_store_bytes}\n"
         f"{retention}"
