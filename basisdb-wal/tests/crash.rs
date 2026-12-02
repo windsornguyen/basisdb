@@ -19,6 +19,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use basisdb_crypto::{ClusterKey, HEADER_LEN};
 use basisdb_wal::{Lsn, Record, RecordKind, StoredRecord, Wal, WalError, WalOptions};
 use fs_err as fs;
 use hegel::TestCase;
@@ -41,11 +42,20 @@ fn segment(dir: &Path, id: u64) -> PathBuf {
 }
 
 fn read(dir: &Path, id: u64) -> Vec<u8> {
-    fs::read(segment(dir, id)).expect("a segment reads")
+    let bytes = fs::read(segment(dir, id)).expect("a segment reads");
+    if bytes.starts_with(b"BDBCRYPT") { bytes[HEADER_LEN..].to_vec() } else { bytes }
 }
 
 fn write(dir: &Path, id: u64, bytes: &[u8]) {
-    fs::write(segment(dir, id), bytes).expect("a segment writes");
+    let path = segment(dir, id);
+    let previous = fs::read(&path).expect("a segment reads");
+    let mut raw = if previous.starts_with(b"BDBCRYPT") {
+        previous[..HEADER_LEN].to_vec()
+    } else {
+        Vec::new()
+    };
+    raw.extend_from_slice(bytes);
+    fs::write(path, raw).expect("a segment writes");
 }
 
 fn index(offset: u64) -> usize {
@@ -122,6 +132,8 @@ enum Phase {
 }
 
 struct Model {
+    encrypted: bool,
+    seal_before_append: bool,
     phase: Phase,
     dir: TempDir,
     records: Vec<Appended>,
@@ -135,11 +147,13 @@ struct Model {
 }
 
 impl Model {
-    fn new() -> Self {
+    fn new(encrypted: bool) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let wal = Wal::open(dir.path(), options()).expect("an empty WAL opens");
+        let wal = open(dir.path(), encrypted).expect("an empty WAL opens");
         let durable = vec![read(dir.path(), 0)];
         Model {
+            encrypted,
+            seal_before_append: false,
             phase: Phase::Open(wal),
             dir,
             records: Vec::new(),
@@ -191,6 +205,7 @@ impl Model {
         self.covered = self.active_len();
         self.durable = (0..=self.active).map(|id| read(self.dir.path(), id)).collect();
         self.phase = Phase::Open(wal);
+        self.seal_before_append = self.encrypted;
     }
 }
 
@@ -251,8 +266,9 @@ impl Model {
         let lsn = wal.append(kind, &record.payload).expect("an append fits");
         let len = self.active_len();
         let encoded = u64::try_from(HEADER + record.payload.len()).expect("fits");
-        if len != 0 && len + encoded > SEGMENT_SIZE {
+        if self.seal_before_append || (len != 0 && len + encoded > SEGMENT_SIZE) {
             self.seal();
+            self.seal_before_append = false;
         }
         let expected = Lsn { segment_id: self.active, offset: self.active_len() };
         assert_eq!(lsn, expected, "an append lands right after the last record");
@@ -314,7 +330,7 @@ impl Model {
         let Phase::Crashed(crashed) = &mut self.phase else { tc.reject() };
         let required = crashed.required;
         let damage = crashed.damage.take();
-        let refused = match Wal::open(self.dir.path(), options()) {
+        let refused = match open(self.dir.path(), self.encrypted) {
             Ok(wal) => return self.recover(wal, required),
             Err(error) => error,
         };
@@ -326,7 +342,7 @@ impl Model {
         let mut bytes = read(self.dir.path(), damage.segment_id);
         bytes[damage.offset..damage.offset + damage.before.len()].copy_from_slice(&damage.before);
         write(self.dir.path(), damage.segment_id, &bytes);
-        let wal = Wal::open(self.dir.path(), options()).expect("a clean crash recovers");
+        let wal = open(self.dir.path(), self.encrypted).expect("a clean crash recovers");
         self.recover(wal, self.synced);
     }
 }
@@ -338,5 +354,19 @@ impl Model {
 /// and reopens over 8 KiB segments, checked against the model at every reopen.
 #[hegel::test]
 fn recovery_keeps_every_synced_record(tc: TestCase) {
-    hegel::stateful::machine(Model::new()).steps(100).run(tc);
+    hegel::stateful::machine(Model::new(false)).steps(100).run(tc);
+}
+
+fn open(dir: &Path, encrypted: bool) -> Result<Wal, WalError> {
+    if encrypted {
+        let key = ClusterKey::from_bytes(&[7; 32]).expect("a 256-bit key");
+        Wal::open_encrypted(dir, options(), key)
+    } else {
+        Wal::open(dir, options())
+    }
+}
+
+#[hegel::test]
+fn encrypted_recovery_keeps_every_synced_record(tc: TestCase) {
+    hegel::stateful::machine(Model::new(true)).steps(100).run(tc);
 }
