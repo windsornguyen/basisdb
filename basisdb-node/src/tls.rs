@@ -6,6 +6,8 @@
 //! Certificate authentication for peer and client connections.
 
 mod listener;
+#[cfg(test)]
+pub(crate) mod tests;
 pub(crate) use listener::Secure;
 
 use std::path::Path;
