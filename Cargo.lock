@@ -650,6 +650,7 @@ name = "basisdb-wal"
 version = "0.1.0-alpha.4"
 dependencies = [
  "anyhow",
+ "basisdb-crypto",
  "crc32fast",
  "fs-err",
  "hegeltest",
