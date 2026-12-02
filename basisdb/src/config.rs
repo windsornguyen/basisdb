@@ -39,6 +39,14 @@ struct ConfigFile {
     testing: TestingSection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tls: Option<TlsSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encryption: Option<EncryptionSection>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EncryptionSection {
+    key_file: std::path::PathBuf,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -266,6 +274,13 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
 
 fn parse_node_config_at(contents: &str, base: &Path) -> Result<NodeConfig> {
     let config: ConfigFile = toml::from_str(contents).into_diagnostic()?;
+    let encryption = config
+        .encryption
+        .as_ref()
+        .map(|section| {
+            basisdb_node::ClusterKey::load(&base.join(&section.key_file)).into_diagnostic()
+        })
+        .transpose()?;
     let tls = config
         .tls
         .as_ref()
@@ -323,7 +338,7 @@ fn parse_node_config_at(contents: &str, base: &Path) -> Result<NodeConfig> {
     }
     Ok(NodeConfig {
         tls,
-        encryption: None,
+        encryption,
         slot,
         listen,
         client_addr,
@@ -478,6 +493,22 @@ mod props;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encryption_keys_are_loaded_relative_to_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        fs_err::write(dir.path().join("cluster.key"), [7; 32]).unwrap();
+        let text = format!(
+            "{}\n[encryption]\nkey_file = \"cluster.key\"\n",
+            include_str!("../../basisdb.example.toml")
+        );
+        let config = parse_node_config_at(&text, dir.path()).unwrap();
+        assert!(config.encryption.is_some());
+        fs_err::write(dir.path().join("cluster.key"), [7; 31]).unwrap();
+        assert!(parse_node_config_at(&text, dir.path()).is_err());
+        fs_err::remove_file(dir.path().join("cluster.key")).unwrap();
+        assert!(parse_node_config_at(&text, dir.path()).is_err());
+    }
 
     #[test]
     fn reject_partial_tls_configuration() {

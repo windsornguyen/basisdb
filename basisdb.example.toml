@@ -40,3 +40,9 @@ peers = [
 # mode = "token" with digests from `bdb token new`.
 [auth]
 mode = "none"
+
+# Encrypt new data and run-store directories with a shared raw 32-byte cluster key.
+# Keep this secret outside database volumes. Relative paths use this config's directory.
+# Existing plaintext directories require migration before enabling encryption.
+# [encryption]
+# key_file = "/run/secrets/basisdb-key"
