@@ -43,6 +43,7 @@ from retention import RetentionRules
 from sql import SqlRules
 from streams import Streams
 from tables import Tables
+from txn_refs import TxnRefRules
 
 NAMESPACE = "fault-test"
 # The store keys of the register workload, which one range holds.
@@ -200,6 +201,7 @@ class Workload(
     RetentionRules,
     LivenessRules,
     SqlRules,
+    TxnRefRules,
     hegel.StateMachine,
 ):
     def __init__(self) -> None:
