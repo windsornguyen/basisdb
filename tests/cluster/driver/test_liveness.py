@@ -9,8 +9,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
-from liveness import LivenessRules, Members
 from kv import Unavailable
+from liveness import LivenessRules, Members
 
 
 class MembershipRecovery(unittest.TestCase):
