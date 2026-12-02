@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 import hegel
 import properties
+from bank import BankRules
 from checks import CheckRules
 from cycle import CycleRules
 from hegel import generators
@@ -190,7 +191,9 @@ def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
     return agrees
 
 
-class Workload(CycleRules, CheckRules, ProbeRules, RetentionRules, LivenessRules, hegel.StateMachine):
+class Workload(
+    BankRules, CycleRules, CheckRules, ProbeRules, RetentionRules, LivenessRules, hegel.StateMachine
+):
     def __init__(self) -> None:
         super().__init__()
         self.lock = Lock()

@@ -142,6 +142,7 @@ Hegel: the replica, the revision to read at, the keys, the sizes, the stall.
 
 | Rule | What it does | Properties |
 |---|---|---|
+| `transfer_balance` | Transfers between two document accounts in one range, guarded by the source balance field and both accounts’ mod revisions, then reads both balances in one transaction | `Total balance is constant`, `Account balances stay nonnegative`, `A balance field guards a transfer` |
 | `cycle_swap` | Keys `cycle/00` to `cycle/31` each name the next, one ring. A swap reads a->b->c->d and, in one Txn compared on the three keys' mod revisions, rewires them to a->c->b->d. It retries a lost compare, and starts among 1, 2 or 32 nodes so swaps contend | `A cycle swap commits`, `A cycle swap loses its compare`, `A cycle swap commits after ten compare losses`, `A leader changes while a Txn is in flight`, `A Txn outcome is unknown after a leader change` |
 | `cycle_check` | Ranges the ring at a drawn revision on a drawn replica, or linearizably on the leader, and now and then below the compaction watermark | `The cycle is one ring of 32`, `A read below the compaction watermark is refused` |
 | `compare_replicas` | Asks every replica for `AdminService.Digest` at one revision, and notes snapshot installs and restarts from `Status` | `Replicas agree on the store at a revision`, `A follower installs a snapshot`, `A node restarts three times in one timeline`, `The cluster has applied 5,000 entries` |
