@@ -404,3 +404,38 @@ Open an issue with the
 
 Report security issues privately through
 [GitHub security advisories](https://github.com/dedalus-labs/basisdb/security/advisories/new).
+
+## Mutual TLS
+
+Configure the same peer and client CA trust bundles on every node and give each
+node its own certificate and private key:
+
+```toml
+[tls]
+certificate = "certs/node.crt"
+private_key = "certs/node.key"
+peer_ca = "certs/peer-ca.crt"
+client_ca = "certs/client-ca.crt"
+```
+
+Paths resolve relative to the configuration file. Node certificates require
+`serverAuth` and `clientAuth` usages and IP subject alternative names matching
+the advertised addresses. Peers verify the resolved IP address. API clients
+need a certificate issued by the client CA and must trust the peer CA that
+issues node certificates. Keep private key files readable only by their owner.
+
+Both HTTP ports require verified certificates when TLS is configured. The peer
+port trusts the peer CA. The client port trusts the client CA and the peer CA,
+so nodes can perform administrative rejoin calls. Existing peer HMAC signatures
+and client/admin bearer-token permissions still apply. Leader hints use HTTPS.
+Invalid or incomplete TLS configuration fails startup without using plaintext.
+Without `[tls]`, the HTTP listeners retain their plaintext behavior.
+
+Certificates and trust bundles load at startup; restart nodes to replace them.
+This setting covers the HTTP client and peer ports. The optional Postgres wire
+listener has separate transport requirements and is not covered by this setting.
+
+The Go client accepts a configured `http.Client` through `NewWithHTTPClient`.
+Set its transport's `tls.Config.RootCAs` and `tls.Config.Certificates` to verify
+node certificates and present the client identity. The constructor preserves
+HTTP client settings and adds bearer authentication to RPCs and watches.

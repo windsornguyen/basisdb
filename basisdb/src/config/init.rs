@@ -78,6 +78,7 @@ pub(crate) fn write_cluster(cluster: &NewCluster, out: &Path) -> Result<Vec<Path
     let mut written = Vec::new();
     for (id, host) in ids.zip(&cluster.hosts) {
         let file = ConfigFile {
+            tls: None,
             node: NodeSection {
                 id,
                 host: host.to_string(),

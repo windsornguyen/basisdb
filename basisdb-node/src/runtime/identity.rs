@@ -114,8 +114,13 @@ impl RaftRuntime {
         for (slot, addr) in
             self.config.client_peers.iter().filter(|(slot, _)| **slot != self.config.slot)
         {
-            match crate::admin::call_rejoin(*addr, request.clone(), rollback.admin_token.as_ref())
-                .await
+            match crate::admin::call_rejoin(
+                *addr,
+                request.clone(),
+                rollback.admin_token.as_ref(),
+                self.config.tls.as_deref(),
+            )
+            .await
             {
                 Ok(()) => return Ok(()),
                 Err(error) => {

@@ -151,7 +151,8 @@ impl RaftRuntime {
             Ok(clients) => slot.and_then(|slot| clients.get(&slot).copied()),
             Err(_poisoned) => std::process::abort(),
         };
-        let client_url = client_addr.map(|addr| format!("http://{addr}"));
+        let scheme = if self.config.tls.is_some() { "https" } else { "http" };
+        let client_url = client_addr.map(|addr| format!("{scheme}://{addr}"));
         let message = match (slot, &client_url) {
             (Some(slot), Some(url)) => {
                 format!("not leader of range {range}; the leader is node {slot} at {url}")

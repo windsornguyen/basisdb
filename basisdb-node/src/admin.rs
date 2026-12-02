@@ -241,14 +241,20 @@ pub(crate) async fn call_rejoin(
     addr: SocketAddr,
     request: RejoinRequest,
     admin_token: Option<&AdminToken>,
+    tls: Option<&crate::TlsConfig>,
 ) -> Result<(), ConnectError> {
-    let uri = format!("http://{addr}")
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let uri = format!("{scheme}://{addr}")
         .parse::<Uri>()
         .map_err(|_| ConnectError::invalid_argument(format!("{addr} is not a client address")))?;
     let mut config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
     if let Some(token) = admin_token {
         config = config.with_default_header(AUTHORIZATION, token.header());
     }
-    AdminServiceClient::new(HttpClient::plaintext(), config).rejoin(request).await?;
+    let http = match tls {
+        Some(tls) => HttpClient::with_tls(tls.node_client.clone()),
+        None => HttpClient::plaintext(),
+    };
+    AdminServiceClient::new(http, config).rejoin(request).await?;
     Ok(())
 }
