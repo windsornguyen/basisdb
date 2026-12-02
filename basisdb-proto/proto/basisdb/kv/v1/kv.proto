@@ -432,3 +432,15 @@ message JsonCheck {
   bytes value = 2;
   bool allow_missing = 3;
 }
+
+// Check and update an existing byte value containing a JSON object.
+message JsonUpdate {
+  repeated JsonCheck checks = 1;
+  string counter = 2;
+  uint64 delta = 3;
+  string maximum = 4;
+  uint64 floor = 5;
+  // A JSON object of literal fields to set, disjoint from computed fields.
+  bytes set = 6;
+  optional uint64 limit = 7;
+}
