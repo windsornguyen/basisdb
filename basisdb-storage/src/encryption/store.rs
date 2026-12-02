@@ -24,12 +24,13 @@ use super::{EncryptedObject, EncryptedUpload, error};
 pub struct EncryptedStore {
     inner: Arc<dyn ObjectStore>,
     key: ClusterKey,
+    headers: quick_cache::sync::Cache<Path, Arc<EncryptedObject>>,
 }
 
 impl EncryptedStore {
     /// Wrap a cluster's backing object store.
     pub fn new(inner: Arc<dyn ObjectStore>, key: ClusterKey) -> Self {
-        Self { inner, key }
+        Self { inner, key, headers: quick_cache::sync::Cache::new(1024) }
     }
 }
 
@@ -81,9 +82,31 @@ impl ObjectStore for EncryptedStore {
     }
 
     async fn get_opts(&self, path: &Path, options: GetOptions) -> Result<GetResult> {
-        let file = Arc::new(
-            EncryptedObject::open(self.inner.clone(), &self.key, path, options.clone()).await?,
-        );
+        let mut head_options = options.clone();
+        head_options.head = true;
+        head_options.range = None;
+        let head = self.inner.get_opts(path, head_options).await?;
+        let mut meta = head.meta.clone();
+        let attributes = head.attributes.clone();
+        let extensions = head.extensions.clone();
+        let file =
+            if let Some(file) = self.headers.get(path).filter(|file| file.matches(&head.meta)) {
+                file
+            } else {
+                let file = Arc::new(
+                    EncryptedObject::from_head(
+                        self.inner.clone(),
+                        &self.key,
+                        path,
+                        options.clone(),
+                        head,
+                    )
+                    .await?,
+                );
+                self.headers.insert(path.clone(), file.clone());
+                file
+            };
+        meta.size = file.metadata().size;
         let range = options.range.as_ref().map_or_else(
             || Ok(0..file.metadata().size),
             |range| {
@@ -93,18 +116,18 @@ impl ObjectStore for EncryptedStore {
             },
         )?;
         let requested = if options.head { range.end..range.end } else { range.clone() };
-        let meta = file.metadata().clone();
-        let attributes = file.attributes.clone();
-        let extensions = file.extensions.clone();
-        let payload = stream::try_unfold((file, requested), |(file, mut remaining)| async move {
-            if remaining.is_empty() {
-                return Ok(None);
-            }
-            let end = remaining.start.saturating_add(1 << 20).min(remaining.end);
-            let bytes = file.read(remaining.start..end).await?;
-            remaining.start = end;
-            Ok(Some((bytes, (file, remaining))))
-        })
+        let payload = stream::try_unfold(
+            (file, requested, options),
+            |(file, mut remaining, options)| async move {
+                if remaining.is_empty() {
+                    return Ok(None);
+                }
+                let end = remaining.start.saturating_add(1 << 20).min(remaining.end);
+                let bytes = file.read_with_options(remaining.start..end, options.clone()).await?;
+                remaining.start = end;
+                Ok(Some((bytes, (file, remaining, options))))
+            },
+        )
         .boxed();
         Ok(GetResult {
             payload: GetResultPayload::Stream(payload),

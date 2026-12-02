@@ -21,8 +21,6 @@ pub struct EncryptedObject {
     cipher: FileCipher,
     layout: Layout,
     meta: ObjectMeta,
-    pub(crate) extensions: object_store::Extensions,
-    pub(crate) attributes: object_store::Attributes,
 }
 
 impl EncryptedObject {
@@ -36,6 +34,16 @@ impl EncryptedObject {
         options.head = true;
         options.range = None;
         let head = store.get_opts(path, options.clone()).await?;
+        Self::from_head(store, key, path, options, head).await
+    }
+
+    pub(crate) async fn from_head(
+        store: Arc<dyn ObjectStore>,
+        key: &ClusterKey,
+        path: &Path,
+        mut options: GetOptions,
+        head: object_store::GetResult,
+    ) -> Result<Self> {
         let physical = head.meta.size;
         if physical < HEADER_LEN as u64 + TRAILER {
             return Err(error(basisdb_crypto::Error::Corruption));
@@ -55,15 +63,7 @@ impl EncryptedObject {
         let layout = Layout::open(&cipher, physical, &trailer).map_err(error)?;
         let mut meta = head.meta;
         meta.size = layout.len;
-        Ok(Self {
-            store,
-            options,
-            cipher,
-            layout,
-            meta,
-            extensions: head.extensions,
-            attributes: head.attributes,
-        })
+        Ok(Self { store, options, cipher, layout, meta })
     }
 
     /// Metadata expressed in plaintext bytes, retaining the backing object's version.
@@ -71,13 +71,30 @@ impl EncryptedObject {
         &self.meta
     }
 
+    pub(crate) fn matches(&self, meta: &ObjectMeta) -> bool {
+        (meta.e_tag.is_some() || meta.version.is_some())
+            && meta.e_tag == self.meta.e_tag
+            && meta.version == self.meta.version
+            && self.layout.physical_len().is_ok_and(|len| len == meta.size)
+    }
+
     /// Fetch and verify only the encrypted frames intersecting `range`.
     pub async fn read(&self, range: Range<u64>) -> Result<Bytes> {
+        self.read_with_options(range, self.options.clone()).await
+    }
+
+    pub(crate) async fn read_with_options(
+        &self,
+        range: Range<u64>,
+        mut options: GetOptions,
+    ) -> Result<Bytes> {
         let physical = self.layout.range(&range).map_err(error)?;
         if range.is_empty() {
             return Ok(Bytes::new());
         }
-        let mut options = self.options.clone();
+        options.head = false;
+        options.if_match.clone_from(&self.meta.e_tag);
+        options.version.clone_from(&self.meta.version);
         options.range = Some(GetRange::Bounded(physical));
         let raw = self.store.get_opts(&self.meta.location, options).await?.bytes().await?;
         self.layout.decode(&self.cipher, range, &raw).map(Bytes::from).map_err(error)
