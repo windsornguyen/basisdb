@@ -536,6 +536,7 @@ dependencies = [
  "base64 0.22.1",
  "basisdb-columnar",
  "basisdb-core",
+ "basisdb-crypto",
  "basisdb-mvcc",
  "basisdb-proto",
  "basisdb-sql",

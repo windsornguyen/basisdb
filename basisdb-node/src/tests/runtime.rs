@@ -260,6 +260,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
     let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
     NodeConfig {
         tls: None,
+        encryption: None,
         slot,
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
         client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 19_090)),

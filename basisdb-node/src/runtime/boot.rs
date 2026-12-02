@@ -48,7 +48,13 @@ impl RaftRuntime {
     /// range to decide one boot for all of them.
     pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
         config.validate()?;
-        Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
+        Ok(RaftStore::open_encrypted(
+            &config.raft_dir(),
+            initial_state(config),
+            config.encryption.as_ref(),
+        )?
+        .persistent()
+        .clone())
     }
 
     /// Decide which member this boot is, open the WAL and the snapshot file,
@@ -153,11 +159,25 @@ fn open_store(
     boot: &Boot,
 ) -> Result<(RaftStore, Option<u32>), RuntimeError> {
     let Boot::Rejoin { stale, .. } = boot else {
-        return Ok((RaftStore::open(&config.raft_dir(), initial_state(config))?, None));
+        return Ok((
+            RaftStore::open_encrypted(
+                &config.raft_dir(),
+                initial_state(config),
+                config.encryption.as_ref(),
+            )?,
+            None,
+        ));
     };
     retire(config, *stale)?;
     let empty = RaftNode::new(consensus.clone(), &[]);
-    Ok((RaftStore::open(&config.raft_dir(), empty.persistent().clone())?, Some(*stale)))
+    Ok((
+        RaftStore::open_encrypted(
+            &config.raft_dir(),
+            empty.persistent().clone(),
+            config.encryption.as_ref(),
+        )?,
+        Some(*stale),
+    ))
 }
 
 /// A range's Raft state before its first write. A joining node starts with

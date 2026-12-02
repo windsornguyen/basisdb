@@ -150,6 +150,7 @@ impl Cluster {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
                 tls: options.tls.clone(),
+                encryption: None,
                 slot,
                 listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,

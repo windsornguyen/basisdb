@@ -227,6 +227,7 @@ fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<N
     let slot = Slot(0);
     Ok(NodeConfig {
         tls: None,
+        encryption: None,
         slot,
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
         client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),

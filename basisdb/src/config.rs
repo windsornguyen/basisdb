@@ -323,6 +323,7 @@ fn parse_node_config_at(contents: &str, base: &Path) -> Result<NodeConfig> {
     }
     Ok(NodeConfig {
         tls,
+        encryption: None,
         slot,
         listen,
         client_addr,
