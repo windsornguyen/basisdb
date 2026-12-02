@@ -2,8 +2,8 @@
 
 BasisDB has one core model: typed values under ordered keys, changed by
 transactions made of compares and operations. Every API is a dialect that
-lowers into that model. A dialect decides what a request means. It never
-decides how data is stored. Storage encodes core values
+lowers into that model. A dialect decides what a request means and what its
+values look like. Storage decides how they are encoded on disk
 ([14-storage.md](14-storage.md)), and physical projections such as columnar
 segments derive from them.
 
@@ -25,6 +25,10 @@ dialect is shared.
 A dialect owns the first two levels. Everything from the transaction level
 down is shared, and no dialect adds a private format below it.
 
+Writes always lower to transactions. Reads lower to scans at one snapshot,
+which may run a dialect's filters and decomposable aggregates at each range,
+or read a projection that is fresh at that snapshot.
+
 ## The Core Model
 
 ### Values
@@ -33,14 +37,14 @@ down is shared, and no dialect adds a private format below it.
 Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map | Decimal
 ```
 
-`Map` keys are strings, kept sorted. `Bytes` holds byte data the client gave
-as bytes and nothing else. `Decimal` is an exact, arbitrary-precision
-decimal. It follows `Map` because it was added last, and new variants only
-ever append, so the storage order of existing data never changes.
+`Map` keys are strings, kept sorted. `Bytes` holds byte data and nothing
+else. `Decimal` is an exact, arbitrary-precision decimal that is always
+finite. Each variant has a fixed tag in the wire and storage codecs, and new
+variants only append tags.
 
-Values have a **storage order**: variant first, in the order above, then
-contents. Keys, sorted runs and indexes use it, where any total order works.
-Compares never use it.
+`Value` also has a derived order, variant first and then contents. Only
+in-memory structures that need some deterministic order use it. Compares use
+the rules below, and keys use encodings that preserve their dialect's order.
 
 ### Paths
 
@@ -52,8 +56,9 @@ find nothing. Absent is not `Null`.
 ### Transactions
 
 A transaction is a set of compares, a success branch and a failure branch
-([08-transactions.md](08-transactions.md#transaction-shapes)). An operation
-is a put, a range delete, an atomic mutation, a blind delta
+([08-transactions.md](08-transactions.md#transaction-shapes)). Compares are
+preconditions on the whole transaction, never row filters. An operation is a
+put, a range delete, an atomic mutation, a blind delta on bytes
 ([01-mvcc.md](01-mvcc.md#blind-deltas)), or a range read. A compare targets a
 key's create version, mod version or version count, its whole value, or one
 field of its value by path.
@@ -63,27 +68,28 @@ field of its value by path.
 A value compare evaluates `stored <op> target` with these rules:
 
 1. **Numbers compare by value.** `Int`, `Float` and `Decimal`, in any
-   pairing, compare as numbers, exactly. An `i64` above 2^53 is never rounded through `f64`,
-   and `-0.0` equals `+0.0`, as both equal `Int(0)`. NaNs follow the float
-   total order: negative NaN below every number, positive NaN above.
+   pairing, compare as numbers, exactly. An `i64` above 2^53 is never rounded
+   through `f64`, and `-0.0` equals `+0.0`. Every NaN equals every other NaN
+   and orders above `+Infinity`, as in Postgres.
 2. **Other same variants compare by contents.** Strings compare bytewise,
-   lists and maps lexicographically.
-3. **Equality across types is defined.** Values of different non-numeric
-   variants are unequal. `Null` equals only `Null`.
-4. **Ordering across types is refused.** `Greater` or `Less` between
-   different non-numeric variants, `Null` included, refuses the whole
-   transaction with a typed error that names both types. Every replica
+   which is Postgres's `C` collation. Lists and maps support only `Equal` and
+   `NotEqual`, applying these rules to each element.
+3. **Equality across types is defined.** Values of two variants that are not
+   both numeric are unequal. `Null` equals only `Null`.
+4. **Ordering across types is refused.** `Greater` or `Less` between two
+   variants that are not both numeric, or between lists or maps, refuses the
+   whole transaction with a typed error naming both types. Every replica
    evaluates the same refusal at apply, and the transaction writes nothing.
 5. **Absent fails every compare.** A path that finds nothing makes the
    compare false, whatever the operator.
 
-Rule 4 exists because a silent answer would be a guess. A dialect that wants
-a different rule, such as SQL's three-valued logic, keeps it in its own
-logical level and lowers only what these rules express exactly.
+A dialect whose semantics differ, such as SQL's three-valued logic, keeps
+them in its own logical level and lowers only what these rules express
+exactly.
 
 ## The Lowering Contract
 
-Every dialect obeys these invariants. Each one has a property that checks it
+Every dialect obeys these invariants. Each has a property that checks it
 ([Properties](#properties)).
 
 1. **Dialects store core values.** A dialect writes values the core model can
@@ -91,125 +97,58 @@ Every dialect obeys these invariants. Each one has a property that checks it
    value. A row is a `Map`, a document is a `Map` or `List`, and only byte
    data is `Bytes`.
 2. **One catalog.** A name in the catalog names exactly one dataset, whatever
-   dialect created it. Creating a second dataset under a taken name is
-   refused. Every dialect resolves names through the same catalog.
+   dialect created it, and every dialect resolves names through it.
 3. **Lower exactly or refuse.** A lowering either preserves the source
    semantics or refuses with a typed error in the dialect's own error model.
    It never approximates.
-4. **Lowered predicates select the same rows.** When a dialect lowers a
-   predicate into compares, the compares choose exactly the rows the source
-   semantics choose.
-5. **Every dependency is a compare.** Each read that a write depends on
+4. **Every dependency is a compare.** Each read that a write depends on
    appears as a compare in the same transaction, so the transaction commits
    only if what it read still holds
    ([08-transactions.md](08-transactions.md#interactive-transactions)).
-6. **Apply is deterministic.** A lowered transaction applies as a pure
+5. **Apply is deterministic.** A lowered transaction applies as a pure
    function of the range's state, the transaction and the branch
    ([08-transactions.md](08-transactions.md#invariants)).
 
-## SQL
+## The Catalog
 
-### Keys
-
-Every SQL key sits under `sql/`, so one range can hold a table, its rows and
-its description, and one transaction can check and change them together.
+The catalog maps a schema and a name to a dataset:
 
 | Key | Holds |
 |---|---|
-| `sql/c/<table>` | The table's description |
-| `sql/r/<table>\0<primary key>` | One row |
+| `c/<schema>/<name>` | `{ id: Int }`, the dataset's id |
+| `d/<id>/c` | The dataset's description |
+| `d/<id>/r/<primary key>` | One row or document |
+| `d/<id>/i/<index>/<index key>` | One index entry |
 
-A table name holds no NUL, so `\0` ends it. The primary key encodes so that
-byte order is value order:
+A dataset id is allocated once and never reused, so dropping a dataset and
+creating another under its name never mixes their histories, and renaming a
+dataset changes only its catalog entry. A dataset's description, rows and
+indexes share one prefix, so a write that checks its description usually
+stays in one range.
+
+A description is a `Map` in dialect-neutral terms:
+
+```text
+{ kind: Str, primary_key: [Str], columns: [ { name: Str, type: Str, not_null: Bool } ] }
+```
+
+`kind` is `table` or `documents`. A column's `type` is one of `bool`, `int`,
+`float`, `decimal`, `text`, `bytes`, `timestamp`, `date`, `time`, `interval`,
+`uuid` or `json`. A dialect maps its own type names onto these, and any
+dialect can read any dataset through its description. A `documents` dataset
+has one column, `data` of type `json`, and holds documents whose shape may
+change from row to row.
+
+A primary key encodes so that byte order is value order. Each column of the
+key writes a type tag and then its value, so a composite key is the
+concatenation of its columns:
 
 - **Integer:** tag `01`, then the value with its sign bit flipped, big-endian.
 - **Text:** tag `02`, then the bytes with each NUL escaped as `00 FF`, then
   `00 01`, which sorts below every escaped byte.
 
-Other primary key types are refused.
-
-### Rows
-
-A row is a `Map` from column name to value:
-
-| SQL type | Core value |
-|---|---|
-| `INT`, `INTEGER`, `BIGINT`, `INT8` | `Int` |
-| `TEXT`, `VARCHAR` | `Str` |
-| `BOOL`, `BOOLEAN` | `Bool` |
-| `NULL` in any column | `Null` |
-
-A write stores every column, `NULL` as an explicit `Null`. A read treats a
-column the map lacks as `NULL`, so adding a nullable column needs no
-backfill. Every other type, `VARCHAR(n)` included, is refused with SQLSTATE
-`0A000` until it has a row in this table. [16-sql.md](16-sql.md#types) lists
-the types SQL is adding and the core value each lowers to.
-
-Columns are keyed by name, so the same row reads naturally through every
-dialect. Renaming a column is refused until online schema changes exist
-([11-indexes-schema.md](11-indexes-schema.md#schema-changes)).
-
-### Descriptions
-
-A table's description is a `Map`:
-
-```text
-{ name: Str, primary_key: Str, columns: [ { name: Str, type: Str, not_null: Bool } ] }
-```
-
-The catalog is data in the core model, readable by any dialect and by tools.
-
-### Statements
-
-Each statement is one transaction. A statement reads at a snapshot, then
-commits its writes with compares that hold only if what it read is
-unchanged.
-
-| Statement | Compares | Writes |
-|---|---|---|
-| `CREATE TABLE` | The description's key does not exist | The description |
-| `DROP TABLE` | The description's mod version | Deletes the description and the row range |
-| `INSERT` | Each new row's key does not exist | Each row |
-| `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included | Changed and deleted rows |
-| `UPDATE`, `DELETE` with a scan | No version in the table's row range above the snapshot | Changed and deleted rows |
-| `SELECT` | None | None |
-
-A pinned key's compare covers a key the statement found absent, so an insert
-racing an update conflicts instead of slipping past it.
-
-| Outcome | SQLSTATE |
-|---|---|
-| A compare fails because another write landed | `40001` serialization failure |
-| The commit's outcome is unknown | `40003` statement completion unknown |
-| An `INSERT` finds its key taken | `23505` unique violation |
-| A `NOT NULL` column receives `NULL` | `23502` not-null violation |
-| A statement names a table the catalog lacks | `42P01` undefined table |
-| `CREATE TABLE` names a taken name | `42P07` duplicate table |
-| A statement touches more than 1,000 rows | `54000` program limit exceeded |
-| The node cannot read what the statement needs | `57P03` cannot connect now |
-| The statement is outside the supported subset | `0A000` feature not supported |
-
-### Predicates
-
-SQL evaluates `WHERE` with three-valued logic in its logical level. A
-predicate lowers into core compares only when the result is exact: the
-column is `NOT NULL` and the literal's type matches the column's type.
-Otherwise a `NULL` would meet compare rule 4 and refuse where SQL answers
-unknown. A predicate that cannot lower is evaluated by the row engine over
-the snapshot, and invariant 5 still holds through the row range compare.
-
-### Names
-
-SQL resolves a table name through the one catalog. A document table created
-by ingest and a SQL table never share a name: creating either under a taken
-name is refused with `42P07` duplicate table.
-
-### Transport
-
-The Postgres wire protocol is an adapter, so existing clients, drivers and
-tools can connect. It carries the SQL dialect over the simple query protocol,
-with the client token as the password. Nothing below the SQL dialect depends
-on it. BasisDB's native API is its own transaction RPC.
+A dataset with no primary key gets a random 128-bit row id. Other key types
+gain tags as dialects need them.
 
 ## Physical Projections
 
@@ -227,19 +166,16 @@ test that names it.
 
 | Invariant | Property | Where | Status |
 |---|---|---|---|
-| Compare rule 1 | Numbers compare by value | `basisdb-mvcc` property | checked |
+| Compare rule 1 | Numbers compare by value | `basisdb-mvcc` property | pending |
 | Compare rule 4 | Ordering across types is refused and writes nothing | `basisdb-mvcc` tests | checked |
 | Compare rule 5 | An absent field fails every compare | `basisdb-mvcc` tests | checked |
-| Contract 1 | A row written in one dialect reads the same in every dialect | cluster driver | ENG-1208 |
-| Contract 1 | SQL stores rows as typed maps | `basisdb-sqltest` property | ENG-1208 |
+| Contract 1 | A row written in one dialect reads the same in every dialect | cluster driver | checked |
+| Contract 1 | SQL stores rows as typed maps | `basisdb-sqltest` property | checked |
 | Contract 2 | One name names one dataset | cluster driver | ENG-1200 |
 | Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
-| Contract 4 | A lowered predicate selects the rows SQL selects | `basisdb-sqltest` property | ENG-1209 |
-| Contract 5 | A concurrent predicate update conflicts | cluster driver | checked |
-| Contract 5 | A primary key holds at most one row | cluster driver | checked |
-| Contract 6 | Replicas agree on the store at a revision | cluster driver | checked |
-| SQL semantics | SQL answers match SQLite | cluster driver | checked |
-| SQL semantics | SQL transfers conserve the bank's total | cluster driver | checked |
+| Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
+| Contract 4 | A primary key holds at most one row | cluster driver | checked |
+| Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
 
 ## Rationale and Rejected Alternatives
 
@@ -250,17 +186,14 @@ could not target a column, and columnar projections could not derive from
 them. Differential tests compare answers, not layout, so this invariant
 needs its own cross-dialect property.
 
-**Columns keyed by stable ids.** Ids make renames free, but every other
-dialect then sees ids instead of names. Names keep rows readable, and
-renames wait for online schema changes.
-
-**Absent columns instead of explicit `NULL`.** It saves bytes, but a reader
-cannot tell a `NULL` from a column added later. Writes store `Null`, and
-reads accept absence only for columns added after the row.
+**Keys named after the dialect and the table.** `sql/r/<table>` ties a
+dataset's keys to one dialect and to its current name. A rename then
+rewrites every key, and a dropped table's history mixes with a new table of
+the same name. A numeric dataset id under a neutral catalog avoids both.
 
 **Variant order for compares.** One order for everything is simpler, but it
-answers `100 > 10.0` with false. Storage keeps the variant order, and
-compares use value semantics.
+answers `100 > 10.0` with false. The derived order stays for in-memory use,
+and compares use value semantics.
 
 ## Test Contract
 
