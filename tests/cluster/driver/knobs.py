@@ -19,6 +19,7 @@ from typing import NamedTuple
 
 import properties
 from kv import replicas
+from certificates import generate
 
 KNOBS = Path("/knobs")
 MIB = 1 << 20
@@ -65,12 +66,19 @@ def write(node: int, knobs: Knobs) -> None:
         f"{retention}"
         f"[testing]\nwatch_buffer = {knobs.watch_buffer}\n"
     )
+    if os.environ.get("BASISDB_TLS") == "1":
+        lines += (
+            f'\n[tls]\ncertificate = "/certs/node-{node}.crt"\n'
+            f'private_key = "/certs/node-{node}.key"\n'
+            'peer_ca = "/certs/peer-ca.crt"\nclient_ca = "/certs/client-ca.crt"\n'
+        )
     partial = KNOBS / f"node-{node}.toml.partial"
     partial.write_text(lines)
     os.replace(partial, KNOBS / f"node-{node}.toml")
 
 
 def draw_nodes(integer: Draw) -> None:
+    generate(replicas())
     drawn = {node: draw(integer) for node in range(1, len(replicas()) + 1)}
     for node, knobs in drawn.items():
         write(node, knobs)

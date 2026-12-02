@@ -11,6 +11,7 @@
 # Jepsen's verdict.
 #
 #   $1         Seconds of workload, default 60.
+#   BASISDB_TLS   Set to 1 to exercise mutual TLS on both node ports.
 #   WORKLOAD   register (default) or append, as singleton_driver_jepsen takes.
 set -euo pipefail
 
@@ -21,7 +22,13 @@ readonly HERE
 readonly SECONDS_OF_WORKLOAD=${1:-60}
 
 # Compose scoped to a project of its own, so cleanup removes only this run.
-readonly -a COMPOSE=(docker compose -p "basisdb-jepsen-$$" -f "$HERE/config/docker-compose.yaml")
+COMPOSE=(docker compose -p "basisdb-jepsen-$$" -f "$HERE/config/docker-compose.yaml")
+# Enable mutual TLS on both node ports when this run requests it.
+if [[ "${BASISDB_TLS:-0}" == 1 ]]; then
+  COMPOSE+=(-f "$HERE/config/docker-compose.tls.yaml")
+fi
+readonly -a COMPOSE
+
 
 # The replicas, the voters among them, and how often a voter is killed.
 # node-4 boots outside the voter set, and nothing adds it during this run.

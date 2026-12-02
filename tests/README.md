@@ -79,6 +79,21 @@ every replica. Changes to policies take effect when nodes restart. Logical
 expiry is replicated once per period; physical reclamation waits for the
 history watermark and for snapshots and transfers to release old runs.
 
+## Mutual TLS
+
+Run the same smoke and Jepsen workloads with mutual TLS on both HTTP ports:
+
+```sh
+BASISDB_TLS=1 tests/cluster/smoke.sh
+BASISDB_TLS=1 tests/cluster/jepsen.sh 60
+```
+
+The TLS Compose overlay mounts a certificate volume. Before starting nodes,
+the driver generates separate test peer and client CAs, node identities, and
+a client identity. Python and Jepsen verify node names and present the client
+certificate. All certificate material belongs to the test volume and is
+removed with the run. These CAs and identities are for isolated tests only.
+
 ## Fault-injection runs
 
 The same Compose config runs under a fault-injection service, which injects

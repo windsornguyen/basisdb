@@ -9,6 +9,8 @@ import base64
 import http.client
 import json
 import os
+import ssl
+from functools import cache
 from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -64,6 +66,16 @@ class Refused(Exception):
         self.message = message
 
 
+@cache
+def tls_context() -> ssl.SSLContext | None:
+    """Load the configured client identity once, after test certificates exist."""
+    if os.environ.get("BASISDB_TLS") != "1":
+        return None
+    context = ssl.create_default_context(cafile="/certs/peer-ca.crt")
+    context.load_cert_chain("/certs/client.crt", "/certs/client.key")
+    return context
+
+
 def rpc(
     url: str,
     method: str,
@@ -97,7 +109,7 @@ def call(
         },
     )
     try:
-        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        with urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS, context=tls_context()) as response:
             return json.load(response)
     except HTTPError as error:
         try:
@@ -124,7 +136,7 @@ def call(
             {"target": target, "method": method, "details": details},
         )
         raise Unavailable(str(details)) from error
-    except (URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+    except (URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException) as error:
         raise Unavailable(str(error)) from error
 
 

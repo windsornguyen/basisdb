@@ -16,6 +16,7 @@ checks that it still receives every write to its range."""
 import base64
 import http.client
 import json
+import ssl
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,7 @@ from urllib.request import Request, urlopen
 
 import properties
 from kv import (
+    tls_context,
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
     SERVICE,
@@ -104,8 +106,8 @@ def open_watch(url: str, key: str, range_end: str, start: int) -> http.client.HT
         },
     )
     try:
-        return urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS)
-    except (HTTPError, URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+        return urlopen(message, timeout=REQUEST_TIMEOUT_SECONDS, context=tls_context())
+    except (HTTPError, URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException) as error:
         raise Unavailable(str(error)) from error
 
 
@@ -129,7 +131,7 @@ def read_events(
     except TimeoutError:
         # A quiet stream: the watch delivered what it had.
         pass
-    except (ConnectionError, http.client.HTTPException, struct.error) as error:
+    except (ConnectionError, ssl.SSLError, http.client.HTTPException, struct.error) as error:
         if revisions:
             return revisions, None
         raise Unavailable(str(error)) from error

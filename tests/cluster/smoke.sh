@@ -7,6 +7,8 @@
 # Check that an acknowledged write survives a leader kill and a full cluster
 # restart. Run it by hand from any directory, one instance per Docker engine:
 # the cluster's fixed subnet admits only one.
+#
+#   BASISDB_TLS   Set to 1 to exercise mutual TLS on peer and client ports.
 set -euo pipefail
 
 # The directory that holds this script, build.sh and the Compose config.
@@ -14,7 +16,13 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly HERE
 
 # Compose scoped to a project of its own, so cleanup removes only this run.
-readonly -a COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docker-compose.yaml")
+COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docker-compose.yaml")
+# Enable mutual TLS on both node ports when this run requests it.
+if [[ "${BASISDB_TLS:-0}" == 1 ]]; then
+  COMPOSE+=(-f "$HERE/config/docker-compose.tls.yaml")
+fi
+readonly -a COMPOSE
+
 
 # The replicas, and a driver invocation that talks to them once. node-4
 # boots outside the voter set and stays there, so it never leads.

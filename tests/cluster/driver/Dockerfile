@@ -1,5 +1,5 @@
 FROM python:3.12-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends curl jq \
+RUN apt-get update && apt-get install -y --no-install-recommends curl jq openssl \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir hegeltest==0.5.3
 WORKDIR /driver

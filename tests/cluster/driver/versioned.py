@@ -9,6 +9,7 @@ progress, Range at a revision, Txn on the leader, Digest and Watch."""
 import base64
 import http.client
 import json
+import ssl
 import struct
 from collections.abc import Callable, Iterator
 from typing import NamedTuple, TypeVar
@@ -16,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from kv import (
+    tls_context,
     ADMIN,
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
@@ -129,7 +131,7 @@ def watch(
         },
     )
     try:
-        with urlopen(message, timeout=quiet) as response:
+        with urlopen(message, timeout=quiet, context=tls_context()) as response:
             while True:
                 flags, length = struct.unpack(">BI", response.read(5))
                 yield json.loads(response.read(length))
@@ -137,5 +139,5 @@ def watch(
                     return
     except TimeoutError:
         return
-    except (HTTPError, URLError, ConnectionError, http.client.HTTPException, struct.error) as error:
+    except (HTTPError, URLError, ConnectionError, ssl.SSLError, http.client.HTTPException, struct.error) as error:
         raise Unavailable(str(error)) from error
