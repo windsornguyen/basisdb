@@ -426,3 +426,9 @@ message KeyRef {
   uint32 op = 2;
   sint64 offset = 3;
 }
+
+message JsonCheck {
+  string field = 1;
+  bytes value = 2;
+  bool allow_missing = 3;
+}
