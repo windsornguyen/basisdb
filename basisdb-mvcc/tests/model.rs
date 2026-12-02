@@ -109,6 +109,9 @@ fn run(
                 Response::DeleteRange { deleted: doomed.len() as u64 }
             }
             Op::Range { keys, limit } => Response::Range(page(&next, &keys, limit)),
+            Op::CounterAdd { .. } | Op::PutRef { .. } => {
+                unreachable!("model generates literal operations")
+            }
         };
         responses.push(response);
     }

@@ -136,6 +136,8 @@ impl Store {
         if version <= last {
             return Err(Conflict::VersionNotIncreasing { version, last });
         }
+        txn::check_refs(&txn.success)?;
+        txn::check_refs(&txn.failure)?;
         txn::check_writes(&txn.success)?;
         txn::check_writes(&txn.failure)?;
         // Every compare runs, so whether a transaction is refused never depends on compare order.
@@ -144,6 +146,28 @@ impl Store {
             succeeded &= self.holds(compare, last)?;
         }
         let ops = if succeeded { txn.success } else { txn.failure };
+        let (ops, replies) = if txn::needs_resolution(&ops) {
+            let mut resolved = Vec::with_capacity(ops.len());
+            let mut replies = Vec::with_capacity(ops.len());
+            for op in ops {
+                let current = if let Op::CounterAdd { key, .. } = &op {
+                    self.find(&(key.clone(), Reverse(last)))
+                } else {
+                    None
+                };
+                let value = current
+                    .as_ref()
+                    .and_then(|entry| entry.value().as_ref())
+                    .map(|record| &record.value);
+                let (op, reply) = txn::resolve_op(op, value, &replies)?;
+                resolved.push(op);
+                replies.push(reply);
+            }
+            txn::check_writes(&resolved)?;
+            (resolved, replies)
+        } else {
+            (ops, Vec::new())
+        };
         self.check_atomic(&ops, last)?;
         // Readers stop at the published version, so writes at `version` stay
         // invisible until the store below publishes it.
@@ -151,7 +175,14 @@ impl Store {
             Events::Collect => Some(Vec::new()),
             Events::Skip => None,
         };
-        let responses = ops.into_iter().map(|op| self.execute(op, version, &mut events)).collect();
+        let mut replies = replies.into_iter();
+        let responses = ops
+            .into_iter()
+            .map(|op| {
+                let response = self.execute(op, version, &mut events);
+                replies.next().flatten().unwrap_or(response)
+            })
+            .collect();
         let mut events = events.unwrap_or_default();
         // Stable, so the keys one op writes keep their order.
         events.sort_by(|a, b| a.key.cmp(&b.key));
@@ -201,6 +232,7 @@ impl Store {
                 self.write(key, value, version, events);
                 Response::Atomic
             }
+            Op::CounterAdd { .. } | Op::PutRef { .. } => unreachable!("operations were resolved"),
             Op::DeleteRange { keys } => {
                 let live: Vec<Vec<u8>> = self
                     .newest(versioned(&keys), version)
