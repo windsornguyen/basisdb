@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
+import encryption
 import properties
 from certificates import generate
 from kv import replicas
@@ -51,7 +52,7 @@ def draw(integer: Draw) -> Knobs:
 
 def write(node: int, knobs: Knobs) -> None:
     """Write the node's file whole, so a node never starts from half of it."""
-    retention = ""
+    retention = 'run_store_dir = "/runs"\n' if os.environ.get("BASISDB_ENCRYPTION") == "1" else ""
     if os.environ.get("BASISDB_RETENTION") == "1":
         retention = (
             'run_store_dir = "/runs"\n'
@@ -66,6 +67,8 @@ def write(node: int, knobs: Knobs) -> None:
         f"{retention}"
         f"[testing]\nwatch_buffer = {knobs.watch_buffer}\n"
     )
+    if os.environ.get("BASISDB_ENCRYPTION") == "1":
+        lines += '\n[encryption]\nkey_file = "/keys/cluster.key"\n'
     if os.environ.get("BASISDB_TLS") == "1":
         lines += (
             f'\n[tls]\ncertificate = "/certs/node-{node}.crt"\n'
@@ -79,6 +82,7 @@ def write(node: int, knobs: Knobs) -> None:
 
 def draw_nodes(integer: Draw) -> None:
     generate(replicas())
+    encryption.generate()
     drawn = {node: draw(integer) for node in range(1, len(replicas()) + 1)}
     for node, knobs in drawn.items():
         write(node, knobs)

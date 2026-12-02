@@ -17,6 +17,7 @@ from itertools import count
 from threading import Lock, Thread
 from typing import NamedTuple
 
+import encryption
 import hegel
 import properties
 from checks import agree, check_agreement
@@ -162,6 +163,7 @@ class LivenessRules:
         }
         self.check_members(key, revision, deliveries)
         self.check_retention()
+        encryption.verify()
 
     def write_within_bound(self, key: bytes) -> int | None:
         """The revision of a put that commits within the bound, freeing the
@@ -171,7 +173,7 @@ class LivenessRules:
         def commit() -> bool:
             outcome["attempts"] += 1
             try:
-                request = {"success": [{"requestPut": {"key": b64(key), "value": b64(b"live")}}]}
+                request = {"success": [{"requestPut": {"key": b64(key), "value": b64(encryption.probe_value())}}]}
                 outcome["revision"] = int(run(0, lambda url: txn(url, request), key)["revision"])
                 return True
             except Unavailable as error:

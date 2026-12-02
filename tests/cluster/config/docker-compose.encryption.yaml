@@ -1,0 +1,26 @@
+# Cluster keys are mounted separately from the database volumes inspected by the driver.
+x-encrypted: &encrypted
+  volumes: [encryption-keys:/keys:ro, runs:/runs]
+
+services:
+  node-1:
+    <<: *encrypted
+  node-2:
+    <<: *encrypted
+  node-3:
+    <<: *encrypted
+  node-4:
+    <<: *encrypted
+  driver:
+    environment:
+      BASISDB_ENCRYPTION: "1"
+    volumes:
+      - encryption-keys:/keys
+      - node-1:/encrypted-volumes/node-1:ro
+      - node-2:/encrypted-volumes/node-2:ro
+      - node-3:/encrypted-volumes/node-3:ro
+      - node-4:/encrypted-volumes/node-4:ro
+      - runs:/encrypted-volumes/runs:ro
+volumes:
+  encryption-keys:
+  runs:

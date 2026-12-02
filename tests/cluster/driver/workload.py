@@ -18,6 +18,7 @@ from threading import Lock
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+import encryption
 import hegel
 import properties
 from bank import BankRules
@@ -502,6 +503,7 @@ def smoke(arguments: list[str]) -> None:
                 continue
             if not matches(replica, acknowledged):
                 raise SystemExit("a serving leader lost the acknowledged smoke write")
+            encryption.verify()
             print(f"Replica {replica.node_id} returned the acknowledged write", flush=True)
             return
         except Unavailable:
