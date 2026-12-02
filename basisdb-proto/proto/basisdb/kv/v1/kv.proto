@@ -290,15 +290,20 @@ message AtomicOp {
     // Add an exact eight-byte little-endian unsigned param to an eight-byte
     // counter (zero if missing). Overflow and invalid counters abort the Txn.
     MUTATION_ADD_U64_CHECKED = 5;
+    // Update an existing JSON object using json_update.
+    MUTATION_UPDATE_JSON = 6;
   }
   bytes key = 1;
   Mutation mutation = 2;
   bytes param = 3;
+  JsonUpdate json_update = 4;
 }
 
 message AtomicOpResult {
   // The new counter value, present only for MUTATION_ADD_U64_CHECKED.
   optional uint64 counter = 1;
+  // Present when a JSON update supplies a maximum field.
+  optional uint64 maximum = 2;
 }
 
 message Compare {
@@ -451,3 +456,6 @@ message ValuePatch {
   uint32 op = 1;
   uint32 at = 2;
 }
+
+// An existing-object check failed, before the transaction wrote anything.
+message JsonGuardFailed {}
