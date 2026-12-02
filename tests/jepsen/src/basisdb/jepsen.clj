@@ -29,7 +29,7 @@
            (java.security KeyStore)
            (java.security.cert CertificateFactory)
            (javax.net.ssl SSLContext KeyManagerFactory TrustManagerFactory)
-           (java.util Base64))
+           (java.util Arrays Base64))
   (:gen-class))
 
 (def dir "/opt/basisdb")
@@ -265,7 +265,7 @@
   (let [request {:key (.encodeToString (Base64/getEncoder)
                                        (.getBytes ^String prefix StandardCharsets/UTF_8))}]
     (:clientId
-     (with-leader-retry! test leader
+     (with-leader-retry! test leader prefix
        (fn [node]
          (rpc! test node "RegisterSession" request))))))
 
@@ -273,27 +273,41 @@
   [test node]
   (rpc! test node "Status" {}))
 
+(defn- range-mode
+  "Status reports half-open ranges ordered by their raw byte keys."
+  [status ^bytes key]
+  (let [decoder (Base64/getDecoder)]
+    (some (fn [{:keys [startKey endKey mode]}]
+            (let [start (.decode decoder ^String (or startKey ""))
+                  end   (.decode decoder ^String (or endKey ""))]
+              (when (and (not (pos? (Arrays/compareUnsigned start key)))
+                         (or (zero? (alength end))
+                             (neg? (Arrays/compareUnsigned key end))))
+                mode)))
+          (:ranges status))))
+
 (defn current-leader
-  [test]
-  (some (fn [node]
-          (try+
-            (when (= "leader" (:mode (status! test node)))
-              node)
-            (catch [:type ::rpc-error] _
-              nil)))
-        (:nodes test)))
+  [test ^String prefix]
+  (let [key (.getBytes prefix StandardCharsets/UTF_8)]
+    (some (fn [node]
+            (try+
+              (when (= "leader" (range-mode (status! test node) key))
+                node)
+              (catch [:type ::rpc-error] _
+                nil)))
+          (:nodes test))))
 
 (defn await-leader!
-  [test]
+  [test prefix]
   (loop [attempts 100]
-    (if-let [leader (current-leader test)]
+    (if-let [leader (current-leader test prefix)]
       leader
       (if (pos? attempts)
         (do
           (Thread/sleep 100)
           (recur (dec attempts)))
         (throw+ {:type    ::no-leader
-                 :message "no BasisDB Raft leader elected"})))))
+                 :message "no BasisDB Raft leader elected for the workload range"})))))
 
 (defn not-leader?
   "Whether e is a follower's refusal, which carries a NotLeader error detail."
@@ -339,9 +353,9 @@
        :example (first exceptions)})))
 
 (defn with-leader-retry!
-  [test leader f]
+  [test leader prefix f]
   (loop [attempts 20]
-    (let [node (or @leader (await-leader! test))
+    (let [node (or @leader (await-leader! test prefix))
           result (try+
                    {:type ::ok
                     :value (f node)}
@@ -349,7 +363,8 @@
                      {:type ::error
                       :error e}))]
       (if (= ::ok (:type result))
-        (:value result)
+        (do (reset! leader node)
+            (:value result))
         (let [error (:error result)]
           (if (and (pos? attempts) (recoverable-rpc-error? error))
             (do
@@ -359,7 +374,7 @@
 
 (defn get-value!
   [test leader k]
-  (with-leader-retry! test leader
+  (with-leader-retry! test leader kv-prefix
     (fn [node]
       (rpc! test node "Get" {:namespace kv-namespace
                              :key       (kv-key k)}))))
@@ -376,7 +391,7 @@
 (defn put-value!
   [test leader session sequence k value preconditions]
   (let [op-sequence (next-sequence! sequence)]
-    (with-leader-retry! test leader
+    (with-leader-retry! test leader kv-prefix
       (fn [node]
         (put-value-with-sequence! test node session op-sequence k value preconditions)))))
 
@@ -453,7 +468,7 @@
   []
   (nemesis/node-start-stopper
     (fn [test _nodes]
-      (current-leader test))
+      (current-leader test kv-prefix))
     (fn [test node]
       (db/kill! (:db test) test node)
       [:killed node])
