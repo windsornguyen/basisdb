@@ -37,6 +37,17 @@ struct ConfigFile {
     auth: Option<AuthSection>,
     #[serde(default, skip_serializing_if = "TestingSection::is_default")]
     testing: TestingSection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls: Option<TlsSection>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TlsSection {
+    certificate: std::path::PathBuf,
+    private_key: std::path::PathBuf,
+    peer_ca: std::path::PathBuf,
+    client_ca: std::path::PathBuf,
 }
 
 /// Limits that only a test moves from their defaults, to their extremes, so
@@ -245,11 +256,30 @@ pub(crate) fn load_node_config(path: &Path) -> Result<NodeConfig> {
     let contents = fs::read_to_string(path)
         .into_diagnostic()
         .with_context(|| format!("reading configuration from `{}`", path.display()))?;
-    parse_node_config(&contents).with_context(|| format!("parsing `{}`", path.display()))
+    parse_node_config_at(&contents, path.parent().unwrap_or(Path::new(".")))
+        .with_context(|| format!("parsing `{}`", path.display()))
 }
 
 fn parse_node_config(contents: &str) -> Result<NodeConfig> {
+    parse_node_config_at(contents, Path::new("."))
+}
+
+fn parse_node_config_at(contents: &str, base: &Path) -> Result<NodeConfig> {
     let config: ConfigFile = toml::from_str(contents).into_diagnostic()?;
+    let tls = config
+        .tls
+        .as_ref()
+        .map(|tls| {
+            basisdb_node::TlsConfig::load(
+                &base.join(&tls.certificate),
+                &base.join(&tls.private_key),
+                &base.join(&tls.peer_ca),
+                &base.join(&tls.client_ca),
+            )
+            .map(std::sync::Arc::new)
+            .map_err(|error| miette::miette!("{error:#}"))
+        })
+        .transpose()?;
     let slot = slot(config.node.id)?;
     let client_addr = resolve_peer_addr(&config.node.host, config.node.client_port)?;
     let raft_addr = resolve_peer_addr(&config.node.host, config.node.raft_port)?;
@@ -292,7 +322,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         return Err(miette::miette!("prefix retention requires storage.run_store_dir"));
     }
     Ok(NodeConfig {
-        tls: None,
+        tls,
         slot,
         listen,
         client_addr,
@@ -447,6 +477,29 @@ mod props;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_partial_tls_configuration() {
+        let config = format!(
+            "{}\n[tls]\ncertificate = \"missing.pem\"\n",
+            include_str!("../../basisdb.example.toml")
+        );
+        assert!(parse_node_config(&config).is_err());
+    }
+
+    #[test]
+    fn resolve_tls_files_from_the_configuration_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        let contents = format!(
+            "{}\n[tls]\ncertificate = \"certificate.pem\"\nprivate_key = \"key.pem\"\npeer_ca = \"peers.pem\"\nclient_ca = \"clients.pem\"\n",
+            include_str!("../../basisdb.example.toml")
+        );
+        fs_err::write(&path, contents).unwrap();
+        let error = load_node_config(&path).unwrap_err();
+        let expected = dir.path().join("certificate.pem").display().to_string();
+        assert!(error.chain().any(|cause| cause.to_string().contains(&expected)), "{error:?}");
+    }
 
     #[test]
     fn invariant_startup_requires_a_configuration_file() {

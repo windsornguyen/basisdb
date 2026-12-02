@@ -22,6 +22,14 @@ data_dir = "./basisdb-data"
 [durability]
 disk = "stable"
 
+# Enable mutual TLS on both HTTP ports. Paths are relative to this file.
+# Node certificates need serverAuth and clientAuth, and IP SANs for advertised addresses.
+# [tls]
+# certificate = "certs/node.crt"
+# private_key = "certs/node.key"
+# peer_ca = "certs/peer-ca.crt"
+# client_ca = "certs/client-ca.crt"
+
 [cluster]
 raft_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 peers = [
