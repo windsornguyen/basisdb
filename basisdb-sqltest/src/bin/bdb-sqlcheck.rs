@@ -4,13 +4,18 @@
 //===----------------------------------------------------------------------===//
 
 //! `bdb-sqlcheck`: runs generated SQL on BasisDB and an oracle and reports
-//! the first statement where they disagree.
+//! the first statement where they disagree, runs one statement for the
+//! fault-injection driver, or runs sqllogictest files and reports how many
+//! records pass.
 #![allow(clippy::print_stdout, clippy::exit)]
+
+use std::path::PathBuf;
 
 use basisdb_sqltest::engine::{Engine, InProcess, Pg, Sqlite};
 use basisdb_sqltest::exec::exec;
+use basisdb_sqltest::slt::{self, Reasons, Summary};
 use basisdb_sqltest::{Verdict, check};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -50,6 +55,25 @@ enum Command {
         target: String,
         sql: String,
     },
+    /// Run sqllogictest files and print, per file, how many records passed,
+    /// failed and were refused as unsupported.
+    ///
+    /// Exits 0 whatever the pass rate, since it measures and does not gate.
+    Slt {
+        #[arg(long, value_enum, default_value = "in-process")]
+        target: SltTarget,
+        /// How many refusal reasons to list, most frequent first.
+        #[arg(long, default_value_t = 10)]
+        reasons: usize,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+/// Where sqllogictest files run. Only the in-process session exists today.
+#[derive(Clone, Copy, ValueEnum)]
+enum SltTarget {
+    InProcess,
 }
 
 fn engine(spec: &str) -> Result<Box<dyn Engine>> {
@@ -70,7 +94,19 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&answer).into_diagnostic()?);
             std::process::exit(i32::from(!answer.ok))
         }
+        Command::Slt { target: SltTarget::InProcess, reasons, files } => run_slt(&files, reasons),
     }
+}
+
+fn run_slt(files: &[PathBuf], top: usize) -> Result<()> {
+    let mut reasons = Reasons::new();
+    let mut reports = Vec::with_capacity(files.len());
+    for path in files {
+        let report = slt::run_file(path, &mut reasons).into_diagnostic()?;
+        reports.push((path.display().to_string(), report));
+    }
+    print!("{}", Summary { files: &reports, reasons: &reasons, top });
+    Ok(())
 }
 
 fn diff(target: &str, oracle: &str, seed: u64, steps: usize, prefix: &str) -> Result<()> {

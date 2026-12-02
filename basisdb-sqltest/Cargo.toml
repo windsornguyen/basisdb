@@ -18,6 +18,7 @@ name = "bdb-sqlcheck"
 path = "src/bin/bdb-sqlcheck.rs"
 
 [dependencies]
+basisdb-core = { workspace = true }
 basisdb-mvcc = { workspace = true }
 basisdb-sql = { workspace = true }
 clap = { workspace = true }
@@ -26,6 +27,7 @@ rand = "0.8"
 serde = { workspace = true }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = { workspace = true }
+sqllogictest = "0.29"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-postgres = "0.7"
