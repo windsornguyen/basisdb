@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import properties
-from kv import replicas
 from certificates import generate
+from kv import replicas
 
 KNOBS = Path("/knobs")
 MIB = 1 << 20

@@ -27,7 +27,6 @@ from urllib.request import Request, urlopen
 
 import properties
 from kv import (
-    tls_context,
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
     SERVICE,
@@ -38,6 +37,7 @@ from kv import (
     leader,
     rpc,
     span,
+    tls_context,
 )
 
 HEAD = base64.b64encode(b"s/head").decode()

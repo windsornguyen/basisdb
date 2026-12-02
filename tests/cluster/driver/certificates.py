@@ -14,7 +14,7 @@ CERTS = Path("/certs")
 
 
 def openssl(*args: str) -> None:
-    result = subprocess.run(["openssl", *args], capture_output=True, text=True)
+    result = subprocess.run(["openssl", *args], capture_output=True, text=True, check=False)
     if result.returncode:
         raise RuntimeError(result.stderr.strip())
 

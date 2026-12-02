@@ -17,7 +17,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from kv import (
-    tls_context,
     ADMIN,
     CLIENT_TOKEN,
     REQUEST_TIMEOUT_SECONDS,
@@ -28,6 +27,7 @@ from kv import (
     range_status,
     rpc,
     slot,
+    tls_context,
 )
 
 # With a range end of one NUL byte, a range covers every key from its start.
