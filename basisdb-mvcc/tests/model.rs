@@ -155,6 +155,9 @@ fn run(
                 Response::DeleteRange { deleted: doomed.len() as u64 }
             }
             Op::Range { keys, limit } => Response::Range(page(&next, &keys, limit)),
+            Op::JsonUpdate { .. } | Op::PutRefPatched { .. } => {
+                unreachable!("model does not generate JSON updates")
+            }
         };
         responses.push(response);
     }

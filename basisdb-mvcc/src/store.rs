@@ -150,7 +150,7 @@ impl Store {
             let mut resolved = Vec::with_capacity(ops.len());
             let mut replies = Vec::with_capacity(ops.len());
             for op in ops {
-                let current = if let Op::CounterAdd { key, .. } = &op {
+                let current = if let Some(key) = op.resolution_input() {
                     self.find(&(key.clone(), Reverse(last)))
                 } else {
                     None
@@ -232,7 +232,10 @@ impl Store {
                 self.write(key, value, version, events);
                 Response::Atomic
             }
-            Op::CounterAdd { .. } | Op::PutRef { .. } => unreachable!("operations were resolved"),
+            Op::CounterAdd { .. }
+            | Op::PutRef { .. }
+            | Op::JsonUpdate { .. }
+            | Op::PutRefPatched { .. } => unreachable!("operations were resolved"),
             Op::DeleteRange { keys } => {
                 let live: Vec<Vec<u8>> = self
                     .newest(versioned(&keys), version)
