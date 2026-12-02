@@ -54,7 +54,9 @@ fn compare_of(compare: &basisdb_mvcc::Compare) -> Result<WireCompare, KvError> {
         Target::Version(version) => {
             (compare::Target::TARGET_VERSION, TargetUnion::Version(version))
         }
-        Target::Value(_) => return Err(KvError::Internal("SQL never compares values".into())),
+        Target::Value(_) | Target::Field { .. } => {
+            return Err(KvError::Internal("SQL never compares values".into()));
+        }
     };
     let result = match compare.result {
         CompareResult::Equal => compare::Result::RESULT_EQUAL,
