@@ -65,7 +65,11 @@ pub(crate) struct Capped {
 
 impl Capped {
     pub(crate) fn new(inner: TcpListener, connections: usize) -> Self {
-        Self { inner, slots: Arc::new(Semaphore::new(connections)) }
+        Self::with_slots(inner, Arc::new(Semaphore::new(connections)))
+    }
+
+    pub(crate) fn with_slots(inner: TcpListener, slots: Arc<Semaphore>) -> Self {
+        Self { inner, slots }
     }
 
     /// The connection slots, for a test to learn when a closed connection frees one.

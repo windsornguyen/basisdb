@@ -25,7 +25,7 @@ basisdb-storage = { workspace = true }
 basisdb-wal = { workspace = true }
 basisdb-proto = { workspace = true }
 basisdb-sql = { workspace = true }
-connectrpc = { workspace = true, features = ["axum", "client"] }
+connectrpc = { workspace = true, features = ["axum", "client-tls"] }
 fs-err = { workspace = true }
 futures-util = { workspace = true }
 getrandom = { version = "0.3.4", features = ["std"] }
@@ -43,8 +43,12 @@ subtle = "2.6.1"
 rustix = { workspace = true }
 tokio = { workspace = true }
 url = "2.5.9"
+rustls = "0.23.46"
+tokio-rustls = "0.26.6"
+tokio-util = "0.7.18"
 
 [dev-dependencies]
 base64 = { workspace = true }
 hegeltest = { workspace = true }
+rcgen = "0.14.7"
 tempfile = { workspace = true }
