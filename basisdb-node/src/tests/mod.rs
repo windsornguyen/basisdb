@@ -51,6 +51,7 @@ mod store_model;
 mod streams;
 mod table_cache;
 mod tables;
+mod tls;
 mod unknown_sender;
 mod versioned;
 mod watch;
