@@ -7,6 +7,9 @@ syntax = "proto3";
 
 package basisdb.kv.v1;
 
+import "basisdb/kv/v1/path.proto";
+import "basisdb/kv/v1/value.proto";
+
 // KvService is BasisDB's first implemented source dialect. The target
 // architecture lowers it through the shared transaction IR into point storage.
 service KvService {
@@ -212,6 +215,8 @@ message KeyValue {
   uint64 mod_revision = 4;
   // Number of writes since the key was last created. A delete resets it.
   uint64 version = 5;
+  // Set for document values. Byte values retain the existing value field.
+  TypedValue typed_value = 6;
 }
 
 message RangeRequest {
@@ -242,6 +247,8 @@ message PutOp {
   bytes value = 2;
   // Return the previous key-value pair, if any.
   bool prev_kv = 3;
+  // Mutually exclusive with a nonempty value.
+  TypedValue typed_value = 4;
 }
 
 message PutOpResult {
@@ -308,6 +315,10 @@ message Compare {
   }
   // When set, the compare must hold for every key in [key, range_end).
   bytes range_end = 8;
+  // Only TARGET_VALUE accepts a path. An empty path selects the whole value.
+  repeated PathSegment path = 9;
+  // A typed TARGET_VALUE operand, mutually exclusive with target_union.
+  TypedValue typed_value = 10;
 }
 
 message Op {
