@@ -77,13 +77,27 @@ type Client struct {
 // New returns a client for the nodes at the given client URLs, such as
 // http://10.0.0.1:19090, presenting token as its bearer credential.
 func New(nodes []string, token string) (*Client, error) {
+	return NewWithHTTPClient(nodes, token, &http.Client{})
+}
+
+// NewWithHTTPClient uses a copy of httpClient, including its TLS identity and
+// trust roots, while adding bearer authentication to every RPC and watch.
+func NewWithHTTPClient(nodes []string, token string, httpClient *http.Client) (*Client, error) {
 	if len(nodes) == 0 {
 		return nil, ErrNoNodes
 	}
-	transport := bearer{token: token, next: http.DefaultTransport}
+	if httpClient == nil {
+		return nil, errors.New("HTTP client is required")
+	}
+	configured := *httpClient
+	next := configured.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	configured.Transport = bearer{token: token, next: next}
 	return &Client{
 		nodes:   append([]string(nil), nodes...),
-		http:    &http.Client{Transport: transport},
+		http:    &configured,
 		leaders: map[uint64]string{},
 		kv:      map[string]kvv1connect.KvServiceClient{},
 	}, nil
