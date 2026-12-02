@@ -278,3 +278,30 @@ fn absent_field_fails_every_compare() {
         }
     }
 }
+
+/// Invariant: floats compare as numbers among themselves, so equality stays
+/// transitive across ints and floats: -0 equals +0, as both equal Int 0.
+/// Witness: every pair of edge floats, signed zeros and NaNs included,
+/// against IEEE order with NaNs placed by the total order.
+#[test]
+fn floats_compare_as_numbers() {
+    let edges = [-f64::NAN, f64::NEG_INFINITY, -1.5, -0.0, 0.0, 1.5, f64::INFINITY, f64::NAN];
+    for a in edges {
+        for b in edges {
+            let ordering = a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b));
+            for result in RESULTS {
+                let stored = Value::Float(OrderedF64::new(a));
+                let target = Target::Value(Value::Float(OrderedF64::new(b)));
+                let context = format!("{a} {result:?} {b}");
+                assert_eq!(
+                    holds(stored, target, result),
+                    Ok(passes(ordering, result)),
+                    "{context}"
+                );
+            }
+        }
+    }
+    let zero = |x: f64| Value::Float(OrderedF64::new(x));
+    assert_eq!(holds(zero(-0.0), Target::Value(Value::Int(0)), CompareResult::Equal), Ok(true));
+    assert_eq!(holds(zero(0.0), Target::Value(Value::Int(0)), CompareResult::Equal), Ok(true));
+}

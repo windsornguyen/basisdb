@@ -155,11 +155,18 @@ fn order(stored: &Value, target: &Value) -> Result<Ordering, Conflict> {
     match (stored, target) {
         (Value::Int(int), Value::Float(float)) => Ok(order_numbers(*int, float.get())),
         (Value::Float(float), Value::Int(int)) => Ok(order_numbers(*int, float.get()).reverse()),
+        (Value::Float(a), Value::Float(b)) => Ok(order_floats(a.get(), b.get())),
         _ if std::mem::discriminant(stored) == std::mem::discriminant(target) => {
             Ok(stored.cmp(target))
         }
         _ => Err(Conflict::Unordered { stored: stored.kind(), target: target.kind() }),
     }
+}
+
+/// How two floats order as numbers, so -0 equals +0 as both equal Int 0.
+/// A NaN keeps the total order: negative below every number, positive above.
+fn order_floats(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
 }
 
 /// How `int` orders against `float`, by exact numeric value.
