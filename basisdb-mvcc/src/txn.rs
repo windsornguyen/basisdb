@@ -42,6 +42,11 @@ pub enum Target {
     Create(Version),
     Mod(Version),
     Value(Value),
+    /// Compare a selected document field, preserving absent fields.
+    Field {
+        path: Vec<crate::PathSeg>,
+        value: Value,
+    },
 }
 
 /// How the field must order against the target.
@@ -109,7 +114,11 @@ impl Compare {
     /// revision 0, and fails every value compare.
     pub fn holds(&self, found: Option<(Version, &Record)>) -> bool {
         let ordering = match (&self.target, found) {
-            (Target::Value(_), None) => return false,
+            (Target::Value(_) | Target::Field { .. }, None) => return false,
+            (Target::Field { path, value }, Some((_, record))) => {
+                let Some(found) = record.value.get(path) else { return false };
+                found.cmp(value)
+            }
             (Target::Value(expected), Some((_, record))) => record.value.cmp(expected),
             (Target::Version(expected), found) => {
                 found.map_or(0, |(_, record)| record.version).cmp(expected)

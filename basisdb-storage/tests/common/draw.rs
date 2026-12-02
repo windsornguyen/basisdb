@@ -33,12 +33,19 @@ pub fn version(tc: &TestCase, min: Version, max: Version) -> Version {
 /// Few distinct values, so value compares sometimes hold, and sometimes a
 /// value near the size limit, so an append can stop fitting.
 pub fn value(tc: &TestCase) -> Value {
-    match index(tc, 5) {
+    match index(tc, 6) {
         0 => Value::Null,
         1 => Value::Int(tc.draw(gs::integers::<i64>().min_value(-1).max_value(1))),
         2 => Value::Bytes(vec![u8::try_from(index(tc, 1)).unwrap_or(0)]),
         3 => Value::Float(OrderedF64::new([-0.0, 0.0, f64::NAN][index(tc, 2)])),
         4 => Value::Bytes(vec![7; MAX_VALUE_BYTES - index(tc, 8)]),
+        5 => Value::Map(std::collections::BTreeMap::from([(
+            "account".to_owned(),
+            Value::Map(std::collections::BTreeMap::from([(
+                "balance".to_owned(),
+                Value::Int(version(tc, 0, 20).cast_signed()),
+            )])),
+        )])),
         _ => Value::List(vec![Value::Str("x".to_owned())]),
     }
 }
@@ -94,6 +101,17 @@ fn compare(tc: &TestCase, last: Version) -> Compare {
         1 => Target::Create(version(tc, 0, last + 1)),
         2 => Target::Mod(version(tc, 0, last + 1)),
         _ => Target::Value(value(tc)),
+    };
+    let target = if tc.draw(gs::booleans()) {
+        Target::Field {
+            path: vec![
+                basisdb_mvcc::PathSeg::Key("account".to_owned()),
+                basisdb_mvcc::PathSeg::Key("balance".to_owned()),
+            ],
+            value: value(tc),
+        }
+    } else {
+        target
     };
     Compare { keys: range(tc), target, result: result(tc) }
 }

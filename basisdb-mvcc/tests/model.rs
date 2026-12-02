@@ -23,8 +23,8 @@ use hegel::generators as gs;
 
 use basisdb_mvcc::{
     Compare, CompareResult, Conflict, Event, Events, KeyRange, KeyValue, MAX_VALUE_BYTES, Mutation,
-    Op, OrderedF64, Page, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value, Version,
-    VersionError,
+    Op, OrderedF64, Page, PathSeg, Pin, Record, Response, Store, Target, Txn, TxnOutcome, Value,
+    Version, VersionError,
 };
 
 // Few keys, so transactions collide on keys and compares often hold.
@@ -118,7 +118,7 @@ fn holds(state: &State, compare: &Compare) -> bool {
         state.iter().filter(|(key, _)| compare.keys.contains(*key)).map(|(_, kv)| kv).collect();
     if found.is_empty() {
         let ordering = match &compare.target {
-            Target::Value(_) => return false,
+            Target::Value(_) | Target::Field { .. } => return false,
             Target::Version(expected) | Target::Create(expected) | Target::Mod(expected) => {
                 0.cmp(expected)
             }
@@ -127,6 +127,23 @@ fn holds(state: &State, compare: &Compare) -> bool {
     }
     found.into_iter().all(|kv| {
         let ordering = match &compare.target {
+            Target::Field { path, value } => {
+                let mut selected = &kv.record.value;
+                for segment in path {
+                    selected = match (selected, segment) {
+                        (Value::Map(fields), PathSeg::Key(key)) => match fields.get(key) {
+                            Some(found) => found,
+                            None => return false,
+                        },
+                        (Value::List(values), PathSeg::Index(index)) => match values.get(*index) {
+                            Some(found) => found,
+                            None => return false,
+                        },
+                        _ => return false,
+                    };
+                }
+                selected.cmp(value)
+            }
             Target::Value(expected) => kv.record.value.cmp(expected),
             Target::Version(expected) => kv.record.version.cmp(expected),
             Target::Create(expected) => kv.record.create_revision.cmp(expected),
@@ -183,11 +200,18 @@ fn draw_version(tc: &TestCase, min: Version, max: Version) -> Version {
 
 /// Few distinct values, so value compares sometimes hold.
 fn draw_value(tc: &TestCase) -> Value {
-    match draw_index(tc, 4) {
+    match draw_index(tc, 5) {
         0 => Value::Null,
         1 => Value::Int(tc.draw(gs::integers::<i64>().min_value(-1).max_value(1))),
         2 => Value::Bytes(vec![draw_index(tc, 1)]),
         3 => Value::Float(OrderedF64::new([-0.0, 0.0, f64::NAN][usize::from(draw_index(tc, 2))])),
+        4 => Value::Map(BTreeMap::from([(
+            "account".to_owned(),
+            Value::Map(BTreeMap::from([(
+                "balance".to_owned(),
+                Value::Int(i64::from(draw_index(tc, 20))),
+            )])),
+        )])),
         _ => Value::List(vec![Value::Str("x".to_owned())]),
     }
 }
@@ -290,6 +314,17 @@ fn draw_compare(tc: &TestCase, latest: &State, last: Version) -> Compare {
         (1, _) => Target::Create(draw_version(tc, 0, last + 1)),
         (2, _) => Target::Mod(draw_version(tc, 0, last + 1)),
         _ => Target::Value(draw_value(tc)),
+    };
+    let target = if tc.draw(gs::booleans()) {
+        let path = match draw_index(tc, 3) {
+            0 => vec![],
+            1 => vec![PathSeg::Key("account".to_owned()), PathSeg::Key("balance".to_owned())],
+            2 => vec![PathSeg::Index(0)],
+            _ => vec![PathSeg::Key("absent".to_owned())],
+        };
+        Target::Field { path, value: draw_value(tc) }
+    } else {
+        target
     };
     let result =
         if copy && tc.draw(gs::booleans()) { CompareResult::Equal } else { draw_result(tc) };
