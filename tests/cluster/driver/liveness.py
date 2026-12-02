@@ -276,10 +276,17 @@ class LivenessRules:
     def check_joining_node(group: Members) -> None:
         """Node 4 follows the configuration the range's leader committed for it."""
         url = replicas()[JOINING_NODE - 1]
-        try:
-            response = rpc(url, "Membership", {"rangeId": str(group.range_id)}, service=ADMIN)
-        except Unavailable:
-            response = None
+        response = None
+
+        def answered() -> bool:
+            nonlocal response
+            try:
+                response = rpc(url, "Membership", {"rangeId": str(group.range_id)}, service=ADMIN)
+                return True
+            except Unavailable:
+                return False
+
+        until(BOUND_SECONDS, answered)
         own = response and (
             sorted(slot(node) for node in response.get("voters", [])),
             sorted(slot(node) for node in response.get("learners", [])),
