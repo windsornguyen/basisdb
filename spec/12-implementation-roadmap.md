@@ -142,7 +142,8 @@ Exit tests:
 Prove the IR with relational and key-value workloads. The bar for SQL is
 replacing Postgres for Dedalus's own services, so that BasisDB can host our own
 databases. That takes PostgreSQL semantics and the wire-protocol fidelity that
-ORMs and migration tools rely on, not only a parser and planner.
+ORMs and migration tools rely on, not only a parser and planner. [16-sql.md](16-sql.md)
+sets the levels and their exits.
 
 Deliver:
 

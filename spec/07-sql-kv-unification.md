@@ -30,11 +30,13 @@ down is shared, and no dialect adds a private format below it.
 ### Values
 
 ```text
-Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map
+Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map | Decimal
 ```
 
 `Map` keys are strings, kept sorted. `Bytes` holds byte data the client gave
-as bytes and nothing else.
+as bytes and nothing else. `Decimal` is an exact, arbitrary-precision
+decimal. It follows `Map` because it was added last, and new variants only
+ever append, so the storage order of existing data never changes.
 
 Values have a **storage order**: variant first, in the order above, then
 contents. Keys, sorted runs and indexes use it, where any total order works.
@@ -60,8 +62,8 @@ field of its value by path.
 
 A value compare evaluates `stored <op> target` with these rules:
 
-1. **Numbers compare by value.** `Int` and `Float`, in any pairing, compare
-   as numbers, exactly. An `i64` above 2^53 is never rounded through `f64`,
+1. **Numbers compare by value.** `Int`, `Float` and `Decimal`, in any
+   pairing, compare as numbers, exactly. An `i64` above 2^53 is never rounded through `f64`,
    and `-0.0` equals `+0.0`, as both equal `Int(0)`. NaNs follow the float
    total order: negative NaN below every number, positive NaN above.
 2. **Other same variants compare by contents.** Strings compare bytewise,
@@ -140,7 +142,8 @@ A row is a `Map` from column name to value:
 A write stores every column, `NULL` as an explicit `Null`. A read treats a
 column the map lacks as `NULL`, so adding a nullable column needs no
 backfill. Every other type, `VARCHAR(n)` included, is refused with SQLSTATE
-`0A000` until it has a row in this table.
+`0A000` until it has a row in this table. [16-sql.md](16-sql.md#types) lists
+the types SQL is adding and the core value each lowers to.
 
 Columns are keyed by name, so the same row reads naturally through every
 dialect. Renaming a column is refused until online schema changes exist

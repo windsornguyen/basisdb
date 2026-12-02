@@ -85,6 +85,15 @@ A definite refusal ends an attempt. The retry is a new attempt with a new
 identity and a new timestamp. A client session deduplicates retries of one
 logical request across attempts.
 
+Exactly one layer retries. The client library retries refusals that mean a
+node or leader is unavailable, within a budget of a tenth of its requests, and
+callers above it never retry them again. Conflicts never meet a budget, since
+dropping them only sheds work. A one-shot transaction cannot conflict. An
+interactive one that conflicts first checks whether what it read is
+unchanged and, if so, commits at a later timestamp without rerunning, and a
+hot counter uses a blind delta ([01-mvcc.md](01-mvcc.md#blind-deltas))
+instead of a read and a write.
+
 A client that loses its connection after submitting gets an ambiguous result
 carrying the attempt's identity. It resolves the identity through the status
 query below. It never resubmits the same mutation under a new identity before
