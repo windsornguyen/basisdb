@@ -70,6 +70,7 @@ impl LateCluster {
         for (id, listener) in listeners.into_iter().enumerate() {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
+                tls: None,
                 slot,
                 listen: Ipv4Addr::LOCALHOST.into(),
                 client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),

@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use basisdb_core::SharedString;
@@ -44,6 +45,8 @@ pub struct NodeConfig {
     pub client_peers: BTreeMap<Slot, SocketAddr>,
     /// Shared key used to authenticate peer messages.
     pub raft_key: RaftKey,
+    /// Mutual TLS identities and trust anchors for both HTTP listeners.
+    pub tls: Option<Arc<crate::TlsConfig>>,
     /// Durable storage configuration.
     pub storage: StorageOptions,
     /// Dedicated filesystem directory shared by all replicas of this cluster.

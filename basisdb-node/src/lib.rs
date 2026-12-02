@@ -29,6 +29,7 @@ mod store;
 mod tables;
 #[cfg(test)]
 mod tests;
+mod tls;
 mod token;
 mod transport;
 mod txn;
@@ -41,6 +42,7 @@ pub use auth::RaftKey;
 pub use config::{NodeConfig, RetentionPolicy, STALE_PREFIX, StoreConfig, raft_config};
 pub use incarnation::{Durability, IncarnationError, IncarnationStore, MemberId, Rollback, Slot};
 pub use recover::{Recovered, force_new_cluster};
+pub use tls::TlsConfig;
 pub use token::{
     AdminToken, ClientAuth, InvalidAdminToken, InvalidTokenDigest, TokenDigest, new_token,
 };

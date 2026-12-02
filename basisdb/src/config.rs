@@ -292,6 +292,7 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
         return Err(miette::miette!("prefix retention requires storage.run_store_dir"));
     }
     Ok(NodeConfig {
+        tls: None,
         slot,
         listen,
         client_addr,

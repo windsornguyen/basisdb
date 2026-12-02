@@ -122,7 +122,16 @@ impl PeerTransport {
             };
             let (key, delay) = (&transport.key, transport.snapshot_chunk_delay);
             let envelope = Envelope { range, from, raft_addr: transport.raft_addr, term };
-            let outcome = match post_snapshot(addr, key, &envelope, &path, delay).await {
+            let outcome = match post_snapshot(
+                addr,
+                key,
+                &envelope,
+                &path,
+                delay,
+                transport.tls.clone(),
+            )
+            .await
+            {
                 Ok(()) => {
                     info!(to = to.0, "sent Raft snapshot");
                     SnapshotOutcome::Delivered
@@ -145,6 +154,7 @@ async fn post_snapshot(
     envelope: &Envelope,
     path: &Path,
     delay: Duration,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 ) -> Result<()> {
     let mut header = serde_json::to_vec(envelope).context("encoding snapshot header")?;
     header.push(b'\n');
@@ -170,7 +180,7 @@ async fn post_snapshot(
     };
     let call = async {
         let chunks = futures_util::stream::poll_fn(move |cx| body.poll_recv(cx));
-        let client = client(addr, SNAPSHOT_IDLE_TIMEOUT);
+        let client = client(addr, SNAPSHOT_IDLE_TIMEOUT, tls);
         client.install_snapshot(chunks).await.context("installing snapshot on the peer")
     };
     tokio::try_join!(upload, call)?;

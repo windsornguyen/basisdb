@@ -114,6 +114,7 @@ impl Ranges {
             config.raft_key.clone(),
             config.raft_addr,
             config.snapshot_chunk_delay,
+            config.tls.as_ref().map(|tls| tls.node_client.clone()),
         ));
         let metrics = Arc::new(Metrics::new());
         let states = spans

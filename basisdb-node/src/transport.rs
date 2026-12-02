@@ -90,6 +90,7 @@ struct Peer {
 pub(crate) struct PeerTransport {
     peers: RwLock<BTreeMap<Slot, Peer>>,
     key: RaftKey,
+    tls: Option<Arc<rustls::ClientConfig>>,
     /// This node's advertised Raft address, which every envelope and snapshot
     /// header carries so a peer that has not learned it can still reply.
     raft_addr: SocketAddr,
@@ -105,10 +106,16 @@ pub(crate) struct PeerTransport {
 }
 
 impl PeerTransport {
-    pub(crate) fn new(key: RaftKey, raft_addr: SocketAddr, snapshot_chunk_delay: Duration) -> Self {
+    pub(crate) fn new(
+        key: RaftKey,
+        raft_addr: SocketAddr,
+        snapshot_chunk_delay: Duration,
+        tls: Option<Arc<rustls::ClientConfig>>,
+    ) -> Self {
         Self {
             peers: RwLock::new(BTreeMap::new()),
             key,
+            tls,
             raft_addr,
             snapshot_chunk_delay,
             snapshot_reports: RwLock::new(BTreeMap::new()),
@@ -161,9 +168,9 @@ impl PeerTransport {
 
     fn connect(&self, addr: SocketAddr, advertised: bool) -> Peer {
         let (appends, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
-        tokio::spawn(stream_messages(addr, self.sealer(), outbox));
+        tokio::spawn(stream_messages(addr, self.sealer(), outbox, self.tls.clone()));
         let (control, outbox) = mpsc::channel(MAX_QUEUED_MESSAGES);
-        tokio::spawn(stream_messages(addr, self.sealer(), outbox));
+        tokio::spawn(stream_messages(addr, self.sealer(), outbox, self.tls.clone()));
         Peer { addr, advertised, appends, control }
     }
 
@@ -219,21 +226,29 @@ fn write_peers(peers: &RwLock<BTreeMap<Slot, Peer>>) -> RwLockWriteGuard<'_, BTr
 }
 
 /// A client over one HTTP/2 connection, dialed on its first call.
-fn client(addr: SocketAddr, keep_alive_timeout: Duration) -> RaftClient {
-    let uri = peer_uri(addr);
-    let connection = Http2Connection::builder()
+fn client(
+    addr: SocketAddr,
+    keep_alive_timeout: Duration,
+    tls: Option<Arc<rustls::ClientConfig>>,
+) -> RaftClient {
+    let uri = peer_uri(addr, tls.is_some());
+    let builder = Http2Connection::builder()
         .tcp_connect_timeout(CONNECT_TIMEOUT)
         .establishment_timeout(CONNECT_TIMEOUT)
         .keep_alive_interval(RAFT_RPC_TIMEOUT)
         .keep_alive_timeout(keep_alive_timeout)
-        .keep_alive_while_idle(true)
-        .lazy_plaintext(uri.clone())
-        .shared(CALLS_PER_CONNECTION);
+        .keep_alive_while_idle(true);
+    let connection = match tls {
+        Some(tls) => builder.lazy_tls(uri.clone(), tls),
+        None => builder.lazy_plaintext(uri.clone()),
+    }
+    .shared(CALLS_PER_CONNECTION);
     RaftServiceClient::new(connection, ClientConfig::new(uri))
 }
 
-fn peer_uri(addr: SocketAddr) -> Uri {
-    match format!("http://{addr}").parse() {
+fn peer_uri(addr: SocketAddr, tls: bool) -> Uri {
+    let scheme = if tls { "https" } else { "http" };
+    match format!("{scheme}://{addr}").parse() {
         Ok(uri) => uri,
         // Every socket address prints as a valid URI authority.
         Err(_) => std::process::abort(),
@@ -246,11 +261,14 @@ async fn stream_messages(
     addr: SocketAddr,
     sealer: Sealer,
     mut outbox: mpsc::Receiver<RangeMessage>,
+    tls: Option<Arc<rustls::ClientConfig>>,
 ) {
     let mut backoff = MIN_BACKOFF;
     loop {
         let started = Instant::now();
-        let Err(error) = carry(&client(addr, RAFT_RPC_TIMEOUT), &sealer, &mut outbox).await else {
+        let Err(error) =
+            carry(&client(addr, RAFT_RPC_TIMEOUT, tls.clone()), &sealer, &mut outbox).await
+        else {
             return;
         };
         warn!(error = %format!("{error:#}"), %addr, "Raft message stream to a peer ended");

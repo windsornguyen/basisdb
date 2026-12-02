@@ -96,6 +96,15 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         "serving BasisDB KV API"
     );
 
+    let slots = Arc::new(Semaphore::new(client_connections));
+    let client_listener = crate::tls::Secure::new(
+        Capped::with_slots(client_listener, slots.clone()),
+        config.tls.as_ref().map(|tls| tls.client_server.clone()),
+    );
+    let raft_listener = crate::tls::Secure::new(
+        Capped::with_slots(raft_listener, slots),
+        config.tls.as_ref().map(|tls| tls.peer_server.clone()),
+    );
     let (stop, stopping) = watch::channel(());
     let drained = |mut stopping: watch::Receiver<()>| async move {
         let _ = stopping.changed().await;
@@ -103,7 +112,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let serving = async {
         tokio::try_join!(
             async {
-                axum::serve(Capped::new(client_listener, client_connections), client_app)
+                axum::serve(client_listener, client_app)
                     .with_graceful_shutdown(drained(stopping.clone()))
                     .await
                     .context("serving KV API")

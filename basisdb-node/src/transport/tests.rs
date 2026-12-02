@@ -81,7 +81,7 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
     let (ranges, _, _) = Ranges::open_first(&lone_config(dir.path(), addr)?).await?;
     let server = tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future());
-    let peer = client(addr, RAFT_RPC_TIMEOUT);
+    let peer = client(addr, RAFT_RPC_TIMEOUT, None);
     let wrong = RaftKey::from_hex(&"02".repeat(32))?;
 
     let forged = Sealer { key: wrong.clone(), raft_addr: addr }.seal(&[])?;
@@ -122,7 +122,7 @@ async fn invariant_envelopes_without_a_sender_address_are_refused() -> anyhow::R
     let config = lone_config(dir.path(), addr)?;
     let (ranges, _, _) = Ranges::open_first(&config).await?;
     let server = tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future());
-    let peer = client(addr, RAFT_RPC_TIMEOUT);
+    let peer = client(addr, RAFT_RPC_TIMEOUT, None);
 
     for sender_raft_addr in ["", "node-4:19091"] {
         let mut signer = config.raft_key.signer().ok_or_else(|| anyhow!("no signer"))?;
@@ -155,7 +155,7 @@ async fn invariant_messages_from_one_peer_arrive_in_send_order() -> anyhow::Resu
     );
     let server = tokio::spawn(axum::serve(listener, app).into_future());
     let transport =
-        PeerTransport::new(key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Duration::ZERO);
+        PeerTransport::new(key, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Duration::ZERO, None);
     let to = MemberId::first(Slot(1)).node();
     transport.add(Slot(1), addr);
 
@@ -226,6 +226,7 @@ fn heartbeat(to: NodeId, term: u64) -> Message {
 fn lone_config(dir: &std::path::Path, raft_addr: SocketAddr) -> anyhow::Result<NodeConfig> {
     let slot = Slot(0);
     Ok(NodeConfig {
+        tls: None,
         slot,
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
         client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
