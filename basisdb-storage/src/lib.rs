@@ -20,6 +20,7 @@ mod checkpoint;
 mod codec;
 mod compact;
 mod document;
+pub mod encryption;
 mod engine;
 mod error;
 mod events;

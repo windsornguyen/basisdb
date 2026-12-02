@@ -625,7 +625,9 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "async-trait",
  "basisdb-core",
+ "basisdb-crypto",
  "basisdb-mvcc",
+ "bytes",
  "crc32fast",
  "crossbeam-skiplist",
  "fastbloom",
