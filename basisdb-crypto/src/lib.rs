@@ -8,6 +8,9 @@
 //! Encryption at the durable storage boundary.
 
 mod cipher;
+mod framed;
+
+pub use framed::{Encoder, FRAME, Layout, TRAILER};
 
 pub use cipher::{FileCipher, HEADER_LEN};
 
