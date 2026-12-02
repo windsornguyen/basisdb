@@ -21,6 +21,8 @@ pub struct EncryptedObject {
     cipher: FileCipher,
     layout: Layout,
     meta: ObjectMeta,
+    pub(crate) extensions: object_store::Extensions,
+    pub(crate) attributes: object_store::Attributes,
 }
 
 impl EncryptedObject {
@@ -53,7 +55,15 @@ impl EncryptedObject {
         let layout = Layout::open(&cipher, physical, &trailer).map_err(error)?;
         let mut meta = head.meta;
         meta.size = layout.len;
-        Ok(Self { store, options, cipher, layout, meta })
+        Ok(Self {
+            store,
+            options,
+            cipher,
+            layout,
+            meta,
+            extensions: head.extensions,
+            attributes: head.attributes,
+        })
     }
 
     /// Metadata expressed in plaintext bytes, retaining the backing object's version.
