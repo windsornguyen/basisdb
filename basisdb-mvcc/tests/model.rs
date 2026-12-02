@@ -15,6 +15,8 @@
 // Hegel's rules take their `TestCase` by value.
 #![allow(clippy::needless_pass_by_value, clippy::expect_used)]
 
+mod reference;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, RangeBounds};
 
@@ -67,7 +69,10 @@ fn run(
             }
         }
     }
-    let succeeded = txn.compares.iter().all(|compare| holds(state, compare));
+    let mut succeeded = true;
+    for compare in &txn.compares {
+        succeeded &= holds(state, compare)?;
+    }
     let ops = if succeeded { &txn.success } else { &txn.failure };
     for op in ops {
         let Op::Atomic { key, .. } = op else { continue };
@@ -112,53 +117,73 @@ fn run(
 }
 
 /// etcd: every live key in the range must pass. A range with no live key
-/// compares as zeroed metadata and fails every value compare.
-fn holds(state: &State, compare: &Compare) -> bool {
+/// compares as zeroed metadata and fails every value compare. Ordering
+/// values of two kinds is refused whichever key or compare meets it first.
+fn holds(state: &State, compare: &Compare) -> Result<bool, Conflict> {
     let found: Vec<&KeyValue> =
         state.iter().filter(|(key, _)| compare.keys.contains(*key)).map(|(_, kv)| kv).collect();
     if found.is_empty() {
         let ordering = match &compare.target {
-            Target::Value(_) | Target::Field { .. } => return false,
+            Target::Value(_) | Target::Field { .. } => return Ok(false),
             Target::Version(expected) | Target::Create(expected) | Target::Mod(expected) => {
                 0.cmp(expected)
             }
         };
-        return passes(compare.result, ordering);
+        return passes(compare.result, Ok(ordering));
     }
-    found.into_iter().all(|kv| {
+    let mut held = true;
+    for kv in found {
         let ordering = match &compare.target {
             Target::Field { path, value } => {
-                let mut selected = &kv.record.value;
-                for segment in path {
-                    selected = match (selected, segment) {
-                        (Value::Map(fields), PathSeg::Key(key)) => match fields.get(key) {
-                            Some(found) => found,
-                            None => return false,
-                        },
-                        (Value::List(values), PathSeg::Index(index)) => match values.get(*index) {
-                            Some(found) => found,
-                            None => return false,
-                        },
-                        _ => return false,
-                    };
-                }
-                selected.cmp(value)
+                let Some(selected) = select(&kv.record.value, path) else {
+                    held = false;
+                    continue;
+                };
+                order(selected, value)
             }
-            Target::Value(expected) => kv.record.value.cmp(expected),
-            Target::Version(expected) => kv.record.version.cmp(expected),
-            Target::Create(expected) => kv.record.create_revision.cmp(expected),
-            Target::Mod(expected) => kv.mod_revision.cmp(expected),
+            Target::Value(expected) => order(&kv.record.value, expected),
+            Target::Version(expected) => Ok(kv.record.version.cmp(expected)),
+            Target::Create(expected) => Ok(kv.record.create_revision.cmp(expected)),
+            Target::Mod(expected) => Ok(kv.mod_revision.cmp(expected)),
         };
-        passes(compare.result, ordering)
-    })
+        held &= passes(compare.result, ordering)?;
+    }
+    Ok(held)
 }
 
-fn passes(result: CompareResult, ordering: std::cmp::Ordering) -> bool {
+fn select<'a>(value: &'a Value, path: &[PathSeg]) -> Option<&'a Value> {
+    let mut selected = value;
+    for segment in path {
+        selected = match (selected, segment) {
+            (Value::Map(fields), PathSeg::Key(key)) => fields.get(key)?,
+            (Value::List(values), PathSeg::Index(index)) => values.get(*index)?,
+            _ => return None,
+        };
+    }
+    Some(selected)
+}
+
+/// Ints and floats order by the exact reference, other kinds only among themselves.
+fn order(stored: &Value, target: &Value) -> Result<std::cmp::Ordering, Conflict> {
+    match (stored, target) {
+        (Value::Int(int), Value::Float(float)) => Ok(reference::order_exact(*int, float.get())),
+        (Value::Float(float), Value::Int(int)) => {
+            Ok(reference::order_exact(*int, float.get()).reverse())
+        }
+        _ if stored.kind() == target.kind() => Ok(stored.cmp(target)),
+        _ => Err(Conflict::Unordered { stored: stored.kind(), target: target.kind() }),
+    }
+}
+
+fn passes(
+    result: CompareResult,
+    ordering: Result<std::cmp::Ordering, Conflict>,
+) -> Result<bool, Conflict> {
     match result {
-        CompareResult::Equal => ordering.is_eq(),
-        CompareResult::NotEqual => ordering.is_ne(),
-        CompareResult::Greater => ordering.is_gt(),
-        CompareResult::Less => ordering.is_lt(),
+        CompareResult::Equal => Ok(ordering.is_ok_and(std::cmp::Ordering::is_eq)),
+        CompareResult::NotEqual => Ok(!ordering.is_ok_and(std::cmp::Ordering::is_eq)),
+        CompareResult::Greater => Ok(ordering?.is_gt()),
+        CompareResult::Less => Ok(ordering?.is_lt()),
     }
 }
 
@@ -204,7 +229,9 @@ fn draw_value(tc: &TestCase) -> Value {
         0 => Value::Null,
         1 => Value::Int(tc.draw(gs::integers::<i64>().min_value(-1).max_value(1))),
         2 => Value::Bytes(vec![draw_index(tc, 1)]),
-        3 => Value::Float(OrderedF64::new([-0.0, 0.0, f64::NAN][usize::from(draw_index(tc, 2))])),
+        3 => Value::Float(OrderedF64::new(
+            [-0.0, 0.0, 0.5, f64::NAN, -f64::NAN][usize::from(draw_index(tc, 4))],
+        )),
         4 => Value::Map(BTreeMap::from([(
             "account".to_owned(),
             Value::Map(BTreeMap::from([(

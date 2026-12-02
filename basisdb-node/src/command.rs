@@ -320,7 +320,9 @@ pub(crate) fn storage_error(error: basisdb_storage::Error) -> ConnectError {
 /// A transaction the store refuses before writing anything.
 pub(crate) fn conflict_error(conflict: &Conflict) -> ConnectError {
     match conflict {
-        Conflict::DuplicateKey { .. } => ConnectError::invalid_argument(conflict.to_string()),
+        Conflict::DuplicateKey { .. } | Conflict::Unordered { .. } => {
+            ConnectError::invalid_argument(conflict.to_string())
+        }
         Conflict::NotBytes { .. } => ConnectError::failed_precondition(conflict.to_string()),
         Conflict::VersionNotIncreasing { .. } => ConnectError::internal(conflict.to_string()),
     }
