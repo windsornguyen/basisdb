@@ -23,6 +23,11 @@ A committed transaction provides:
 Local mode provides serializability without bounded-time hardware. It does
 not claim cross-machine external consistency.
 
+Serializable is the only isolation level. An application written for a weaker
+level, such as Postgres's default read committed, sees more serialization
+failures under contention and must retry them. A weaker level is added only
+when such applications need it.
+
 ## Invariants
 
 1. **Closed promise.** A range never admits a transaction at or below its

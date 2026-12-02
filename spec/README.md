@@ -25,9 +25,11 @@ feel like SQLite. Distributed mode partitions data into Raft-replicated ranges.
 
 ### Multi-level database IR
 
-Source APIs lower through typed intermediate representations (IRs). High-level
-semantics remain visible until a legal lower level can preserve them. Physical
-lowering may select row, key-value, document, object, or columnar execution.
+BasisDB has one core model: typed values under ordered keys, changed by
+transactions of compares and operations. Every API is a dialect that lowers
+into it. A dialect decides what a request means and never how data is stored,
+so every dialect reads every dataset. Physical lowering may select row,
+key-value, document, object, or columnar execution.
 
 See [07-sql-kv-unification.md](07-sql-kv-unification.md).
 
