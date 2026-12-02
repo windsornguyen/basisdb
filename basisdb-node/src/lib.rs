@@ -25,7 +25,6 @@ mod runtime;
 mod service;
 mod session;
 mod snapshot;
-mod sql;
 mod store;
 mod tables;
 #[cfg(test)]

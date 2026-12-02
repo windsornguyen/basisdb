@@ -47,7 +47,6 @@ mod rollback_ranges;
 mod runtime;
 mod session_model;
 mod snapshot;
-mod sql;
 mod store_model;
 mod streams;
 mod table_cache;

@@ -11,7 +11,7 @@
 
 use basisdb_columnar::plan::{Agg, Expr, Out, Path, Plan, PlanError, Scalar};
 
-use crate::logical::{ArithOp, CmpOp, DateField, LAgg, LExpr, LType, Literal, Logical};
+use crate::logical::{ArithOp, DateField, LAgg, LExpr, LType, Literal, Logical};
 
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
@@ -34,17 +34,10 @@ pub enum LowerError {
 /// aggregate the plan is a projection of each row.
 pub fn lower(logical: &Logical) -> Result<Plan, LowerError> {
     let (limit, logical) = match logical {
-        Logical::Limit { input, limit: Some(n), offset: 0 } => {
-            (Some(usize::try_from(*n).unwrap_or(usize::MAX)), &**input)
-        }
-        Logical::Limit { .. } => return Err(LowerError::Shape("OFFSET")),
+        Logical::Limit { input, n } => (Some(usize::try_from(*n).unwrap_or(usize::MAX)), &**input),
         other => (None, other),
     };
     let (order_by, logical) = match logical {
-        // The plan sorts nulls where Postgres does by default, after values ascending.
-        Logical::Sort { keys, .. } if keys.iter().any(|key| key.nulls_first != key.desc) => {
-            return Err(LowerError::Shape("NULLS FIRST or NULLS LAST against the default"));
-        }
         Logical::Sort { input, keys } => {
             (keys.iter().map(|key| (key.column, key.desc)).collect(), &**input)
         }
@@ -86,9 +79,7 @@ fn expr(e: &LExpr) -> Result<Expr, LowerError> {
         LExpr::Get { text: true, .. } => path(e).map(Expr::Path),
         LExpr::Lit(lit) => Ok(Expr::Lit(scalar(lit))),
         LExpr::CastInt(inner) => Ok(Expr::CastInt(Box::new(expr(inner)?))),
-        LExpr::Cmp { op: CmpOp::Eq, left, right } => {
-            Ok(Expr::Eq(Box::new(expr(left)?), Box::new(expr(right)?)))
-        }
+        LExpr::Eq(a, b) => Ok(Expr::Eq(Box::new(expr(a)?), Box::new(expr(b)?))),
         LExpr::And(items) => Ok(Expr::And(items.iter().map(expr).collect::<Result<_, _>>()?)),
         LExpr::In(e, list) => Ok(Expr::In(Box::new(expr(e)?), list.iter().map(scalar).collect())),
         LExpr::Extract { field: DateField::Hour, expr: ts } => hour(ts),
@@ -153,8 +144,6 @@ fn scalar(lit: &Literal) -> Scalar {
     match lit {
         Literal::Text(s) => Scalar::Str(s.clone()),
         Literal::Int(n) => Scalar::Int(*n),
-        Literal::Bool(b) => Scalar::Bool(*b),
-        Literal::Null => Scalar::Null,
     }
 }
 
@@ -169,7 +158,6 @@ fn agg(a: &LAgg) -> Result<Agg, LowerError> {
         LAgg::CountDistinct(e) => Ok(Agg::CountDistinct(expr(e)?)),
         LAgg::Min(e) => Ok(Agg::Min(int(e)?)),
         LAgg::Max(e) => Ok(Agg::Max(int(e)?)),
-        LAgg::Count(_) | LAgg::Sum(_) => Err(LowerError::Agg(a.to_string())),
     }
 }
 

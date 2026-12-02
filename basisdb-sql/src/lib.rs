@@ -3,31 +3,23 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! The SQL frontend: Postgres SQL is parsed and bound to the logical IR. A
-//! query over an ingested document table lowers to a columnar plan. Every
-//! other statement runs over typed tables in the KV store: queries on the row
-//! engine, writes as one transaction each.
+//! The SQL frontend: Postgres SQL is parsed, bound to the logical IR, then
+//! lowered to a columnar plan.
 
 mod bind;
-pub mod catalog;
 mod error;
-pub mod kv;
 pub mod logical;
 mod lower;
-pub mod rows;
 pub mod serve;
-pub mod session;
-mod write;
 
 use basisdb_columnar::plan::Plan;
 use sqlparser::ast::Statement;
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
-pub use bind::{Lookup, bind};
+pub use bind::bind;
 pub use error::SqlError;
 pub use lower::{LowerError, lower};
-pub use write::MAX_STATEMENT_ROWS;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -56,10 +48,5 @@ pub const JSONBENCH_TABLE: &str = "bluesky";
 
 /// Plans `statement` over the one benchmark table.
 pub fn plan(statement: &Statement) -> Result<Plan, Error> {
-    let lookup =
-        |table: &str| (table == JSONBENCH_TABLE).then_some(catalog::TableSchema::Documents);
-    match bind(statement, &lookup)? {
-        logical::Command::Query(logical) => Ok(lower(&logical)?),
-        _ => Err(SqlError::Unsupported { construct: "statements other than SELECT".into() }.into()),
-    }
+    Ok(lower(&bind(statement, &|table| table == JSONBENCH_TABLE)?)?)
 }

@@ -8,7 +8,7 @@ license = { workspace = true }
 authors = { workspace = true }
 repository = { workspace = true }
 homepage = { workspace = true }
-description = "SQL frontend for BasisDB: parse, bind to a logical IR, run on rows in the KV store or on columnar plans"
+description = "SQL frontend for BasisDB: parse, bind to a logical IR, lower to columnar plans"
 
 [lints]
 workspace = true
@@ -20,13 +20,10 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1"
 basisdb-columnar = { workspace = true }
-basisdb-mvcc = { workspace = true }
 clap = { workspace = true }
 futures = "0.3"
 miette = { workspace = true }
-postcard = { workspace = true }
 pgwire = { version = "0.42.3", default-features = false, features = ["server-api"] }
-serde = { workspace = true }
 sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }

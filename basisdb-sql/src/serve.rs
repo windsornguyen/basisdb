@@ -4,18 +4,18 @@
 //===----------------------------------------------------------------------===//
 
 //! Serves SQL over the Postgres wire protocol's simple-query flow: each
-//! statement runs through [`session::execute`](crate::session::execute), and
-//! its rows go back in text encoding. A JSON column, such as `data` or
-//! `data -> 'commit'`, goes back as its JSON text.
+//! statement is parsed, bound, lowered and executed on the segments of the
+//! table it names, and its rows go back in text encoding. A JSON column, such
+//! as `data` or `data -> 'commit'`, goes back as its JSON text.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use basisdb_columnar::exec::ExecError;
+use basisdb_columnar::exec::{ExecError, execute};
+use basisdb_columnar::plan::{Scalar, Table};
 use basisdb_columnar::segment::Segment;
-use basisdb_mvcc::Value;
 use futures::{Sink, stream};
 use pgwire::api::auth::cleartext::CleartextPasswordAuthStartupHandler;
 use pgwire::api::auth::{
@@ -23,7 +23,7 @@ use pgwire::api::auth::{
     StartupHandler,
 };
 use pgwire::api::query::SimpleQueryHandler;
-use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response, Tag};
+use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::store::PortalStore;
 use pgwire::api::{ClientInfo, ClientPortalStore, NoopHandler, PgWireServerHandlers, Type};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
@@ -31,11 +31,8 @@ use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use sqlparser::ast::Statement;
 use tokio::net::TcpListener;
 
-use crate::Error;
-use crate::kv::{Kv, KvError};
-use crate::logical::LType;
-use crate::rows::RowError;
-use crate::session::{self, Output};
+use crate::logical::{LType, Logical};
+use crate::{Error, bind, lower};
 
 /// The tables a [`Handler`] answers from.
 pub trait Catalog: Send + Sync + 'static {
@@ -67,10 +64,6 @@ pub enum ServeError {
     Catalog(#[from] CatalogError),
     #[error(transparent)]
     Execute(#[from] ExecError),
-    #[error(transparent)]
-    Kv(#[from] KvError),
-    #[error(transparent)]
-    Rows(#[from] RowError),
     #[error("The executor stopped before it finished: {0}")]
     Join(#[from] tokio::task::JoinError),
     #[error(transparent)]
@@ -78,13 +71,11 @@ pub enum ServeError {
 }
 
 impl ServeError {
-    pub fn sqlstate(&self) -> &'static str {
+    fn sqlstate(&self) -> &'static str {
         match self {
             Self::Sql(e) => e.sqlstate(),
             Self::Catalog(CatalogError::Unavailable(_)) => "57P03",
             Self::Execute(ExecError::TooManyRows { .. }) => "54000",
-            Self::Kv(e) => e.sqlstate(),
-            Self::Rows(e) => e.sqlstate(),
             Self::Catalog(CatalogError::Internal(_))
             | Self::Execute(_)
             | Self::Join(_)
@@ -109,56 +100,31 @@ pub enum Login {
     Password(Arc<dyn Password>),
 }
 
-/// Answers every connection from one database: its document tables and its
-/// KV store.
-pub struct Handler<D> {
-    db: Arc<D>,
+/// Answers every connection from one catalog.
+pub struct Handler<C> {
+    catalog: Arc<C>,
     login: Login,
 }
 
-impl<D: Catalog + Kv> Handler<D> {
-    pub fn new(db: Arc<D>, login: Login) -> Self {
-        Self { db, login }
+impl<C: Catalog> Handler<C> {
+    pub fn new(catalog: Arc<C>, login: Login) -> Self {
+        Self { catalog, login }
     }
 
     async fn run(&self, statement: &Statement) -> Result<Response, ServeError> {
-        match session::execute(&*self.db, statement).await? {
-            Output::Rows { columns, rows } => {
-                let fields = Arc::new(fields(&columns));
-                let rows = encode(&fields, &rows)?;
-                Ok(Response::Query(QueryResponse::new(
-                    fields,
-                    stream::iter(rows.into_iter().map(Ok)),
-                )))
-            }
-            Output::Affected { tag, rows } => {
-                let rows = usize::try_from(rows).unwrap_or(usize::MAX);
-                let tag = match tag {
-                    // Postgres reports INSERT with the oid of a single row, always 0.
-                    session::Tag::Insert => Tag::new("INSERT").with_oid(0),
-                    session::Tag::Update => Tag::new("UPDATE"),
-                    session::Tag::Delete => Tag::new("DELETE"),
-                    session::Tag::CreateTable | session::Tag::DropTable => {
-                        return Err(ServeError::Rows(RowError::Unsupported(
-                            "a row count for DDL".into(),
-                        )));
-                    }
-                };
-                Ok(Response::Execution(tag.with_rows(rows)))
-            }
-            Output::Done { tag } => Ok(Response::Execution(Tag::new(match tag {
-                session::Tag::CreateTable => "CREATE TABLE",
-                session::Tag::DropTable => "DROP TABLE",
-                session::Tag::Insert => "INSERT",
-                session::Tag::Update => "UPDATE",
-                session::Tag::Delete => "DELETE",
-            }))),
-        }
+        let tables = self.catalog.tables().await?;
+        let logical = bind(statement, &|table| tables.contains(table)).map_err(Error::from)?;
+        let plan = lower(&logical).map_err(Error::from)?;
+        let fields = Arc::new(fields(&logical));
+        let segments = self.catalog.scan(logical.table()).await?;
+        let table = tokio::task::spawn_blocking(move || execute(&plan, &segments)).await??;
+        let rows = encode(&fields, &table)?;
+        Ok(Response::Query(QueryResponse::new(fields, stream::iter(rows.into_iter().map(Ok)))))
     }
 }
 
 #[async_trait]
-impl<D: Catalog + Kv> SimpleQueryHandler for Handler<D> {
+impl<C: Catalog> SimpleQueryHandler for Handler<C> {
     async fn do_query<CI>(&self, _client: &mut CI, query: &str) -> PgWireResult<Vec<Response>>
     where
         CI: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
@@ -184,9 +150,9 @@ impl<D: Catalog + Kv> SimpleQueryHandler for Handler<D> {
     }
 }
 
-impl<D: Catalog + Kv> PgWireServerHandlers for Handler<D> {
+impl<C: Catalog> PgWireServerHandlers for Handler<C> {
     fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
-        Arc::new(Self { db: Arc::clone(&self.db), login: self.login.clone() })
+        Arc::new(Self { catalog: Arc::clone(&self.catalog), login: self.login.clone() })
     }
 
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
@@ -256,14 +222,14 @@ impl AuthSource for Verifier {
     }
 }
 
-/// Answers every connection on `listener` from `db` once it passes `login`,
-/// until accepting fails.
-pub async fn serve<D: Catalog + Kv>(
+/// Answers every connection on `listener` from `catalog` once it passes
+/// `login`, until accepting fails.
+pub async fn serve<C: Catalog>(
     listener: TcpListener,
-    db: Arc<D>,
+    catalog: Arc<C>,
     login: Login,
 ) -> std::io::Result<()> {
-    let handler = Arc::new(Handler::new(db, login));
+    let handler = Arc::new(Handler::new(catalog, login));
     loop {
         let (socket, peer) = listener.accept().await?;
         let handler = Arc::clone(&handler);
@@ -279,15 +245,20 @@ fn error(e: &ServeError) -> Response {
     Response::Error(Box::new(ErrorInfo::new("ERROR".into(), e.sqlstate().into(), e.to_string())))
 }
 
-/// The wire type of each output column, as the engines represent it: a
+/// The wire type of each output column, as the plan represents it: a
 /// timestamp is unix microseconds.
-fn fields(columns: &[(String, LType)]) -> Vec<FieldInfo> {
-    columns
+fn fields(logical: &Logical) -> Vec<FieldInfo> {
+    let exprs = match logical {
+        Logical::Limit { input, .. } | Logical::Sort { input, .. } => return fields(input),
+        Logical::Project { exprs, .. } => exprs,
+        _ => return Vec::new(),
+    };
+    exprs
         .iter()
-        .map(|(name, ty)| {
-            let ty = match ty {
+        .map(|(name, e)| {
+            let ty = match e.ty() {
                 LType::Json => Type::JSON,
-                LType::Text | LType::Unknown => Type::TEXT,
+                LType::Text => Type::TEXT,
                 LType::Int | LType::Timestamptz => Type::INT8,
                 LType::Numeric => Type::NUMERIC,
                 LType::Bool => Type::BOOL,
@@ -300,30 +271,25 @@ fn fields(columns: &[(String, LType)]) -> Vec<FieldInfo> {
 
 fn encode(
     fields: &Arc<Vec<FieldInfo>>,
-    rows: &[Vec<Value>],
-) -> Result<Vec<pgwire::messages::data::DataRow>, ServeError> {
+    table: &Table,
+) -> PgWireResult<Vec<pgwire::messages::data::DataRow>> {
     let mut encoder = DataRowEncoder::new(Arc::clone(fields));
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
+    let mut rows = Vec::with_capacity(table.rows.len());
+    for row in &table.rows {
         for (value, field) in row.iter().zip(fields.iter()) {
             match value {
-                Value::Null => encoder.encode_field(&None::<i64>)?,
+                Scalar::Null => encoder.encode_field(&None::<i64>)?,
                 // `->>` on a JSON boolean is the text `true`, not Postgres's `t`.
-                Value::Bool(b) if *field.datatype() == Type::TEXT => {
+                Scalar::Bool(b) if *field.datatype() == Type::TEXT => {
                     encoder.encode_field(&b.to_string())?;
                 }
-                Value::Bool(b) => encoder.encode_field(b)?,
-                Value::Int(n) => encoder.encode_field(n)?,
-                Value::Float(x) => encoder.encode_field(&x.get())?,
-                Value::Str(s) => encoder.encode_field(s)?,
-                other => {
-                    return Err(ServeError::Rows(RowError::Unsupported(format!(
-                        "sending {other:?} as a SQL value"
-                    ))));
-                }
+                Scalar::Bool(b) => encoder.encode_field(b)?,
+                Scalar::Int(n) => encoder.encode_field(n)?,
+                Scalar::Float(x) => encoder.encode_field(x)?,
+                Scalar::Str(s) => encoder.encode_field(s)?,
             }
         }
-        out.push(encoder.take_row());
+        rows.push(encoder.take_row());
     }
-    Ok(out)
+    Ok(rows)
 }
