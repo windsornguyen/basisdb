@@ -158,7 +158,7 @@ impl<'a> Plan<'a> {
 
         let mut rows = Vec::with_capacity(found.len());
         for kv in found {
-            let row = keys::decode_row(&kv.record.value)?;
+            let row = keys::decode_row(desc, &kv.record.value)?;
             rows.push((kv, row));
         }
         Ok(rows)
@@ -226,7 +226,7 @@ pub(crate) fn insert(
         if plan.get(key.clone()).is_some() || !inserted.insert(key.clone()) {
             return Err(RowError::Unique { table: desc.name.clone(), key: render(pk) });
         }
-        plan.put(key, keys::encode_row(&row)?, None);
+        plan.put(key, keys::encode_row(&desc, &row), None);
     }
     Ok(rows.len() as u64)
 }
@@ -245,7 +245,7 @@ pub(crate) fn update(
             new[*index] = eval(expr, old)?;
         }
         refuse_null(&desc, &new)?;
-        plan.put(seen.key.clone(), keys::encode_row(&new)?, Some(seen));
+        plan.put(seen.key.clone(), keys::encode_row(&desc, &new), Some(seen));
     }
     Ok(matched.len() as u64)
 }

@@ -24,7 +24,6 @@ basisdb-mvcc = { workspace = true }
 clap = { workspace = true }
 futures = "0.3"
 miette = { workspace = true }
-postcard = { workspace = true }
 pgwire = { version = "0.42.3", default-features = false, features = ["server-api"] }
 serde = { workspace = true }
 sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }

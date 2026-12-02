@@ -9,7 +9,7 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::{CompareResult, KeyRange, Op, SharedPin, Target, Txn, Value};
+use basisdb_mvcc::{CompareResult, KeyRange, Op, SharedPin, Target, Txn};
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::{
     Compare as WireCompare, DeleteRangeOp, Op as WireOp, PutOp, TxnRequest, compare,
@@ -34,8 +34,8 @@ impl Kv for KvApi {
     }
 }
 
-/// The Txn RPC request that runs `txn`. SQL writes only put bytes, delete
-/// ranges, and compare revisions.
+/// The Txn RPC request that runs `txn`. SQL writes only put typed values,
+/// delete ranges, and compare revisions.
 pub(crate) fn request_of(txn: &Txn) -> Result<TxnRequest, KvError> {
     if !txn.failure.is_empty() {
         return Err(KvError::Internal("a SQL transaction has no failure branch".into()));
@@ -77,8 +77,10 @@ fn compare_of(compare: &basisdb_mvcc::Compare) -> Result<WireCompare, KvError> {
 
 fn op_of(op: &Op) -> Result<WireOp, KvError> {
     match op {
-        Op::Put { key, value: Value::Bytes(value) } => {
-            let put = PutOp { key: key.clone(), value: value.clone(), ..Default::default() };
+        Op::Put { key, value } => {
+            let typed_value = Some(crate::value::wire_value(value.clone()));
+            let put =
+                PutOp { key: key.clone(), typed_value: typed_value.into(), ..Default::default() };
             Ok(WireOp { request: put.into(), ..Default::default() })
         }
         Op::DeleteRange { keys } => {
@@ -86,7 +88,7 @@ fn op_of(op: &Op) -> Result<WireOp, KvError> {
             let delete = DeleteRangeOp { key, range_end, ..Default::default() };
             Ok(WireOp { request: delete.into(), ..Default::default() })
         }
-        Op::Put { .. } | Op::Atomic { .. } | Op::Range { .. } => {
+        Op::Atomic { .. } | Op::Range { .. } => {
             Err(KvError::Internal(format!("SQL never writes {op:?}")))
         }
     }
