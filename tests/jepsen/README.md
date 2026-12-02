@@ -90,7 +90,8 @@ serving node-local state.
 Followers and candidates persist Raft hard state and log entries before they
 reply, and a leader writes its own log while it replicates (§10.2.1). Every
 `storage.snapshot_entries` applied entries a node snapshots its KV state and
-compacts its log, and a restart restores the snapshot and replays only the
+compacts its log, keeping `storage.snapshot_catch_up_entries` entries behind the
+snapshot for lagging followers, and a restart restores the snapshot and replays only the
 entries after it. The Compose cluster snapshots every 64 entries, so every
 history crosses snapshots. Read forwarding and richer nemesis coverage are
 not complete yet.

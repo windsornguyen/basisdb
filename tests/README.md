@@ -110,6 +110,7 @@ with limits at the extremes.
 | Limit | Drawn from |
 |---|---|
 | `storage.snapshot_entries` | 4 to 64 |
+| `storage.snapshot_catch_up_entries` | 16 to 8,192 |
 | `storage.retain_versions` | 8 to 1,000 |
 | `storage.max_store_bytes` | 1 MiB to 64 MiB, a power of two |
 | `testing.watch_buffer` | 4 to 4,096 |
