@@ -233,7 +233,11 @@ fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
         Some(atomic_op::Mutation::MUTATION_MAX) => Mutation::Max,
         Some(atomic_op::Mutation::MUTATION_MIN) => Mutation::Min,
         Some(atomic_op::Mutation::MUTATION_APPEND_IF_FITS) => Mutation::AppendIfFits,
-        Some(atomic_op::Mutation::MUTATION_UNSPECIFIED) | None => {
+        Some(
+            atomic_op::Mutation::MUTATION_UNSPECIFIED
+            | atomic_op::Mutation::MUTATION_ADD_U64_CHECKED,
+        )
+        | None => {
             return Err(ConnectError::invalid_argument("an atomic op names no known mutation"));
         }
     };
