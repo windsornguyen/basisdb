@@ -40,6 +40,13 @@ pub(super) struct Cluster {
     held: Vec<Option<(TcpListener, TcpListener)>>,
 }
 
+#[derive(Default)]
+struct Options {
+    runs: Option<std::path::PathBuf>,
+    retention: Vec<RetentionPolicy>,
+    tls: Option<Arc<crate::TlsConfig>>,
+}
+
 impl Cluster {
     pub(super) async fn start(dir: &std::path::Path, snapshot_entries: u64) -> Result<Self> {
         Self::start_with(dir, snapshot_entries, StoreConfig::default(), &[]).await
@@ -51,24 +58,59 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
     ) -> Result<Self> {
-        Self::open(dir, snapshot_entries, store, late, &[], None, &[]).await
+        Self::open(dir, snapshot_entries, store, late, &[], Options::default()).await
     }
 
     /// Three nodes whose keyspace is cut into ranges at `split_keys`.
     pub(super) async fn start_split(dir: &std::path::Path, split_keys: &[&str]) -> Result<Self> {
-        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, None, &[]).await
+        Self::open(dir, 8192, StoreConfig::default(), &[], split_keys, Options::default()).await
     }
 
     pub(super) async fn start_runs(dir: &std::path::Path, late: &[usize]) -> Result<Self> {
-        Self::open(dir, 8, StoreConfig::default(), late, &[], Some(dir.join("runs")), &[]).await
+        Self::open(
+            dir,
+            8,
+            StoreConfig::default(),
+            late,
+            &[],
+            Options { runs: Some(dir.join("runs")), ..Options::default() },
+        )
+        .await
     }
 
     pub(super) async fn start_retaining(
         dir: &std::path::Path,
         retention: &[RetentionPolicy],
     ) -> Result<Self> {
-        Self::open(dir, 8, StoreConfig::default(), &[], &[], Some(dir.join("runs")), retention)
-            .await
+        Self::open(
+            dir,
+            8,
+            StoreConfig::default(),
+            &[],
+            &[],
+            Options {
+                runs: Some(dir.join("runs")),
+                retention: retention.to_vec(),
+                ..Options::default()
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn start_tls(
+        dir: &std::path::Path,
+        tls: Arc<crate::TlsConfig>,
+        late: &[usize],
+    ) -> Result<Self> {
+        Self::open(
+            dir,
+            8,
+            StoreConfig::default(),
+            late,
+            &[],
+            Options { tls: Some(tls), ..Options::default() },
+        )
+        .await
     }
 
     async fn open(
@@ -77,8 +119,7 @@ impl Cluster {
         store: StoreConfig,
         late: &[usize],
         split_keys: &[&str],
-        run_store_dir: Option<std::path::PathBuf>,
-        retention: &[RetentionPolicy],
+        options: Options,
     ) -> Result<Self> {
         let mut listeners = Vec::new();
         for _ in 0..3 {
@@ -108,7 +149,7 @@ impl Cluster {
         for (id, (raft, client)) in listeners.into_iter().enumerate() {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
-                tls: None,
+                tls: options.tls.clone(),
                 slot,
                 listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,
@@ -116,8 +157,8 @@ impl Cluster {
                 peers: peers.clone(),
                 client_peers: client_peers.clone(),
                 raft_key: key.clone(),
-                run_store_dir: run_store_dir.clone(),
-                retention: retention.to_vec(),
+                run_store_dir: options.runs.clone(),
+                retention: options.retention.clone(),
                 storage: StorageOptions {
                     name: SharedString::literal("test"),
                     data_dir: SharedString::from(dir.join(id.to_string()).to_string_lossy()),
@@ -151,6 +192,9 @@ impl Cluster {
     pub(super) fn launch(&mut self, node: usize) -> Result<()> {
         let (raft, client) = self.held[node].take().context("the node was launched already")?;
         let ranges = self.apis[node].ranges.clone();
+        let tls = self.configs[node].tls.as_ref();
+        let raft = crate::tls::Secure::new(raft, tls.map(|tls| tls.peer_server.clone()));
+        let client = crate::tls::Secure::new(client, tls.map(|tls| tls.client_server.clone()));
         let mut tasks = vec![
             tokio::spawn(axum::serve(raft, raft_app(ranges.clone())).into_future()).abort_handle(),
             tokio::spawn(axum::serve(client, kv_app(self.apis[node].clone())).into_future())
