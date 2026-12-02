@@ -95,6 +95,14 @@ impl SharedPin {
         self.version
     }
 
+    pub fn get(&self, key: &[u8]) -> Option<KeyValue> {
+        self.store.get_at(key, self.version)
+    }
+
+    pub fn scan(&self, keys: &impl RangeBounds<Vec<u8>>, limit: usize) -> Page {
+        self.store.scan_at(keys, self.version, limit)
+    }
+
     /// What `Pin::export` returns for a pin at the same version.
     pub fn export(&self, through: Version) -> impl Iterator<Item = Exported> + '_ {
         self.store.export(self.version, through)

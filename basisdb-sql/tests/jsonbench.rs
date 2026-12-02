@@ -44,7 +44,7 @@ fn refuses_what_it_cannot_run_exactly() {
         ("SELECT COUNT(*) OVER () FROM bluesky", unsupported("window functions")),
         (
             "SELECT COUNT(*) FROM bluesky WHERE data ->> 'kind' = 'a' OR data ->> 'kind' = 'b'",
-            unsupported("the operator OR"),
+            Error::Lower(LowerError::Expr("($0 ->> 'kind' = 'a' OR $0 ->> 'kind' = 'b')".into())),
         ),
         (
             "SELECT COUNT(*) FROM bluesky WHERE (data ->> 'commit') -> 'collection' = 'x'",

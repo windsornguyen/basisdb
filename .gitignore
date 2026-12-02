@@ -53,3 +53,6 @@ node_modules/
 **/.agent/
 **/.claude/
 **/.mcp.json
+
+# Property test example databases
+.hegel/
