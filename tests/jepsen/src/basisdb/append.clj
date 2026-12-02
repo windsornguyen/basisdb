@@ -42,7 +42,7 @@
   "The list and mod revision of each key, read in one Txn."
   [test leader ks]
   (let [request  {:success (mapv (fn [k] {:requestRange {:key (list-key k)}}) ks)}
-        response (bj/with-leader-retry! test leader #(bj/rpc! test % "Txn" request))]
+        response (bj/with-leader-retry! test leader key-prefix #(bj/rpc! test % "Txn" request))]
     (into {}
           (map (fn [k {:keys [responseRange]}]
                  (let [kv (first (:kvs responseRange))]
@@ -80,7 +80,7 @@
       (let [request  (assoc (commit-request snapshot lists appended)
                             :clientId session
                             :sequence (bj/next-sequence! sequence))
-            response (bj/with-leader-retry! test leader #(bj/rpc! test % "Txn" request))]
+            response (bj/with-leader-retry! test leader key-prefix #(bj/rpc! test % "Txn" request))]
         [(boolean (:succeeded response)) done]))))
 
 (defrecord AppendClient [leader session sequence]
