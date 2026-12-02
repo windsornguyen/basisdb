@@ -214,7 +214,8 @@ impl Value {
         PathError::TypeMismatch { at, expected, found: self.kind() }
     }
 
-    fn kind(&self) -> &'static str {
+    /// The variant's name, with its article, for error messages.
+    pub fn kind(&self) -> &'static str {
         match self {
             Value::Null => "null",
             Value::Bool(_) => "a bool",

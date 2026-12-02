@@ -93,9 +93,13 @@ impl Engine {
 async fn holds(view: &View, compare: &Compare, at: Revision) -> Result<bool, Error> {
     let page = view.scan(&Span::of(&compare.keys), at, usize::MAX).await?;
     if page.kvs.is_empty() {
-        return Ok(compare.holds(None));
+        return Ok(compare.holds(None)?);
     }
-    Ok(page.kvs.iter().all(|kv| compare.holds(Some((kv.mod_revision, &kv.record)))))
+    let mut held = true;
+    for kv in &page.kvs {
+        held &= compare.holds(Some((kv.mod_revision, &kv.record)))?;
+    }
+    Ok(held)
 }
 
 /// An atomic mutation needs bytes. A branch writes each key once, so the

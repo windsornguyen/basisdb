@@ -106,37 +106,81 @@ pub enum Conflict {
     DuplicateKey { key: Vec<u8> },
     #[error("Key {} holds a document, and an atomic mutation needs bytes.", .key.escape_ascii())]
     NotBytes { key: Vec<u8> },
+    #[error("A compare cannot order {stored} against {target}.")]
+    Unordered { stored: &'static str, target: &'static str },
 }
 
 impl Compare {
     /// `found` is a live key's mod revision and record. etcd's rule for a
     /// range with no live key: it compares as version, create and mod
-    /// revision 0, and fails every value compare.
-    pub fn holds(&self, found: Option<(Version, &Record)>) -> bool {
+    /// revision 0, and fails every value compare. A greater or less compare
+    /// of values that `order` cannot order is refused.
+    pub fn holds(&self, found: Option<(Version, &Record)>) -> Result<bool, Conflict> {
         let ordering = match (&self.target, found) {
-            (Target::Value(_) | Target::Field { .. }, None) => return false,
+            (Target::Value(_) | Target::Field { .. }, None) => return Ok(false),
             (Target::Field { path, value }, Some((_, record))) => {
-                let Some(found) = record.value.get(path) else { return false };
-                found.cmp(value)
+                let Some(found) = record.value.get(path) else { return Ok(false) };
+                order(found, value)
             }
-            (Target::Value(expected), Some((_, record))) => record.value.cmp(expected),
+            (Target::Value(expected), Some((_, record))) => order(&record.value, expected),
             (Target::Version(expected), found) => {
-                found.map_or(0, |(_, record)| record.version).cmp(expected)
+                Ok(found.map_or(0, |(_, record)| record.version).cmp(expected))
             }
             (Target::Create(expected), found) => {
-                found.map_or(0, |(_, record)| record.create_revision).cmp(expected)
+                Ok(found.map_or(0, |(_, record)| record.create_revision).cmp(expected))
             }
             (Target::Mod(expected), found) => {
-                found.map_or(0, |(revision, _)| revision).cmp(expected)
+                Ok(found.map_or(0, |(revision, _)| revision).cmp(expected))
             }
         };
         match self.result {
-            CompareResult::Equal => ordering == Ordering::Equal,
-            CompareResult::NotEqual => ordering != Ordering::Equal,
-            CompareResult::Greater => ordering == Ordering::Greater,
-            CompareResult::Less => ordering == Ordering::Less,
+            CompareResult::Equal => Ok(ordering.is_ok_and(Ordering::is_eq)),
+            CompareResult::NotEqual => Ok(!ordering.is_ok_and(Ordering::is_eq)),
+            CompareResult::Greater => Ok(ordering?.is_gt()),
+            CompareResult::Less => Ok(ordering?.is_lt()),
         }
     }
+}
+
+/// How a stored value orders against a compare's target.
+///
+/// An `Int` and a `Float` order by numeric value, exactly: the integer is
+/// never rounded to a float first, so integers past 2^53 keep their
+/// precision. Either zero float equals the integer 0. A NaN keeps the place
+/// `OrderedF64` gives it, below every number when its sign bit is set and
+/// above every number otherwise. Two values of one variant order as `Value`
+/// orders them. Values of any other two variants are unequal and have no
+/// order, so ordering them is an error.
+fn order(stored: &Value, target: &Value) -> Result<Ordering, Conflict> {
+    match (stored, target) {
+        (Value::Int(int), Value::Float(float)) => Ok(order_numbers(*int, float.get())),
+        (Value::Float(float), Value::Int(int)) => Ok(order_numbers(*int, float.get()).reverse()),
+        _ if std::mem::discriminant(stored) == std::mem::discriminant(target) => {
+            Ok(stored.cmp(target))
+        }
+        _ => Err(Conflict::Unordered { stored: stored.kind(), target: target.kind() }),
+    }
+}
+
+/// How `int` orders against `float`, by exact numeric value.
+fn order_numbers(int: i64, float: f64) -> Ordering {
+    // 2^63, the least float above every i64.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if float.is_nan() {
+        return if float.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+    }
+    if float >= LIMIT {
+        return Ordering::Less;
+    }
+    if float < -LIMIT {
+        return Ordering::Greater;
+    }
+    let whole = float.trunc();
+    // `whole` is an integer in [-2^63, 2^63), so the cast is exact.
+    #[allow(clippy::cast_possible_truncation)]
+    let truncated = whole as i64;
+    // Truncation keeps the sign, so the tie break never meets a pair of signed zeros.
+    int.cmp(&truncated).then_with(|| whole.total_cmp(&float))
 }
 
 /// etcd's rule: a branch writes each key at most once, so one version holds

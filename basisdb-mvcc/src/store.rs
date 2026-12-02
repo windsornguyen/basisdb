@@ -138,7 +138,11 @@ impl Store {
         }
         txn::check_writes(&txn.success)?;
         txn::check_writes(&txn.failure)?;
-        let succeeded = txn.compares.iter().all(|compare| self.holds(compare, last));
+        // Every compare runs, so whether a transaction is refused never depends on compare order.
+        let mut succeeded = true;
+        for compare in &txn.compares {
+            succeeded &= self.holds(compare, last)?;
+        }
         let ops = if succeeded { txn.success } else { txn.failure };
         self.check_atomic(&ops, last)?;
         // Readers stop at the published version, so writes at `version` stay
@@ -170,16 +174,15 @@ impl Store {
         Ok(())
     }
 
-    fn holds(&self, compare: &Compare, at: Version) -> bool {
+    fn holds(&self, compare: &Compare, at: Version) -> Result<bool, Conflict> {
         let mut matched = false;
+        let mut held = true;
         for entry in self.newest(versioned(&compare.keys), at) {
             let Some(record) = entry.value() else { continue };
             matched = true;
-            if !compare.holds(Some((entry.key().1.0, record))) {
-                return false;
-            }
+            held &= compare.holds(Some((entry.key().1.0, record)))?;
         }
-        matched || compare.holds(None)
+        if matched { Ok(held) } else { compare.holds(None) }
     }
 
     fn execute(&self, op: Op, version: Version, events: &mut Option<Vec<Event>>) -> Response {

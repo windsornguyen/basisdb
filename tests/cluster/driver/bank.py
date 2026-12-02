@@ -31,6 +31,17 @@ def amount(record: dict[str, object]) -> int:
     return int(record["typedValue"]["mapValue"]["fields"]["balance"]["intValue"])
 
 
+def floor(case: hegel.TestCase, transfer: int) -> dict[str, object]:
+    """A bound the integer balance must exceed to cover the transfer.
+
+    A float bound between integers holds exactly when the int bound does, so
+    the stores must compare an int field against a float by value.
+    """
+    if case.draw(generators.weighted_booleans(0.5)):
+        return {"floatValue": transfer - 0.5}
+    return {"intValue": str(transfer - 1)}
+
+
 class BankRules:
     @hegel.rule(weight=1, groups=["bank"])
     def transfer_balance(self, case: hegel.TestCase) -> None:
@@ -51,7 +62,7 @@ class BankRules:
             guards.append({
                 "key": b64(ACCOUNTS[source]), "target": "TARGET_VALUE",
                 "path": [{"key": "balance"}], "result": "RESULT_GREATER",
-                "typedValue": {"intValue": str(transfer - 1)},
+                "typedValue": floor(case, transfer),
             })
             response = run(start, lambda url: txn(url, {
                 "compare": guards,
