@@ -12,7 +12,8 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::txn::check_refs;
+use basisdb_mvcc::json_update::{JsonCheck, JsonMaximum, JsonUpdate};
+use basisdb_mvcc::txn::{ValuePatch, check_refs};
 use basisdb_mvcc::{
     Compare, CompareResult, KeyRange, KeyRef, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn,
     Value,
@@ -192,11 +193,6 @@ fn branch(wire: &[WireOp], bytes: &mut usize) -> Result<(Vec<Op>, Vec<Report>), 
 fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError> {
     match &wire.request {
         Some(Request::RequestPut(put)) => {
-            if put.value_patch.is_set() {
-                return Err(ConnectError::invalid_argument(
-                    "transaction value patches are unsupported",
-                ));
-            }
             let key_ref = if let Some(key) = put.key_ref.as_option() {
                 if !put.key.is_empty() {
                     return Err(ConnectError::invalid_argument(
@@ -229,9 +225,22 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
                 *bytes += put.value.len();
                 Value::Bytes(put.value.clone())
             };
-            let op = match key_ref {
-                Some(key) => Op::PutRef { key, value },
-                None => Op::Put { key: put.key.clone(), value },
+            let op = match (key_ref, put.value_patch.as_option(), value) {
+                (Some(key), Some(patch), Value::Bytes(value)) => {
+                    *bytes += 12;
+                    Op::PutRefPatched {
+                        key,
+                        bytes: value,
+                        patch: ValuePatch { op: patch.op, at: patch.at },
+                    }
+                }
+                (_, Some(_), _) => {
+                    return Err(ConnectError::invalid_argument(
+                        "value patch needs a referenced key and byte value",
+                    ));
+                }
+                (Some(key), None, value) => Op::PutRef { key, value },
+                (None, None, value) => Op::Put { key: put.key.clone(), value },
             };
             Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
         }
@@ -239,7 +248,7 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
             validate_key(&atomic.key)?;
             validate_value(&atomic.param)?;
             *bytes += atomic.key.len() + atomic.param.len();
-            Ok((atomic_of(atomic)?, Report::default()))
+            Ok((atomic_of(atomic, bytes)?, Report::default()))
         }
         Some(Request::RequestDeleteRange(delete)) => {
             *bytes += delete.key.len() + delete.range_end.len();
@@ -265,9 +274,16 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
     }
 }
 
-fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
-    if wire.json_update.is_set() {
-        return Err(ConnectError::invalid_argument("JSON updates are unsupported"));
+fn atomic_of(wire: &AtomicOp, bytes: &mut usize) -> Result<Op, ConnectError> {
+    if let Some(update) = wire.json_update.as_option() {
+        if wire.mutation.as_known() != Some(atomic_op::Mutation::MUTATION_UPDATE_JSON)
+            || !wire.param.is_empty()
+        {
+            return Err(ConnectError::invalid_argument(
+                "json_update requires the JSON mutation and no byte parameter",
+            ));
+        }
+        return json_update(wire.key.clone(), update, bytes);
     }
     let mutation = match wire.mutation.as_known() {
         Some(atomic_op::Mutation::MUTATION_ADD_U64_CHECKED) => {
@@ -288,6 +304,47 @@ fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
         }
     };
     Ok(Op::Atomic { key: wire.key.clone(), mutation, param: wire.param.clone() })
+}
+
+fn json_update(
+    key: Vec<u8>,
+    wire: &basisdb_proto::generated::basisdb::kv::v1::JsonUpdate,
+    bytes: &mut usize,
+) -> Result<Op, ConnectError> {
+    if wire.checks.len() > 32 || (wire.maximum.is_empty() && wire.floor != 0) {
+        return Err(ConnectError::invalid_argument("invalid JSON update"));
+    }
+    *bytes += wire.counter.len() + wire.maximum.len() + wire.set.len() + 24;
+    let checks = wire
+        .checks
+        .iter()
+        .map(|check| {
+            *bytes += check.field.len() + check.value.len() + 8;
+            JsonCheck {
+                field: check.field.clone(),
+                value: check.value.clone(),
+                allow_missing: check.allow_missing,
+            }
+        })
+        .collect();
+    if *bytes > MAX_TXN_BYTES {
+        return Err(ConnectError::invalid_argument(
+            "JSON update exceeds the transaction byte limit",
+        ));
+    }
+    let update = JsonUpdate {
+        checks,
+        counter: wire.counter.clone(),
+        delta: wire.delta,
+        limit: wire.limit,
+        maximum: (!wire.maximum.is_empty())
+            .then(|| JsonMaximum { field: wire.maximum.clone(), floor: wire.floor }),
+        set: wire.set.clone(),
+    };
+    if !update.valid() {
+        return Err(ConnectError::invalid_argument("invalid JSON fields in update"));
+    }
+    Ok(Op::JsonUpdate { key, update })
 }
 
 impl KvApi {
