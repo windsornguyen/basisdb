@@ -249,6 +249,8 @@ message PutOp {
   bool prev_kv = 3;
   // Mutually exclusive with a nonempty value.
   TypedValue typed_value = 4;
+  // Mutually exclusive with a literal key.
+  KeyRef key_ref = 5;
 }
 
 message PutOpResult {

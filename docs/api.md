@@ -613,6 +613,26 @@ at the transaction's revision, so its `revision` must be 0, and its `count` is t
 returned. With a `clientId` from `RegisterSession` and a `sequence`, a retried transaction returns
 its first result instead of applying twice, as `Put` does.
 
+#### Keys from earlier operations
+
+Use `MUTATION_ADD_U64_CHECKED` to allocate sequence numbers and write their records in one
+transaction. The operation takes an eight-byte little-endian unsigned increment in `param` and
+returns the new total in `responseAtomic.counter`. The counter uses the same encoding. An absent
+counter starts at zero. A value with the wrong type or width, or an addition that overflows, aborts
+the transaction.
+
+A `requestPut` can supply `keyRef` in place of `key`. The reference names a zero-based `op` index
+of an earlier checked add in the same branch. BasisDB adds the signed `offset` to the counter
+result and appends the result as eight big-endian bytes to `prefix`, so lexicographic key order
+matches sequence order. The counter and the entire encoded key span for each prefix must belong
+to one Raft range. Reference arithmetic outside the unsigned 64-bit range or a generated key
+that conflicts with another write aborts the chosen branch before any writes.
+
+For example, increment a stream head by 2 and write records at the new head minus 1 and the new
+head. Starting from 100, this writes records 101 and 102 together with the new head of 102.
+Concurrent appends reserve disjoint intervals when they use the same head and exclusively own
+the record prefix. Include a session and sequence when retrying an append of unknown outcome.
+
 #### Atomic mutations
 
 A `requestAtomic` combines a key's value with `param` when the transaction's entry applies, so
@@ -622,11 +642,12 @@ costs one entry per add.
 | `mutation` | Value afterwards |
 |---|---|
 | `MUTATION_ADD` | The sum, wrapping at `param`'s width. An absent key counts as 0. |
+| `MUTATION_ADD_U64_CHECKED` | The checked eight-byte sum, returned as `responseAtomic.counter`. |
 | `MUTATION_MAX` | The larger, or `param` when the key is absent. |
 | `MUTATION_MIN` | The smaller, or `param` when the key is absent. |
 | `MUTATION_APPEND_IF_FITS` | The value followed by `param`, unless that passes 65,536 bytes, which leaves the value as it was. |
 
-The integer mutations read the value and `param` as little-endian unsigned integers as long as
+The wrapping add, max and min read the value and `param` as little-endian unsigned integers as long as
 `param`, padding the value with zero bytes or truncating it to that length. Adding 1 as eight bytes,
 then reading the counter in the same entry:
 
