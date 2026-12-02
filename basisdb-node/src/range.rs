@@ -105,6 +105,17 @@ impl Ranges {
     /// member that one boot decision names from all their stored states.
     /// Nothing votes or acks before this returns.
     pub(crate) async fn open(config: &NodeConfig) -> Result<Self, RangeError> {
+        basisdb_crypto::prepare_directory(
+            Path::new(config.storage.data_dir.as_str()),
+            config.encryption.as_ref(),
+        )
+        .map_err(crate::snapshot::SnapshotError::Io)
+        .map_err(RuntimeError::from)?;
+        if let Some(dir) = &config.run_store_dir {
+            basisdb_crypto::prepare_directory(dir, config.encryption.as_ref())
+                .map_err(crate::snapshot::SnapshotError::Io)
+                .map_err(RuntimeError::from)?;
+        }
         let spans = spans(&config.split_keys)?;
         let data_dir = Path::new(config.storage.data_dir.as_str());
         if data_dir.join(RAFT_DIR).exists() {

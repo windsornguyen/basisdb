@@ -8,6 +8,9 @@
 //! Encryption at the durable storage boundary.
 
 mod cipher;
+mod directory;
+
+pub use directory::prepare_directory;
 mod framed;
 mod log;
 
@@ -32,6 +35,9 @@ use zeroize::Zeroizing;
 /// Failures loading keys or interpreting encrypted storage.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// Enabling encryption on existing data requires an explicit migration.
+    #[error("plaintext storage requires migration to a new encrypted directory")]
+    Plaintext,
     /// Encrypted storage cannot be opened without a configured key.
     #[error("encrypted storage requires a configured cluster key")]
     MissingKey,
