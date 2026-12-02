@@ -3,13 +3,42 @@
 # SPDX-License-Identifier: MIT
 #===----------------------------------------------------------------------===#
 
-"""A recovery digest must be fresh and include every member."""
+"""Recovery checks distinguish transient failures from inconsistent responses."""
 
 import unittest
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
+from kv import Unavailable
 from liveness import LivenessRules, Members
+
+
+class MembershipRecovery(unittest.TestCase):
+    def check(self, replies: list[object], attempts: int) -> tuple[object, ...]:
+        with (
+            patch("liveness.replicas", return_value=["http://node"] * 4),
+            patch("liveness.rpc", side_effect=replies),
+            patch("liveness.until", side_effect=lambda _, done: any(done() for _ in range(attempts))),
+            patch("properties.always") as always,
+        ):
+            LivenessRules.check_joining_node(Members(1, [1, 2, 3, 4], [], 10))
+        return always.call_args.args
+
+    def test_retry_an_unavailable_membership_request(self) -> None:
+        result = self.check(
+            [Unavailable("connection reset"), {"voters": [(n << 32) | 1 for n in (1, 2, 3, 4)]}], 2
+        )
+        self.assertTrue(result[0])
+
+    def test_an_inconsistent_response_fails_without_retry(self) -> None:
+        result = self.check([{"voters": [(n << 32) | 1 for n in (1, 2, 3)]}], 2)
+        self.assertFalse(result[0])
+        self.assertEqual(result[2]["own"], ([1, 2, 3], []))
+
+    def test_unavailable_through_the_bound_fails(self) -> None:
+        result = self.check([Unavailable("connection reset")], 1)
+        self.assertFalse(result[0])
+        self.assertIsNone(result[2]["own"])
 
 
 class DigestRecovery(unittest.TestCase):
