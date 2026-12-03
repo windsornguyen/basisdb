@@ -14,6 +14,7 @@ description = "BasisDB replicated database node"
 workspace = true
 
 [dependencies]
+basisdb-crypto = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, features = ["http2"] }
 basisdb-columnar = { workspace = true }

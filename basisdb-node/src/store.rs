@@ -109,7 +109,29 @@ impl RaftStore {
         initial: Persistent,
         options: WalOptions,
     ) -> Result<Self, StoreError> {
-        let wal = Wal::open(std::path::absolute(dir)?, options)?;
+        Self::open_key(dir, initial, options, None)
+    }
+
+    pub(crate) fn open_encrypted(
+        dir: &Path,
+        initial: Persistent,
+        key: Option<&basisdb_crypto::ClusterKey>,
+    ) -> Result<Self, StoreError> {
+        Self::open_key(dir, initial, WalOptions::default(), key)
+    }
+
+    fn open_key(
+        dir: &Path,
+        initial: Persistent,
+        options: WalOptions,
+        key: Option<&basisdb_crypto::ClusterKey>,
+    ) -> Result<Self, StoreError> {
+        let dir = std::path::absolute(dir)?;
+        let wal = if let Some(key) = key {
+            Wal::open_encrypted(dir, options, key.clone())?
+        } else {
+            Wal::open(dir, options)?
+        };
         let delta_kind = RecordKind::new(RAFT_STATE_KIND)?;
         let compaction_kind = RecordKind::new(RAFT_COMPACTION_KIND)?;
         let mut wal = RaftWal {

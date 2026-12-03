@@ -49,6 +49,8 @@ pub struct NodeConfig {
     pub tls: Option<Arc<crate::TlsConfig>>,
     /// Durable storage configuration.
     pub storage: StorageOptions,
+    /// Cluster key required for every durable data file.
+    pub encryption: Option<basisdb_crypto::ClusterKey>,
     /// Dedicated filesystem directory shared by all replicas of this cluster.
     pub run_store_dir: Option<PathBuf>,
     /// Expiration policies for time-ordered prefixes.

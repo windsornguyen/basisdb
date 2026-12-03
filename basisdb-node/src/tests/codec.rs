@@ -69,7 +69,7 @@ fn command(client_id: u64, n: u64) -> KvCommand {
 
 fn snapshot_bytes(dir: &std::path::Path, meta: &SnapshotMeta, state: &KvState) -> Result<Vec<u8>> {
     let image = crate::snapshot::Image::new(meta.clone(), state)?;
-    let written = crate::snapshot::write_temp(dir, &image)?;
+    let written = crate::snapshot::write_temp(dir, &image, None)?;
     crate::snapshot::place(dir, &written)?;
     Ok(fs_err::read(dir.join("current"))?)
 }
@@ -101,7 +101,7 @@ async fn invariant_binary_formats_round_trip_to_identical_replicas() -> Result<(
         }
         if n == SPLIT {
             snapshot_bytes(&dir.path().join("split"), &meta(), &full)?;
-            let Some((_, state)) = crate::snapshot::read(&dir.path().join("split"))? else {
+            let Some((_, state)) = crate::snapshot::read(&dir.path().join("split"), None)? else {
                 bail!("the snapshot at entry {SPLIT} was not written");
             };
             restored = Some(state);

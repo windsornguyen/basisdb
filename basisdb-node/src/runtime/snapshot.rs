@@ -23,13 +23,18 @@ use crate::store::sync_dir;
 /// a newer snapshot.
 pub(super) struct SnapshotFile {
     pub(super) dir: PathBuf,
+    pub(super) key: Option<basisdb_crypto::ClusterKey>,
     pub(super) gc: Option<super::snapshot_gc::SnapshotGc>,
     index: StdMutex<LogIndex>,
 }
 
 impl SnapshotFile {
-    pub(super) fn new(dir: PathBuf, index: LogIndex) -> Self {
-        Self { dir, index: StdMutex::new(index), gc: None }
+    pub(super) fn new(
+        dir: PathBuf,
+        index: LogIndex,
+        key: Option<basisdb_crypto::ClusterKey>,
+    ) -> Self {
+        Self { dir, key, index: StdMutex::new(index), gc: None }
     }
 
     /// Rename the synced snapshot `file` through `index` into place unless a newer one is
@@ -41,10 +46,12 @@ impl SnapshotFile {
                 return Ok(());
             }
             let digest = if let Some(gc) = &self.gc {
-                let digest = super::snapshot_gc::SnapshotGc::digest(file)?
+                let digest = super::snapshot_gc::SnapshotGc::digest(file, self.key.as_ref())?
                     .ok_or(snapshot::SnapshotError::StoreMismatch)?;
-                let previous =
-                    super::snapshot_gc::SnapshotGc::digest(&snapshot::current_path(&self.dir))?;
+                let previous = super::snapshot_gc::SnapshotGc::digest(
+                    &snapshot::current_path(&self.dir),
+                    self.key.as_ref(),
+                )?;
                 gc.protect(previous, digest)?;
                 Some(digest)
             } else {
@@ -76,9 +83,11 @@ impl RaftRuntime {
         let path = incoming.path().to_path_buf();
         let hold = super::snapshot_gc::SnapshotGc::acquire(self.snapshot.gc.clone()).await?;
         // Decoding a whole state is long blocking work, and the receive holds the file until then.
-        let (_, mut state) = tokio::task::spawn_blocking(move || snapshot::read_file(&path))
-            .await
-            .map_err(|_| RuntimeError::WorkerPanicked)??;
+        let key = self.config.encryption.clone();
+        let (_, mut state) =
+            tokio::task::spawn_blocking(move || snapshot::read_file(&path, key.as_ref()))
+                .await
+                .map_err(|_| RuntimeError::WorkerPanicked)??;
         state.snapshot_hold = hold.map(std::sync::Arc::new);
         if state.snapshot_runs.is_some() != self.config.run_store_dir.is_some() {
             return Err(snapshot::SnapshotError::StoreMismatch.into());

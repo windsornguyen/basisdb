@@ -236,9 +236,9 @@ async fn invariant_sorted_runs_and_wal_recover_a_crashed_node() -> Result<()> {
     };
     let snapshot_dir = runtime.config().snapshot_dir();
     tokio::time::timeout(WAIT_LIMIT, async {
-        while !crate::snapshot::read(&snapshot_dir).ok().flatten().is_some_and(|(meta, state)| {
-            meta.index >= first.generation && state.snapshot_runs.is_some()
-        }) {
+        while !crate::snapshot::read(&snapshot_dir, None).ok().flatten().is_some_and(
+            |(meta, state)| meta.index >= first.generation && state.snapshot_runs.is_some(),
+        ) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -303,6 +303,7 @@ async fn invariant_three_nodes_replicate_and_fail_over() -> Result<()> {
         let slot = Slot(u32::try_from(id)?);
         let config = NodeConfig {
             tls: None,
+            encryption: None,
             slot,
             listen: std::net::Ipv4Addr::LOCALHOST.into(),
             client_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -370,6 +371,7 @@ fn test_config(path: &std::path::Path) -> NodeConfig {
     let raft_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 19_091));
     NodeConfig {
         tls: None,
+        encryption: None,
         slot,
         listen: std::net::Ipv4Addr::LOCALHOST.into(),
         client_addr,

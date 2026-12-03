@@ -289,7 +289,7 @@ pub(super) fn write_images(
             }
         };
         let index = image.meta.index;
-        let temp = crate::snapshot::write_temp(&snapshot.dir, &image)?;
+        let temp = crate::snapshot::write_temp(&snapshot.dir, &image, snapshot.key.as_ref())?;
         snapshot.place(&temp, index)?;
         drop(hold);
         if let (Some(gc), Some((checkpoint, root))) = (&snapshot.gc, published) {

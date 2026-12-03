@@ -18,9 +18,10 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use basisdb_crypto::{ClusterKey, Reader, Writer};
 use basisdb_mvcc::{Exported, SharedPin, Store, Version, VersionError};
 use dedalus_raft::SnapshotMeta;
-use fs_err::{self as fs, File};
+use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -69,10 +70,14 @@ struct StoreHead {
 /// Write this image to the temporary file and sync it, for `place` to rename into place
 /// (§5.1.3: write a temporary file, flush it, then rename it, so no server loads a partial
 /// snapshot). Only the image writer writes the temporary file.
-pub(crate) fn write_temp(dir: &Path, image: &Image) -> Result<PathBuf, SnapshotError> {
+pub(crate) fn write_temp(
+    dir: &Path,
+    image: &Image,
+    key: Option<&ClusterKey>,
+) -> Result<PathBuf, SnapshotError> {
     let dir = create_dir(dir)?;
     let temp = dir.join(TEMP_FILE);
-    let mut writer = BufWriter::new(File::create(&temp)?);
+    let mut writer = BufWriter::new(Writer::create(&temp, key)?);
     let meta = postcard::to_stdvec(&image.meta).map_err(SnapshotError::Encode)?;
     let meta_len =
         u32::try_from(meta.len()).map_err(|_| io::Error::other("snapshot meta over 4 GiB"))?;
@@ -91,7 +96,7 @@ pub(crate) fn write_temp(dir: &Path, image: &Image) -> Result<PathBuf, SnapshotE
         }
     }
     let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
-    file.sync_all()?;
+    file.finish()?.sync_all()?;
     Ok(temp)
 }
 
@@ -101,7 +106,7 @@ fn encode_state(head: &StoreHead, state: &KvState) -> Result<Vec<u8>, SnapshotEr
 }
 
 fn write_versions(
-    writer: &mut BufWriter<File>,
+    writer: &mut impl Write,
     head: &StoreHead,
     state: &KvState,
     pin: &SharedPin,
@@ -213,16 +218,23 @@ pub(crate) fn remove_incoming(dir: &Path) -> Result<(), SnapshotError> {
 }
 
 /// Read `dir/current`, or `None` if no snapshot was ever written.
-pub(crate) fn read(dir: &Path) -> Result<Option<(SnapshotMeta, KvState)>, SnapshotError> {
+pub(crate) fn read(
+    dir: &Path,
+    key: Option<&ClusterKey>,
+) -> Result<Option<(SnapshotMeta, KvState)>, SnapshotError> {
     let path = current_path(dir);
     if !fs::exists(&path)? {
         return Ok(None);
     }
-    read_file(&path).map(Some)
+    read_file(&path, key).map(Some)
 }
 
-pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), SnapshotError> {
-    let bytes = fs::read(path)?;
+pub(crate) fn read_file(
+    path: &Path,
+    key: Option<&ClusterKey>,
+) -> Result<(SnapshotMeta, KvState), SnapshotError> {
+    let mut bytes = Vec::new();
+    Reader::open(path, key)?.read_to_end(&mut bytes)?;
     let decode = |source| SnapshotError::Decode { path: path.to_path_buf(), source };
     let (meta, rest) = split_meta(&bytes, path)?;
     let meta = postcard::from_bytes(meta).map_err(decode)?;
@@ -257,8 +269,11 @@ pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), Snapshot
 }
 
 /// Read only what a snapshot covers, leaving its state undecoded.
-pub(crate) fn read_meta(path: &Path) -> Result<SnapshotMeta, SnapshotError> {
-    let mut file = File::open(path)?;
+pub(crate) fn read_meta(
+    path: &Path,
+    key: Option<&ClusterKey>,
+) -> Result<SnapshotMeta, SnapshotError> {
+    let mut file = Reader::open(path, key)?;
     let mut len = [0; META_LEN_BYTES];
     file.read_exact(&mut len)?;
     let mut meta = vec![0; u32::from_le_bytes(len) as usize];
@@ -294,11 +309,40 @@ mod tests {
         let mut marker = KvState::default();
         marker.snapshot_runs = Some([42; 32]);
         let image = Image::new(meta.clone(), &marker)?;
-        let path = write_temp(dir.path(), &image)?;
-        assert_eq!(read_meta(&path)?, meta);
-        let (_, decoded) = read_file(&path)?;
+        let path = write_temp(dir.path(), &image, None)?;
+        assert_eq!(read_meta(&path, None)?, meta);
+        let (_, decoded) = read_file(&path, None)?;
         assert_eq!(decoded.snapshot_runs, marker.snapshot_runs);
         assert_eq!(decoded.store.bytes(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn encrypted_snapshots_round_trip_without_plaintext_temporary_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = ClusterKey::from_bytes(&[7; 32])?;
+        let voter = MemberId::first(Slot(0)).node();
+        let node = RaftNode::new(crate::raft_config(Slot(0)), &[voter]);
+        let meta = node.snapshot_meta().clone();
+        let mut state = KvState::default();
+        let marker = "snapshot-confidential-value".repeat(1000);
+        state.tables.insert("documents".into(), vec![marker.clone()]);
+        let image = Image::new(meta.clone(), &state)?;
+        let path = write_temp(dir.path(), &image, Some(&key))?;
+        let raw = fs::read(&path)?;
+        assert!(!raw.windows(27).any(|bytes| bytes == b"snapshot-confidential-value"));
+        assert_eq!(read_meta(&path, Some(&key))?, meta);
+        let (_, decoded) = read_file(&path, Some(&key))?;
+        assert_eq!(decoded.tables["documents"], vec![marker]);
+        assert!(read_file(&path, None).is_err());
+        assert!(read_file(&path, Some(&ClusterKey::from_bytes(&[8; 32])?)).is_err());
+        let copied = dir.path().join("incoming-test");
+        fs::copy(&path, &copied)?;
+        assert_eq!(read_meta(&copied, Some(&key))?, meta);
+        let mut damaged = raw;
+        damaged[basisdb_crypto::HEADER_LEN + 100] ^= 1;
+        fs::write(&copied, damaged)?;
+        assert!(read_file(&copied, Some(&key)).is_err());
         Ok(())
     }
 }

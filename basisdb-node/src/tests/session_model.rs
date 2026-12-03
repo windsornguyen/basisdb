@@ -310,9 +310,10 @@ impl Model {
         let meta: SnapshotMeta =
             RaftNode::new(crate::raft_config(Slot(0)), &[voter]).snapshot_meta().clone();
         let image = snapshot::Image::new(meta, &self.state).expect("an image of the state");
-        let temp = snapshot::write_temp(dir.path(), &image).expect("snapshot writes");
+        let temp = snapshot::write_temp(dir.path(), &image, None).expect("snapshot writes");
         snapshot::place(dir.path(), &temp).expect("snapshot lands");
-        let (_, restored) = snapshot::read(dir.path()).expect("snapshot reads").expect("present");
+        let (_, restored) =
+            snapshot::read(dir.path(), None).expect("snapshot reads").expect("present");
         self.state = restored;
         self.check_tables();
     }

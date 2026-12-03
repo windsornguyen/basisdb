@@ -48,7 +48,13 @@ impl RaftRuntime {
     /// range to decide one boot for all of them.
     pub(crate) fn stored_state(config: &NodeConfig) -> Result<Persistent, RuntimeError> {
         config.validate()?;
-        Ok(RaftStore::open(&config.raft_dir(), initial_state(config))?.persistent().clone())
+        Ok(RaftStore::open_encrypted(
+            &config.raft_dir(),
+            initial_state(config),
+            config.encryption.as_ref(),
+        )?
+        .persistent()
+        .clone())
     }
 
     /// Decide which member this boot is, open the WAL and the snapshot file,
@@ -71,11 +77,12 @@ impl RaftRuntime {
             super::snapshot_gc::SnapshotGc::new(
                 root.join("ranges").join(range.to_string()).join("shared"),
                 member.node().0.to_string(),
+                config.encryption.clone(),
             )
         });
         let _snapshot_hold = super::snapshot_gc::SnapshotGc::acquire(gc.clone()).await?;
         crate::snapshot::remove_incoming(&config.snapshot_dir())?;
-        let saved = crate::snapshot::read(&config.snapshot_dir())?;
+        let saved = crate::snapshot::read(&config.snapshot_dir(), config.encryption.as_ref())?;
         let mut runs = super::runs::RunStore::open(&config, range, member).await?;
         let restored = if let Some(runs) = &mut runs {
             let mut restored =
@@ -119,12 +126,17 @@ impl RaftRuntime {
             ended: watch::Sender::new(false),
             stopped: StdMutex::new(None),
         });
-        let mut snapshot = SnapshotFile::new(config.snapshot_dir(), node.snapshot_meta().index);
+        let mut snapshot = SnapshotFile::new(
+            config.snapshot_dir(),
+            node.snapshot_meta().index,
+            config.encryption.clone(),
+        );
         snapshot.gc = gc;
         if let Some(gc) = &snapshot.gc {
             let _hold = gc.hold()?;
             if let Some(digest) = super::snapshot_gc::SnapshotGc::digest(
                 &crate::snapshot::current_path(&snapshot.dir),
+                config.encryption.as_ref(),
             )? {
                 gc.protect(None, digest)?;
             }
@@ -153,11 +165,25 @@ fn open_store(
     boot: &Boot,
 ) -> Result<(RaftStore, Option<u32>), RuntimeError> {
     let Boot::Rejoin { stale, .. } = boot else {
-        return Ok((RaftStore::open(&config.raft_dir(), initial_state(config))?, None));
+        return Ok((
+            RaftStore::open_encrypted(
+                &config.raft_dir(),
+                initial_state(config),
+                config.encryption.as_ref(),
+            )?,
+            None,
+        ));
     };
     retire(config, *stale)?;
     let empty = RaftNode::new(consensus.clone(), &[]);
-    Ok((RaftStore::open(&config.raft_dir(), empty.persistent().clone())?, Some(*stale)))
+    Ok((
+        RaftStore::open_encrypted(
+            &config.raft_dir(),
+            empty.persistent().clone(),
+            config.encryption.as_ref(),
+        )?,
+        Some(*stale),
+    ))
 }
 
 /// A range's Raft state before its first write. A joining node starts with

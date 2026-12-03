@@ -43,7 +43,14 @@ impl RunStore {
         let root = Path::from("ranges").join(range.to_string());
         let private = root.clone().join("replicas").join(member.node().0.to_string());
         let options = EngineOptions { cache_bytes: 8 << 20, ..EngineOptions::default() };
-        let engine = Engine::open(Arc::new(store), private, options).await?;
+        let store: Arc<dyn object_store::ObjectStore> = Arc::new(store);
+        let store = if let Some(key) = &config.encryption {
+            Arc::new(basisdb_storage::encryption::EncryptedStore::new(store, key.clone()))
+                as Arc<dyn object_store::ObjectStore>
+        } else {
+            store
+        };
+        let engine = Engine::open(store, private, options).await?;
         Ok(Some(Self { engine, shared: root.join("shared") }))
     }
 
@@ -81,7 +88,11 @@ impl RunStore {
             }
             let digest = self.engine.capture_checkpoint()?.publish(&self.shared).await?;
             let dir = config.snapshot_dir();
-            let temp = snapshot::write_temp(&dir, &Image::reference(meta.clone(), digest))?;
+            let temp = snapshot::write_temp(
+                &dir,
+                &Image::reference(meta.clone(), digest),
+                config.encryption.as_ref(),
+            )?;
             snapshot::place(&dir, &temp)?;
             sync_dir(&dir).map_err(SnapshotError::Io)?;
         }

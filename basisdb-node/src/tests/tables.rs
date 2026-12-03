@@ -89,7 +89,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     assert_eq!((200, format!("{{\"rows\":{ROWS}}}")), (status, reply));
 
     let snapshot = cluster.configs[follower].for_range(RangeId(1)).snapshot_dir();
-    let Some((_, restored)) = crate::snapshot::read(&snapshot)? else {
+    let Some((_, restored)) = crate::snapshot::read(&snapshot, None)? else {
         bail!("the follower took no snapshot");
     };
     assert_eq!(Some(ROWS), restored.tables.get("docs").map(Vec::len));
