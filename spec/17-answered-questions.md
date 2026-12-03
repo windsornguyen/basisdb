@@ -28,7 +28,7 @@ the question a reader should ask and its answer.
 | Generation | A version number on a shape, and a request carrying an older one is refused | [06-sharding-partitioning.md](06-sharding-partitioning.md#range-directory) |
 | Change feed | Every committed change to a key range since a revision, in order | [01-mvcc.md](01-mvcc.md#change-streams) |
 | Envelope key | Each file has its own data key, wrapped by a key-encryption key | [14-storage.md](14-storage.md#encryption-at-rest) |
-| Lease | A record with an expiry timestamp, renewed by its holder through one log and expired through that log once the range's closed timestamp passes it | [02-timestamps.md](02-timestamps.md), [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing) |
+| Lease | A record with an expiry timestamp, renewed by its holder through one log and expired through that log once real time, as bounded clocks prove it, passes the expiry | [02-timestamps.md](02-timestamps.md), [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing) |
 
 ## How does a range split, move or merge?
 
@@ -80,7 +80,7 @@ that timestamp, so a read's seek finds it with no second lookup
 
 *How does a reader tell a dead coordinator from a slow one?* The transaction
 record is a lease: it carries an expiry timestamp the coordinator renews, and
-once the record's range closes a timestamp past it, a reader may commit
+once the record's leader sees `now().earliest` pass it, a reader may commit
 `Aborted` into the record.
 
 ## How does an index build while writes continue?
@@ -148,43 +148,55 @@ frame is authenticated
 *Is it ready for quantum computers?* Data is sealed with AES-256, which a
 quantum computer weakens at most to the strength of a 128-bit key. RSA and
 elliptic-curve keys are what quantum computers break, so BasisDB never seals
-data with them, and uses a hybrid post-quantum key exchange wherever a key
-crosses machines.
+data with them. Every connection that crosses machines, node to node, client
+to node and node to a key service, uses a hybrid post-quantum key exchange,
+which protects recorded traffic. Certificates stay classical until
+post-quantum signatures are available.
 
 *What does it cost?* A 16-byte tag per frame, and no common operation waits
-more than a millisecond on cryptography.
+more than a millisecond on cryptography, except opening a passphrase store
+and a key service's round trip per data key.
 
 ## How are tenants isolated in storage?
 
-**Direction**, falling out of envelope keys and placement. Prior art:
-per-tenant keys in multi-tenant databases.
+**Falls out** of tenant-first keys, envelope keys and placement. Prior art:
+tenant prefixes in multi-tenant databases, and per-tenant keys.
 
-A tenant's data lives only in its own ranges, so a tenant boundary must be a
-range boundary and merges never cross one. A tenant's key wraps its ranges'
-data keys, so destroying the key makes its data unreadable. The hard part is
-the key layout: catalog keys and data keys ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog))
-carry no tenant prefix today, and the catalog and the range directory hold
-names and boundaries that stay readable under the cluster's key.
+Every tenant key starts with its tenant
+([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)), so a
+tenant's data is contiguous. Small tenants share ranges, and a growing tenant
+splits into ranges of its own at a tenant boundary
+([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)). Sorted
+files cut frames at tenant boundaries and seal each tenant's frames under its
+own key, and log segments use the cluster's key
+([14-storage.md](14-storage.md#encryption-at-rest)). Destroying a tenant's
+key makes its files unreadable at once, and its log records once the next
+manifest covers them and their segments are truncated.
 
 *Why not a key per record?* Wrapping a key per record costs a lookup and a
-tag on every value. A key per file costs one wrap per file.
+tag on every value. A key per tenant's frames costs one wrap per tenant per
+file.
 
 ## How does a database branch, and merge back?
 
-**Falls out** of the manifest and compare at a version. Prior art: Neon's
-copy-on-write timelines, and three-way merges in Git.
+**Falls out** for branching, from the manifest. **Direction** for merging
+back, which needs intents. Prior art: Neon's copy-on-write timelines, and
+three-way merges in Git.
 
 A branch at timestamp `s` starts from its source's manifests, reads the
 source's versions at or below `s` only, and takes writes in its own ranges,
-so it copies no data. Merging it back is one long transaction that started
-at `s`: it applies the branch's writes and compares every key the branch
-read or wrote as unchanged on the source since `s`. Rows, index entries,
-catalog entries and constraints are all keys, so a unique index, a foreign
-key or a schema change made on either side conflicts like any row, and the
-merge reports it instead of overwriting. The source keeps its history since
-`s` through a protected timestamp
-([01-mvcc.md](01-mvcc.md#garbage-collection)), and the merge runs through
-intents, since a branch's changes rarely fit one log entry.
+so it copies no data. The source keeps its history since `s` through a
+protected timestamp ([01-mvcc.md](01-mvcc.md#garbage-collection)).
+
+Merging back is one long transaction that started at `s`. It applies the
+branch's writes and compares every key and key range the branch read or
+wrote as unchanged on the source since `s`, as an interactive transaction
+does ([08-transactions.md](08-transactions.md#interactive-transactions)).
+Rows, index entries, catalog entries and the ranges a constraint check scans
+are all keys and key ranges, so a unique index, a foreign key or a schema
+change made on either side conflicts, and the merge reports it instead of
+overwriting. The branch keeps that read set as it commits, and the merge
+runs through intents, since a branch's changes rarely fit one log entry.
 
 *Why not combine both sides' edits to one key?* A value has a type but no
 merge function, so combining edits would invent data. The conflict goes back
@@ -198,10 +210,11 @@ etcd's leases.
 Compares replace locks for data, but an application's advisory lock must
 outlive one transaction and end when its client dies. Only time tells a dead
 client from a slow one, so a lock is a lease: a record with an expiry
-timestamp that its holder renews through the range's log. Once the range's
-closed timestamp passes the expiry, the leader proposes the expiry as a log
-entry, so every replica removes the lock at the same index, and bounded time
-([02-timestamps.md](02-timestamps.md)) keeps the holder from acting past it.
+timestamp that its holder renews through the range's log. Once the leader's
+`now().earliest` passes the expiry, it proposes the expiry as a log entry, so
+every replica removes the lock at the same index. The holder stops acting as
+soon as its own `now().latest` passes the expiry, so bounded clocks
+([02-timestamps.md](02-timestamps.md)) never let two holders overlap.
 The same record shape tells a reader that an intent's coordinator is dead.
 
 *Why not keep the lock until the client releases it?* A crashed client never
