@@ -79,25 +79,24 @@ change.
 
 A split is one entry in the splitting range's log, `Split { at, id, generation }`.
 The leader takes the child's `id` from a counter in range 0 before proposing.
-Applying the entry at index `i` first checks that the range is not fenced,
-that `start < at < end`, and that `generation` is one more than the range's
-own. Otherwise it applies as a no-op. When the checks pass:
+Applying the entry at index `i` checks that the range is not fenced, that
+`start < at < end`, that `generation` is one more than the range's own, and
+that the range holds no pending transaction and no deferred entry. Any failed
+check makes the entry a no-op. While a split is proposed, the leader refuses
+new admissions with a retryable error, so pending work drains instead of
+racing the split. When the checks pass:
 
 1. The range's span becomes `[start, at)` and its generation becomes
    `generation`.
-2. A child range with the new `id` takes `[at, end)` at the same generation. It
-   starts as its own Raft group on the same replicas, from a snapshot manifest
-   the parent writes at `i`
-   ([14-storage.md](14-storage.md#snapshots-are-manifests)), so no data is
-   copied. A replica that already hosts the child skips creating it, so replay
-   is idempotent.
+2. A child range with the new `id` takes `[at, end)` at the same generation.
+   The parent writes a durable manifest at `i` first
+   ([14-storage.md](14-storage.md#snapshots-are-manifests)), and the child
+   starts as its own Raft group on the same replicas from that manifest, so
+   no data is copied. A replica replays the split only when its manifest
+   predates `i`, before any child could have started, so replay never
+   revives a child that later moved away.
 3. Each child keeps the parent's closed timestamp, watermark, protected
-   timestamps, sessions and decided outcomes, and the deferred entries in its
-   span. Every pending transaction stays pending on both children, each
-   keeping only the compares and operations in its span, and the parent's
-   entry in the transaction's participants becomes both children, so neither
-   resolves it without the other
-   ([08-transactions.md](08-transactions.md#failure-cases)).
+   timestamps, sessions, decided outcomes and merge decisions.
 
 The leader proposes a split when the range's data passes a size threshold,
 512 MiB by default, at the median key of its files, or of its memtable when it
@@ -130,22 +129,25 @@ names it.
 A merge joins a range `R` into its left neighbor `L`. Both run in different Raft
 groups, so the right range votes and the left range decides:
 
-1. **Prepare.** `R` finishes any membership change and keeps its membership
-   fixed until the merge ends.
-2. **Fence.** `R` commits a fence for merge `m` at index `i`. Writes and
-   admissions ordered after it are refused at apply, and `R` stops advancing
-   its closed timestamp, so it serves reads only at or below the closed
-   timestamp it had at `i`. The fence is `R`'s vote. `R`'s leader then writes
-   a snapshot manifest of shared files at `i`.
+1. **Prepare.** Both leaders refuse new admissions with a retryable error
+   until the merge ends, and the merge proceeds once both ranges hold no
+   pending transaction or deferred entry. `R` finishes any membership change and keeps its
+   membership fixed until the merge ends.
+2. **Fence.** `R` commits a fence for merge `m` at index `i`, only if it is
+   not already fenced and holds no pending transaction or deferred entry.
+   After the fence, `R` applies nothing but reads at or below its closed
+   timestamp at `i` and the fence's release. The fence is `R`'s vote. `R`'s
+   leader then writes a snapshot manifest of shared files at `i`.
 3. **Decide.** `L` commits `Merge { m, right, manifest }` at an entry
    timestamp above `R`'s closed timestamp at `i`. Applying it records
-   `AbortMerge { m }` instead if `L` is fenced or `L.end` is not `R.start`.
-   Otherwise each replica of `L` absorbs `R`'s manifest, `L`'s span becomes
-   `[L.start, R.end)`, its generation advances, and its closed timestamp
-   becomes the entry's timestamp. Its watermark becomes the larger of the two,
-   and it takes the union of both ranges' protected timestamps, sessions,
-   decided outcomes, merge decisions, deferred entries and pending
-   transactions, joining the parts of a transaction pending on both.
+   `AbortMerge { m }` instead if `L` is fenced, if `L.end` is not `R.start`,
+   if `L` holds a pending transaction or deferred entry, or if the two
+   watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest,
+   `L`'s span becomes `[L.start, R.end)`, its generation advances, its closed
+   timestamp becomes the entry's timestamp, and it takes the union of both
+   ranges' protected timestamps, sessions, decided outcomes and merge
+   decisions. A transaction decides once, so the union never holds two
+   outcomes for one transaction.
 4. **Retire.** `R` asks `L` for the decision, or the range now owning
    `L.start` if `L` has itself merged away, since that range inherited `L`'s
    decisions. If `Merge { m }` committed, `R` retires, and its files are
@@ -153,30 +155,45 @@ groups, so the right range votes and the left range decides:
    first, `R` commits a fence release and serves again.
 
 `Merge { m }` and `AbortMerge { m }` share one log, so whichever commits first
-decides, and applying the other is a no-op. A merge decision is kept until no
-fence for it can still be waiting. A merge is proposed when two neighbors
-together hold less than half the split threshold and share a placement policy.
+decides, and applying the other is a no-op. A merge decision is kept for as
+long as `R`'s fence for it can exist, which ends when `R` retires or releases
+the fence. A merge is proposed when two neighbors together hold less than
+half the split threshold, share a placement policy and have equal watermarks.
+The leader of the range with the lower watermark raises it first, when no
+protected timestamp holds it down.
+
+Requiring drained ranges keeps every pending transaction inside one range for
+its whole life, so no split or merge ever divides, joins or reroutes one. The
+cost is that a range under constant cross-range load splits or merges only
+between transactions, and new admissions retry for that moment.
 
 ## Range Directory
 
 Range 0 holds the directory: one descriptor per range under `meta/`, keyed by
 the range's exclusive end key, with the unbounded last range at the end. Each
-descriptor carries the range's generation and the log index of its latest
-membership change. A change publishes its descriptors in one range 0
-transaction after its decision commits:
+descriptor carries the range's id, its generation and the log index of its
+latest membership change. A range starts its next split, merge or move only
+after range 0 holds the descriptors of its previous one, so changes publish
+in the order they were decided. A change publishes its descriptors in one
+range 0 transaction after its decision commits, and the range's leader
+resends it until it lands:
 
-- A split compares the parent's previous generation.
-- A merge compares both ranges' previous generations, replaces them with the
-  merged descriptor, and keeps a record mapping `R`'s id to its span, so a
-  status query addressed to `R` reaches the range that now owns it.
-- A move replaces the replica set only if its membership index is newer.
+- A split compares the parent's id and previous generation.
+- A merge compares both ranges' ids and previous generations, replaces them
+  with the merged descriptor, and keeps a record mapping `R`'s id to its
+  span, so a status query addressed to `R` reaches the ranges that now own
+  that span.
+- A move compares the range's id and generation, and replaces the replica
+  set only if its membership index is newer.
 
 Nodes and clients cache descriptors. A keyed request carries
 `basisdb-range: <id>/<generation>`. A range checks it against its own
 committed span and generation before proposing and again at apply, and a read
 checks again after it resolves its timestamp. On a mismatch it refuses with
 its current descriptor, or both children's after a split, and the caller
-refreshes and retries the same idempotent operation.
+refreshes and retries. A refused admission is a refused admission under
+[08-transactions.md](08-transactions.md#identity-and-retries): the
+coordinator resolves the attempt through status before it starts a new one.
 
 One directory range serves up to about 100,000 ranges, so with the default
 split threshold a cluster holds about 50 TB. Past that, range 0 splits into
@@ -244,7 +261,7 @@ The system reports which action it selected and why.
 | Splits | A split loses and duplicates no key | `basisdb-node` property | pending |
 | Merges | A merge either completes or leaves both ranges serving | cluster driver | pending |
 | Moves | A move keeps every acknowledged key readable and the range reachable | cluster driver | pending |
-| Splits | A transaction spanning a split or merge commits or aborts as a whole | cluster driver | pending |
+| Splits | No split or merge applies while its range holds a pending transaction | cluster driver | pending |
 | Range Directory | A stale route is refused, never served | cluster driver | pending |
 
 ## Tests
