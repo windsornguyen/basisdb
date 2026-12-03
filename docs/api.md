@@ -58,8 +58,22 @@ export CLIENT_TOKEN=00112233445566778899aabbccddeeff00112233445566778899aabbccdd
 export ADMIN_TOKEN=ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100
 ```
 
-A call without a bearer token fails with `unauthenticated`, and a call with any other token fails
-with `permission_denied`. The table routes answer the same cases with a plain 401 or 403. SQL
+To give an agent read access to one table, run `bdb token new` and put the
+printed digest under that table's name in each node's token-mode config.
+
+```toml
+[auth.table_read_token_sha256]
+events = "<sha256 from bdb token new>"
+```
+
+Restart the nodes with the updated config. Give the agent the raw token through
+`BASISDB_TOKEN`. It grants access only to
+`GET /v1/tables/events/rows`. Because access is tied to the table name, the
+token still works if you drop and recreate the table. To revoke access, remove
+the digest from each node and restart.
+
+A protected route returns `unauthenticated` for a missing token and
+`permission_denied` for a token that lacks the required grant. The table routes answer the same cases with a plain 401 or 403. SQL
 clients log in with the client token as a cleartext password under any user name, which `psql` reads from `PGPASSWORD`, and a wrong password fails with SQLSTATE `28P01`.
 `GET /healthz` needs no token. Raft traffic on `raft_port` is signed with `raft_key` instead.
 
@@ -846,11 +860,33 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 table lists its declared columns and a `documents` table has one `data` column
 of type `json`. If a document table and a row table share a name, the catalog
 shows the document table, as SELECT resolves it. The request reads both
-catalogs and requires a node that can serve both reads.
+catalogs and requires a node that can serve both reads. In token mode,
+listing tables requires the client token.
 
-The table routes are plain HTTP on the same `client_port`, with the client token. A table holds
-JSON documents with no schema. [JSON in, SQL out](quickstart.md#json-in-sql-out) shows how to query
-one.
+The table routes use the node's HTTP client port. See
+[JSON in, SQL out](quickstart.md#json-in-sql-out) to create a document table from NDJSON.
+
+### Read rows
+
+`GET /v1/tables/{name}/rows?limit=5` reads up to five rows. The default limit
+is 20. The node accepts limits from 1 to 200. The node accepts the client token or a read token
+for that table. Each row is an array in column order. Cells are JSON strings in Postgres
+text format or `null`, so integers retain their full precision. Row order is
+unspecified.
+
+```sh
+curl --fail-with-body -H "Authorization: Bearer $BASISDB_TOKEN" \
+  'http://127.0.0.1:19090/v1/tables/events/rows?limit=5'
+```
+
+For a table containing the document `{"kind":"deploy"}`, the response looks like this.
+
+```json
+{"columns":["data"],"rows":[["{\"kind\":\"deploy\"}"]]}
+```
+
+`GET /openapi.json` serves the OpenAPI description for the HTTP table reads
+without a token.
 
 ### Ingest
 

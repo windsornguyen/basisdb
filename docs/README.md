@@ -3,6 +3,7 @@
 ## Use BasisDB
 
 - [Quickstart](quickstart.md): one node, then three, on this machine.
+- [Explore a database](guides/console.md) with the CLI or local console.
 - [Run in a container](guides/container.md): the image, a config and one node.
 - [API reference](api.md): every KV, transaction, range, watch and admin call,
   with its errors.

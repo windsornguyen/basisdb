@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+import { statusRead } from './handoff'
+import { ReadRequestView } from './ReadRequestView'
 import { lazy, Suspense, useState } from 'react'
-import { formatBytes } from './api'
+import { nodeOrigin, formatBytes } from './api'
 import type { StatusResponse } from './gen/basisdb/kv/v1/kv_pb'
 import { ErrorState, LoadingRows, TableCell } from './ui'
 import './cluster.css'
@@ -184,6 +186,7 @@ export function NodeView({
           </div>
         </section>
       )}
+      <ReadRequestView request={statusRead(nodeOrigin)} />
     </section>
   )
 }

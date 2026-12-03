@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+import { tableRead } from './handoff'
+import { nodeOrigin } from './api'
+import { ReadRequestView } from './ReadRequestView'
 import { useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Braces, Search, Table2 } from 'lucide-react'
@@ -114,6 +117,7 @@ export function TableCatalog({
           >
             {hasDraft ? 'Replace draft with SELECT' : 'Draft SELECT'}
           </button>
+          <ReadRequestView key={selected.name} request={tableRead(nodeOrigin, selected.name)} />
         </section>
       )}
     </aside>
