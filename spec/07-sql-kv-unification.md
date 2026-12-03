@@ -113,20 +113,36 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-The catalog maps a database, a schema and a name to a dataset:
+Every key starts with its tenant, and within a tenant the catalog maps a
+database, a schema and a name to a dataset:
 
 | Key | Holds |
 |---|---|
-| `c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
-| `c/next` | The next dataset id to allocate |
-| `d/<id>/c` | The dataset's description |
-| `d/<id>/r/<primary key>` | One row or document |
-| `d/<id>/i/<index id>/<index key>` | One index entry |
+| `t/<tenant>/c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
+| `t/<tenant>/c/next` | The tenant's next dataset id |
+| `t/<tenant>/d/<id>/c` | The dataset's description |
+| `t/<tenant>/d/<id>/r/<primary key>` | One row or document |
+| `t/<tenant>/d/<id>/i/<index id>/<index key>` | One index entry |
+| `sys/tenants/<name>` | `{ id: Int }`, a tenant's id |
+| `sys/tenants/next` | The next tenant id to allocate |
 
-`<database>`, `<schema>` and `<name>` use the text encoding below, so any
-identifier is one segment. `<id>` and `<index id>` are big-endian `u64`s.
+`<tenant>`, `<id>` and `<index id>` are big-endian `u64`s, and `<database>`,
+`<schema>` and `<name>` use the text encoding below, so any identifier is one
+segment. A single-tenant deployment uses tenant 0. A transaction reads and
+writes one tenant's keys only.
+
+Putting the tenant first keeps each tenant's catalog, rows and indexes
+contiguous. Small tenants share a range in key order, and size splits spread
+them like any other keys. A tenant that grows or runs hot gets ranges of its
+own, since a split prefers the tenant boundary nearest its median
+([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), and
+placement can give those ranges dedicated nodes. A tenant's files and log
+records are sealed under its own key
+([14-storage.md](14-storage.md#encryption-at-rest)), and the cluster's own
+keys under `sys/` stay apart from every tenant.
 Creating a dataset reads `c/next`, writes the incremented value and the
-catalog entry, and compares that `c/next` and the entry are unchanged. Ids
+catalog entry, and compares that the tenant's `c/next` and the entry are
+unchanged. Ids
 are never reused, so dropping a dataset and creating another under its name
 never mixes their histories, and renaming a dataset changes only its catalog
 entry. A dataset's description, rows and indexes share one prefix, so a write
