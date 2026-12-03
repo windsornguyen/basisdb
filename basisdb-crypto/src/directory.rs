@@ -26,7 +26,20 @@ pub fn prepare_directory(dir: &Path, key: Option<&ClusterKey>) -> io::Result<()>
         }
         return Ok(());
     };
+    let absolute = std::path::absolute(dir)?;
+    let mut missing = Vec::new();
+    let mut current = absolute.as_path();
+    while !current.try_exists()? {
+        missing.push(current.to_path_buf());
+        current = current.parent().ok_or_else(|| io::Error::other(Error::Corruption))?;
+    }
     fs_err::create_dir_all(dir)?;
+    for created in missing.iter().rev() {
+        if let Some(parent) = created.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        File::open(created)?.sync_all()?;
+    }
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
