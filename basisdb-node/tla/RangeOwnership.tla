@@ -656,10 +656,11 @@ PersistMergeManifest(mid) ==
                    proposedEntry, replicaTombstones, splitParentChild,
                    leaderVars, directoryVars, clientVars, networkVars>>
 
-\* Left range l receives MergeRequest for m and preconditions do not hold: l is
-\* itself fenced, or its span, generation, pending/deferred work, or membership
-\* moved. Commits AbortMerge { m } in l's log, changing no data or frozen span,
-\* and replies "aborted" to r (spec 06: Merges step 3).
+\* Serving left range l receives MergeRequest for m and preconditions do not
+\* hold: its span, generation, pending/deferred work, or membership moved.
+\* Commits AbortMerge { m } in l's log and replies "aborted" to r (spec 06:
+\* Merges step 3). A fenced l refuses the request and r retries after l's
+\* fence ends, so no action fires for a fenced l.
 AbortMergeOnRequest(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -667,11 +668,10 @@ AbortMergeOnRequest(m) ==
            r   == m.right
            mid == m.mergeId
        IN
-       /\ rangeStatus[l] \in {"serving", "fenced"}
+       /\ rangeStatus[l] = "serving"
        /\ rangeLeader[l] # Nil
        /\ rangeMergeDecisions[l][mid] = "undecided"
-       /\ \/ rangeStatus[l] = "fenced"
-          \/ rangeSpan[l].end # m.rightStart
+       /\ \/ rangeSpan[l].end # m.rightStart
           \/ rangeGeneration[l] # m.leftGen
           \/ rangeWork[l] # "none"
           \/ ~IsPublished(l)
