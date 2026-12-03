@@ -142,7 +142,8 @@ Exit tests:
 Prove the IR with relational and key-value workloads. The bar for SQL is
 replacing Postgres under real production applications. That takes PostgreSQL semantics and the wire-protocol fidelity that
 ORMs and migration tools rely on, not only a parser and planner. [16-sql.md](16-sql.md)
-sets the levels and their exits.
+sets the SQL levels and their exits, and [21-key-value.md](21-key-value.md)
+sets the DynamoDB core key-value levels and their exits.
 
 Deliver:
 

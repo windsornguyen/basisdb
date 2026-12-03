@@ -110,6 +110,7 @@ correctness contract.
 | [19-objects.md](19-objects.md) | Full S3 object API levels, types, operations, conditional requests, GetPart, tagging, multipart uploads and versioning |
 | [19-objects.md](19-objects.md) | S3-compatible object levels, types, operations, multipart uploads and versioning |
 | [20-analytics.md](20-analytics.md) | ClickHouse-modeled analytical SQL over columnar projections, insert-only ingest and snapshot consistency |
+| [21-key-value.md](21-key-value.md) | DynamoDB core compatibility levels, types, operations, indexes, TTL, streams and protocol, checked against DynamoDB Local |
 
 ## Performance Claims
 
