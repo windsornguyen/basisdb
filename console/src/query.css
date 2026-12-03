@@ -175,3 +175,6 @@
   .query-result-table[data-wide=true] { width: max-content; min-width: 100%; table-layout: auto; }
   .query-result-table[data-wide=true] :is(th, td) { max-width: 24rem; }
 }
+
+.table-by-name { padding-bottom: 12px; }
+.table-by-name .button { margin-inline: 10px; }

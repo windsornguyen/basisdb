@@ -18,20 +18,6 @@ const transport = createConnectTransport({
 export const api = createClient(KvService, transport)
 export const readMembership = createClient(AdminService, transport).membership
 
-export type SqlTable = {
-  name: string
-  kind: 'rows' | 'documents'
-  columns: { name: string; data_type: string }[]
-}
-
-export async function listTables(signal: AbortSignal): Promise<SqlTable[]> {
-  const response = await fetch('/v1/tables', { signal })
-  if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/json')) {
-    throw new Error(`Table catalog unavailable (HTTP ${response.status})`)
-  }
-  return (await response.json()) as SqlTable[]
-}
-
 export const writer = createWriter(api)
 
 export function errorMessage(error: unknown): string {

@@ -12,5 +12,6 @@ export function quorumLabel({
   // Membership returns the union of voters. In joint consensus each configuration needs a majority.
   if (joint) return 'Majority of each configuration'
   if (!voters.length) return 'No voters configured'
+  if (voters.length === 1) return '1 voter'
   return `${Math.floor(voters.length / 2) + 1} of ${voters.length} voters`
 }

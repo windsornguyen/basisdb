@@ -6,7 +6,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Clipboard, Database, Play } from 'lucide-react'
-import { listTables } from './api'
+import { listTables } from './catalog'
 import { TableCatalog } from './TableCatalog'
 import { sqlPath, type SqlReply, type SqlResult } from './sql'
 import { ErrorState, TableCell } from './ui'
@@ -22,16 +22,29 @@ async function runSql(sql: string) {
     body: JSON.stringify({ sql }),
   })
   const reply = (await response.json()) as SqlReply
-  if ('error' in reply) throw new Error(reply.error)
+  if ('error' in reply) {
+    const message =
+      response.status === 422
+        ? `${reply.error} If you ran a batch, earlier statements may have committed.`
+        : reply.error
+    throw new Error(message)
+  }
   return reply.results
 }
 
-export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) => void }) {
+export function QueryView({ active }: { active: boolean }) {
+  const [sql, setSql] = useState('')
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const editor = useRef<HTMLTextAreaElement>(null)
   const [tableName, setTableName] = useState('')
-  const catalog = useQuery({ queryKey: ['tables'], queryFn: ({ signal }) => listTables(signal) })
-  const selected = catalog.data?.find((table) => table.name === tableName)
+  const catalog = useQuery({
+    queryKey: ['tables'],
+    queryFn: ({ signal }) => listTables(signal),
+    enabled: active,
+  })
+  const selected = catalog.isSuccess
+    ? catalog.data.find((table) => table.name === tableName)
+    : undefined
   const client = useQueryClient()
   const run = useMutation({
     mutationFn: runSql,
@@ -70,6 +83,8 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
     }
   }
 
+  if (!active) return null
+
   return (
     <div className="query-view">
       <TableCatalog
@@ -81,8 +96,8 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
           setTableName(table.name)
           setCopy('idle')
         }}
-        onDraft={(table) => {
-          const identifier = '"' + table.name.replaceAll('"', '""') + '"'
+        onDraft={(name) => {
+          const identifier = '"' + name.replaceAll('"', '""') + '"'
           setSql(`SELECT *
 FROM ${identifier}
 LIMIT 20;`)
@@ -149,7 +164,7 @@ LIMIT 20;`)
         >
           <div className="query-results-heading">
             <h2 id="query-results-title">Results</h2>
-            {run.data && run.variables !== sql && <span>Previous run</span>}
+            {(run.isError || run.isSuccess) && run.variables !== sql && <span>Previous run</span>}
           </div>
           {!enabled ? (
             <div className="query-empty">

@@ -5,7 +5,7 @@
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDownAZ, ArrowLeft, ArrowRight, KeyRound, Plus, Search } from 'lucide-react'
+import { ArrowDownAZ, ArrowLeft, ArrowRight, KeyRound, Search } from 'lucide-react'
 import { api, formatBytes } from './api'
 import { ErrorState, LoadingRows, TableCell } from './ui'
 
@@ -14,13 +14,11 @@ export function DataView({
   count,
   selectedKey,
   onSelect,
-  onCreate,
 }: {
   namespace: string
   count?: bigint
   selectedKey?: string
   onSelect: (key: string) => void
-  onCreate: () => void
 }) {
   const [input, setInput] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -116,10 +114,18 @@ export function DataView({
             <div className="empty-state">
               <KeyRound size={26} strokeWidth={1.4} />
               <h2>{prefix ? 'No matching keys' : 'No records yet'}</h2>
-              <button className="button" onClick={onCreate}>
-                <Plus size={14} />
-                New record
-              </button>
+              {prefix && (
+                <button
+                  className="button"
+                  onClick={() => {
+                    setInput('')
+                    setPrefix('')
+                    setCursors([''])
+                  }}
+                >
+                  Clear filter
+                </button>
+              )}
             </div>
           )}
         </div>
