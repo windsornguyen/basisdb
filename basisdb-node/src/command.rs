@@ -86,6 +86,11 @@ pub(crate) enum KvCommand {
         end: Option<Vec<u8>>,
         retain_ms: u64,
     },
+    /// Stop writes in this group before another group takes ownership.
+    #[allow(dead_code)]
+    FenceWrites {
+        generation: u64,
+    },
 }
 
 pub(crate) enum KvApplyResult {
@@ -93,10 +98,24 @@ pub(crate) enum KvApplyResult {
     Put(PutResponse),
     Delete(DeleteResponse),
     SetPeer,
-    Ingest { index: LogIndex, rows: usize },
+    Ingest {
+        index: LogIndex,
+        rows: usize,
+    },
     Txn(TxnResponse),
     Compact(CompactResponse),
     Expired,
+    #[allow(dead_code)]
+    WritesFenced {
+        index: LogIndex,
+    },
+}
+
+/// The committed source boundary a destination snapshot must include.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WriteFence {
+    pub(crate) generation: std::num::NonZeroU64,
+    pub(crate) index: LogIndex,
 }
 
 /// A clone shares the store, which a snapshot image reads while the applier goes on.
@@ -128,6 +147,10 @@ pub(crate) struct KvState {
     /// Every line ingested into each table, in log order.
     #[serde(default)]
     pub(crate) tables: BTreeMap<String, Vec<String>>,
+    /// The ownership generation this group no longer serves writes for.
+    /// Snapshot and run checkpoints record this separately for old images.
+    #[serde(skip)]
+    pub(crate) write_fence: Option<WriteFence>,
     /// What each applied entry wrote, for watchers.
     #[serde(skip)]
     pub(crate) changes: Changes,
@@ -170,10 +193,41 @@ impl KvState {
         engine: Option<&mut Engine>,
     ) -> Result<KvApplyResult, ConnectError> {
         self.applied = index;
-        // Log time only moves forward, even when a new leader's clock lags the old one's.
-        self.clock_ms = self.clock_ms.max(entry.at_ms);
-        self.expire_sessions();
+        if self.write_fence.is_some()
+            && matches!(
+                &entry.command,
+                KvCommand::RegisterSession
+                    | KvCommand::Put { .. }
+                    | KvCommand::Delete { .. }
+                    | KvCommand::Ingest { .. }
+                    | KvCommand::Txn { .. }
+                    | KvCommand::Compact { .. }
+                    | KvCommand::ExpirePrefix { .. }
+            )
+        {
+            return Err(ConnectError::failed_precondition("range writes are fenced"));
+        }
+        if self.write_fence.is_none() {
+            // Log time only moves forward, even when a new leader's clock lags the old one's.
+            self.clock_ms = self.clock_ms.max(entry.at_ms);
+            self.expire_sessions();
+        }
         match entry.command {
+            KvCommand::FenceWrites { generation } => {
+                let generation = std::num::NonZeroU64::new(generation)
+                    .ok_or_else(|| ConnectError::invalid_argument("fence generation is zero"))?;
+                if let Some(fence) = self.write_fence {
+                    if generation != fence.generation {
+                        return Err(ConnectError::aborted(
+                            "the source is already fenced for another generation",
+                        ));
+                    }
+                    return Ok(KvApplyResult::WritesFenced { index: fence.index });
+                }
+                self.write_fence = Some(WriteFence { generation, index });
+                Ok(KvApplyResult::WritesFenced { index })
+            }
+
             // §6.3, Figure 6.1 RegisterClient: allocate a session in log order.
             KvCommand::RegisterSession => {
                 let client_id = self.next_client_id()?;

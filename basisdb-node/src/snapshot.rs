@@ -32,6 +32,7 @@ const TEMP_FILE: &str = "current.tmp";
 const INCOMING_FILE: &str = "incoming";
 const VERSION_TAG: u8 = 1;
 const RUNS_TAG: u8 = 2;
+const FENCE_TAG: u8 = 3;
 const END_TAG: u8 = 0;
 const META_LEN_BYTES: usize = 4;
 
@@ -115,6 +116,10 @@ fn write_versions(
         encoded.push(VERSION_TAG);
         encoded = postcard::to_extend(&version, encoded).map_err(SnapshotError::Encode)?;
         writer.write_all(&encoded)?;
+    }
+    if let Some(fence) = state.write_fence {
+        writer.write_all(&[FENCE_TAG])?;
+        writer.write_all(&postcard::to_stdvec(&fence).map_err(SnapshotError::Encode)?)?;
     }
     writer.write_all(&[END_TAG])?;
     Ok(())
@@ -243,6 +248,11 @@ pub(crate) fn read_file(path: &Path) -> Result<(SnapshotMeta, KvState), Snapshot
     loop {
         match rest.split_first() {
             Some((&END_TAG, _)) => break,
+            Some((&FENCE_TAG, tail)) => {
+                let (fence, tail) = postcard::take_from_bytes(tail).map_err(decode)?;
+                state.write_fence = Some(fence);
+                rest = tail;
+            }
             Some((&VERSION_TAG, tail)) => {
                 let (version, tail) =
                     postcard::take_from_bytes::<Exported>(tail).map_err(decode)?;

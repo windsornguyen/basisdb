@@ -137,8 +137,12 @@ impl Applier {
         self.imaged = self.applied;
         let state = self.state.blocking_read();
         if let Some(runs) = &mut self.runs {
-            let checkpoint = postcard::to_stdvec(&(&self.meta, &*state))
+            let mut checkpoint = postcard::to_stdvec(&(&self.meta, &*state))
                 .map_err(RuntimeError::RunCheckpointCodec)?;
+            if let Some(fence) = state.write_fence {
+                checkpoint = postcard::to_extend(&fence, checkpoint)
+                    .map_err(RuntimeError::RunCheckpointCodec)?;
+            }
             let frozen =
                 runs.engine.freeze_checkpoint(runs.engine.reader().applied(), checkpoint)?;
             let (meta, inputs) = (self.meta.clone(), self.inputs.clone());
