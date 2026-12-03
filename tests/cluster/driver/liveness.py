@@ -23,7 +23,7 @@ from checks import agree, check_agreement
 from hegel import generators
 from kv import ADMIN, Refused, Unavailable, replicas, rpc, slot, spans
 from probes import FILL, FULL, empty_request
-from versioned import Progress, b64, progress, run, txn, watch
+from versioned import Progress, b64, progress, run, txn, watch, watch_directory_refusal
 
 EVENTUALLY_PROBABILITY = 0.001
 # Far longer than the rest of any timeline.
@@ -96,27 +96,48 @@ def lagging(group: Members, start: bytes) -> dict[str, object]:
 
 
 class Delivery:
-    """The revisions a fresh watch on one replica delivers for one key, until
-    it delivers `expected` or the bound passes."""
+    """Watch from the committed revision until it arrives or the bound passes."""
 
     def __init__(self, url: str, key: bytes, revision: int) -> None:
         self.revisions: list[int] = []
-        self.expected = revision
+        self.ended: dict[str, str] | None = None
+        self.generation_at_open: int | None = None
+        self.directory_refusals = 0
         self.thread = Thread(target=self.follow, args=(url, key, revision), daemon=True)
         self.thread.start()
 
     def follow(self, url: str, key: bytes, revision: int) -> None:
         deadline = time.monotonic() + 2 * BOUND_SECONDS
-        try:
-            for message in watch(url, key, b"", revision, quiet=2 * BOUND_SECONDS):
-                self.revisions += [
-                    int(event["kv"]["modRevision"]) for event in message.get("events", [])
-                ]
-                # A put whose outcome was lost may commit too, before the one acknowledged.
-                if self.expected in self.revisions or time.monotonic() > deadline:
-                    return
-        except Unavailable:
-            return
+        while time.monotonic() < deadline:
+            at = answers(url, key)
+            self.generation_at_open = at.generation if at else None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                self.ended = None
+                for message in watch(url, key, b"", revision, quiet=remaining):
+                    self.ended = message.get("error")
+                    self.revisions.extend(
+                        int(event["kv"]["modRevision"]) for event in message.get("events", [])
+                    )
+                    if revision in self.revisions or time.monotonic() > deadline:
+                        return
+            except Unavailable as error:
+                self.ended = {"code": error.code, "message": str(error)}
+                return
+            if self.revisions or not watch_directory_refusal(self.ended):
+                return
+            self.directory_refusals += 1
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+
+    def diagnostics(self) -> dict[str, object]:
+        return {
+            "generation_at_open": self.generation_at_open,
+            "directory_refusals": self.directory_refusals,
+            "ended": self.ended,
+            "revisions": self.revisions,
+        }
 
 
 class LivenessRules:
@@ -242,7 +263,12 @@ class LivenessRules:
         properties.always(
             not missing,
             "A fresh watch on every member receives a committed write",
-            {"range": holding.range_id, "revision": revision, "missing": missing},
+            {
+                "range": holding.range_id,
+                "revision": revision,
+                "missing": missing,
+                "watches": {node: deliveries[node].diagnostics() for node in missing},
+            },
         )
         for start, group in groups.items():
             if JOINING_NODE in group.voters + group.learners:

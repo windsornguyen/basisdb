@@ -174,6 +174,25 @@ def change_membership(replica: Replica, change: str, node: int) -> None:
     )
 
 
+def join_metadata(start: int, node: int) -> bool:
+    """Reuse the learner, catch-up and promotion path for the metadata group."""
+    urls = replicas()
+    request = {
+        "slot": str(node),
+        "memberId": member(node),
+        "raftAddr": raft_addr(node),
+        "clientAddr": client_addr(node),
+        "metaRange": True,
+    }
+    for url in urls[start:] + urls[:start]:
+        try:
+            rpc(url, "Rejoin", request, service=ADMIN, transient=MEMBERSHIP_TRANSIENT_CODES)
+            return True
+        except Unavailable:
+            continue
+    return False
+
+
 def matches(replica: Replica, acknowledged: AcknowledgedWrite) -> bool:
     actual = read(replica, acknowledged.key)
     agrees = actual == acknowledged.body
@@ -288,7 +307,13 @@ class Workload(
         if not self.take_reconfigure_turn():
             return
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        if not join_metadata(first_replica, JOINING_NODE):
+            return
         try:
+            joined = rpc(replicas()[JOINING_NODE - 1], "Status", {})
+            if not all(int(r.get("generation", 0)) > 0 for r in joined["ranges"]):
+                return
+            properties.reachable("A joining node loads the committed range directory")
             replica = leader(first_replica)
             voters, learners = membership(replica)
             if JOINING_NODE in voters:

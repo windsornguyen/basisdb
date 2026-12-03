@@ -50,6 +50,7 @@ class Progress(NamedTuple):
     watermark: int
     installs: int
     uptime_ms: int
+    generation: int
 
 
 def b64(data: bytes) -> str:
@@ -80,6 +81,7 @@ def progress(url: str, key: bytes = b"") -> Progress:
         watermark=int(entry.get("compactionWatermark", 0)),
         installs=int(entry.get("snapshotsInstalled", 0)),
         uptime_ms=int(status.get("uptimeMs", 0)),
+        generation=int(entry.get("generation", 0)),
     )
 
 
@@ -113,6 +115,15 @@ def digest(url: str, revision: int, range_id: int = 1) -> str:
     request = {"revision": str(revision), "rangeId": str(range_id)}
     response = rpc(url, "Digest", request, service=ADMIN, refused=REVISION_REFUSALS)
     return response["digest"]
+
+
+def watch_directory_refusal(ended: dict[str, str] | None) -> bool:
+    """The server refused a watch before it subscribed because metadata was absent."""
+    return (
+        ended is not None
+        and ended.get("code") == "unavailable"
+        and ended.get("message") == "range directory is not ready"
+    )
 
 
 def watch(
