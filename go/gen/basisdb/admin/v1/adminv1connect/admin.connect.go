@@ -55,6 +55,9 @@ const (
 	// AdminServiceBumpRangeGenerationProcedure is the fully-qualified name of the AdminService's
 	// BumpRangeGeneration RPC.
 	AdminServiceBumpRangeGenerationProcedure = "/basisdb.admin.v1.AdminService/BumpRangeGeneration"
+	// AdminServiceFenceRangeWritesProcedure is the fully-qualified name of the AdminService's
+	// FenceRangeWrites RPC.
+	AdminServiceFenceRangeWritesProcedure = "/basisdb.admin.v1.AdminService/FenceRangeWrites"
 )
 
 // AdminServiceClient is a client for the basisdb.admin.v1.AdminService service.
@@ -83,6 +86,9 @@ type AdminServiceClient interface {
 	// Invalidate cached routes for an existing data range. The descriptor's
 	// bounds and replica placement stay fixed.
 	BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error)
+	// Commit a one-way write fence on the source range before transferring its
+	// ownership. Reads remain available. This does not change the directory.
+	FenceRangeWrites(context.Context, *connect.Request[v1.FenceRangeWritesRequest]) (*connect.Response[v1.FenceRangeWritesResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the basisdb.admin.v1.AdminService service. By
@@ -138,6 +144,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("BumpRangeGeneration")),
 			connect.WithClientOptions(opts...),
 		),
+		fenceRangeWrites: connect.NewClient[v1.FenceRangeWritesRequest, v1.FenceRangeWritesResponse](
+			httpClient,
+			baseURL+AdminServiceFenceRangeWritesProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("FenceRangeWrites")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -150,6 +162,7 @@ type adminServiceClient struct {
 	rejoin              *connect.Client[v1.RejoinRequest, v1.RejoinResponse]
 	digest              *connect.Client[v1.DigestRequest, v1.DigestResponse]
 	bumpRangeGeneration *connect.Client[v1.BumpRangeGenerationRequest, v1.BumpRangeGenerationResponse]
+	fenceRangeWrites    *connect.Client[v1.FenceRangeWritesRequest, v1.FenceRangeWritesResponse]
 }
 
 // Membership calls basisdb.admin.v1.AdminService.Membership.
@@ -187,6 +200,11 @@ func (c *adminServiceClient) BumpRangeGeneration(ctx context.Context, req *conne
 	return c.bumpRangeGeneration.CallUnary(ctx, req)
 }
 
+// FenceRangeWrites calls basisdb.admin.v1.AdminService.FenceRangeWrites.
+func (c *adminServiceClient) FenceRangeWrites(ctx context.Context, req *connect.Request[v1.FenceRangeWritesRequest]) (*connect.Response[v1.FenceRangeWritesResponse], error) {
+	return c.fenceRangeWrites.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the basisdb.admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// Membership returns the configuration the node currently follows.
@@ -213,6 +231,9 @@ type AdminServiceHandler interface {
 	// Invalidate cached routes for an existing data range. The descriptor's
 	// bounds and replica placement stay fixed.
 	BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error)
+	// Commit a one-way write fence on the source range before transferring its
+	// ownership. Reads remain available. This does not change the directory.
+	FenceRangeWrites(context.Context, *connect.Request[v1.FenceRangeWritesRequest]) (*connect.Response[v1.FenceRangeWritesResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -264,6 +285,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("BumpRangeGeneration")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceFenceRangeWritesHandler := connect.NewUnaryHandler(
+		AdminServiceFenceRangeWritesProcedure,
+		svc.FenceRangeWrites,
+		connect.WithSchema(adminServiceMethods.ByName("FenceRangeWrites")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/basisdb.admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceMembershipProcedure:
@@ -280,6 +307,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceDigestHandler.ServeHTTP(w, r)
 		case AdminServiceBumpRangeGenerationProcedure:
 			adminServiceBumpRangeGenerationHandler.ServeHTTP(w, r)
+		case AdminServiceFenceRangeWritesProcedure:
+			adminServiceFenceRangeWritesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -315,4 +344,8 @@ func (UnimplementedAdminServiceHandler) Digest(context.Context, *connect.Request
 
 func (UnimplementedAdminServiceHandler) BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.BumpRangeGeneration is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) FenceRangeWrites(context.Context, *connect.Request[v1.FenceRangeWritesRequest]) (*connect.Response[v1.FenceRangeWritesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.FenceRangeWrites is not implemented"))
 }

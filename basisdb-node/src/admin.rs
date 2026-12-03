@@ -13,8 +13,9 @@ use axum::http::{HeaderValue, Uri};
 use basisdb_proto::generated::basisdb::admin::v1::{
     AdminService, AdminServiceClient, BumpRangeGenerationRequest, BumpRangeGenerationResponse,
     ChangeMembershipRequest, ChangeMembershipResponse, DigestRequest, DigestResponse,
-    MembershipChange, MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse,
-    SetMembersRequest, TransferLeadershipRequest, TransferLeadershipResponse,
+    FenceRangeWritesRequest, FenceRangeWritesResponse, MembershipChange, MembershipRequest,
+    MembershipResponse, RejoinRequest, RejoinResponse, SetMembersRequest,
+    TransferLeadershipRequest, TransferLeadershipResponse,
 };
 use connectrpc::client::{ClientConfig, HttpClient};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
@@ -182,6 +183,32 @@ impl AdminService for KvApi {
         )
         .await?;
         Response::ok(BumpRangeGenerationResponse { generation, ..Default::default() })
+    }
+
+    async fn fence_range_writes(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, FenceRangeWritesRequest>,
+    ) -> ServiceResult<FenceRangeWritesResponse> {
+        if request.range_id == 0 || request.generation == 0 {
+            return Err(ConnectError::invalid_argument(
+                "a data range and its generation are required",
+            ));
+        }
+        let range = self.ranges.select(request.range_id)?;
+        if self.ranges.generation(range) != request.generation {
+            return Err(ConnectError::aborted("the data range generation changed"));
+        }
+        match range
+            .runtime
+            .propose(KvCommand::FenceWrites { generation: request.generation })
+            .await?
+        {
+            KvApplyResult::WritesFenced { index } => {
+                Response::ok(FenceRangeWritesResponse { index, ..Default::default() })
+            }
+            _ => Err(ConnectError::internal("Raft fence command mismatch")),
+        }
     }
 
     async fn digest(

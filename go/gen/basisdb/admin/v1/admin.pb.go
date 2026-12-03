@@ -814,6 +814,103 @@ func (x *BumpRangeGenerationResponse) GetGeneration() uint64 {
 	return 0
 }
 
+type FenceRangeWritesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RangeId       uint64                 `protobuf:"varint,1,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FenceRangeWritesRequest) Reset() {
+	*x = FenceRangeWritesRequest{}
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FenceRangeWritesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FenceRangeWritesRequest) ProtoMessage() {}
+
+func (x *FenceRangeWritesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FenceRangeWritesRequest.ProtoReflect.Descriptor instead.
+func (*FenceRangeWritesRequest) Descriptor() ([]byte, []int) {
+	return file_basisdb_admin_v1_admin_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *FenceRangeWritesRequest) GetRangeId() uint64 {
+	if x != nil {
+		return x.RangeId
+	}
+	return 0
+}
+
+func (x *FenceRangeWritesRequest) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+type FenceRangeWritesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The first committed fence index for this generation.
+	Index         uint64 `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FenceRangeWritesResponse) Reset() {
+	*x = FenceRangeWritesResponse{}
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FenceRangeWritesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FenceRangeWritesResponse) ProtoMessage() {}
+
+func (x *FenceRangeWritesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_admin_v1_admin_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FenceRangeWritesResponse.ProtoReflect.Descriptor instead.
+func (*FenceRangeWritesResponse) Descriptor() ([]byte, []int) {
+	return file_basisdb_admin_v1_admin_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *FenceRangeWritesResponse) GetIndex() uint64 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
 var File_basisdb_admin_v1_admin_proto protoreflect.FileDescriptor
 
 const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
@@ -866,13 +963,20 @@ const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
 	"\x1bBumpRangeGenerationResponse\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
-	"generation*\xc3\x01\n" +
+	"generation\"T\n" +
+	"\x17FenceRangeWritesRequest\x12\x19\n" +
+	"\brange_id\x18\x01 \x01(\x04R\arangeId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\"0\n" +
+	"\x18FenceRangeWritesResponse\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\x04R\x05index*\xc3\x01\n" +
 	"\x10MembershipChange\x12!\n" +
 	"\x1dMEMBERSHIP_CHANGE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dMEMBERSHIP_CHANGE_ADD_LEARNER\x10\x01\x12\x1f\n" +
 	"\x1bMEMBERSHIP_CHANGE_ADD_VOTER\x10\x02\x12\"\n" +
 	"\x1eMEMBERSHIP_CHANGE_REMOVE_VOTER\x10\x03\x12$\n" +
-	" MEMBERSHIP_CHANGE_REMOVE_LEARNER\x10\x042\xb0\x05\n" +
+	" MEMBERSHIP_CHANGE_REMOVE_LEARNER\x10\x042\x9b\x06\n" +
 	"\fAdminService\x12W\n" +
 	"\n" +
 	"Membership\x12#.basisdb.admin.v1.MembershipRequest\x1a$.basisdb.admin.v1.MembershipResponse\x12i\n" +
@@ -882,7 +986,8 @@ const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
 	"\x12TransferLeadership\x12+.basisdb.admin.v1.TransferLeadershipRequest\x1a,.basisdb.admin.v1.TransferLeadershipResponse\x12K\n" +
 	"\x06Rejoin\x12\x1f.basisdb.admin.v1.RejoinRequest\x1a .basisdb.admin.v1.RejoinResponse\x12K\n" +
 	"\x06Digest\x12\x1f.basisdb.admin.v1.DigestRequest\x1a .basisdb.admin.v1.DigestResponse\x12r\n" +
-	"\x13BumpRangeGeneration\x12,.basisdb.admin.v1.BumpRangeGenerationRequest\x1a-.basisdb.admin.v1.BumpRangeGenerationResponseB\xc5\x01\n" +
+	"\x13BumpRangeGeneration\x12,.basisdb.admin.v1.BumpRangeGenerationRequest\x1a-.basisdb.admin.v1.BumpRangeGenerationResponse\x12i\n" +
+	"\x10FenceRangeWrites\x12).basisdb.admin.v1.FenceRangeWritesRequest\x1a*.basisdb.admin.v1.FenceRangeWritesResponseB\xc5\x01\n" +
 	"\x14com.basisdb.admin.v1B\n" +
 	"AdminProtoP\x01Z?github.com/dedalus-labs/basisdb/go/gen/basisdb/admin/v1;adminv1\xa2\x02\x03BAX\xaa\x02\x10Basisdb.Admin.V1\xca\x02\x10Basisdb\\Admin\\V1\xe2\x02\x1cBasisdb\\Admin\\V1\\GPBMetadata\xea\x02\x12Basisdb::Admin::V1b\x06proto3"
 
@@ -899,7 +1004,7 @@ func file_basisdb_admin_v1_admin_proto_rawDescGZIP() []byte {
 }
 
 var file_basisdb_admin_v1_admin_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_basisdb_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_basisdb_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_basisdb_admin_v1_admin_proto_goTypes = []any{
 	(MembershipChange)(0),               // 0: basisdb.admin.v1.MembershipChange
 	(*ChangeMembershipRequest)(nil),     // 1: basisdb.admin.v1.ChangeMembershipRequest
@@ -915,6 +1020,8 @@ var file_basisdb_admin_v1_admin_proto_goTypes = []any{
 	(*DigestResponse)(nil),              // 11: basisdb.admin.v1.DigestResponse
 	(*BumpRangeGenerationRequest)(nil),  // 12: basisdb.admin.v1.BumpRangeGenerationRequest
 	(*BumpRangeGenerationResponse)(nil), // 13: basisdb.admin.v1.BumpRangeGenerationResponse
+	(*FenceRangeWritesRequest)(nil),     // 14: basisdb.admin.v1.FenceRangeWritesRequest
+	(*FenceRangeWritesResponse)(nil),    // 15: basisdb.admin.v1.FenceRangeWritesResponse
 }
 var file_basisdb_admin_v1_admin_proto_depIdxs = []int32{
 	0,  // 0: basisdb.admin.v1.ChangeMembershipRequest.change:type_name -> basisdb.admin.v1.MembershipChange
@@ -925,15 +1032,17 @@ var file_basisdb_admin_v1_admin_proto_depIdxs = []int32{
 	6,  // 5: basisdb.admin.v1.AdminService.Rejoin:input_type -> basisdb.admin.v1.RejoinRequest
 	10, // 6: basisdb.admin.v1.AdminService.Digest:input_type -> basisdb.admin.v1.DigestRequest
 	12, // 7: basisdb.admin.v1.AdminService.BumpRangeGeneration:input_type -> basisdb.admin.v1.BumpRangeGenerationRequest
-	9,  // 8: basisdb.admin.v1.AdminService.Membership:output_type -> basisdb.admin.v1.MembershipResponse
-	2,  // 9: basisdb.admin.v1.AdminService.ChangeMembership:output_type -> basisdb.admin.v1.ChangeMembershipResponse
-	2,  // 10: basisdb.admin.v1.AdminService.SetMembers:output_type -> basisdb.admin.v1.ChangeMembershipResponse
-	5,  // 11: basisdb.admin.v1.AdminService.TransferLeadership:output_type -> basisdb.admin.v1.TransferLeadershipResponse
-	7,  // 12: basisdb.admin.v1.AdminService.Rejoin:output_type -> basisdb.admin.v1.RejoinResponse
-	11, // 13: basisdb.admin.v1.AdminService.Digest:output_type -> basisdb.admin.v1.DigestResponse
-	13, // 14: basisdb.admin.v1.AdminService.BumpRangeGeneration:output_type -> basisdb.admin.v1.BumpRangeGenerationResponse
-	8,  // [8:15] is the sub-list for method output_type
-	1,  // [1:8] is the sub-list for method input_type
+	14, // 8: basisdb.admin.v1.AdminService.FenceRangeWrites:input_type -> basisdb.admin.v1.FenceRangeWritesRequest
+	9,  // 9: basisdb.admin.v1.AdminService.Membership:output_type -> basisdb.admin.v1.MembershipResponse
+	2,  // 10: basisdb.admin.v1.AdminService.ChangeMembership:output_type -> basisdb.admin.v1.ChangeMembershipResponse
+	2,  // 11: basisdb.admin.v1.AdminService.SetMembers:output_type -> basisdb.admin.v1.ChangeMembershipResponse
+	5,  // 12: basisdb.admin.v1.AdminService.TransferLeadership:output_type -> basisdb.admin.v1.TransferLeadershipResponse
+	7,  // 13: basisdb.admin.v1.AdminService.Rejoin:output_type -> basisdb.admin.v1.RejoinResponse
+	11, // 14: basisdb.admin.v1.AdminService.Digest:output_type -> basisdb.admin.v1.DigestResponse
+	13, // 15: basisdb.admin.v1.AdminService.BumpRangeGeneration:output_type -> basisdb.admin.v1.BumpRangeGenerationResponse
+	15, // 16: basisdb.admin.v1.AdminService.FenceRangeWrites:output_type -> basisdb.admin.v1.FenceRangeWritesResponse
+	9,  // [9:17] is the sub-list for method output_type
+	1,  // [1:9] is the sub-list for method input_type
 	1,  // [1:1] is the sub-list for extension type_name
 	1,  // [1:1] is the sub-list for extension extendee
 	0,  // [0:1] is the sub-list for field type_name
@@ -950,7 +1059,7 @@ func file_basisdb_admin_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_basisdb_admin_v1_admin_proto_rawDesc), len(file_basisdb_admin_v1_admin_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

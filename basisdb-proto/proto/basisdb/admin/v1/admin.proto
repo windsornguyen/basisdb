@@ -40,6 +40,10 @@ service AdminService {
   // Invalidate cached routes for an existing data range. The descriptor's
   // bounds and replica placement stay fixed.
   rpc BumpRangeGeneration(BumpRangeGenerationRequest) returns (BumpRangeGenerationResponse);
+
+  // Commit a one-way write fence on the source range before transferring its
+  // ownership. Reads remain available. This does not change the directory.
+  rpc FenceRangeWrites(FenceRangeWritesRequest) returns (FenceRangeWritesResponse);
 }
 
 enum MembershipChange {
@@ -143,4 +147,14 @@ message BumpRangeGenerationRequest {
 
 message BumpRangeGenerationResponse {
   uint64 generation = 1;
+}
+
+message FenceRangeWritesRequest {
+  uint64 range_id = 1;
+  uint64 generation = 2;
+}
+
+message FenceRangeWritesResponse {
+  // The first committed fence index for this generation.
+  uint64 index = 1;
 }
