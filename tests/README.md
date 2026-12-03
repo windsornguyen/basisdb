@@ -63,6 +63,18 @@ curl -s -X POST -H 'Content-Type: application/json' \
   http://10.237.0.11:19090/basisdb.admin.v1.AdminService/ChangeMembership
 ```
 
+## Deterministic stress cases
+
+The `stress` harness template runs the cycle contention and watch catch-up
+cases separately from the randomized workload. It gives each case a quiet
+window and leaves enough retained history for the watch to start 1,000
+revisions back. The watch must replay the whole sequence and receive a
+write committed after replay starts.
+
+On a fresh Compose cluster, run `stress.py prepare` in the driver to set the
+storage limits and wait for readiness. Then run `stress.py cycle_contention`
+or `stress.py watch_catchup` in the same driver environment.
+
 ## Prefix retention
 
 Use `tests/cluster/config/docker-compose.retention.yaml` alongside the base
