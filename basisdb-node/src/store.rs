@@ -99,11 +99,13 @@ pub(crate) struct RaftStore {
 }
 
 impl RaftStore {
+    #[cfg(test)]
     pub(crate) fn open(dir: &Path, initial: Persistent) -> Result<Self, StoreError> {
         Self::open_with(dir, initial, WalOptions::default())
     }
 
     /// Open with the WAL's segment size and limits, which tests shrink to reach segment drops.
+    #[cfg(test)]
     pub(crate) fn open_with(
         dir: &Path,
         initial: Persistent,

@@ -129,6 +129,14 @@ impl Boot {
 }
 
 impl Durability {
+    pub(crate) fn with_key(&self, key: Option<&basisdb_crypto::ClusterKey>) -> Self {
+        let mut configured = self.clone();
+        if let Self::Rollback(rollback) = &mut configured {
+            rollback.counter = rollback.counter.clone().with_key(key);
+        }
+        configured
+    }
+
     /// Decide one boot for every range of the node, from each range's stored
     /// Raft state. A stable disk is trusted, so the newest member any range's
     /// configuration names is this node, as after a recover.
@@ -181,6 +189,7 @@ pub struct IncarnationStore {
     store: Arc<dyn ObjectStore>,
     prefix: ObjectPath,
     cluster: String,
+    key: Option<basisdb_crypto::ClusterKey>,
 }
 
 /// Why the counter could not decide or record a boot.
@@ -241,7 +250,23 @@ impl IncarnationStore {
     /// Counter objects under `prefix` in `store`.
     #[must_use]
     pub fn new(store: Arc<dyn ObjectStore>, prefix: ObjectPath, cluster: String) -> Self {
-        Self { store, prefix, cluster }
+        Self { store, prefix, cluster, key: None }
+    }
+
+    pub(crate) fn with_key(mut self, key: Option<&basisdb_crypto::ClusterKey>) -> Self {
+        self.key = key.cloned();
+        self
+    }
+
+    fn objects(&self) -> Arc<dyn ObjectStore> {
+        if let Some(key) = &self.key {
+            Arc::new(basisdb_storage::encryption::EncryptedStore::new(
+                self.store.clone(),
+                key.clone(),
+            ))
+        } else {
+            self.store.clone()
+        }
     }
 
     /// Counter objects at an `s3://bucket/prefix` URL, with credentials and endpoint from `AWS_*`.
@@ -343,7 +368,7 @@ impl IncarnationStore {
         &self,
         path: &ObjectPath,
     ) -> Result<Option<(Record, UpdateVersion)>, IncarnationError> {
-        let result = match self.store.get_opts(path, GetOptions::default()).await {
+        let result = match self.objects().get_opts(path, GetOptions::default()).await {
             Ok(result) => result,
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -367,7 +392,7 @@ impl IncarnationStore {
     ) -> Result<bool, IncarnationError> {
         let body = serde_json::to_vec(record).map_err(IncarnationError::Encode)?;
         let options = PutOptions { mode, ..PutOptions::default() };
-        match self.store.put_opts(path, PutPayload::from(body), options).await {
+        match self.objects().put_opts(path, PutPayload::from(body), options).await {
             Ok(_) => Ok(true),
             Err(
                 object_store::Error::AlreadyExists { .. }

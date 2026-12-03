@@ -121,8 +121,12 @@ impl Ranges {
             .iter()
             .map(|(id, _)| RaftRuntime::stored_state(&config.for_range(*id)))
             .collect::<Result<Vec<_>, _>>()?;
-        let boot =
-            config.durability.boot(config.slot, &states).await.map_err(RuntimeError::from)?;
+        let boot = config
+            .durability
+            .with_key(config.encryption.as_ref())
+            .boot(config.slot, &states)
+            .await
+            .map_err(RuntimeError::from)?;
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
             let range_config = config.for_range(id);
@@ -153,7 +157,11 @@ impl Ranges {
             states.push(range.runtime.flush().await?);
         }
         let member = self.first().runtime.member();
-        config.durability.release(member, &digest(&states)?).await?;
+        config
+            .durability
+            .with_key(config.encryption.as_ref())
+            .release(member, &digest(&states)?)
+            .await?;
         info!(%member, ranges = states.len(), "recorded a clean shutdown");
         Ok(())
     }
