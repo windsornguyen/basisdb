@@ -7,6 +7,7 @@
 .cluster-navigation nav {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 .cluster-navigation {
@@ -28,8 +29,8 @@
   background: var(--accent-surface);
   color: var(--accent);
 }
-.cluster-navigation label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.cluster-navigation select { border-color: var(--line); color: inherit; background: var(--surface); }
+.cluster-navigation label { display: flex; align-items: center; min-width: 0; gap: 8px; color: var(--muted); }
+.cluster-navigation select { min-width: 0; border-color: var(--line); color: inherit; background: var(--surface); }
 .cluster-panel, .cluster-table {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -37,7 +38,6 @@
   overflow: hidden;
 }
 .cluster-panel .cluster-table { border: 0; border-radius: 0; }
-.cluster-table { overflow-x: auto; }
 .cluster-panel-header {
   display: flex;
   flex-wrap: wrap;
@@ -45,7 +45,7 @@
   padding: 16px;
   border-bottom: 1px solid var(--line);
 }
-.cluster-panel-header > div { display: grid; gap: 6px; }
+.cluster-panel-header > div { display: grid; gap: 6px; min-width: 0; }
 .cluster-panel-header span,
 .cluster-note { color: var(--muted); font-size: 11px; }
 .cluster-panel-header strong { font-size: 15px; font-weight: 550; overflow-wrap: anywhere; }

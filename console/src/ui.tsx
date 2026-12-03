@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, ComponentPropsWithoutRef, ReactNode } from 'react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { errorMessage } from './api'
 
@@ -16,6 +16,23 @@ export function IconButton({
     <button type="button" className="icon-button" title={label} aria-label={label} {...props}>
       {children}
     </button>
+  )
+}
+
+export function TableCell({
+  label,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<'td'> & { label?: string }) {
+  return (
+    <td role="cell" {...props}>
+      {label && (
+        <span className="cell-label" aria-hidden="true">
+          {label}
+        </span>
+      )}
+      <div className="cell-value">{children}</div>
+    </td>
   )
 }
 

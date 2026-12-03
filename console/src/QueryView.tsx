@@ -9,7 +9,7 @@ import { Check, Clipboard, Database, Play } from 'lucide-react'
 import { listTables } from './api'
 import { TableCatalog } from './TableCatalog'
 import { sqlPath, type SqlReply, type SqlResult } from './sql'
-import { ErrorState } from './ui'
+import { ErrorState, TableCell } from './ui'
 import './query.css'
 
 const sqlDocs =
@@ -203,21 +203,27 @@ function Result({ result }: { result: SqlResult }) {
           role="region"
           aria-label="SQL result rows"
         >
-          <table className="query-result-table">
-            <thead>
-              <tr>
+          <table
+            className="query-result-table reflow-table"
+            role="table"
+            data-wide={columns.length > 8}
+          >
+            <thead role="rowgroup">
+              <tr role="row">
                 {columns.map((column, index) => (
-                  <th key={index} scope="col">
+                  <th role="columnheader" key={index} scope="col">
                     {column}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {rows.map((row, index) => (
-                <tr key={index}>
+                <tr role="row" key={index}>
                   {row.map((value, cell) => (
-                    <td key={cell}>{value === null ? <i>NULL</i> : value}</td>
+                    <TableCell key={cell} label={columns[cell]}>
+                      {value === null ? <i>NULL</i> : value}
+                    </TableCell>
                   ))}
                 </tr>
               ))}
