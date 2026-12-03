@@ -52,3 +52,6 @@ pub use token::{
 pub async fn launch(config: NodeConfig) -> anyhow::Result<()> {
     Box::pin(service::launch(config)).await
 }
+
+/// Cluster key used by encrypted durable stores.
+pub use basisdb_crypto::ClusterKey;
