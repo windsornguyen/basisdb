@@ -113,7 +113,7 @@ fn gauge(value: u64) -> i64 {
 /// `GET /metrics`: every range's progress, read at scrape time.
 pub(crate) async fn metrics(State(api): State<Arc<KvApi>>) -> Result<String, StatusCode> {
     let metrics = api.ranges.metrics();
-    for range in api.ranges.iter() {
+    for range in api.ranges.all() {
         metrics.record(range.id, &range.runtime.progress());
     }
     let mut text = String::new();
@@ -126,7 +126,10 @@ pub(crate) async fn metrics(State(api): State<Arc<KvApi>>) -> Result<String, Sta
 /// that is not.
 pub(crate) async fn readyz(State(api): State<Arc<KvApi>>) -> (StatusCode, String) {
     let mut waiting = String::new();
-    for range in api.ranges.iter() {
+    if api.ranges.generation(api.ranges.first()) == 0 {
+        let _ = writeln!(waiting, "range directory is not ready");
+    }
+    for range in api.ranges.all() {
         let progress = range.runtime.progress();
         if progress.leader_slot.is_none() {
             let _ = writeln!(waiting, "range {}: no leader is known", range.id);

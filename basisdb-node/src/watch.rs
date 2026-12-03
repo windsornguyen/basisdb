@@ -100,12 +100,22 @@ struct Following {
 }
 
 impl KvApi {
+    #[cfg(test)]
     pub(crate) async fn watch_from(
         &self,
         request: WatchRequest,
     ) -> Result<ServiceStream<WatchResponse>, ConnectError> {
+        self.watch_routed(request, None).await
+    }
+
+    pub(crate) async fn watch_routed(
+        &self,
+        request: WatchRequest,
+        hint: Option<crate::directory::RouteHint>,
+    ) -> Result<ServiceStream<WatchResponse>, ConnectError> {
         let keys = key_range(&request.key, &request.range_end)?;
         let range = self.ranges.for_span(&keys)?;
+        self.ranges.check_route(range, hint)?;
         let state = range.state.read().await;
         let changes = state.changes.subscribe();
         let last = match request.start_revision {

@@ -174,6 +174,10 @@ impl NodeConfig {
             Path::new(self.storage.data_dir.as_str()).join(RANGES_DIR).join(range.to_string());
         let mut config = self.clone();
         config.storage.data_dir = SharedString::from(dir.to_string_lossy().into_owned());
+        if range == crate::range::META_RANGE {
+            config.retention.clear();
+            config.run_store_dir = None;
+        }
         config
     }
 

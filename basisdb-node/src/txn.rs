@@ -349,11 +349,20 @@ fn json_update(
 
 impl KvApi {
     pub(crate) async fn txn_apply(&self, request: TxnRequest) -> Result<TxnResponse, ConnectError> {
+        self.txn_routed(request, None).await
+    }
+
+    pub(crate) async fn txn_routed(
+        &self,
+        request: TxnRequest,
+        hint: Option<crate::directory::RouteHint>,
+    ) -> Result<TxnResponse, ConnectError> {
         if request.client_id != 0 || request.sequence != 0 {
             validate_mutation_request(request.client_id, request.sequence)?;
         }
         let (txn, put_bytes) = admit(&request)?;
         let range = self.ranges.for_keys(&txn.key_ranges())?;
+        self.ranges.check_route(range, hint)?;
         admit_puts(range, put_bytes).await?;
         let command =
             KvCommand::Txn { client_id: request.client_id, sequence: request.sequence, txn };

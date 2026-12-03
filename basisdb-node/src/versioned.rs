@@ -103,12 +103,22 @@ pub(crate) fn page_limit(limit: u64) -> usize {
 }
 
 impl KvApi {
+    #[cfg(test)]
     pub(crate) async fn range_at(
         &self,
         request: RangeRequest,
     ) -> Result<RangeResponse, ConnectError> {
+        self.range_routed(request, None).await
+    }
+
+    pub(crate) async fn range_routed(
+        &self,
+        request: RangeRequest,
+        hint: Option<crate::directory::RouteHint>,
+    ) -> Result<RangeResponse, ConnectError> {
         let keys = key_range(&request.key, &request.range_end)?;
         let range = self.ranges.for_span(&keys)?;
+        self.ranges.check_route(range, hint)?;
         if request.revision == 0 {
             range.runtime.read_index().await?;
         }

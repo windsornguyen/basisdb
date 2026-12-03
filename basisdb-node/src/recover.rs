@@ -92,6 +92,11 @@ pub async fn force_new_cluster(config: &NodeConfig) -> anyhow::Result<Vec<Recove
         let candidate = most_advanced(&PathBuf::from(range_config.storage.data_dir.as_str()))?;
         chosen.push((range_config, candidate));
     }
+    let meta = config.for_range(crate::range::META_RANGE);
+    if meta.raft_dir().exists() {
+        let candidate = most_advanced(Path::new(meta.storage.data_dir.as_str()))?;
+        chosen.push((meta, candidate));
+    }
     let reservation = match &config.durability {
         Durability::Stable => None,
         Durability::Rollback(rollback) => Some(rollback.counter.reserve(config.slot).await?),
