@@ -3,8 +3,6 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-#![allow(dead_code)]
-
 //! Bootstrap and refresh the directory from its own Raft group.
 
 use std::ops::Bound::{Excluded, Included};
@@ -56,6 +54,7 @@ fn write(compare: Compare, success: Vec<Op>) -> KvCommand {
 
 /// Invalidate cached routes without changing which data runtime owns the keys.
 /// The compare prevents concurrent callers from losing an accepted bump.
+#[allow(dead_code)]
 pub(crate) async fn bump_generation(
     ranges: &Ranges,
     id: RangeId,

@@ -113,7 +113,7 @@ impl Ranges {
     /// member that one boot decision names from all their stored states.
     /// Nothing votes or acks before this returns.
     pub(crate) async fn open(config: &NodeConfig) -> Result<Self, RangeError> {
-        Self::open_ranges(config, false).await
+        Self::open_ranges(config, true).await
     }
 
     async fn open_ranges(config: &NodeConfig, with_meta: bool) -> Result<Self, RangeError> {

@@ -108,6 +108,7 @@ impl RaftRuntime {
             raft_addr: self.config.raft_addr.to_string(),
             client_addr: self.config.client_addr.to_string(),
             range_id: self.shared.range.0,
+            meta_range: self.shared.range == crate::range::META_RANGE,
             ..Default::default()
         };
         let mut refused = Vec::new();
