@@ -1,9 +1,11 @@
 # SQL
 
 BasisDB's SQL dialect speaks PostgreSQL: its types, its `NULL` logic, its
-error codes and its wire protocol. The bar is replacing Postgres for
-Dedalus's own services, so BasisDB can host our own databases
-([12-implementation-roadmap.md](12-implementation-roadmap.md)). SQL is one
+error codes and its wire protocol. The bar is replacing Postgres under real
+production applications
+([12-implementation-roadmap.md](12-implementation-roadmap.md)). A set of
+reference applications, with their captured queries, migrations and data,
+makes that bar testable. SQL is one
 dialect over the core model and its catalog
 ([07-sql-kv-unification.md](07-sql-kv-unification.md)): it decides what a
 statement means and what its rows look like, never how they are stored.
@@ -16,9 +18,9 @@ and errors.
 
 Three checks define "replaces Postgres", in this order of authority:
 
-1. **Our own queries.** Every statement our services run, captured from the
-   databases they use today, returns the same rows and errors on BasisDB as on
-   Postgres. The captured corpus orders the work below.
+1. **Reference workloads.** Every statement the reference applications run,
+   captured from the Postgres databases they use today, returns the same rows
+   and errors on BasisDB as on Postgres. The captured corpus orders the work below.
 2. **Postgres on random data.** The generator from `basisdb-sqltest` runs each
    supported construct on BasisDB and on Postgres, in the `C` collation, and
    stops at the first difference.
@@ -35,10 +37,10 @@ before it.
 
 | Level | Adds | Exit |
 |---|---|---|
-| 1. Tables | Every type in [Types](#types) but serials and enums, composite and absent primary keys, in the `public` schema | Our services' `CREATE TABLE` statements, without constraints, run and accept their rows |
+| 1. Tables | Every type in [Types](#types) but serials and enums, composite and absent primary keys, in the `public` schema | The reference applications' `CREATE TABLE` statements, without constraints, run and accept their rows |
 | 2. Queries | Joins, subqueries, `UNION`, non-recursive CTEs, aggregates, `DISTINCT`, `HAVING`, `SELECT` without `FROM` | sqllogictest `select1` to `select5` pass |
-| 3. Schema | Secondary indexes, `UNIQUE`, defaults, sequences, serials and identity, `CHECK`, foreign keys, `ALTER TABLE`, `TRUNCATE`, enums, schemas and `search_path` | Our services' migration DDL applies over the simple protocol |
-| 4. Sessions | The extended protocol, transactions, `SET`, `SHOW` and `DISCARD`, `COPY`, `RETURNING`, `ON CONFLICT`, the catalogs our ORMs read, the intent protocol for large transactions | Our services and their migration tools run against BasisDB unchanged, and a `pg_dump` of their data loads |
+| 3. Schema | Secondary indexes, `UNIQUE`, defaults, sequences, serials and identity, `CHECK`, foreign keys, `ALTER TABLE`, `TRUNCATE`, enums, schemas and `search_path` | The reference applications' migration DDL applies over the simple protocol |
+| 4. Sessions | The extended protocol, transactions, `SET`, `SHOW` and `DISCARD`, `COPY`, `RETURNING`, `ON CONFLICT`, the catalogs ORMs read, the intent protocol for large transactions | The reference applications and their migration tools run against BasisDB unchanged, and a `pg_dump` of their data loads |
 | 5. Corpus | Whatever else the captured corpus uses, such as recursive CTEs, `INTERSECT`, `EXCEPT`, windows, `LATERAL` and advisory locks, which first need a session lease in [08-transactions.md](08-transactions.md) | The captured corpus passes in full |
 
 ## Types
@@ -193,16 +195,16 @@ portals behave as Postgres's do. When the node requires a client token, a
 connection negotiates TLS before it sends the token as its password. Local
 mode on loopback needs neither. The session accepts the `SET`, `SHOW` and
 `DISCARD` commands drivers and `pg_dump` send, `COPY ... FROM STDIN` for
-loading, and the parts of `pg_catalog` and `information_schema` our ORMs and
-migration tools read, and nothing more.
+loading, and the parts of `pg_catalog` and `information_schema` that ORMs
+and migration tools read, and nothing more.
 
 ## Out of Scope
 
-These are outside the bar unless the captured corpus shows our services
-depend on them:
+These are outside the bar unless the captured corpus shows the reference
+applications depend on them:
 
-- Supabase's platform features: auth, storage, realtime and row-level
-  security
+- Hosted-platform features around Postgres: auth, storage, realtime and
+  row-level security
 - Postgres extensions, such as `pgvector`
 - Stored procedures, triggers, `LISTEN`/`NOTIFY` and data-modifying CTEs
 - Isolation levels other than serializable
@@ -211,7 +213,7 @@ depend on them:
 
 | Invariant | Property | Where | Status |
 |---|---|---|---|
-| Conformance 1 | A captured query returns the rows Postgres returns | lab | ENG-1177 |
+| Conformance 1 | A captured query returns the rows Postgres returns | lab | pending |
 | Conformance 2 | SQL answers match Postgres | `tests/sql/diff.sh` | pending |
 | Semantics shared with SQLite | SQL answers match SQLite | cluster driver | checked |
 | Protocol | A prepared statement answers as its simple query does | `basisdb-sqltest` property | pending |

@@ -205,7 +205,7 @@ test that names it.
 | Compare rule 5 | An absent field fails every compare | `basisdb-mvcc` tests | checked |
 | Contract 1 | A row written in one dialect reads the same in every dialect | cluster driver | checked |
 | Contract 1 | SQL stores rows as typed maps | `basisdb-sqltest` property | checked |
-| Contract 2 | One name names one dataset | cluster driver | ENG-1200 |
+| Contract 2 | One name names one dataset | cluster driver | pending |
 | Catalog | A renamed column keeps its values | `basisdb-sqltest` property | pending |
 | Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
 | Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |

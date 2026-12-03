@@ -140,8 +140,7 @@ Exit tests:
 ## Phase 6: SQL and Key-Value Dialects
 
 Prove the IR with relational and key-value workloads. The bar for SQL is
-replacing Postgres for Dedalus's own services, so that BasisDB can host our own
-databases. That takes PostgreSQL semantics and the wire-protocol fidelity that
+replacing Postgres under real production applications. That takes PostgreSQL semantics and the wire-protocol fidelity that
 ORMs and migration tools rely on, not only a parser and planner. [16-sql.md](16-sql.md)
 sets the levels and their exits.
 
