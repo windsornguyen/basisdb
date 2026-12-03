@@ -78,8 +78,7 @@ under half the size of the text. Every UUID version stores the same 16 bytes, si
 the version lives inside the value (RFC 9562), so a later version needs only
 a new generator. `uuid_v7()` returns a version 7 UUID, whose first 48 bits are
 its creation time in milliseconds, so its byte order is creation order, and
-`uuid_v4()` returns a random one. Postgres's `uuidv7()` and
-`gen_random_uuid()` are accepted as aliases, so applications run unchanged. Keys that
+`uuid_v4()` returns a random one. Keys that
 grow with time land on the last range of their table, so the random row id
 of a table without a primary key stays version 4 until ranges split by load
 ([06-sharding-partitioning.md](06-sharding-partitioning.md#hotspots)).
