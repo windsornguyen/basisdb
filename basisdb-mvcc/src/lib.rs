@@ -24,5 +24,7 @@ pub use export::{Exported, ImportError};
 pub use mutation::{MAX_VALUE_BYTES, Mutation};
 pub use pin::{Pin, SharedPin};
 pub use store::{Event, Events, KeyValue, Page, Record, Store, Version, VersionError};
-pub use txn::{Compare, CompareResult, Conflict, KeyRange, Op, Response, Target, Txn, TxnOutcome};
+pub use txn::{
+    Compare, CompareResult, Conflict, KeyRange, KeyRef, Op, Response, Target, Txn, TxnOutcome,
+};
 pub use value::{JsonError, OrderedF64, PathError, PathSeg, Value};

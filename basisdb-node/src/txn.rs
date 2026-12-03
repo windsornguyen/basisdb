@@ -54,8 +54,11 @@ impl TxnCommand {
     /// Every key the transaction compares, reads or writes, as ranges.
     fn key_ranges(&self) -> Vec<KeyRange> {
         let ops = self.txn.success.iter().chain(&self.txn.failure).map(|op| match op {
-            Op::Put { key, .. } | Op::Atomic { key, .. } => {
+            Op::Put { key, .. } | Op::Atomic { key, .. } | Op::CounterAdd { key, .. } => {
                 (Bound::Included(key.clone()), Bound::Included(key.clone()))
+            }
+            Op::PutRef { key, .. } => {
+                (Bound::Included(key.encode(0)), Bound::Included(key.encode(u64::MAX)))
             }
             Op::DeleteRange { keys } | Op::Range { keys, .. } => keys.clone(),
         });
@@ -106,6 +109,8 @@ pub(crate) fn admit(request: &TxnRequest) -> Result<(TxnCommand, usize), Connect
             // The value an append grows is unknown until apply, so it counts as the largest.
             Op::Atomic { key, mutation: Mutation::AppendIfFits, .. } => key.len() + MAX_VALUE_BYTES,
             Op::Atomic { key, param, .. } => key.len() + param.len(),
+            Op::CounterAdd { key, .. } => key.len() + 8,
+            Op::PutRef { key, value } => key.prefix.len() + 8 + value.payload_bytes(),
             Op::DeleteRange { .. } | Op::Range { .. } => 0,
         })
         .sum();
@@ -291,7 +296,13 @@ impl KvState {
             if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
         let mut responses = Vec::with_capacity(reports.len());
         for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
-            let prev = match keys {
+            let generated = match &response {
+                Response::PutRef(key) if report.prev_kv => {
+                    Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
+                }
+                _ => None,
+            };
+            let prev = match keys.as_ref().or(generated.as_ref()) {
                 Some(keys) => {
                     store
                         .pin(before)
@@ -334,7 +345,7 @@ fn previous_keys(ops: &[Op], reports: &[Report]) -> Vec<Option<KeyRange>> {
                 Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
             }
             Op::DeleteRange { keys } if report.prev_kv => Some(keys.clone()),
-            Op::Put { .. } | Op::Atomic { .. } | Op::DeleteRange { .. } | Op::Range { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -347,10 +358,13 @@ fn op_result(
 ) -> OpResult {
     let mut previous = previous.into_iter().map(|kv| wire_key_value(kv, false)).collect::<Vec<_>>();
     let response = match response {
-        Response::Put => {
+        Response::Put | Response::PutRef(_) => {
             WireResponse::from(PutOpResult { prev_kv: previous.pop().into(), ..Default::default() })
         }
         Response::Atomic => WireResponse::from(AtomicOpResult::default()),
+        Response::CounterAdd(counter) => {
+            WireResponse::from(AtomicOpResult { counter: Some(counter), ..Default::default() })
+        }
         Response::DeleteRange { deleted } => WireResponse::from(DeleteRangeOpResult {
             deleted,
             prev_kvs: previous,
