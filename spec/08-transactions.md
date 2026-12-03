@@ -402,14 +402,18 @@ uncertainty enters only the admission lead and commit-wait. An unhealthy
 provider makes coordinators and leaders fail with the typed time-source
 error ([02-timestamps.md](02-timestamps.md#failure-rules)).
 
-**Splits.** A split is an entry. Each child inherits `closed`, the watermark,
-and the records whose keys it owns, so a transaction pending across the split
-key is pending in both with one answer. A message to the parent returns the
-children's descriptors, the sender re-sends to each child, and their common
-answer is the parent's.
+**Splits.** A split applies only when the range holds no pending transaction
+and no deferred entry ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
+Each child inherits `closed`, the watermark, protected timestamps, sessions
+and decided outcomes. A message to the parent returns the children's
+descriptors, and the sender re-sends to the child that owns each key.
 
-**Merges.** The merged range takes the greater closed timestamp, the greater
-watermark, and the union of both ranges' records.
+**Merges.** A merge applies only when both ranges hold no pending transaction
+or deferred entry and share one watermark
+([06-sharding-partitioning.md](06-sharding-partitioning.md#merges)). The
+merged range advances `closed` to the merge entry's timestamp, above the
+right range's closed timestamp at its fence, and takes the union of both
+ranges' protected timestamps, sessions and decided outcomes.
 
 **Client disconnect.** The client receives an ambiguous result with the
 identity and resolves it through `Status` at any participant.
@@ -525,7 +529,7 @@ participant chooses the branch.
 | Acknowledgment | Boundary tests on `earliest == t`. A mutant that acknowledges on admission alone must fail the history check. | Clock skew within the uncertainty bound. `always("ack only after earliest > t")`. | Elle with real-time edges finds no strict-serializability anomaly. |
 | Waits point down | Random workloads under a model that records every wait edge. The wait graph stays acyclic. | Contend on one key from many ranges. `always("no wait points up")`. | None. |
 | Interactive validation | Writes into read keys and read ranges in `(s, t]`, including inserts, fail the commit. A mutant that validates keys but not ranges must admit a phantom. | Delay commits past the retention. `sometimes("Compacted at commit")`. | Elle list-append with interactive transactions finds no G2 cycle. |
-| Splits | A split while transactions are pending across the split key keeps every outcome. | Split and merge under load. `always("a split keeps every pending transaction")`. | Elle across splits finds no anomaly. |
+| Splits | Splits and merges apply only on drained ranges and keep every decided outcome. | Split and merge under load. `always("no split or merge applies while a transaction is pending")`. | Elle across splits and merges finds no anomaly. |
 
 ## References
 

@@ -84,23 +84,30 @@ Applying the entry at index `i` checks that the range is not fenced, that
 that the range holds no pending transaction and no deferred entry. Any failed
 check makes the entry a no-op. While a split is proposed, the leader refuses
 new admissions with a retryable error, so pending work drains instead of
-racing the split. When the checks pass:
+racing the split. A pending transaction decides within one commit round and
+a deferred entry applies once its timestamp closes, so draining takes about
+one round plus commit-wait. A range under constant cross-range load splits
+only in such a gap. When the checks pass:
 
 1. The range's span becomes `[start, at)` and its generation becomes
    `generation`.
 2. A child range with the new `id` takes `[at, end)` at the same generation.
-   The parent writes a durable manifest at `i` first
-   ([14-storage.md](14-storage.md#snapshots-are-manifests)), and the child
-   starts as its own Raft group on the same replicas from that manifest, so
-   no data is copied. A replica replays the split only when its manifest
-   predates `i`, before any child could have started, so replay never
-   revives a child that later moved away.
+   Each replica publishes its state at `i` as shared objects
+   ([14-storage.md](14-storage.md#snapshots-are-manifests)), writes the
+   child's first durable manifest from those objects, then writes the
+   parent's durable manifest at `i`, and only then starts the child as its
+   own Raft group on the same replicas. No data is copied, and no private
+   file is shared between two ranges. On restart, a replica boots every range
+   that has a durable manifest and replays the split only when the parent's
+   manifest predates `i`, so a crash at any step neither loses the child nor
+   revives one that later moved away.
 3. Each child keeps the parent's closed timestamp, watermark, protected
    timestamps, sessions, decided outcomes and merge decisions.
 
 The leader proposes a split when the range's data passes a size threshold,
 512 MiB by default, at the median key of its files, or of its memtable when it
-has no files. Any key is a valid boundary, since every row, document and index
+has no files. When a tenant boundary lies near the median, the split takes the
+nearest one, so a growing tenant ends up in ranges of its own. Any key is a valid boundary, since every row, document and index
 entry is one key ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)).
 The admin RPC `SplitRange` splits at a given key, for tests and for splitting
 ahead of a bulk load.
@@ -133,16 +140,19 @@ groups, so the right range votes and the left range decides:
    until the merge ends, and the merge proceeds once both ranges hold no
    pending transaction or deferred entry. `R` finishes any membership change and keeps its
    membership fixed until the merge ends.
-2. **Fence.** `R` commits a fence for merge `m` at index `i`, only if it is
-   not already fenced and holds no pending transaction or deferred entry.
+2. **Fence.** `R` commits `Fence { m, generation }` at index `i`. It applies
+   only if `R` is not already fenced, its generation equals `generation`, and
+   it holds no pending transaction or deferred entry. Otherwise it is a no-op.
    After the fence, `R` applies nothing but reads at or below its closed
    timestamp at `i` and the fence's release. The fence is `R`'s vote. `R`'s
    leader then writes a snapshot manifest of shared files at `i`.
-3. **Decide.** `L` commits `Merge { m, right, manifest }` at an entry
-   timestamp above `R`'s closed timestamp at `i`. Applying it records
-   `AbortMerge { m }` instead if `L` is fenced, if `L.end` is not `R.start`,
-   if `L` holds a pending transaction or deferred entry, or if the two
-   watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest,
+3. **Decide.** `L` commits `Merge { m, generation, right, manifest }` at an
+   entry timestamp above `R`'s closed timestamp at `i`. If `L` is itself
+   fenced, the entry is a no-op, so `L`'s frozen state never changes, and `R`
+   learns the outcome once `L`'s own fence resolves. Otherwise applying it
+   records `AbortMerge { m }` instead if `L.end` is not `R.start`, if
+   `generation` is not one more than `L`'s own, if `L` holds a pending
+   transaction or deferred entry, or if the two watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest,
    `L`'s span becomes `[L.start, R.end)`, its generation advances, its closed
    timestamp becomes the entry's timestamp, and it takes the union of both
    ranges' protected timestamps, sessions, decided outcomes and merge
