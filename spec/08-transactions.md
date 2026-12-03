@@ -94,7 +94,8 @@ Ranges record admissions and outcomes by identity, so a repeated `Admit` or
 
 The node that receives a request owns its retries, until the request's
 deadline, so a client never sees them. After a leader moves it resends the
-same attempt, which the identity deduplicates. After an admission refusal other than `Compacted`, which returns to the
+same attempt, which the identity deduplicates. After a generation mismatch on a
+write or an admission refusal other than `Compacted`, which returns to the
 caller at once, it resolves the attempt through the status query and starts a
 new attempt, with a new identity and timestamp, only once the old one is known
 not to commit, so a request never applies twice. A client session deduplicates retries of
@@ -109,7 +110,9 @@ the old one is resolved.
 
 ## Single-Range Transactions
 
-1. The client's request reaches the leader of the range.
+1. The receiving node records `now().earliest`, to bound the attempt's
+   timestamp if a later generation mismatch requires a status query, and sends
+   the request to the leader of the range.
 2. The leader checks the limits in [14-storage.md](14-storage.md#limits) and
    refuses a request past them.
 3. The leader assigns the entry timestamp `ts`
@@ -217,6 +220,7 @@ answer:
 
 | Condition, in order | Answer |
 |---|---|
+| the range is fenced for a merge, or the request's span or generation mismatches | Retryable refusal, with no answer recorded and `pending` unchanged |
 | `id` already has an answer | The recorded answer, unchanged |
 | `t <= closed` before this entry | `Late { closed }` |
 | `t` names an admitted transaction | `Duplicate { closed }` |
@@ -224,8 +228,10 @@ answer:
 | `snapshot` lies below `watermark` | `Compacted { closed }` |
 | otherwise | `Admitted`, and the transaction joins `pending` |
 
-The entry then closes its own timestamp as every entry does. The answer
-depends only on the log prefix, so every replica records the same one.
+The entry then closes its own timestamp as every entry does, except when the
+range is fenced for a merge
+([02-timestamps.md](02-timestamps.md#closed-timestamps)). The answer depends
+only on the log prefix, so every replica records the same one.
 
 A leader whose committed closed timestamp is already at or above `t` may reply
 `Late` without proposing, since that refusal is already durable. It never
@@ -405,19 +411,27 @@ error ([02-timestamps.md](02-timestamps.md#failure-rules)).
 **Splits.** A split applies only when the range holds no pending transaction
 and no deferred entry ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
 Each child inherits `closed`, the watermark, protected timestamps, sessions
-and decided outcomes. A split drains first, so no transaction is pending across it. A
-message addressed to the parent's old generation is refused with both
-children's descriptors. A refused `Admit` resolves through `Status` before a
-new attempt ([Identity and Retries](#identity-and-retries)), and a `Status`
-for a decided transaction is answered by either child, since both keep the
-parent's decided outcomes.
+and decided outcomes. A split drains first, so no transaction is pending across
+it. A message addressed to the parent's old generation is refused with both
+children's descriptors. A single-range write or `Admit` refused on a generation
+mismatch resolves its attempt through `Status` at either child before a new
+attempt ([Identity and Retries](#identity-and-retries)). For any attempt
+targeting an older generation of the range, or any generation of a retired
+range it succeeded, a child or merged successor answers from `decided`,
+`Compacted` when the attempt's `t` (or the coordinator's pre-send
+`now().earliest` for a single-range attempt) lies below `watermark`, or a final
+`NotAdmitted`, since that generation drained and no later entry for it can
+apply.
 
 **Merges.** A merge applies only when both ranges hold no pending transaction
 or deferred entry and share one watermark
 ([06-sharding-partitioning.md](06-sharding-partitioning.md#merges)). The
 merged range advances `closed` to the merge entry's timestamp, above the
-right range's closed timestamp at its fence, and takes the union of both
-ranges' protected timestamps, sessions and decided outcomes.
+right range's closed timestamp at its fence, takes the union of both ranges'
+protected timestamps and decided outcomes, and for each session keeps the
+higher sequence and its reply. A range owning any part of the retired right
+range's span answers `Status` for its older generations by the same rule as a
+split child.
 
 **Client disconnect.** The client receives an ambiguous result with the
 identity and resolves it through `Status` at any participant.
