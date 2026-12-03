@@ -145,9 +145,9 @@ them like any other keys. A tenant that grows or runs hot gets ranges of its
 own, since size splits prefer a nearby tenant boundary and a load split cuts
 at the boundary that isolates the busiest tenant
 ([06-sharding-partitioning.md](06-sharding-partitioning.md)), and
-placement can give those ranges dedicated nodes. Sorted files cut frames at
-tenant boundaries and seal each tenant's frames under its own key, while log
-segments use the cluster's key until they are truncated
+placement can give those ranges dedicated nodes. A range that holds one tenant
+seals its files under that tenant's key, so erasing a tenant splits it into
+ranges of its own before its key is destroyed
 ([14-storage.md](14-storage.md#encryption-at-rest)).
 
 A database and a schema each have an entry, so an empty one exists and a
@@ -270,8 +270,8 @@ do.
 
 **A tenant inside the catalog instead of first in the key.** A tenant's rows
 would interleave with every other tenant's, so a hot tenant could never get
-ranges of its own, and one file's frames would mix tenants with no boundary to
-seal them apart.
+ranges of its own, and no range could hold one tenant's data alone to seal it
+under that tenant's key.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
