@@ -24,6 +24,12 @@ impl Kv for KvApi {
         let range = self.ranges.for_span(&keys::all()).map_err(|e| internal(&e))?;
         range.runtime.read_index().await.map_err(|e| KvError::Unavailable(e.to_string()))?;
         let state = range.state.read().await;
+        if let Some(reader) = &state.runs {
+            let pin = reader
+                .pin(reader.applied())
+                .map_err(|error| KvError::Internal(error.to_string()))?;
+            return Ok(Box::new(RunSnapshot(pin)));
+        }
         state
             .store
             .pin_shared(state.store.applied())
@@ -128,4 +134,25 @@ fn commit_error(error: &ConnectError) -> KvError {
 
 fn internal(error: &ConnectError) -> KvError {
     KvError::Internal(error.to_string())
+}
+
+struct RunSnapshot(basisdb_storage::EnginePin);
+
+#[async_trait::async_trait]
+impl basisdb_sql::kv::Snapshot for RunSnapshot {
+    fn version(&self) -> basisdb_mvcc::Version {
+        basisdb_storage::Snapshot::version(&self.0)
+    }
+
+    async fn get(&self, key: &[u8]) -> Result<Option<basisdb_mvcc::KeyValue>, KvError> {
+        basisdb_storage::Snapshot::get(&self.0, key)
+            .await
+            .map_err(|error| KvError::Internal(error.to_string()))
+    }
+
+    async fn scan(&self, keys: &KeyRange, limit: usize) -> Result<basisdb_mvcc::Page, KvError> {
+        basisdb_storage::Snapshot::scan(&self.0, keys, limit)
+            .await
+            .map_err(|error| KvError::Internal(error.to_string()))
+    }
 }
