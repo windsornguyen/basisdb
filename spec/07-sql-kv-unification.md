@@ -110,6 +110,13 @@ Every dialect obeys these invariants. Each has a property that checks it
 5. **Apply is deterministic.** A lowered transaction applies as a pure
    function of the range's state, the transaction and the branch
    ([08-transactions.md](08-transactions.md#invariants)).
+6. **A description binds every writer.** A dataset's rows are written only
+   through one table-write lowering that every dialect shares. It checks each
+   value against its column's type and `not_null`, compares the description
+   at the version it read, and adds the compares that the dataset's unique
+   indexes, checks and foreign keys need. A raw key-value write to a `table`
+   dataset's keys is refused with a typed error. A `documents` dataset still
+   accepts any shape its description allows.
 
 ## The Catalog
 
@@ -235,6 +242,7 @@ test that names it.
 | Contract 2 | One name names one dataset | cluster driver | pending |
 | Catalog | A renamed column keeps its values | `basisdb-sqltest` property | pending |
 | Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
+| Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
 | Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |
 | Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
@@ -273,6 +281,13 @@ the tenant first in every tenant key. Putting the tenant inside the catalog
 interleaves a tenant's rows with every other tenant's rows. A hot tenant
 cannot get ranges of its own. No range holds one tenant's data alone, so a
 range cannot seal that data under the tenant's key.
+
+**Constraints enforced by the SQL dialect alone.** A key-value or document
+client writing a table's row keys would bypass types, `NOT NULL`, unique
+indexes and foreign keys, which no Postgres client can do. Systems that
+layer tables over a key-value store either hide the store from users or let
+any client bypass the schema. One shared write path keeps both the open
+key-value API and SQL's guarantees.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
