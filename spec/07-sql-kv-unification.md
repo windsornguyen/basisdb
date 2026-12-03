@@ -113,9 +113,24 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-Every tenant key is a tuple of typed values, encoded with the key encoding
-below, and starts with its tenant. Within a tenant, the catalog maps a database, a
-schema and a name to a dataset:
+Every tenant key is a typed tuple that starts with its `Int` tenant id. Its
+first byte is `01`. Keys use the key encoding below. Within a tenant, the
+catalog maps a database, a schema, and a name to a dataset. Cluster keys
+prepend byte `FF` to a typed tuple. They sort after every tenant and never
+collide with tenant keys. A single-tenant deployment uses tenant 0. A
+tenant transaction reads and writes only its own tenant's keys. Only cluster
+transactions, such as creating a tenant, read and write cluster keys.
+
+Putting the tenant first keeps each tenant's catalog, rows, and indexes
+contiguous. Small tenants share a range in key order. Size splits spread
+them like any other keys. A tenant that grows or runs hot gets ranges of its
+own. Size splits prefer a nearby tenant boundary. A load split cuts at the
+boundary that isolates the busiest tenant
+([06-sharding-partitioning.md](06-sharding-partitioning.md)). Placement can
+give those ranges dedicated nodes. A range that holds one tenant seals its
+files under that tenant's key. Erasing a tenant splits it into ranges of its
+own before destroying its key
+([14-storage.md](14-storage.md#encryption-at-rest)).
 
 | Notation | Tuple | Holds |
 |---|---|---|
@@ -129,36 +144,20 @@ schema and a name to a dataset:
 | `sys/tenants/next` | `FF`, then `(0)` | The next tenant id |
 | `sys/tenants/<name>` | `FF`, then `(1, name)` | `{ id: Int }`, a tenant's id |
 
-The notation is how keys are written in docs, logs and debug output. The
-tuple is what is stored: `tenant`, `id` and `index id` are `Int`s, `0`, `1`
-and `2` are `Int`s naming the kind of key, and names are `Str`s. Every tenant
-key starts with its tenant, an `Int`, so its first byte is `01`. Cluster keys
-start with the byte `FF` instead, so they sort after every tenant and no
-tenant key can collide with them. A single-tenant
-deployment uses tenant 0. A tenant transaction reads and writes only its own
-tenant's keys, and only cluster transactions, such as creating a tenant, read
-and write cluster keys.
+Docs, logs, and debug output print the notation. Storage writes the tuple.
+In each tuple, `tenant`, `id`, and `index id` are `Int`s. The values `0`,
+`1`, and `2` are `Int`s naming the key kind. Names are `Str`s.
 
-Putting the tenant first keeps each tenant's catalog, rows and indexes
-contiguous. Small tenants share a range in key order, and size splits spread
-them like any other keys. A tenant that grows or runs hot gets ranges of its
-own, since size splits prefer a nearby tenant boundary and a load split cuts
-at the boundary that isolates the busiest tenant
-([06-sharding-partitioning.md](06-sharding-partitioning.md)), and
-placement can give those ranges dedicated nodes. A range that holds one tenant
-seals its files under that tenant's key, so erasing a tenant splits it into
-ranges of its own before its key is destroyed
-([14-storage.md](14-storage.md#encryption-at-rest)).
-
-A database and a schema each have an entry, so an empty one exists and a
-dataset is created only inside an existing schema. Creating a dataset reads
-the tenant's next id, writes the incremented value and the catalog entry,
-and compares that the next id, the catalog entry and the schema entry are
-unchanged, so a concurrent `DROP SCHEMA` and `CREATE TABLE` cannot both
-commit. Ids are never reused, so dropping a dataset and creating another
-under its name never mixes their histories, and renaming a dataset changes
-only its catalog entry. A dataset's description, rows and indexes share one
-prefix, so a write that checks its description usually stays in one range.
+Each database and schema has its own entry, so an empty database or schema
+exists. Dataset creation requires an existing schema. Creating a dataset
+reads the tenant's next id and writes the incremented value and the catalog
+entry. That transaction compares that the next id, the catalog entry, and
+the schema entry are unchanged. A concurrent `DROP SCHEMA` and
+`CREATE TABLE` cannot both commit. Ids are never reused, so dropping a
+dataset and creating another under its name never mixes their histories, and
+renaming a dataset changes only its catalog entry. A dataset's description,
+rows and indexes share one prefix, so a write that checks its description
+usually stays in one range.
 
 A description is a `Map`:
 
@@ -198,7 +197,7 @@ components:
 
 | Tag | Value | Encoding |
 |---|---|---|
-| `01` | `Int` | One header byte that orders by sign and length, then the fewest big-endian bytes, so 0 to 109 take the header byte alone and any `i64` takes at most nine bytes |
+| `01` | `Int` | One header byte that orders by sign and length, then the fewest big-endian bytes. Values 0 to 109 take the header byte alone. Any `i64` takes at most 9 bytes. |
 | `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
 | `03` | `Bool` | One byte |
 | `04` | `Bytes` | As `Str` |
@@ -254,24 +253,26 @@ dataset's keys to one dialect and to its current name. A rename then
 rewrites every key, and a dropped table's history mixes with a new table of
 the same name. A numeric dataset id under a neutral catalog avoids both.
 
-**Readable key prefixes.** Strings such as `t/<tenant>/d/<id>/r/` with
-fixed 8-byte ids cost about 27 bytes before the primary key, which doubles a
-small key in memory, in the log and on the wire. A tuple of typed values
-needs one encoding rule for the whole key, and its small integers take two
-bytes each, so a row's prefix costs about eight. The readable notation
-survives in docs and debug output. Sorted files compress shared prefixes, so
-the saving is mostly in memory and in the log.
+**Readable key prefixes.** BasisDB stores keys as typed tuples. Docs and
+debug output keep the readable notation. String prefixes such as
+`t/<tenant>/d/<id>/r/` with fixed 8-byte ids cost about 27 bytes before the
+primary key. That overhead doubles a small key in memory, in the log, and on
+the wire. A typed tuple uses one encoding rule for the whole key. Small
+integers take 2 bytes each, so a row prefix costs about 8 bytes. Sorted
+files compress shared prefixes, so memory and the log capture most of the
+savings.
 
-**Fixed-width integers in keys.** Eight bytes per integer keep the encoding
-trivial but spend seven bytes on the tenant, dataset and index ids every
-key carries, and on most integer primary keys. The variable-length encoding
-keeps byte order equal to numeric order, as CockroachDB's ordered varints
-do.
+**Fixed-width integers in keys.** Keys use variable-length integers that
+keep byte order equal to numeric order, like CockroachDB's ordered varints.
+Fixed 8-byte integers keep the encoding trivial. They spend 7 extra bytes
+per integer on the tenant, dataset, and index ids every key carries, and on
+most integer primary keys.
 
-**A tenant inside the catalog instead of first in the key.** A tenant's rows
-would interleave with every other tenant's, so a hot tenant could never get
-ranges of its own, and no range could hold one tenant's data alone to seal it
-under that tenant's key.
+**A tenant inside the catalog instead of first in the key.** BasisDB places
+the tenant first in every tenant key. Putting the tenant inside the catalog
+interleaves a tenant's rows with every other tenant's rows. A hot tenant
+cannot get ranges of its own. No range holds one tenant's data alone, so a
+range cannot seal that data under the tenant's key.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
