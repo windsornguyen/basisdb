@@ -53,6 +53,7 @@ export function QueryView({ active }: { active: boolean }) {
       void client.invalidateQueries()
     },
   })
+  const singleResult = run.data?.length === 1 ? run.data[0] : undefined
   const enabled = import.meta.env.BASISDB_SQL_ENABLED
   const preview = import.meta.env.DEV && import.meta.env.MODE === 'preview'
   const canRun = enabled && !run.isPending && Boolean(sql.trim())
@@ -135,6 +136,7 @@ LIMIT 20;`)
           <div className="query-input">
             <textarea
               id="sql-draft"
+              rows={4}
               ref={editor}
               className="mono"
               placeholder="Write a query or draft a SELECT from Tables."
@@ -164,7 +166,10 @@ LIMIT 20;`)
         >
           <div className="query-results-heading">
             <h2 id="query-results-title">Results</h2>
-            {(run.isError || run.isSuccess) && run.variables !== sql && <span>Previous run</span>}
+            {singleResult && <ResultSummary result={singleResult} />}
+            {(run.isError || run.isSuccess) && run.variables !== sql && (
+              <span className="previous-run">Previous run</span>
+            )}
           </div>
           {!enabled ? (
             <div className="query-empty">
@@ -186,7 +191,9 @@ LIMIT 20;`)
           ) : run.isError ? (
             <ErrorState error={run.error} />
           ) : run.data ? (
-            run.data.map((result, index) => <Result key={index} result={result} />)
+            run.data.map((result, index) => (
+              <Result key={index} result={result} showSummary={!singleResult} />
+            ))
           ) : (
             <div className="query-empty">
               <Database size={20} strokeWidth={1.5} />
@@ -199,18 +206,25 @@ LIMIT 20;`)
   )
 }
 
-function Result({ result }: { result: SqlResult }) {
+function ResultSummary({ result }: { result: SqlResult }) {
   const { columns, command, rows, rowCount } = result
-  const displayed = rows.length
-  const count = rowCount ?? 0
+  return (
+    <span className="result-summary" role="status">
+      {command || 'No statement'}
+      {rowCount !== null && ` · ${rowCount.toLocaleString()} ${rowCount === 1 ? 'row' : 'rows'}`}
+      {columns.length > 0 &&
+        rowCount !== null &&
+        rowCount > rows.length &&
+        ` · Showing first ${rows.length}`}
+    </span>
+  )
+}
 
+function Result({ result, showSummary }: { result: SqlResult; showSummary: boolean }) {
+  const { columns, rows } = result
   return (
     <div className="query-result">
-      <p role="status">
-        {command || 'No statement'}
-        {rowCount !== null && ` · ${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'}`}
-        {columns.length > 0 && count > displayed && ` · Showing first ${displayed}`}
-      </p>
+      {showSummary && <ResultSummary result={result} />}
       {columns.length > 0 && (
         <div
           className="query-result-scroll"
@@ -219,7 +233,9 @@ function Result({ result }: { result: SqlResult }) {
           aria-label="SQL result rows"
         >
           <table
-            className="query-result-table reflow-table"
+            className={
+              columns.length > 2 ? 'query-result-table reflow-table' : 'query-result-table'
+            }
             role="table"
             data-wide={columns.length > 8}
           >
