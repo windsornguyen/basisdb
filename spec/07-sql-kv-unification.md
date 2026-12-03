@@ -208,6 +208,59 @@ PutItem with attribute_not_exists(pk)
           F = []                            412 or ConditionalCheckFailed
 ```
 
+### Classification
+
+Every dialect operation falls into one of seven classes, and each class has
+one lowering schema. A dialect spec lowers an operation by naming its class
+and filling in the schema, so reducing a dialect means classifying its
+operations, never writing new transaction logic.
+
+| Class | Schema | SQL | MongoDB | S3 | DynamoDB |
+|---|---|---|---|---|---|
+| Point read | read `k` at `s` | `SELECT … WHERE pk = v` | `findOne({_id})` | `GetObject` | `GetItem` |
+| Range read | read `[a, b)` at `s` | range or index scan | `find` with a key range | `ListObjectsV2` | `Query` |
+| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT` | `insertOne` | `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists` |
+| Replace | `C = [version(k) = v₀]`, `S = [put(k, v)]` | `UPDATE` by pinned key | `replaceOne` | `PutObject` with `If-Match` | `PutItem` with a condition |
+| Mutate | `C = [field compares]`, `S = [atomic op on a path]` | `UPDATE … SET n = n + 1` | `updateOne` with `$inc`, `$set` | none | `UpdateItem` with `ADD`, `SET` |
+| Delete | `C = [version(k) = v₀]`, `S = [delete(k)]` | `DELETE` by pinned key | `deleteOne` | `DeleteObject` | `DeleteItem` |
+| Read-dependent write | reads at `s`, then `C = [unchanged since s over R]`, `S = f(reads)` | `UPDATE … WHERE` on a scan, `INSERT … SELECT` | `updateMany`, aggregation `$merge` | `CopyObject`, `CompleteMultipartUpload` | `TransactWriteItems` |
+
+Analytical queries are range reads over projections that are fresh at their
+snapshot, so they need no class of their own.
+
+Every dialect type embeds into one value kind:
+
+| Value kind | SQL | MongoDB | S3 | DynamoDB |
+|---|---|---|---|---|
+| `Int` | `BIGINT`, `INTEGER`, `TIMESTAMPTZ` as microseconds | `int32`, `int64`, `date` as milliseconds | size, part number | none |
+| `Decimal` | `NUMERIC` | `decimal128` | none | `N` |
+| `Float` | `DOUBLE PRECISION` | `double` | none | none |
+| `Str` | `TEXT` | `string` | key, ETag | `S` |
+| `Bytes` | `BYTEA`, `UUID` | `binData`, `objectId` | object bytes | `B` |
+| `Bool` | `BOOLEAN` | `bool` | none | `BOOL` |
+| `List` | arrays | array | none | `L`, and `SS`, `NS`, `BS` sorted and deduplicated |
+| `Map` | row, `JSONB` object | document | metadata | item, `M` |
+| `Null` | inside `JSONB` | `null` | none | `NULL` |
+
+### Proof obligations
+
+The reduction is correct when four obligations hold, each checked by a named
+property:
+
+1. **Embedding.** Each dialect's type embedding is injective, so a value
+   reads back unchanged in its own dialect, and order-preserving for every
+   type that can be a key, so a range read in the dialect is a range read in
+   the core. Checked by a property over generated values for each embedding.
+2. **Key order.** The key encoding is strictly monotone: `a < b` exactly when
+   `encode(a) < encode(b)` bytewise. Checked by a property today, and suited
+   to a machine-checked proof, since it is a pure function over a finite
+   grammar.
+3. **Schemas.** Each class's schema has the meaning its dialect promises,
+   checked by differential tests against the dialect's reference system.
+4. **Completeness.** Every supported operation has a class, and an
+   operation with none is refused. Checked by each dialect spec's operations
+   table, which names a class for every row.
+
 ### Indexes are a derived view
 
 An index with key function `idx` maps each row to its entries. Its contents
