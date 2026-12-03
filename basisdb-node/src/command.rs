@@ -87,7 +87,6 @@ pub(crate) enum KvCommand {
         retain_ms: u64,
     },
     /// Stop writes in this group before another group takes ownership.
-    #[allow(dead_code)]
     FenceWrites {
         generation: u64,
     },
@@ -98,17 +97,11 @@ pub(crate) enum KvApplyResult {
     Put(PutResponse),
     Delete(DeleteResponse),
     SetPeer,
-    Ingest {
-        index: LogIndex,
-        rows: usize,
-    },
+    Ingest { index: LogIndex, rows: usize },
     Txn(TxnResponse),
     Compact(CompactResponse),
     Expired,
-    #[allow(dead_code)]
-    WritesFenced {
-        index: LogIndex,
-    },
+    WritesFenced { index: LogIndex },
 }
 
 /// The committed source boundary a destination snapshot must include.
