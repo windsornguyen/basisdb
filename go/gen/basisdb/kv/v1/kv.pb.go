@@ -1726,7 +1726,9 @@ type PutOp struct {
 	// Return the previous key-value pair, if any.
 	PrevKv bool `protobuf:"varint,3,opt,name=prev_kv,json=prevKv,proto3" json:"prev_kv,omitempty"`
 	// Mutually exclusive with a nonempty value.
-	TypedValue    *TypedValue `protobuf:"bytes,4,opt,name=typed_value,json=typedValue,proto3" json:"typed_value,omitempty"`
+	TypedValue *TypedValue `protobuf:"bytes,4,opt,name=typed_value,json=typedValue,proto3" json:"typed_value,omitempty"`
+	// Mutually exclusive with a literal key.
+	KeyRef        *KeyRef `protobuf:"bytes,5,opt,name=key_ref,json=keyRef,proto3" json:"key_ref,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1785,6 +1787,13 @@ func (x *PutOp) GetPrevKv() bool {
 func (x *PutOp) GetTypedValue() *TypedValue {
 	if x != nil {
 		return x.TypedValue
+	}
+	return nil
+}
+
+func (x *PutOp) GetKeyRef() *KeyRef {
+	if x != nil {
+		return x.KeyRef
 	}
 	return nil
 }
@@ -3164,13 +3173,14 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x12)\n" +
 	"\x03kvs\x18\x02 \x03(\v2\x17.basisdb.kv.v1.KeyValueR\x03kvs\x12\x12\n" +
 	"\x04more\x18\x03 \x01(\bR\x04more\x12\x14\n" +
-	"\x05count\x18\x04 \x01(\x04R\x05count\"\x84\x01\n" +
+	"\x05count\x18\x04 \x01(\x04R\x05count\"\xb4\x01\n" +
 	"\x05PutOp\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\x12\x17\n" +
 	"\aprev_kv\x18\x03 \x01(\bR\x06prevKv\x12:\n" +
 	"\vtyped_value\x18\x04 \x01(\v2\x19.basisdb.kv.v1.TypedValueR\n" +
-	"typedValue\"?\n" +
+	"typedValue\x12.\n" +
+	"\akey_ref\x18\x05 \x01(\v2\x15.basisdb.kv.v1.KeyRefR\x06keyRef\"?\n" +
 	"\vPutOpResult\x120\n" +
 	"\aprev_kv\x18\x01 \x01(\v2\x17.basisdb.kv.v1.KeyValueR\x06prevKv\"W\n" +
 	"\rDeleteRangeOp\x12\x10\n" +
@@ -3359,57 +3369,58 @@ var file_basisdb_kv_v1_kv_proto_depIdxs = []int32{
 	44, // 3: basisdb.kv.v1.KeyValue.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	22, // 4: basisdb.kv.v1.RangeResponse.kvs:type_name -> basisdb.kv.v1.KeyValue
 	44, // 5: basisdb.kv.v1.PutOp.typed_value:type_name -> basisdb.kv.v1.TypedValue
-	22, // 6: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
-	22, // 7: basisdb.kv.v1.DeleteRangeOpResult.prev_kvs:type_name -> basisdb.kv.v1.KeyValue
-	0,  // 8: basisdb.kv.v1.AtomicOp.mutation:type_name -> basisdb.kv.v1.AtomicOp.Mutation
-	1,  // 9: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
-	2,  // 10: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
-	45, // 11: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
-	44, // 12: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
-	23, // 13: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
-	25, // 14: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
-	27, // 15: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
-	29, // 16: basisdb.kv.v1.Op.request_atomic:type_name -> basisdb.kv.v1.AtomicOp
-	24, // 17: basisdb.kv.v1.OpResult.response_range:type_name -> basisdb.kv.v1.RangeResponse
-	26, // 18: basisdb.kv.v1.OpResult.response_put:type_name -> basisdb.kv.v1.PutOpResult
-	28, // 19: basisdb.kv.v1.OpResult.response_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOpResult
-	30, // 20: basisdb.kv.v1.OpResult.response_atomic:type_name -> basisdb.kv.v1.AtomicOpResult
-	31, // 21: basisdb.kv.v1.TxnRequest.compare:type_name -> basisdb.kv.v1.Compare
-	32, // 22: basisdb.kv.v1.TxnRequest.success:type_name -> basisdb.kv.v1.Op
-	32, // 23: basisdb.kv.v1.TxnRequest.failure:type_name -> basisdb.kv.v1.Op
-	33, // 24: basisdb.kv.v1.TxnResponse.responses:type_name -> basisdb.kv.v1.OpResult
-	3,  // 25: basisdb.kv.v1.Event.type:type_name -> basisdb.kv.v1.Event.EventType
-	22, // 26: basisdb.kv.v1.Event.kv:type_name -> basisdb.kv.v1.KeyValue
-	37, // 27: basisdb.kv.v1.WatchResponse.events:type_name -> basisdb.kv.v1.Event
-	4,  // 28: basisdb.kv.v1.KvService.RegisterSession:input_type -> basisdb.kv.v1.RegisterSessionRequest
-	6,  // 29: basisdb.kv.v1.KvService.Head:input_type -> basisdb.kv.v1.HeadRequest
-	8,  // 30: basisdb.kv.v1.KvService.Get:input_type -> basisdb.kv.v1.GetRequest
-	10, // 31: basisdb.kv.v1.KvService.Put:input_type -> basisdb.kv.v1.PutRequest
-	12, // 32: basisdb.kv.v1.KvService.Delete:input_type -> basisdb.kv.v1.DeleteRequest
-	14, // 33: basisdb.kv.v1.KvService.Status:input_type -> basisdb.kv.v1.StatusRequest
-	17, // 34: basisdb.kv.v1.KvService.ListNamespaces:input_type -> basisdb.kv.v1.ListNamespacesRequest
-	20, // 35: basisdb.kv.v1.KvService.List:input_type -> basisdb.kv.v1.ListRequest
-	23, // 36: basisdb.kv.v1.KvService.Range:input_type -> basisdb.kv.v1.RangeRequest
-	34, // 37: basisdb.kv.v1.KvService.Txn:input_type -> basisdb.kv.v1.TxnRequest
-	36, // 38: basisdb.kv.v1.KvService.Watch:input_type -> basisdb.kv.v1.WatchRequest
-	39, // 39: basisdb.kv.v1.KvService.Compact:input_type -> basisdb.kv.v1.CompactRequest
-	5,  // 40: basisdb.kv.v1.KvService.RegisterSession:output_type -> basisdb.kv.v1.RegisterSessionResponse
-	7,  // 41: basisdb.kv.v1.KvService.Head:output_type -> basisdb.kv.v1.HeadResponse
-	9,  // 42: basisdb.kv.v1.KvService.Get:output_type -> basisdb.kv.v1.GetResponse
-	11, // 43: basisdb.kv.v1.KvService.Put:output_type -> basisdb.kv.v1.PutResponse
-	13, // 44: basisdb.kv.v1.KvService.Delete:output_type -> basisdb.kv.v1.DeleteResponse
-	15, // 45: basisdb.kv.v1.KvService.Status:output_type -> basisdb.kv.v1.StatusResponse
-	19, // 46: basisdb.kv.v1.KvService.ListNamespaces:output_type -> basisdb.kv.v1.ListNamespacesResponse
-	21, // 47: basisdb.kv.v1.KvService.List:output_type -> basisdb.kv.v1.ListResponse
-	24, // 48: basisdb.kv.v1.KvService.Range:output_type -> basisdb.kv.v1.RangeResponse
-	35, // 49: basisdb.kv.v1.KvService.Txn:output_type -> basisdb.kv.v1.TxnResponse
-	38, // 50: basisdb.kv.v1.KvService.Watch:output_type -> basisdb.kv.v1.WatchResponse
-	40, // 51: basisdb.kv.v1.KvService.Compact:output_type -> basisdb.kv.v1.CompactResponse
-	40, // [40:52] is the sub-list for method output_type
-	28, // [28:40] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	43, // 6: basisdb.kv.v1.PutOp.key_ref:type_name -> basisdb.kv.v1.KeyRef
+	22, // 7: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
+	22, // 8: basisdb.kv.v1.DeleteRangeOpResult.prev_kvs:type_name -> basisdb.kv.v1.KeyValue
+	0,  // 9: basisdb.kv.v1.AtomicOp.mutation:type_name -> basisdb.kv.v1.AtomicOp.Mutation
+	1,  // 10: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
+	2,  // 11: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
+	45, // 12: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
+	44, // 13: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	23, // 14: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
+	25, // 15: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
+	27, // 16: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
+	29, // 17: basisdb.kv.v1.Op.request_atomic:type_name -> basisdb.kv.v1.AtomicOp
+	24, // 18: basisdb.kv.v1.OpResult.response_range:type_name -> basisdb.kv.v1.RangeResponse
+	26, // 19: basisdb.kv.v1.OpResult.response_put:type_name -> basisdb.kv.v1.PutOpResult
+	28, // 20: basisdb.kv.v1.OpResult.response_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOpResult
+	30, // 21: basisdb.kv.v1.OpResult.response_atomic:type_name -> basisdb.kv.v1.AtomicOpResult
+	31, // 22: basisdb.kv.v1.TxnRequest.compare:type_name -> basisdb.kv.v1.Compare
+	32, // 23: basisdb.kv.v1.TxnRequest.success:type_name -> basisdb.kv.v1.Op
+	32, // 24: basisdb.kv.v1.TxnRequest.failure:type_name -> basisdb.kv.v1.Op
+	33, // 25: basisdb.kv.v1.TxnResponse.responses:type_name -> basisdb.kv.v1.OpResult
+	3,  // 26: basisdb.kv.v1.Event.type:type_name -> basisdb.kv.v1.Event.EventType
+	22, // 27: basisdb.kv.v1.Event.kv:type_name -> basisdb.kv.v1.KeyValue
+	37, // 28: basisdb.kv.v1.WatchResponse.events:type_name -> basisdb.kv.v1.Event
+	4,  // 29: basisdb.kv.v1.KvService.RegisterSession:input_type -> basisdb.kv.v1.RegisterSessionRequest
+	6,  // 30: basisdb.kv.v1.KvService.Head:input_type -> basisdb.kv.v1.HeadRequest
+	8,  // 31: basisdb.kv.v1.KvService.Get:input_type -> basisdb.kv.v1.GetRequest
+	10, // 32: basisdb.kv.v1.KvService.Put:input_type -> basisdb.kv.v1.PutRequest
+	12, // 33: basisdb.kv.v1.KvService.Delete:input_type -> basisdb.kv.v1.DeleteRequest
+	14, // 34: basisdb.kv.v1.KvService.Status:input_type -> basisdb.kv.v1.StatusRequest
+	17, // 35: basisdb.kv.v1.KvService.ListNamespaces:input_type -> basisdb.kv.v1.ListNamespacesRequest
+	20, // 36: basisdb.kv.v1.KvService.List:input_type -> basisdb.kv.v1.ListRequest
+	23, // 37: basisdb.kv.v1.KvService.Range:input_type -> basisdb.kv.v1.RangeRequest
+	34, // 38: basisdb.kv.v1.KvService.Txn:input_type -> basisdb.kv.v1.TxnRequest
+	36, // 39: basisdb.kv.v1.KvService.Watch:input_type -> basisdb.kv.v1.WatchRequest
+	39, // 40: basisdb.kv.v1.KvService.Compact:input_type -> basisdb.kv.v1.CompactRequest
+	5,  // 41: basisdb.kv.v1.KvService.RegisterSession:output_type -> basisdb.kv.v1.RegisterSessionResponse
+	7,  // 42: basisdb.kv.v1.KvService.Head:output_type -> basisdb.kv.v1.HeadResponse
+	9,  // 43: basisdb.kv.v1.KvService.Get:output_type -> basisdb.kv.v1.GetResponse
+	11, // 44: basisdb.kv.v1.KvService.Put:output_type -> basisdb.kv.v1.PutResponse
+	13, // 45: basisdb.kv.v1.KvService.Delete:output_type -> basisdb.kv.v1.DeleteResponse
+	15, // 46: basisdb.kv.v1.KvService.Status:output_type -> basisdb.kv.v1.StatusResponse
+	19, // 47: basisdb.kv.v1.KvService.ListNamespaces:output_type -> basisdb.kv.v1.ListNamespacesResponse
+	21, // 48: basisdb.kv.v1.KvService.List:output_type -> basisdb.kv.v1.ListResponse
+	24, // 49: basisdb.kv.v1.KvService.Range:output_type -> basisdb.kv.v1.RangeResponse
+	35, // 50: basisdb.kv.v1.KvService.Txn:output_type -> basisdb.kv.v1.TxnResponse
+	38, // 51: basisdb.kv.v1.KvService.Watch:output_type -> basisdb.kv.v1.WatchResponse
+	40, // 52: basisdb.kv.v1.KvService.Compact:output_type -> basisdb.kv.v1.CompactResponse
+	41, // [41:53] is the sub-list for method output_type
+	29, // [29:41] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_basisdb_kv_v1_kv_proto_init() }

@@ -12,8 +12,10 @@
 
 use std::ops::Bound;
 
+use basisdb_mvcc::txn::check_refs;
 use basisdb_mvcc::{
-    Compare, CompareResult, KeyRange, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn, Value,
+    Compare, CompareResult, KeyRange, KeyRef, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn,
+    Value,
 };
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op::Request;
@@ -27,7 +29,7 @@ use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{KvApplyResult, KvCommand, KvState, storage_error};
+use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, storage_error};
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
@@ -176,17 +178,35 @@ fn compare_of(wire: &WireCompare, bytes: &mut usize) -> Result<Compare, ConnectE
 }
 
 fn branch(wire: &[WireOp], bytes: &mut usize) -> Result<(Vec<Op>, Vec<Report>), ConnectError> {
-    wire.iter()
-        .map(|op| op_of(op, bytes))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|ops| ops.into_iter().unzip())
+    let (ops, reports): (Vec<_>, Vec<_>) =
+        wire.iter().map(|op| op_of(op, bytes)).collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+    check_refs(&ops).map_err(|error| conflict_error(&error))?;
+    Ok((ops, reports))
 }
 
 fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError> {
     match &wire.request {
         Some(Request::RequestPut(put)) => {
-            validate_key(&put.key)?;
-            *bytes += put.key.len();
+            let key_ref = if let Some(key) = put.key_ref.as_option() {
+                if !put.key.is_empty() {
+                    return Err(ConnectError::invalid_argument(
+                        "put has both a literal key and a key reference",
+                    ));
+                }
+                let key = KeyRef { prefix: key.prefix.clone(), op: key.op, offset: key.offset };
+                if key.prefix.len() > crate::versioned::MAX_STORE_KEY_BYTES - 8 {
+                    return Err(ConnectError::invalid_argument(
+                        "computed key exceeds the key size limit",
+                    ));
+                }
+                // Include the expanded suffix and space for the reference's wire fields.
+                *bytes += key.prefix.len() + 8 + 12;
+                Some(key)
+            } else {
+                validate_key(&put.key)?;
+                *bytes += put.key.len();
+                None
+            };
             let value = if put.typed_value.is_set() {
                 if !put.value.is_empty() {
                     return Err(ConnectError::invalid_argument(
@@ -199,7 +219,10 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
                 *bytes += put.value.len();
                 Value::Bytes(put.value.clone())
             };
-            let op = Op::Put { key: put.key.clone(), value };
+            let op = match key_ref {
+                Some(key) => Op::PutRef { key, value },
+                None => Op::Put { key: put.key.clone(), value },
+            };
             Ok((op, Report { prev_kv: put.prev_kv, ..Report::default() }))
         }
         Some(Request::RequestAtomic(atomic)) => {
@@ -234,15 +257,17 @@ fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError>
 
 fn atomic_of(wire: &AtomicOp) -> Result<Op, ConnectError> {
     let mutation = match wire.mutation.as_known() {
+        Some(atomic_op::Mutation::MUTATION_ADD_U64_CHECKED) => {
+            let bytes = wire.param.as_slice().try_into().map_err(|_| {
+                ConnectError::invalid_argument("checked counter add needs an eight-byte parameter")
+            })?;
+            return Ok(Op::CounterAdd { key: wire.key.clone(), delta: u64::from_le_bytes(bytes) });
+        }
         Some(atomic_op::Mutation::MUTATION_ADD) => Mutation::Add,
         Some(atomic_op::Mutation::MUTATION_MAX) => Mutation::Max,
         Some(atomic_op::Mutation::MUTATION_MIN) => Mutation::Min,
         Some(atomic_op::Mutation::MUTATION_APPEND_IF_FITS) => Mutation::AppendIfFits,
-        Some(
-            atomic_op::Mutation::MUTATION_UNSPECIFIED
-            | atomic_op::Mutation::MUTATION_ADD_U64_CHECKED,
-        )
-        | None => {
+        Some(atomic_op::Mutation::MUTATION_UNSPECIFIED) | None => {
             return Err(ConnectError::invalid_argument("an atomic op names no known mutation"));
         }
     };
