@@ -18,7 +18,7 @@ object storage. Apart from the Raft log, local disk and RAM hold only caches.
 4. **Manifest before truncation.** A replica truncates its log through index
    `i` only after a durable manifest has applied `i`.
 5. **Immutable files.** A file never changes once a manifest names it. A
-   shared object's name is the SHA-256 of its content.
+   shared object's name is the SHA-256 of its stored bytes.
 6. **Reachable files stay.** A file or blob is deleted only when no live
    manifest, snapshot, backup or unapplied log entry can name it.
 7. **Fencing by path.** A replica writes only under a path that names its
@@ -264,6 +264,8 @@ struct Manifest {
 struct FileRef {
     /// A path under this replica, or a shared object's SHA-256.
     location: Location,
+    /// The random id sealed into the file's header and frames.
+    id: [u8; 16],
     bytes: u64,
     sha256: [u8; 32],
     level: u8,
@@ -435,44 +437,70 @@ diverge.
 ## Encryption at Rest
 
 Encryption is on by default. An attacker who copies a data directory, a
-backup or an object store bucket reads nothing, and one who changes a byte is
-detected when it is read.
+backup or an object store bucket learns file sizes, paths and access
+patterns, never contents, and one who changes a byte is detected when it is
+read.
 
-**Keys.** Each file gets a fresh 256-bit data key. A key-encryption key wraps
-it with AES-256-GCM, and the wrapped key and the key-encryption key's id sit
-in the file's header. The key-encryption key comes from one of three sources:
+**Keys.** Every file and every log segment gets fresh 256-bit data keys. A
+key-encryption key protects them, and comes from one of three sources:
 
 | Source | Use | Derivation |
 |---|---|---|
 | Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
-| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a random salt from the store header, run once at open |
-| Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys, and its keys never reach the node |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB and two passes, all stored in the store header, run once at open |
+| Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys in its own authenticated format, and its keys never reach the node |
 
-`encryption = "off"` turns encryption off explicitly. A directory written
+With a key file or passphrase, a file's header holds a random 256-bit salt,
+and HKDF-SHA-256 of the key-encryption key and that salt gives a one-time
+wrapping key. AES-256-GCM under that key, with a zero nonce, wraps the data
+key, and the header's other fields are its associated data: the format
+version, the key-encryption key's id and the file's id. A one-time key makes
+the fixed nonce safe and puts no limit on how many files one key-encryption
+key protects. The store header carries a value sealed the same way, so a
+wrong key or passphrase fails at open, before any data is read.
+`encryption = "off"` turns encryption off explicitly, and a store written
 under one setting refuses to open under another.
 
-**Frames.** A file is a sequence of frames, each sealed with AES-256-GCM under
-the file's data key. The nonce is the frame's index, which never repeats
-because a data key seals exactly one file. The associated data is the file's
-id, the frame's index and whether the frame is the file's last, so swapping,
+**File identity.** Every immutable file gets a random 128-bit id before it is
+written, stored in its header and recorded in the `FileRef` or blob pointer
+that names it. A reader passes the id it expects, so a file swapped for
+another valid file fails authentication. A shared object's name is the
+SHA-256 of its encrypted bytes, so publishing a private run copies its bytes
+unchanged, and two writers of one object still write identical bytes.
+Manifests, incarnation objects and log segments, which no `FileRef` names,
+use their path as their id.
+
+**Frames.** An immutable file is a sequence of frames, each sealed with
+AES-256-GCM under the file's data key. The nonce is the frame's index, which
+never repeats because a data key seals one file. The associated data is the
+file's id, the frame's index and whether the frame is the last, so swapping,
 reordering or truncating frames fails authentication. Each frame costs a
 16-byte tag, and a read decrypts only the frames it needs.
 
-**Log records.** Each log record is sealed under its range's current data
-key, so a log segment that one day holds several ranges' records never mixes
-their keys. A range's keys
-are wrapped by its tenant's key-encryption key when it has one, so destroying
-that key makes every file and record of the tenant unreadable.
+**Log segments.** A log segment grows one record at a time, so it has no last
+frame until it closes. Within a segment, each range that writes to it gets a
+fresh data key, recorded wrapped in the segment before the range's first
+record, and its records are sealed under that key with a counter as the
+nonce and the segment's id, the range's id and the counter as associated
+data. Recovery keeps the authenticated prefix of a segment and never appends
+to it again: it opens a new segment with new keys, so a crash cannot reuse a
+nonce. A range's data keys are wrapped by its tenant's key-encryption key
+when it has one, so destroying that key makes every file and record of the
+tenant unreadable.
 
 **Quantum computers.** Data is sealed only with AES-256, which a quantum
 computer weakens at most to the strength of a 128-bit key (Grover's
 algorithm). RSA and elliptic curves fall to Shor's algorithm, so no data or
 data key is ever sealed with them. Asymmetric cryptography appears only where
-a key or a connection crosses machines: node-to-node TLS and a remote key
-service. There BasisDB requires the hybrid key exchange X25519MLKEM768, which
-stays secure while either half holds, so a classical break of the curve or a
-cryptanalytic advance on the lattice problem behind ML-KEM alone exposes
-nothing.
+a connection crosses machines: node to node, client to node, and node to a
+key service. Every such TLS connection requires the hybrid key exchange
+X25519MLKEM768, so a recorded session stays secret while either the curve or
+the lattice problem behind ML-KEM holds, which also hedges against
+cryptanalytic advances on either alone. Certificates still sign with
+classical algorithms until post-quantum signatures (ML-DSA, FIPS 204) are
+available from certificate authorities, so the hybrid exchange protects
+against recording now and decrypting later, not against an attacker who can
+already break signatures on a live connection.
 
 **Cost.** No operation waits on cryptography for more than a millisecond
 except opening a passphrase store:
@@ -480,17 +508,18 @@ except opening a passphrase store:
 | Operation | Cost |
 |---|---|
 | Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
-| Unwrap a file's data key | under a microsecond, once per file open, then cached |
-| X25519MLKEM768 key exchange | about 100 microseconds of computation and 2.3 KB more handshake, once per connection |
-| Argon2id at passphrase open | about 50 milliseconds with 19 MiB and two passes, once per process |
+| Unwrap a file's data key | a few microseconds, once per file open, then cached |
+| X25519MLKEM768 key exchange | about 100 microseconds of computation, and 1,184 bytes more in the client's hello and 1,088 in the server's, once per connection |
+| Argon2id at passphrase open | about 50 milliseconds, once per process |
 
 Argon2id is slow on purpose, so a stolen store resists passphrase guessing,
-and it runs only when the store opens.
+and a passphrase store is only as strong as its passphrase.
 
 **Not covered.** An attacker who replaces the whole store, manifest included,
-with an older copy produces a valid older database. Rolled-back stores are
-fenced by incarnation instead ([Machines That Roll Back](#machines-that-roll-back)).
-Keys in process memory, swap and core dumps need the host's protection.
+with an older copy, or cuts an open log segment back to an earlier record,
+produces a valid older state. Quorum and incarnations fence those instead
+([Machines That Roll Back](#machines-that-roll-back)). Keys in process memory,
+swap, core dumps and diagnostic logs need the host's protection.
 
 ## Rationale and Rejected Alternatives
 
@@ -540,8 +569,8 @@ accidents, not an attacker who recomputes it.
 the private key and with it every wrapped data key ever stored.
 
 **A pure post-quantum key exchange.** One new assumption guards every
-connection. The hybrid exchange costs a kilobyte more and needs both
-assumptions to fail.
+connection. The hybrid exchange costs a few dozen bytes more than pure ML-KEM
+and needs both assumptions to fail.
 
 ## Tests
 
@@ -565,6 +594,10 @@ assumptions to fail.
 - NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard",
   FIPS 203, 2024.
 - NIST, "Transition to Post-Quantum Cryptography Standards", IR 8547, 2024.
+- NIST, "Recommendation for Block Cipher Modes of Operation: Galois/Counter
+  Mode (GCM) and GMAC", SP 800-38D, 2007.
+- H. Krawczyk and P. Eronen, "HMAC-based Extract-and-Expand Key Derivation
+  Function (HKDF)", RFC 5869, 2010.
 - A. Biryukov, D. Dinu, D. Khovratovich and S. Josefsson, "Argon2 Memory-Hard
   Function for Password Hashing and Proof-of-Work Applications", RFC 9106,
   2021.
