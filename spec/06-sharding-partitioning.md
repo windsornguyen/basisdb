@@ -147,10 +147,13 @@ load, and each reports what it did and why.
 **Load-based splits.** Each range leader counts requests and CPU time per
 second over a 10-second decaying window, and keeps a reservoir sample of 20
 request keys. When a range stays above its load threshold for 10 seconds, the
-leader picks the sampled key that best balances requests on its two sides,
-counting a request that spans the key as a cost, and proposes a split there.
-A key that carries most of the load alone cannot be split, so the leader
-reports it as a hot key instead. A range split for load merges back only
+leader proposes a split through the ordinary split path, which drains the
+range first. When the range holds more than one tenant, it splits at the
+tenant boundary that isolates the busiest tenant. Otherwise it picks the
+sampled key that best balances requests on its two sides, counting a request
+that spans the key as a cost. A key that carries most of the load alone
+cannot be split, so the leader reports it as a hot key instead. Range 0 and
+other metadata ranges split by size only. A range split for load merges back only
 after its load stays below half the threshold for 5 minutes, so splits do not
 flap.
 
@@ -160,17 +163,23 @@ range. New and moved replicas go to the less loaded of two nodes drawn at
 random from those that placement allows. Two random choices keep the most
 loaded node within `O(log log n)` of the mean, where one random choice leaves
 it at `O(log n / log log n)`, and avoid every balancer sending work to the
-same least loaded node. When a node is lost, its replicas spread in two
-groups by the same rule, which keeps the move count linear and the load
-bound unchanged.
+same least loaded node. When a node is lost, each of its replicas is
+placed again on its own by the same rule, among the surviving nodes its
+range's placement allows, and a range with no allowed node reports a
+placement failure. Placing each replica independently keeps the move count
+linear and the load bound unchanged under node losses.
 
 **Hash-sharded keys.** A key that grows with time, such as a timestamp, a
 serial id or a `uuid_v7()`, sends every insert to the last range of its
 table, and no split fixes that. BasisDB never salts keys silently. A table
-or index declared `USING HASH (buckets = n)`, 16 by default, starts each key
-with a bucket, the key's xxHash64 modulo `n`, so inserts spread over `n`
-ranges. A point read computes its bucket, and a range scan reads all `n`
-buckets and merges them in key order.
+or index declared `USING HASH (buckets = n)`, 16 by default and recorded in
+its description, adds a bucket right after its dataset prefix in each typed
+key tuple ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)),
+so the tenant and dataset prefixes stay intact. The bucket is the xxHash64,
+modulo `n`, of the encoded primary key for a table, or of the indexed columns
+alone for an index, so an equality read on the indexed columns finds its
+bucket. Inserts spread over `n` ranges. A point read computes its bucket, and
+a range scan reads all `n` buckets and merges them in key order.
 
 ## Tests
 
