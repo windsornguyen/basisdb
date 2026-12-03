@@ -441,32 +441,37 @@ backup or an object store bucket learns file sizes, paths and access
 patterns, never contents, and one who changes a byte is detected when it is
 read.
 
-**Keys.** Every immutable file, every log segment and the store header has
-its own 256-bit data keys. A key-encryption key protects them, and comes from
-one of three sources:
+**Keys.** Every immutable file, every log segment and every write of the store
+header has its own fresh 256-bit data key. Its header records the format
+version, the key-encryption key's id, its own random 128-bit id and the
+wrapped data key. A key-encryption key protects data keys, and comes from one
+of three sources:
 
 | Source | Use | Derivation |
 |---|---|---|
 | Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
-| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB and two passes, all stored in the store header, run once at open |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB and two passes, all stored in the store header and preserved across rewrites, run once at open |
 | Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys in its own authenticated format, and its keys never reach the node |
 
 With a key file or passphrase, every wrapped data key carries its own random
 256-bit salt, and HKDF-SHA-256 of the key-encryption key and that salt gives
 a one-time wrapping key. AES-256-GCM under that key, with a zero nonce, wraps
 the data key, and its associated data is the format version, the
-key-encryption key's id and the id of the file or segment that holds it. A
-one-time key makes the fixed nonce safe and puts no limit on how many keys one
-key-encryption key protects. The store header carries a value sealed the same
-way, so a wrong key or passphrase fails at open, before any data is read.
-`encryption = "off"` turns encryption off explicitly, and a store written
-under one setting refuses to open under another.
+key-encryption key's id and the id of the file, segment or store header that
+holds it. A one-time key makes the fixed nonce safe and puts no limit on how
+many keys one key-encryption key protects. Each write of the store header
+draws a fresh data key, wrapped under a fresh salt or by the key service, and
+seals its payload as a single frame under that data key. A wrong key or
+passphrase therefore fails at open, before any data is read, and rewriting
+the store header never reuses a key and nonce. `encryption = "off"` turns
+encryption off explicitly, and a store written under one setting refuses to
+open under another.
 
-**File identity.** Every file and log segment gets a random 128-bit id before
-it is written, stored in its header and sealed into every frame's associated
-data. A `FileRef` or blob pointer records the id of the file it names, and a
-reader passes the id it expects, so a file swapped for another valid file
-fails authentication. A replica manifest also seals its range's id, slot,
+**File identity.** Every file, log segment and store header gets a random
+128-bit id before it is written, stored in its header and sealed into every
+frame's associated data. A `FileRef` or blob pointer records the id of the
+file it names, and a reader passes the id it expects, so a file swapped for
+another valid file fails authentication. A replica manifest also seals its range's id, slot,
 incarnation and sequence, a snapshot manifest seals its range's id, index and
 term, and an incarnation object seals its slot, so moving any of them to
 another range, slot or position fails, while renaming its directory changes
@@ -482,30 +487,52 @@ file's id, the frame's index and whether the frame is the last, so swapping,
 reordering or truncating frames fails authentication. Each frame costs a
 16-byte tag, and a read decrypts only the frames it needs.
 
-**Ranges and tenants.** Every file a range writes, runs, blobs, columnar
-segments, transaction and session state alike, has its data key wrapped by
-the range's key-encryption key: the tenant's when the range holds one
-tenant, and the cluster's when it holds several. Erasing a tenant first
-splits it into ranges of its own at its tenant boundaries
-([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), then
-compacts those ranges so every file they name is sealed under the tenant's
-key, waits until their manifests cover the log and the segments holding the
-tenant's records are truncated, and only then destroys the key. Every copy
-of the tenant's data, backups included, becomes unreadable at once, and no
-other tenant's data ever depends on the destroyed key.
+**Ranges and tenants.** Every file a range writes, manifests, runs, blobs,
+columnar segments, transaction and session state alike, has its data key
+wrapped by the range's key-encryption key: the tenant's when the range holds
+one tenant, and the cluster's when it holds several. Erasing a tenant runs
+four steps in order:
+
+1. Split the tenant into ranges of its own at its tenant boundaries
+   ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits-and-merges)).
+2. Compact those ranges, rewriting any cluster-sealed blobs they reference,
+   so every file they name is sealed under the tenant's key.
+3. Fence the tenant's writes, wait for its cross-range transactions to finish
+   across participants ([08-transactions.md](08-transactions.md)), delete its
+   data and retire its ranges by replacing their empty spans with empty
+   ranges sealed under the cluster's key (or merging them into adjacent
+   cluster-key ranges). Wait until every replica's cluster-sealed manifest
+   covers the log and the log segments holding the tenant's records are
+   truncated, then record the tenant's key id as erased.
+4. Destroy the tenant's key.
+
+No live range or replica manifest needs the destroyed key. The cluster object
+sweeper skips snapshot and backup manifests whose header names an erased key
+id, while any unwrap failure for a live key aborts the sweep. Every copy
+sealed under the tenant's key, including any backup taken after step 2,
+becomes unreadable at once, and no other tenant's data ever depends on the
+destroyed key. Copies made before step 2 while the tenant shared a range,
+such as earlier backups or pre-split files still referenced by a sibling
+range, are sealed under the cluster's key. They become unreadable only when
+compaction replaces those sibling files and backup retention deletes those
+backups.
 
 **Log segments.** A log segment grows one record at a time and has its own
 data key, generated fresh and never reused. Its records are sealed with a
 segment-wide counter as the nonce and the segment's id and the counter as
 associated data, so dropping, reordering or splicing records fails
-authentication. A new segment seals its predecessor's id and final record
-count in its first record, and the store header seals the oldest retained
-segment's id, synced before older segments are truncated, so recovery checks
-an unbroken chain from that segment to the newest. Recovery never appends to
-an existing segment: it cuts back only an unsynced torn write at the end of
-the newest segment, discards a newest segment whose first record never
-synced, and opens a new segment with a new key, so a crash cannot reuse a
-nonce. Any authentication failure in a synced record or a closed segment is
+authentication. Initializing a store syncs the first segment's initial record
+before writing and syncing the store header with that segment's id. Every
+later segment seals its predecessor's id and final record count in its first
+record. Once a new oldest segment has at least one synced record, the store
+header is rewritten atomically and synced with its id before older segments
+are truncated, so recovery deletes any leftover segments older than that id
+and checks an unbroken chain from that segment to the newest. Recovery never
+appends to an existing segment: it cuts back only an unsynced torn write at
+the end of the newest segment, discards a newest segment after the oldest if
+that leaves no complete record, and opens a new segment with a new key, so a
+crash cannot reuse a nonce. Any authentication failure in a synced record or
+a closed segment, or a missing or empty oldest retained segment, is
 corruption, fatal to that replica ([10-consensus.md](10-consensus.md)). A
 segment interleaves ranges, so its key is wrapped by the cluster's
 key-encryption key.
@@ -525,13 +552,13 @@ against recording now and decrypting later, not against an attacker who can
 already break signatures on a live connection.
 
 **Cost.** No operation waits on cryptography for more than a millisecond
-except opening a passphrase store and a key service's first unwrap of a data
-key:
+except opening a passphrase store and a key service's wrap or first unwrap of
+a data key:
 
 | Operation | Cost |
 |---|---|
 | Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
-| Unwrap a file's data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key to wrap it and one to unwrap it, then cached for as long as the file stays open |
+| Wrap or unwrap a data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key to wrap it and one to unwrap it, then cached for as long as the file or segment stays open |
 | X25519MLKEM768 key exchange | about 100 microseconds of computation, and 1,184 bytes more in the client's hello and 1,088 in the server's, once per connection |
 | Argon2id at passphrase open | about 50 milliseconds, once per process |
 
@@ -539,8 +566,9 @@ Argon2id is slow on purpose, so a stolen store resists passphrase guessing,
 and a passphrase store is only as strong as its passphrase.
 
 **Not covered.** An attacker who replaces the whole store, manifest included,
-with an older copy, or cuts an open log segment back to an earlier record,
-produces a valid older state. Quorum and incarnations fence those instead
+with an older copy, cuts an open log segment back to an earlier record, or
+drops trailing log segments produces a valid older state. Quorum and
+incarnations fence those instead
 ([Machines That Roll Back](#machines-that-roll-back)). Keys in process memory,
 swap, core dumps and diagnostic logs need the host's protection.
 
