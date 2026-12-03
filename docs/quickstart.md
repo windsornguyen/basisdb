@@ -462,16 +462,24 @@ the database volumes. Keep the key available when restoring encrypted backups.
 This setting encrypts WAL segments, snapshots, sorted runs, manifests,
 columnar segments, catalogs, snapshot collection roots, and rollback-mode
 incarnation objects. Each file receives a fresh data key wrapped by the cluster
-key. File contents use AES-256-CTR; reads decrypt only the requested frames.
-Checksums detect accidental corruption. Filenames and file sizes remain visible.
+key. Immutable files use independently authenticated 4 KiB AES-256-GCM frames
+and an authenticated length trailer. WAL records authenticate their payload,
+header, segment number, and byte offset. Reads verify tags before returning
+plaintext. Filenames, file sizes, and WAL record headers remain visible.
 
 Enable encryption before writing any data. Existing plaintext directories
 require migration to new encrypted directories. Encrypted directories reject
 missing or incorrect keys before boot. Keys load at startup; live key rotation,
-plaintext migration, and external KMS providers are not implemented.
+plaintext migration, and external KMS providers are not implemented. The earlier
+CTR file representation cannot be opened by this format and requires rebuilding
+or explicitly migrating the data.
 
-The threat model assumes attackers can copy persisted data but cannot modify
-raw files or startup configuration, read process memory, or obtain encryption
-keys. It does not promise authentication against deliberate storage tampering
-or malicious rollback. The key source, swap, core dumps, and diagnostic logs
-need separate protection under the same assumptions.
+Authentication rejects altered frames and records. It does not establish file
+freshness or bind a complete valid file to its expected place in a manifest.
+Whole-file substitution, rollback, and malicious truncation remain outside the
+protection offered by this change. WAL recovery retains its sector-based torn
+write rules, so an attacker who can write zeros can imitate an unwritten tail.
+Do not rely on this recovery policy to distinguish every malicious modification
+from a crash. Attackers must not control startup configuration, read process
+memory, or obtain encryption keys. The key source, swap, core dumps, and
+diagnostic logs need separate protection.

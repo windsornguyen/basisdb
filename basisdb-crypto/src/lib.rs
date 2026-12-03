@@ -8,7 +8,6 @@
 //! Encryption at the durable storage boundary.
 
 mod authenticated;
-mod cipher;
 pub use authenticated::{AuthenticatedCipher, TAG_LEN};
 mod directory;
 
@@ -26,7 +25,8 @@ pub use reader::Reader;
 
 pub use framed::{Encoder, FRAME, Layout, TRAILER};
 
-pub use cipher::{FileCipher, HEADER_LEN};
+/// A sector-sized header preserves WAL sector alignment.
+pub const HEADER_LEN: usize = 512;
 
 use std::path::Path;
 
