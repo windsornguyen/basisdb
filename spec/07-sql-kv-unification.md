@@ -242,25 +242,6 @@ Every dialect type embeds into one value kind:
 | `Map` | row, `JSONB` object | document | metadata | item, `M` |
 | `Null` | inside `JSONB` | `null` | none | `NULL` |
 
-### Proof obligations
-
-The reduction is correct when four obligations hold, each checked by a named
-property:
-
-1. **Embedding.** Each dialect's type embedding is injective, so a value
-   reads back unchanged in its own dialect, and order-preserving for every
-   type that can be a key, so a range read in the dialect is a range read in
-   the core. Checked by a property over generated values for each embedding.
-2. **Key order.** The key encoding is strictly monotone: `a < b` exactly when
-   `encode(a) < encode(b)` bytewise. Checked by a property today, and suited
-   to a machine-checked proof, since it is a pure function over a finite
-   grammar.
-3. **Schemas.** Each class's schema has the meaning its dialect promises,
-   checked by differential tests against the dialect's reference system.
-4. **Completeness.** Every supported operation has a class, and an
-   operation with none is refused. Checked by each dialect spec's operations
-   table, which names a class for every row.
-
 ### Indexes are a derived view
 
 An index with key function `idx` maps each row to its entries. Its contents
@@ -433,6 +414,10 @@ test that names it.
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |
 | Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
 | Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
+| Embedding | Each dialect's type embedding is injective, and order-preserving for key types | `basisdb-sqltest` property | pending |
+| Key order | The key encoding is strictly monotone | `basisdb-sql` property | pending |
+| Schemas | Each operation class's schema matches its dialect's reference system | differential tests | pending |
+| Classification | Every supported operation has a class, and one with none is refused | dialect operations tables | pending |
 
 ## Rationale and Rejected Alternatives
 
