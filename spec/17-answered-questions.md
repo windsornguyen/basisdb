@@ -166,16 +166,16 @@ Every tenant key starts with its tenant
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)), so a
 tenant's data is contiguous. Small tenants share ranges, and a growing tenant
 splits into ranges of its own at a tenant boundary
-([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)). Sorted
-files cut frames at tenant boundaries and seal each tenant's frames under its
-own key, and log segments use the cluster's key
-([14-storage.md](14-storage.md#encryption-at-rest)). Destroying a tenant's
-key makes its files unreadable at once, and its log records once the next
-manifest covers them and their segments are truncated.
+([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)). A range
+that holds one tenant seals its files under that tenant's key, and erasing a
+tenant splits it into ranges of its own, compacts them under its key and
+waits for the log to truncate before destroying the key
+([14-storage.md](14-storage.md#encryption-at-rest)). Every copy, backups
+included, then becomes unreadable at once.
 
 *Why not a key per record?* Wrapping a key per record costs a lookup and a
-tag on every value. A key per tenant's frames costs one wrap per tenant per
-file.
+tag on every value. A key per range costs one wrap per file, and splitting a
+tenant out before erasing it costs one split.
 
 ## How does a database branch, and merge back?
 
