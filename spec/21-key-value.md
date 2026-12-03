@@ -9,8 +9,8 @@ Key-value is one dialect over the core model and its catalog
 request means and what its items look like, never how they are stored.
 
 This spec grows with the dialect. An operation or parameter is implemented only
-after its row in [Operations](#operations) gives its compares, writes and
-errors.
+after its row in [Operations](#operations) gives its class, compares, writes
+and errors.
 
 ## Conformance
 
@@ -48,7 +48,7 @@ ones before it.
 | DynamoDB type | Core value | Catalog type (key attributes) |
 |---|---|---|
 | `S` (String) | `Str`, UTF-8 byte order | `text` |
-| `N` (Number) | `Decimal`, exact base-10, up to 38 digits, exponent `-130` to `+126`, `-0` normalized to `0`, insignificant zeros stripped | `decimal` |
+| `N` (Number) | `Decimal`, exact base-10, up to 38 significant digits, `0` or `1E-130 <= |x| < 1E+126` (scientific exponent `-130` to `+125`, up to `9.9999999999999999999999999999999999999E+125`), `-0` normalized to `0`, insignificant zeros stripped | `decimal` |
 | `B` (Binary) | `Bytes`, raw bytes (base64 on the wire) | `bytes` |
 | `BOOL` (Boolean) | `Bool` | Not a key type |
 | `NULL` (Null) | `Null`, distinct from an absent attribute | Not a key type |
@@ -69,66 +69,92 @@ input return `ValidationException`.
 
 - **Other dialects reading `kv`.** SQL binds a `kv` dataset as a table with its
   declared primary key columns (`S` as `TEXT`, `N` as `NUMERIC`, `B` as
-  `BYTEA`), so SQL's planner rules 1 and 2 scan primary keys, plus one `JSONB`
-  column, `data`, holding the non-key attributes. Inside `data`, `SS` and `NS`
-  read as sorted JSON arrays, and projecting `data` on an item with a `B` or
-  `BS` non-key attribute returns SQLSTATE `0A000`. Document and analytical
-  dialects read `kv` items through the same core values.
+  `BYTEA`), so SQL's planner rule 1 scans primary keys while planner rule 2
+  skips sparse `kv` and TTL indexes. SQL adds one `JSONB` column, `data`,
+  holding the non-key attributes, and refuses binding with SQLSTATE `0A000` if
+  a primary key column is named `data`. Inside `data`, `SS` and `NS` read as
+  sorted JSON arrays, and projecting `data` on an item with a `B` or `BS`
+  value anywhere inside `data` (including nested inside `L` or `M`) returns
+  SQLSTATE `0A000`. Document and analytical dialects read `kv` items through
+  the same core values.
 - **Key-value reading `table` and `documents`.** A SQL `table` with one or two
   primary key columns of catalog type `text`, `uuid`, `int`, `decimal` or
-  `bytes` maps present columns by `name`: `text` and `uuid` to `S`, `int`,
-  `decimal` and finite `float` in range to `N`, `bool` to `BOOL`, `bytes` to
-  `B`, `timestamp`, `date` and `time` to `N`, `interval` to `M`, `json` to its
-  matching DynamoDB value and `list<T>` to `L` with `NULL` for SQL `NULL`
-  elements. SQL `NULL` columns are absent. Key lookups encode keys by the
-  column's catalog type (`int` tag `01`, `decimal` tag `06`, `text` and `uuid`
-  tag `02`, `bytes` tag `04`), hitting SQL's exact row keys. Any other `table`
-  key shape, a `documents` dataset without fixed `S`/`N`/`B` keys or holding a
-  top-level `List`, non-finite `Float` or out-of-range `Decimal` returns
-  `ValidationException`.
-- **Writes to foreign datasets.** Every insert, update or delete lowers through
+  `bytes` maps present columns by `name`: `text` to `S`, `int`, `decimal` and
+  finite `float` in range to `N`, `bool` to `BOOL`, `bytes` and `uuid` (16
+  bytes) to `B`, `timestamp`, `date` and `time` to `N`, `interval` to `M`,
+  `json` to its matching DynamoDB value and `list<T>` to `L` with `NULL` for
+  SQL `NULL` elements. SQL `NULL` columns are absent. Key lookups encode keys
+  by the column's catalog type (`int` tag `01`, `decimal` tag `06`, `text` tag
+  `02`, `bytes` and `uuid` tag `04`), hitting SQL's exact row keys. Any other
+  `table` key shape, a `documents` dataset without fixed `S`/`N`/`B` keys or
+  holding a top-level `List`, non-finite or out-of-range `Float` or
+  out-of-range `Decimal` returns `ValidationException`.
+- **Shared dataset-write path.** Every insert, update or delete lowers through
   the shared dataset-write path
   ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
-  Writing to a SQL `table` enforces column names, types, `not_null`, `dialect`
-  rules, `CHECK`, unique indexes and foreign keys and maintains SQL's indexes,
-  refusing violations with `ValidationException`. A raw key-value write
-  overlapping the catalog or any dataset prefix is refused.
+  Writing to a SQL `table` or `documents` dataset enforces its column names,
+  types, `not_null`, `dialect` rules, `CHECK`, unique indexes and foreign keys,
+  adds the unique-index absence, referenced-parent version and
+  referencing-child range compares of [16-sql.md](16-sql.md#transactions), and
+  maintains its indexes, refusing violations with `ValidationException`.
+  Writing to a `kv` dataset from any dialect enforces its primary and index key
+  scalar types, non-empty `S`/`B` keys and 400 KiB item limit, and maintains
+  its sparse LSI, GSI and TTL index entries. `DeleteTable`, `UpdateTable` and
+  `UpdateTimeToLive` refuse datasets whose `kind` is not `"kv"` with
+  `ValidationException`. A raw key-value write overlapping the catalog or any
+  dataset prefix is refused.
 
 ## Operations
 
 Tables resolve through the tenant catalog at
-`t/<tenant>/c/<database>/<schema>/<table>`, encoded as typed tuples starting
+`t/<tenant>/c/<database>/<schema>/<table>`, stored as typed tuples starting
 with the tenant
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)). A table's
-description at `t/<tenant>/d/<id>` sets `kind: "kv"`, `primary_key` to `[pk]`
-or `[pk, sk]`, `columns` to the typed primary and index key attributes (`text`,
-`decimal` or `bytes`), `indexes` to every LSI, GSI and TTL index, and `dialect`
-to key roles, index projections, TTL settings and stream settings. Each item
-stores whole as a core `Map` at `t/<tenant>/d/<id>/r/<pk>` or
-`t/<tenant>/d/<id>/r/<pk>/<sk>`. Each LSI and GSI entry stores at
-`t/<tenant>/d/<id>/i/<index_id>/<idx_pk>/[<idx_sk>/]<base_pk>[/<base_sk>]` with
-a core `Map` of projected non-key attributes. Tags `02`, `06` and `04` match
-DynamoDB sort-key order for `S`, `N` and `B`.
+description at `t/<tenant>/d/<id>` (`(tenant, 2, id)`) sets `kind: "kv"`,
+`primary_key` to `[pk]` or `[pk, sk]`, `columns` to the typed primary and index
+key attributes (`text`, `decimal` or `bytes`), `indexes` to every LSI, GSI and
+TTL index, and `dialect` to key roles, index projections, TTL settings and
+stream settings. Each item stores whole as a core `Map` at
+`t/<tenant>/d/<id>/r/<pk>` or `t/<tenant>/d/<id>/r/<pk>/<sk>` (tuple
+`(tenant, 2, id, 0, pk[, sk])`). Each LSI and GSI entry stores at
+`t/<tenant>/d/<id>/i/<index_id>/<idx_pk>/[<idx_sk>/]<base_pk>[/<base_sk>]`
+(tuple `(tenant, 2, id, index_id, ...)` with `index_id >= 1`) with a core `Map`
+of projected non-key attributes. Tags `02`, `06` and `04` match DynamoDB
+sort-key order for `S`, `N` and `B`.
 
-Every table operation reads the catalog entry and description at its snapshot
-and compares both at the versions read, so a concurrent `DeleteTable` or
-`UpdateTable` fails the operation instead of writing into a changed table.
+Every writing operation on an existing table lowers through the shared
+dataset-write path
+([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
+It reads the catalog entry and description at its snapshot and compares both at
+the versions read, so a concurrent `DeleteTable` or `UpdateTable` fails the
+write instead of writing into a changed table. On a foreign `table` dataset it
+also adds the unique-index absence, referenced-parent version and
+referencing-child range compares required by
+[16-sql.md](16-sql.md#transactions). Read-only operations read the catalog
+entry, description and data at one snapshot with no compares. Every row below
+names one of the seven operation classes of
+[07-sql-kv-unification.md](07-sql-kv-unification.md#classification). Key-value
+evaluates `UpdateExpression` in its logical level, so no operation uses
+`Mutate`.
 
-| Operation | Compares, besides the catalog entry and description | Writes |
-|---|---|---|
-| `CreateTable` | Schema entry exists at the version read, catalog entry does not exist and `t/<tenant>/next` is unchanged | Incremented `t/<tenant>/next`, catalog entry and description |
-| `DeleteTable` | None | Deletes catalog entry and range-deletes `t/<tenant>/d/<id>/` |
-| `UpdateTable` | Description unchanged at each lifecycle step | Updated description, and on GSI delete range-deletes `t/<tenant>/d/<id>/i/<index_id>/` |
-| `UpdateTimeToLive` | None | Updated description with TTL attribute and TTL index |
-| `DescribeTable`, `ListTables`, `DescribeTimeToLive` | None | None |
-| `GetItem`, `Query`, `Scan`, `BatchGetItem`, `TransactGetItems` | None | None |
-| `PutItem` | Row key at the version read, absent included, when a condition, `ReturnValues`, index or foreign constraint applies | Row, deletes vacated index entries and writes new index entries |
-| `UpdateItem` | Row key at the version read, absent included | Resulting row, deletes vacated index entries and writes new index entries |
-| `DeleteItem` | Row key at the version read, absent included | Deletes row and its index entries |
-| `BatchWriteItem` | Per item as `PutItem` or `DeleteItem`, after up-front validation of all tables and items | Per item as `PutItem` or `DeleteItem` |
-| `TransactWriteItems` | Every touched table's catalog entry and description, every `ConditionCheck`, `Put`, `Update` and `Delete` row key at the version read (absent included), and `ClientRequestToken` when supplied | Every `Put`, `Update` and `Delete` row, its index entries and the leased `ClientRequestToken` record |
-| TTL sweeper delete | Expired row key at the version read | Deletes row and its index and TTL entries |
-| `ListStreams`, `DescribeStream`, `GetShardIterator`, `GetRecords` | None | None |
+| Operation | Class | Compares, besides the catalog entry and description | Writes |
+|---|---|---|---|
+| `CreateTable` | `Read-dependent write` | Schema entry exists at the version read, catalog entry does not exist and `t/<tenant>/next` is unchanged | Incremented `t/<tenant>/next`, catalog entry and description |
+| `DeleteTable` | `Delete` | Dataset `kind` is `"kv"` | Deletes catalog entry and range-deletes rows and indexes (deletes description when no stream is active, or retains the stream descriptor in `DISABLED` status for 24 hours) |
+| `UpdateTable` | `Read-dependent write` | Dataset `kind` is `"kv"`, description unchanged at each lifecycle step, and during GSI backfill each scanned base row at the version read | Updated description across lifecycle steps, backfilled GSI entries on create, and range-delete of `t/<tenant>/d/<id>/i/<index_id>/` on GSI delete |
+| `UpdateTimeToLive` | `Read-dependent write` | Dataset `kind` is `"kv"`, description unchanged at each lifecycle step, and on enable each scanned base row at the version read | Updated description across lifecycle steps and backfilled TTL entries on enable, or updated description and range-delete of `t/<tenant>/d/<id>/i/<ttl_index_id>/` on disable |
+| `DescribeTable`, `DescribeTimeToLive`, `GetShardIterator` | `Point read` | None | None |
+| `ListTables`, `ListStreams`, `DescribeStream` | `Range read` | None | None |
+| `GetItem`, `BatchGetItem`, `TransactGetItems` | `Point read` | None | None |
+| `Query`, `Scan`, `GetRecords` | `Range read` | None | None |
+| `PutItem` with `attribute_not_exists` on primary key | `Create` | Row key absent (`create_version = 0`), plus foreign-dataset unique-index absence and referenced-parent compares | Row and its new index entries |
+| `PutItem` | `Replace` | Row key at the version read, absent included, when a condition, `ReturnValues`, index, stream or foreign constraint applies, plus foreign-dataset unique-index and parent/child foreign-key compares | Row, added or updated index entries and vacated index-entry deletes, or nothing when the row read equals the written item |
+| `UpdateItem` | `Read-dependent write` | Row key at the version read, absent included, plus foreign-dataset unique-index and parent/child foreign-key compares | Resulting row, added or updated index entries and vacated index-entry deletes, or nothing when the row read equals the resulting row or an absent key receives only `REMOVE` or `DELETE` |
+| `DeleteItem` | `Delete` | Row key at the version read, absent included, plus foreign-dataset referencing-child range compares | Deletes row and its index entries when present at the snapshot, or nothing when absent |
+| `BatchWriteItem` (`PutRequest`) | `Replace` | Per item as unconditional `PutItem`, after up-front validation of all tables and items | Per item as unconditional `PutItem` |
+| `BatchWriteItem` (`DeleteRequest`) | `Delete` | Per item as unconditional `DeleteItem`, after up-front validation of all tables and items | Per item as unconditional `DeleteItem` |
+| `TransactWriteItems` | `Read-dependent write` | Every touched table's catalog entry and description, every `ConditionCheck`, `Put`, `Update` and `Delete` row key at the version read (absent included), foreign-dataset unique-index and parent/child foreign-key compares, and `ClientRequestToken` when supplied | Every changed `Put` and `Update` row, every present `Delete` row's delete, added, updated and vacated index entries, and the leased `ClientRequestToken` record |
+| TTL sweeper delete | `Delete` | Expired row key at the version read | Deletes row and its index and TTL entries, and writes a TTL-delete marker when a stream is active |
 
 A write whose `ConditionExpression` fails at its snapshot writes nothing and
 returns `ConditionalCheckFailedException` (or `TransactionCanceledException`),
@@ -136,9 +162,13 @@ carrying the item read when `ReturnValuesOnConditionCheckFailure: ALL_OLD` is
 set. Secondary indexes are sparse: an item missing an index key attribute
 writes no entry for that index, and a wrong scalar type for a declared index
 key attribute returns `ValidationException`. Online GSI creation in
-`UpdateTable` follows [11-indexes-schema.md](11-indexes-schema.md#online-backfill)
-with the description-compare fence of
-[17-answered-questions.md](17-answered-questions.md).
+`UpdateTable` and TTL index creation in `UpdateTimeToLive` follow
+[11-indexes-schema.md](11-indexes-schema.md#online-backfill). They fence
+foreground writers by rewriting the description at each lifecycle step
+([16-sql.md](16-sql.md#statements)) and compare each scanned base row at the
+version read when writing backfill entries, so concurrent updates or deletes
+with elided index tombstones
+([14-storage.md](14-storage.md#garbage-collection)) are never overwritten.
 
 | Outcome | DynamoDB error | HTTP |
 |---|---|---|
@@ -147,9 +177,9 @@ with the description-compare fence of
 | Single-item write loses serialization retries at deadline | `TransactionConflictException` | 400 |
 | Concurrent request with the same `ClientRequestToken` is in flight | `TransactionInProgressException` | 400 |
 | Repeated `ClientRequestToken` carries different parameters | `IdempotentParameterMismatchException` | 400 |
-| Table, index or stream does not exist | `ResourceNotFoundException` | 400 |
+| Table or stream does not exist, or `UpdateTable` deletes a missing GSI | `ResourceNotFoundException` | 400 |
 | `CreateTable` names a taken table, or a table transition is active | `ResourceInUseException` | 400 |
-| Invalid expression, type, key, duplicate batch/transaction key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
+| Invalid expression, type, key, missing `IndexName` on `Query` or `Scan`, duplicate batch/transaction key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
 | Operation outside the core | `UnknownOperationException` | 400 |
 | Transaction exceeds one log entry before intents land | `LimitExceededException` | 400 |
 | Stream position fell below retention | `TrimmedDataAccessException` | 400 |
@@ -169,32 +199,54 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   `t/<tenant>/d/<id>/r/<pk>` bounded by the sort-key condition (`=`, `<`, `<=`,
   `>`, `>=`, `BETWEEN`, `begins_with`), forward or reverse per
   `ScanIndexForward`. On an LSI or GSI, lowers to a range scan of
-  `t/<tenant>/d/<id>/i/<index_id>/<idx_pk>`. An LSI query requesting
-  unprojected attributes fetches each base row at the same snapshot. A GSI
-  query requesting unprojected attributes returns `ValidationException`.
+  `t/<tenant>/d/<id>/i/<index_id>/<idx_pk>`. An LSI `Query` or `Scan`
+  requesting unprojected attributes fetches each base row at the same snapshot.
+  On a GSI, `Select: "ALL_ATTRIBUTES"` on a `KEYS_ONLY` or `INCLUDE` index
+  returns `ValidationException`. Unprojected attributes named in
+  `ProjectionExpression` or `FilterExpression` on a GSI read as absent and are
+  never fetched from the base table. `Limit` and the 1 MiB evaluated-size cap
+  apply before `FilterExpression`, and `LastEvaluatedKey` carries the base
+  primary key plus the index key on an index query.
 - **`Scan`.** Lowers to a range scan of `t/<tenant>/d/<id>/r/` or
-  `t/<tenant>/d/<id>/i/<index_id>/`. Parallel scan (`Segment`, `TotalSegments`)
-  partitions the key space into `TotalSegments` disjoint segments. `Limit` and
-  the 1 MiB evaluated-size cap apply before `FilterExpression`.
-  `LastEvaluatedKey` carries the base primary key plus the index key on an
-  index scan.
-- **TTL.** Enabling TTL maintains
-  `t/<tenant>/d/<id>/i/<ttl_index_id>/<ttl_seconds>/<base_pk>[/<base_sk>]` for
-  items with a valid `N` TTL attribute in DynamoDB's expiration window. A
-  sweeper scans entries with `ttl_seconds <= floor(now().earliest / 1_000_000)`
-  and deletes each item in a transaction comparing its row key at the version
-  read, so concurrent updates cancel the sweep and bounded time
+  `t/<tenant>/d/<id>/i/<index_id>/` using the same index-projection rules as
+  `Query`. Parallel scan (`Segment`, `TotalSegments`) partitions the key space
+  into `TotalSegments` disjoint segments. `Limit` and the 1 MiB evaluated-size
+  cap apply before `FilterExpression`. `LastEvaluatedKey` carries the base
+  primary key plus the index key on an index scan.
+- **TTL.** Enabling TTL in `UpdateTimeToLive` creates and backfills
+  `t/<tenant>/d/<id>/i/<ttl_index_id>/<ttl_seconds>/<base_pk>[/<base_sk>]`
+  (with `<ttl_seconds>` encoded as `Int` epoch seconds, tag `01`) through the
+  fenced online backfill lifecycle of
+  [11-indexes-schema.md](11-indexes-schema.md#online-backfill), indexing
+  pre-existing and newly written items that carry a valid `N` TTL attribute in
+  DynamoDB's expiration window. Disabling TTL removes the TTL index from the
+  description and range-deletes `t/<tenant>/d/<id>/i/<ttl_index_id>/`. Enabling
+  when already enabled or disabling when already disabled returns
+  `ValidationException`. Once the TTL index is `Readable`, a sweeper scans
+  entries with `ttl_seconds <= floor(now().earliest / 1_000_000)` and deletes
+  each item in a transaction comparing the catalog entry, table description and
+  row key at the versions read, so concurrent updates or TTL disables cancel
+  the sweep and bounded time
   ([02-timestamps.md](02-timestamps.md#provider-contract)) never deletes an
   item early. Reads see expired items until the sweeper commits their delete.
 - **Streams.** Enabling a stream attaches a BasisDB change feed
   ([01-mvcc.md](01-mvcc.md#change-streams)) to `t/<tenant>/d/<id>/r/` with a
-  24-hour protected-timestamp window
+  rolling 24-hour protected-timestamp window
   ([01-mvcc.md](01-mvcc.md#garbage-collection)). Each range covering the prefix
-  is one shard, and a split closes the parent shard and opens two child shards
-  naming `ParentShardId`. Sequence numbers encode `(revision, key_ordinal)` in
-  fixed-width decimal. `INSERT`, `MODIFY` and `REMOVE` records read the new
-  version at `revision` and the prior version below `revision` per
-  `StreamViewType`, tagging TTL deletes with the TTL service identity.
+  is one shard. A split closes the parent shard and opens two child shards
+  naming `ParentShardId`, and ranges covering an active stream prefix do not
+  merge so every child shard has at most one parent. Sequence numbers encode
+  `(revision, key_ordinal)` in fixed-width decimal. `INSERT`, `MODIFY` and
+  `REMOVE` records read the version at `revision` and the prior visible version
+  below `revision` per `StreamViewType`, omitting no-op versions, tombstones
+  with no prior visible item and `DeleteTable` range-delete events. When a
+  stream is active, each TTL sweeper delete writes a marker key in the same
+  transaction (under a reserved dataset index id, pruned past 24 hours) so the
+  stream reader attaches the TTL service `userIdentity` only to sweeper
+  deletes. `DeleteTable` on a table with an active stream retains the stream
+  descriptor in `DISABLED` status for 24 hours before deleting it,
+  range-deletes rows and indexes, and emits a `delete-range` event that closes
+  every open shard at that revision without emitting `REMOVE` records.
 
 ## Transactions
 
@@ -212,17 +264,24 @@ under interval time ([02-timestamps.md](02-timestamps.md#commit-wait)).
   all tables and items up front, then commits each item as its own serializable
   transaction and returns unfinished items in `UnprocessedItems`.
 - **Retries and idempotency.** A single-item write or `TransactWriteItems`
-  whose compare fails reruns from a new snapshot until its deadline, returning
-  a condition failure if the condition now fails or a conflict error if the
-  deadline passes. `TransactGetItems` runs as one multi-range snapshot read and
-  never aborts on contention. `ClientRequestToken` lowers to a leased
-  idempotency record (`t/<tenant>/s/<token>`,
-  [17-answered-questions.md](17-answered-questions.md)) written in the same
-  transaction for 10 minutes, returning the recorded outcome on identical retry
-  and `IdempotentParameterMismatchException` on mismatch.
+  whose compare fails or whose uncommitted snapshot hits `Compacted` reruns
+  from a new snapshot until its deadline, returning a condition failure if the
+  condition now fails or a conflict error if the deadline passes.
+  `TransactGetItems` runs as one multi-range snapshot read and never aborts on
+  contention. `ClientRequestToken` lowers to a leased idempotency record
+  (`t/<tenant>/s/<token>`, [02-timestamps.md](02-timestamps.md),
+  [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing))
+  written in the same transaction for 10 minutes. An identical retry returns the
+  recorded outcome, a differing retry returns
+  `IdempotentParameterMismatchException`, and an overlapping in-flight request
+  with the same token returns `TransactionInProgressException`.
 - **Large transactions.** Values above the 32 KiB blob threshold store as
-  content-addressed blobs ([14-storage.md](14-storage.md#limits)), so 400 KiB
-  items fit in one log entry. A `TransactWriteItems` past one log entry returns
+  content-addressed blobs
+  ([14-storage.md](14-storage.md#the-log-is-the-write-ahead-log)), so 400 KiB
+  items fit in one log entry. A transaction exceeding the 256 KiB inline
+  log-entry limit or 1,024-operation cap of
+  [14-storage.md](14-storage.md#limits) (including a `TransactWriteItems` or a
+  single-item write with many inline index projections) returns
   `LimitExceededException` until intents land at level 4.
 
 ## Protocol
