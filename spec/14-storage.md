@@ -466,9 +466,11 @@ under one setting refuses to open under another.
 it is written, stored in its header and sealed into every frame's associated
 data. A `FileRef` or blob pointer records the id of the file it names, and a
 reader passes the id it expects, so a file swapped for another valid file
-fails authentication. A manifest or incarnation object also seals its range's
-id and its sequence or incarnation, so moving one to another range or slot
-fails, while renaming its directory changes nothing it sealed. A shared
+fails authentication. A replica manifest also seals its range's id, slot,
+incarnation and sequence, a snapshot manifest seals its range's id, index and
+term, and an incarnation object seals its slot, so moving any of them to
+another range, slot or position fails, while renaming its directory changes
+nothing it sealed. A shared
 object's name is the SHA-256 of its encrypted bytes, so publishing a private
 run copies its bytes unchanged, and two writers of one object still write
 identical bytes.
@@ -477,21 +479,26 @@ identical bytes.
 AES-256-GCM. The nonce is the frame's index, which never repeats within the
 file. The associated data is the file's id, the frame's index and whether the
 frame is the last, so swapping, reordering or truncating frames fails
-authentication. Frames are cut at tenant boundaries, which sorted keys make
-contiguous, and each tenant's frames are sealed under a data key wrapped by
-that tenant's key-encryption key, so a file shared by small tenants still
-keeps each tenant under its own key. Each frame costs a 16-byte tag, and a
-read decrypts only the frames it needs.
+authentication. Data, index, filter and range-tombstone frames are
+cut at tenant boundaries, which sorted keys make contiguous, and sealed under
+a data key wrapped by that tenant's key-encryption key. A footer frame sealed
+under the cluster's key records only tenant ids, frame spans and wrapped keys,
+so a shared file keeps every key and value of each tenant under its own key.
+Compaction drops, unread, the frames of a tenant that a replicated command has
+marked erased, and an unwrap failure for any other tenant stays an error. Each
+frame costs a 16-byte tag, and a read decrypts only the frames it needs.
 
 **Log segments.** A log segment grows one record at a time and has one data
 key. Its records are sealed with a segment-wide counter as the nonce and the
 segment's id and the counter as associated data, so dropping, reordering or
-splicing records fails authentication. A new segment's header records its
-predecessor's id and final record count. Only the newest open segment may be
-cut back to its authenticated prefix on recovery, and recovery then opens a
-new segment instead of appending, so a crash cannot reuse a nonce. A closed
-segment that fails authentication is corruption, fatal to that replica
-([10-consensus.md](10-consensus.md)). A segment interleaves ranges, so its key
+splicing records fails authentication. A new segment seals its predecessor's id and
+final record count in its first record, and the store header seals the
+oldest retained segment's id, synced before older segments are truncated, so
+recovery checks an unbroken chain from that segment to the newest. Only an unsynced torn write at the end of
+the newest segment may be cut back on recovery, and recovery then opens a new
+segment instead of appending, so a crash cannot reuse a nonce. Any
+authentication failure in a synced record or a closed segment is corruption,
+fatal to that replica ([10-consensus.md](10-consensus.md)). A segment interleaves ranges, so its key
 is wrapped by the cluster's key-encryption key. Destroying a tenant's key
 makes its files unreadable at once, and its log records unreadable once the
 next manifest covers them and their segments are truncated.
@@ -517,7 +524,7 @@ key:
 | Operation | Cost |
 |---|---|
 | Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
-| Unwrap a file's data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key, then cached for as long as the file stays open |
+| Unwrap a file's data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key to wrap it and one to unwrap it, then cached for as long as the file stays open |
 | X25519MLKEM768 key exchange | about 100 microseconds of computation, and 1,184 bytes more in the client's hello and 1,088 in the server's, once per connection |
 | Argon2id at passphrase open | about 50 milliseconds, once per process |
 
