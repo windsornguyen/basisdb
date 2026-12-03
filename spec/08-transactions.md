@@ -293,8 +293,9 @@ The outcome is a function of durable facts:
 - committed if every participant admitted the transaction before closing
   `t`, aborted once any participant has closed `t` without admitting it or
   has recorded a refusal for its identity
-- the branch is the AND of every participant's bit, and each bit is a read at
-  `t` that is final once the participant resolved `t`
+- the branch is the AND of every participant's bit, or a refusal when any
+  participant's compares refused, and each answer is a read at `t` that is
+  final once the participant resolved `t`
 
 The coordinator only relays these facts. It can crash at any step, and any
 participant can recompute the same outcome.
