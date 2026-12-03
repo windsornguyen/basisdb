@@ -216,7 +216,9 @@ Exit tests:
 
 ## Phase 9: Analytical Dialect
 
-Add locality-optimized analytical execution.
+Add ClickHouse-modeled analytical SQL over columnar projections with snapshot
+consistency against transactional writes. [20-analytics.md](20-analytics.md)
+sets the levels and their exits.
 
 Deliver:
 
