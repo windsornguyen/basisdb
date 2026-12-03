@@ -251,6 +251,8 @@ message PutOp {
   TypedValue typed_value = 4;
   // Mutually exclusive with a literal key.
   KeyRef key_ref = 5;
+  // With key_ref and a byte value, write a prior JSON maximum at this offset.
+  ValuePatch value_patch = 6;
 }
 
 message PutOpResult {
@@ -443,4 +445,9 @@ message JsonUpdate {
   // A JSON object of literal fields to set, disjoint from computed fields.
   bytes set = 6;
   optional uint64 limit = 7;
+}
+
+message ValuePatch {
+  uint32 op = 1;
+  uint32 at = 2;
 }

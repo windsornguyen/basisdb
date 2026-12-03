@@ -187,6 +187,11 @@ fn branch(wire: &[WireOp], bytes: &mut usize) -> Result<(Vec<Op>, Vec<Report>), 
 fn op_of(wire: &WireOp, bytes: &mut usize) -> Result<(Op, Report), ConnectError> {
     match &wire.request {
         Some(Request::RequestPut(put)) => {
+            if put.value_patch.is_set() {
+                return Err(ConnectError::invalid_argument(
+                    "transaction value patches are unsupported",
+                ));
+            }
             let key_ref = if let Some(key) = put.key_ref.as_option() {
                 if !put.key.is_empty() {
                     return Err(ConnectError::invalid_argument(
