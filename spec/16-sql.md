@@ -54,7 +54,7 @@ before it.
 | `TEXT`, `VARCHAR`, `VARCHAR(n)`, enums | `Str`, `n` counted in characters, enum labels checked at write | `text` |
 | `BOOLEAN` | `Bool` | `bool` |
 | `BYTEA` | `Bytes` | `bytes` |
-| `UUID` | `Str`, normalized to 36 lowercase characters | `uuid` |
+| `UUID` | `Bytes`, exactly 16, printed as 36 lowercase characters | `uuid` |
 | `TIMESTAMPTZ`, `TIMESTAMP` | `Int`, microseconds since the Unix epoch | `timestamp` |
 | `DATE` | `Int`, days since the Unix epoch | `date` |
 | `TIME` | `Int`, microseconds since midnight | `time` |
@@ -72,7 +72,9 @@ a timestamp outside the `i64` range returns `22008`. Invalid input returns
 `22P02`. Intervals, `JSON`, `JSONB` and arrays cannot be key or index
 columns of a `table` dataset, and a range filter on an enum key stays in SQL's logical level,
 since labels sort as text there. SQL never compares values of two different
-SQL types through a core compare.
+SQL types through a core compare. A `UUID` is stored as its 16 bytes, so its byte
+order is Postgres's `uuid` order and the order of its lowercase text, at
+under half the size of the text.
 
 ## Statements
 
