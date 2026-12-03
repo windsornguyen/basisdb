@@ -15,7 +15,7 @@ use basisdb_core::SharedString;
 use basisdb_storage::StorageOptions;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 
 use super::group::Group;
 use crate::RaftKey;
@@ -35,13 +35,14 @@ pub(super) struct Cluster {
     pub(super) states: Vec<Arc<RwLock<KvState>>>,
     pub(super) runtimes: Vec<Arc<RaftRuntime>>,
     pub(super) apis: Vec<Arc<KvApi>>,
-    tasks: Vec<Vec<AbortHandle>>,
+    tasks: Vec<Vec<JoinHandle<()>>>,
     /// The Raft and client listeners of nodes not launched yet.
     held: Vec<Option<(TcpListener, TcpListener)>>,
 }
 
 #[derive(Default)]
 struct Options {
+    encryption: Option<basisdb_crypto::ClusterKey>,
     runs: Option<std::path::PathBuf>,
     retention: Vec<RetentionPolicy>,
     tls: Option<Arc<crate::TlsConfig>>,
@@ -91,6 +92,26 @@ impl Cluster {
             Options {
                 runs: Some(dir.join("runs")),
                 retention: retention.to_vec(),
+                ..Options::default()
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn start_encrypted(
+        dir: &std::path::Path,
+        key: basisdb_crypto::ClusterKey,
+        runs: bool,
+    ) -> Result<Self> {
+        Self::open(
+            dir,
+            8,
+            StoreConfig::default(),
+            &[2],
+            &[],
+            Options {
+                encryption: Some(key),
+                runs: runs.then(|| dir.join("runs")),
                 ..Options::default()
             },
         )
@@ -150,7 +171,7 @@ impl Cluster {
             let slot = Slot(u32::try_from(id)?);
             let config = NodeConfig {
                 tls: options.tls.clone(),
-                encryption: None,
+                encryption: options.encryption.clone(),
                 slot,
                 listen: std::net::Ipv4Addr::LOCALHOST.into(),
                 client_addr: client.local_addr()?,
@@ -196,14 +217,22 @@ impl Cluster {
         let tls = self.configs[node].tls.as_ref();
         let raft = crate::tls::Secure::new(raft, tls.map(|tls| tls.peer_server.clone()));
         let client = crate::tls::Secure::new(client, tls.map(|tls| tls.client_server.clone()));
+        let api = self.apis[node].clone();
+        let raft_ranges = ranges.clone();
         let mut tasks = vec![
-            tokio::spawn(axum::serve(raft, raft_app(ranges.clone())).into_future()).abort_handle(),
-            tokio::spawn(axum::serve(client, kv_app(self.apis[node].clone())).into_future())
-                .abort_handle(),
+            tokio::spawn(async move {
+                let _ = axum::serve(raft, raft_app(raft_ranges)).await;
+            }),
+            tokio::spawn(async move {
+                let _ = axum::serve(client, kv_app(api)).await;
+            }),
         ];
-        tasks.extend(
-            ranges.iter().map(|range| tokio::spawn(range.runtime.clone().run()).abort_handle()),
-        );
+        tasks.extend(ranges.iter().map(|range| {
+            let runtime = range.runtime.clone();
+            tokio::spawn(async move {
+                let _ = runtime.run().await;
+            })
+        }));
         self.tasks[node] = tasks;
         Ok(())
     }
@@ -211,6 +240,48 @@ impl Cluster {
     /// `nodes` as one Raft group, reached through whichever of them leads.
     pub(super) fn group(&self, nodes: &[usize]) -> Group {
         Group::new(&self.runtimes, nodes)
+    }
+
+    pub(super) async fn restart(mut self) -> Result<Self> {
+        for runtime in &self.runtimes {
+            runtime.stop();
+        }
+        for runtime in &self.runtimes {
+            runtime.flush().await?;
+        }
+        for tasks in &mut self.tasks {
+            for task in tasks.iter() {
+                task.abort();
+            }
+            for task in std::mem::take(tasks) {
+                let _ = task.await;
+            }
+        }
+        let configs = std::mem::take(&mut self.configs);
+        drop(self);
+        let mut cluster = Self {
+            configs: Vec::new(),
+            states: Vec::new(),
+            runtimes: Vec::new(),
+            apis: Vec::new(),
+            tasks: Vec::new(),
+            held: Vec::new(),
+        };
+        for config in configs {
+            let raft = TcpListener::bind(config.raft_addr).await?;
+            let client = TcpListener::bind(config.client_addr).await?;
+            let (ranges, runtime, state) = Ranges::open_first(&config).await?;
+            cluster.configs.push(config);
+            cluster.states.push(state);
+            cluster.runtimes.push(runtime);
+            cluster.apis.push(Arc::new(KvApi::new(ranges)));
+            cluster.tasks.push(Vec::new());
+            cluster.held.push(Some((raft, client)));
+        }
+        for node in 0..cluster.configs.len() {
+            cluster.launch(node)?;
+        }
+        Ok(cluster)
     }
 
     pub(super) fn kill(&self, node: usize) {

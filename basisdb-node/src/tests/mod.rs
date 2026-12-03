@@ -32,6 +32,7 @@ mod cluster;
 mod codec;
 mod compaction;
 mod descriptor_cap;
+mod encryption;
 mod fields;
 mod group;
 mod image;
