@@ -204,18 +204,22 @@ to the user.
 
 ## How does a session hold a lock that dies with it?
 
-**Falls out** of bounded time and one log. Prior art: Chubby's sessions and
-etcd's leases.
+**Falls out** of bounded time and one log, fenced by compare at a version.
+Prior art: Chubby's sessions and sequencers, and etcd's leases.
 
 Compares replace locks for data, but an application's advisory lock must
 outlive one transaction and end when its client dies. Only time tells a dead
 client from a slow one, so a lock is a lease: a record with an expiry
-timestamp that its holder renews through the range's log. Once the leader's
-`now().earliest` passes the expiry, it proposes the expiry as a log entry, so
-every replica removes the lock at the same index. The holder stops acting as
-soon as its own `now().latest` passes the expiry, so bounded clocks
-([02-timestamps.md](02-timestamps.md)) never let two holders overlap.
-The same record shape tells a reader that an intent's coordinator is dead.
+timestamp, renewed through the range's log while the client's session stays
+alive. Once the leader's `now().earliest` passes the expiry, it proposes the
+expiry as a log entry, so every replica removes the lock at the same index,
+and a session node stops serving the lease once its own `now().latest`
+passes the expiry ([02-timestamps.md](02-timestamps.md)). Clients have no
+bounded clocks, and a request delayed after that check can still land past
+the expiry, so the lock alone is advisory. Preventing overlap takes comparing
+the lock's key at its version in BasisDB, or passing that version as a
+fencing token to an external system, as Chubby's sequencers do. The same
+record shape tells a reader that an intent's coordinator is dead.
 
 *Why not keep the lock until the client releases it?* A crashed client never
 releases it, and the lock blocks every other client forever.
