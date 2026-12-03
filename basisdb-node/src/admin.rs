@@ -8,8 +8,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::http::Uri;
 use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderValue, Uri};
 use basisdb_proto::generated::basisdb::admin::v1::{
     AdminService, AdminServiceClient, ChangeMembershipRequest, ChangeMembershipResponse,
     DigestRequest, DigestResponse, MembershipChange, MembershipRequest, MembershipResponse,
@@ -31,6 +31,9 @@ use crate::transport::PeerTransport;
 
 /// Long enough for the leader to add the learner, catch it up and swap it in.
 const REJOIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// An automatic rejoin may be forwarded once, using the receiver's applied peer addresses.
+const FOLLOW_REJOIN: &str = "basisdb-follow-rejoin";
 
 #[allow(refining_impl_trait)]
 impl AdminService for KvApi {
@@ -116,7 +119,7 @@ impl AdminService for KvApi {
 
     async fn rejoin(
         &self,
-        _ctx: RequestContext,
+        ctx: RequestContext,
         request: ServiceRequest<'_, RejoinRequest>,
     ) -> ServiceResult<RejoinResponse> {
         let member = MemberId::from(NodeId(request.member_id));
@@ -130,6 +133,23 @@ impl AdminService for KvApi {
         let raft_addr = parse_addr("raft_addr", request.raft_addr)?;
         let client_addr = parse_addr("client_addr", request.client_addr)?;
         let runtime = &self.ranges.select(request.range_id)?.runtime;
+        if ctx.headers().contains_key(FOLLOW_REJOIN)
+            && let Some(addr) = rejoin_leader_address(runtime)
+        {
+            let authorization = ctx.headers().get(AUTHORIZATION).cloned().map(|mut value| {
+                value.set_sensitive(true);
+                value
+            });
+            let response = send_rejoin(
+                addr,
+                request.to_owned_message(),
+                authorization,
+                runtime.config().tls.as_deref(),
+                false,
+            )
+            .await?;
+            return Response::ok(response);
+        }
         let index = admit(runtime, member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
     }
@@ -236,6 +256,16 @@ async fn admit(
     runtime.set_members(voters, learners).await
 }
 
+/// A follower can reach leaders that joined after the restarting member last applied.
+fn rejoin_leader_address(runtime: &RaftRuntime) -> Option<SocketAddr> {
+    let progress = runtime.progress();
+    let slot = Slot(u32::try_from(progress.leader_slot?).ok()?);
+    if progress.is_leader || slot == runtime.member().slot() {
+        return None;
+    }
+    runtime.client_address(slot).filter(|addr| *addr != runtime.config().client_addr)
+}
+
 /// Ask the node at `addr` to admit a rejoining member, as the member's own boot does.
 pub(crate) async fn call_rejoin(
     addr: SocketAddr,
@@ -243,18 +273,31 @@ pub(crate) async fn call_rejoin(
     admin_token: Option<&AdminToken>,
     tls: Option<&crate::TlsConfig>,
 ) -> Result<(), ConnectError> {
+    send_rejoin(addr, request, admin_token.map(AdminToken::header), tls, true).await?;
+    Ok(())
+}
+
+async fn send_rejoin(
+    addr: SocketAddr,
+    request: RejoinRequest,
+    authorization: Option<HeaderValue>,
+    tls: Option<&crate::TlsConfig>,
+    follow: bool,
+) -> Result<RejoinResponse, ConnectError> {
     let scheme = if tls.is_some() { "https" } else { "http" };
     let uri = format!("{scheme}://{addr}")
         .parse::<Uri>()
         .map_err(|_| ConnectError::invalid_argument(format!("{addr} is not a client address")))?;
     let mut config = ClientConfig::new(uri).with_default_timeout(REJOIN_CALL_TIMEOUT);
-    if let Some(token) = admin_token {
-        config = config.with_default_header(AUTHORIZATION, token.header());
+    if let Some(authorization) = authorization {
+        config = config.with_default_header(AUTHORIZATION, authorization);
+    }
+    if follow {
+        config = config.with_default_header(FOLLOW_REJOIN, "1");
     }
     let http = match tls {
         Some(tls) => HttpClient::with_tls(tls.node_client.clone()),
         None => HttpClient::plaintext(),
     };
-    AdminServiceClient::new(http, config).rejoin(request).await?;
-    Ok(())
+    Ok(AdminServiceClient::new(http, config).rejoin(request).await?.into_owned())
 }

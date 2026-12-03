@@ -95,6 +95,8 @@ message RejoinRequest {
   // The range to rejoin, or 0 for the first. A rejoining node rejoins every
   // range it hosts, each through that range's leader.
   uint64 range_id = 5;
+  // Internal rejoin of the metadata group.
+  bool meta_range = 6;
 }
 
 message RejoinResponse {
