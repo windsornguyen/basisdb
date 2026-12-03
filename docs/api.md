@@ -129,7 +129,42 @@ Choose split keys that keep together the keys one call touches, such as everythi
 every `AdminService` call except `Rejoin`. Tables live in range 1. `Status` lists every range with
 its span, leader and size.
 
-#### Choosing ranges
+#### Range directory
+
+The metadata Raft group is range 0. It stores the user range descriptors under
+`meta/`, ordered by exclusive end key. The last descriptor has no upper bound.
+The first leader seeds the directory from the configured split keys, and nodes
+load their routing cache from committed descriptors. The current implementation
+requires descriptor bounds to match the data ranges opened from configuration.
+Wait for `/readyz` before routing requests to a newly opened node.
+
+`Status` includes the cached `generation` for each data range. A client can
+send `basisdb-range: <range-id>/<generation>` on a keyed request. If the route
+differs from the server's cached descriptor, the server refuses the request
+before proposing any write. The `failed_precondition` error has message
+`range_mismatch` and a `basisdb.kv.v1.RangeMismatch` detail with the current
+descriptor. The Go client refreshes the generation for unary calls and retries
+this explicit refusal. A changed range ID or bounds requires a complete
+directory from `Status` before the client reroutes a request. Requests tied to
+the old range's session, revision, or explicit range ID return the refusal.
+A transport failure still leaves a write outcome unknown.
+
+On the metadata leader, the admin RPC `BumpRangeGeneration` advances a data
+range's generation if it still matches `expectedGeneration`. This invalidates
+cached routes without moving keys or replicas.
+
+A joining replica can follow range 0 through the admin `Rejoin` call with
+`metaRange: true`. It catches up as a learner before it votes. A data range
+will only promote a replica after its local metadata group knows that voter.
+
+`FenceRangeWrites` commits a one-way fence in the source data range. The
+source rejects writes ordered after the fence, including requests already in
+flight. Reads still work. The fence survives snapshots and restart. The RPC
+returns the first committed fence index, including on retries for the same
+generation. Data installation at a destination and directory publication
+require a separate handoff step.
+
+### Choosing ranges
 
 Split keys are fixed for the life of a cluster: a cluster cannot change them once it holds data.
 Choose them so that no key ever needs to move.
@@ -508,8 +543,11 @@ for the slot's old member. `memberId` is `(slot << 32) | incarnation`.
 
 A node decides one incarnation for every range it hosts. A clean shutdown vouches for all of
 them at once, so a node resumes every range as itself or rejoins every range as a new member. A
-rejoining node calls `Rejoin` once per range, naming it in `rangeId` (0 is range 1), and each
-range's leader swaps it in.
+rejoining node calls `Rejoin` for every range. It uses `metaRange: true` and `rangeId: 0`
+for the metadata range. Each data-range leader waits for the new incarnation to become a
+metadata voter before admitting it. If the node shuts down cleanly while admission is pending,
+it resumes that admission with the same incarnation. A configured follower can forward an
+automatic rejoin to a leader whose address it learned from a committed peer change.
 
 The caller presents the admin token, so a rollback-mode node whose peers require tokens needs the
 plaintext token in its own config. Only rollback-mode nodes take this key, and its digest must equal
