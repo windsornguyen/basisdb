@@ -85,6 +85,7 @@ correctness contract.
 16. [Range runtime](15-range-runtime.md)
 17. [SQL](16-sql.md)
 18. [Analytics](20-analytics.md)
+18. [Documents](18-documents.md)
 
 ## Specification Map
 
