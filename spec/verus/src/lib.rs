@@ -8,4 +8,5 @@
 
 pub mod embeddings;
 pub mod keys;
+pub mod txn;
 pub mod value;
