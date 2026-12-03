@@ -182,13 +182,16 @@ of the range. The replica serves it once it has resolved `s` for the read's
 keys. A read above `now().latest` plus the configured maximum skew fails with
 a typed error. A read below the watermark fails with `Compacted`.
 
-**Current read.** A read with no timestamp takes `s = now().latest` on the
-serving node, then reads as a snapshot read at `s`. When the replica's closed
-timestamp is below `s`, it asks the leader to close `s`. An idle range closes
-it with one empty entry, which costs the same consensus round as confirming
-leadership. The read returns only after `now().earliest > s`
-([02-timestamps.md](02-timestamps.md#commit-wait)). A current read that
-starts after a write was acknowledged sees it, on any replica.
+**Current read.** Under interval time, a read with no timestamp takes
+`s = now().latest` on the serving node, then reads as a snapshot read at `s`.
+When the replica's closed timestamp is below `s`, it asks the leader to close
+`s`. An idle range closes it with one empty entry, which costs the same
+consensus round as confirming leadership. The read returns only after
+`now().earliest > s` ([02-timestamps.md](02-timestamps.md#commit-wait)). In
+local mode, a current read takes `s = max(R, revision(local_utc))`, raises `R`
+to `s`, resolves `s`, and returns without wall-clock commit-wait
+([02-timestamps.md](02-timestamps.md#local-mode)). A current read that starts
+after a write was acknowledged sees it, on any replica.
 
 **Multi-range read.** A read-only transaction takes one `s` and reads every
 range at it. It writes nothing and never aborts. Each range's

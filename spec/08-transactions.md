@@ -18,10 +18,11 @@ A committed transaction provides:
 - serializability, with timestamp order as the serial order
 - one snapshot across every range and dialect it touches
 - idempotent retry by transaction identity
-- external consistency under interval time
+- external consistency across machines under interval time, and on one machine
+  in local mode ([02-timestamps.md](02-timestamps.md#local-mode))
 
-Local mode provides serializability without bounded-time hardware. It does
-not claim cross-machine external consistency.
+Local mode needs no bounded-time hardware and does not claim cross-machine
+external consistency.
 
 Serializable is the only isolation level. An application written for a weaker
 level, such as Postgres's default read committed, sees more serialization
@@ -50,7 +51,9 @@ when such applications need it.
 6. **Timestamp order.** Each range's state equals applying its writes one at a
    time in timestamp order ([01-mvcc.md](01-mvcc.md#invariants)).
 7. **Acknowledgment.** The coordinator acknowledges a commit only after every
-   participant admitted it, the branch is known, and `now().earliest > t`.
+   participant admitted it, the branch is known, and `now().earliest > t` under
+   interval time or the local revision floor `R` is at least `t` in local mode
+   ([02-timestamps.md](02-timestamps.md#local-mode)).
 8. **Waits point down.** An entry waits only for a transaction at a strictly
    lower timestamp, so waits never form a cycle.
 
@@ -121,7 +124,9 @@ the old one is resolved.
    the compares against the state below `ts` and applies the chosen branch at
    `ts`, or nothing when a compare refuses. It records the outcome by
    identity.
-5. The leader acknowledges after the entry applies and `now().earliest > ts`.
+5. The leader acknowledges after the entry applies and `now().earliest > ts`
+   under interval time. In local mode it acknowledges as soon as the entry
+   applies, because proposing the entry already raised `R` to `ts`.
 
 The entry carries every value needed to apply it, and applying it closes `ts`,
 so a single-range transaction never waits for a closed timestamp.
@@ -473,9 +478,12 @@ every compare and read of a transaction at `t` sees exactly the writes below
 timestamp share no range and commute. The history therefore equals a serial
 execution in timestamp order.
 
-**External consistency.** Every acknowledgment waits until `now().earliest >
-t`, and every later transaction takes a timestamp at or above a later
-`now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)).
+**External consistency.** Under interval time, every acknowledgment waits until
+`now().earliest > t`, and every later transaction takes a timestamp at or above
+a later `now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)). In
+local mode, one exclusively locked process raises its monotonic revision floor
+`R` to at least `t` before acknowledging, and every later read or write takes a
+timestamp at or above `R` ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 **Progress.** Waits point to lower timestamps only. A transaction blocks
 indefinitely only while one of its participants has no quorum, and then only

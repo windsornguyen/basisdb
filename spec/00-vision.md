@@ -52,12 +52,13 @@ The shared layers own correctness. Specialized layers own performance.
 
 BasisDB is designed around:
 
-- atomic transactions across compatible dialects;
-- multi-version concurrency control (MVCC);
-- Raft-replicated state machines;
-- explicit locality and placement;
-- external consistency when bounded-time hardware is available;
-- fail-closed behavior when a required invariant cannot be proven.
+- atomic transactions across compatible dialects
+- multi-version concurrency control (MVCC)
+- Raft-replicated state machines
+- explicit locality and placement
+- external consistency on one machine in local mode, and across machines when
+  bounded-time hardware is available
+- fail-closed behavior when a required invariant cannot be proven
 
 External consistency means real-time order constrains transaction order. If one
 transaction finishes before another starts, the first must appear earlier.

@@ -1,7 +1,9 @@
 # External Consistency
 
-BasisDB provides external consistency only when a valid bounded-time provider
-is active.
+BasisDB provides external consistency across machines only when a valid
+bounded-time provider is active. One local-mode process provides single-machine
+external consistency through its process-wide revision floor
+([02-timestamps.md](02-timestamps.md#local-mode)).
 
 External consistency means transaction order respects real time. If transaction
 `T1` completes before transaction `T2` begins, `T1` must appear before `T2` in
@@ -60,17 +62,19 @@ conflicts before commit.
 
 A read-only transaction reads every range at one timestamp, once each range
 has resolved it: closed it, with no pending transaction below it on the keys
-read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). A current read takes
-`now().latest` as its timestamp and returns only after `now().earliest`
-passes it.
+read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). Under interval time, a
+current read takes `now().latest` as its timestamp and returns only after
+`now().earliest` passes it. In local mode, it uses the revision floor `R` and
+skips wall-clock commit-wait ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 Any replica that has resolved the timestamp may serve the read. Replica
 proximity alone is insufficient.
 
 ## Provider Failure
 
-If bounded time is unavailable or outside policy, operations that promise
-external consistency fail with a typed time-source error.
+Under interval time, if bounded time is unavailable or outside policy,
+operations that promise cross-machine external consistency fail with a typed
+time-source error.
 
 BasisDB does not:
 
@@ -84,12 +88,14 @@ re-established its clock contract.
 
 ## Local Mode
 
-A single local process can provide serializable transactions through one
-scheduler and MVCC. That property does not depend on bounded-time hardware.
+One local-mode process provides external consistency on a single machine
+without bounded-time hardware. It holds an exclusive lock on a store whose
+disk does not roll back and orders every read and write through its monotonic
+revision floor ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 Local mode does not claim cross-machine external consistency. Moving a
-database into distributed interval time requires an explicit configuration and
-capability check.
+database into distributed interval time requires an explicit configuration,
+capability check, and bounded-time catch-up past every local revision.
 
 ## Verification
 
