@@ -9,6 +9,9 @@
 
 mod cipher;
 mod framed;
+mod reader;
+
+pub use reader::Reader;
 
 pub use framed::{Encoder, FRAME, Layout, TRAILER};
 
@@ -23,6 +26,9 @@ use zeroize::Zeroizing;
 /// Failures loading keys or interpreting encrypted storage.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// Encrypted storage cannot be opened without a configured key.
+    #[error("encrypted storage requires a configured cluster key")]
+    MissingKey,
     /// The configured key source could not be read.
     #[error("encryption key source is unavailable")]
     KeySource(#[source] std::io::Error),
