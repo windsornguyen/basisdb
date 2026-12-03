@@ -2535,10 +2535,14 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
             }
             if a == KeyDecimalSpec::Zero {
                 assert(pow10(0) == 1int);
+                assert(key_decimal_to_decimal(a) == Decimal { coeff: 0, exp: 0 });
+                assert(ra.num == 0int * pow10(0));
                 assert(ra.num == 0int);
             }
             if b == KeyDecimalSpec::Zero {
                 assert(pow10(0) == 1int);
+                assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
+                assert(rb.num == 0int * pow10(0));
                 assert(rb.num == 0int);
             }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
@@ -2597,10 +2601,14 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
             }
             if a == KeyDecimalSpec::Zero {
                 assert(pow10(0) == 1int);
+                assert(key_decimal_to_decimal(a) == Decimal { coeff: 0, exp: 0 });
+                assert(ra.num == 0int * pow10(0));
                 assert(ra.num == 0int);
             }
             if b == KeyDecimalSpec::Zero {
                 assert(pow10(0) == 1int);
+                assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
+                assert(rb.num == 0int * pow10(0));
                 assert(rb.num == 0int);
             }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
