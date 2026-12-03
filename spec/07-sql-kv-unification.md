@@ -142,8 +142,9 @@ and write cluster keys.
 Putting the tenant first keeps each tenant's catalog, rows and indexes
 contiguous. Small tenants share a range in key order, and size splits spread
 them like any other keys. A tenant that grows or runs hot gets ranges of its
-own, since a split prefers the tenant boundary nearest its median
-([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), and
+own, since size splits prefer a nearby tenant boundary and a load split cuts
+at the boundary that isolates the busiest tenant
+([06-sharding-partitioning.md](06-sharding-partitioning.md)), and
 placement can give those ranges dedicated nodes. Sorted files cut frames at
 tenant boundaries and seal each tenant's frames under its own key, while log
 segments use the cluster's key until they are truncated
