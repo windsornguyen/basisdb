@@ -10,6 +10,9 @@
 mod cipher;
 mod framed;
 mod reader;
+mod writer;
+
+pub use writer::Writer;
 
 pub use reader::Reader;
 
