@@ -42,10 +42,10 @@ level and the ones before it.
 
 | Level | Adds | Exit |
 |---|---|---|
-| 1. Objects | `CreateBucket`, `HeadBucket`, `DeleteBucket`, `ListBuckets`, `PutObject`, `GetObject` (full and `Range`), `HeadObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, user metadata (`x-amz-meta-*`), object tagging (`PutObjectTagging`, `GetObjectTagging`, `DeleteObjectTagging`) and `ListObjectsV2` with `prefix` and `delimiter` | Basic bucket, object, range, copy, tagging and `ListObjectsV2` tests in `ceph/s3-tests` pass, and `tests/objects/diff.sh` matches AWS S3 or MinIO on single-part workloads |
-| 2. Integrity and Conditions | Conditional reads on `GetObject`, `HeadObject` and `CopyObject` source, conditional writes (`If-Match`, `If-None-Match`) on `PutObject`, `CompleteMultipartUpload` and `CopyObject`, conditional deletes (`If-Match`) on `DeleteObject` and `DeleteObjects`, `CRC32`, `CRC32C`, `SHA1`, `SHA256` and `CRC64NVME` checksums, and SigV4 header and presigned URL authentication | Conditional-request, checksum and presigned-URL tests in `ceph/s3-tests` pass, and concurrent conditional writes and deletes pass linearizability checks |
-| 3. Multipart | `CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload`, `AbortMultipartUpload`, `ListParts`, `ListMultipartUploads`, `GetPart` for in-progress and completed uploads, the `s3:MultipartUpload:PartUploaded` change feed on `objects_parts`, composite and `FULL_OBJECT` checksums, and `GetObject` `partNumber` reads | Multipart and `GetPart` tests pass, and `tests/objects/diff.sh` matches AWS S3 on randomized multipart uploads, `UploadPartCopy`, aborts, part replacements and range reads |
-| 4. Versioning | `PutBucketVersioning`, `GetBucketVersioning`, `ListObjectVersions`, `versionId` across `GetObject`, `HeadObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, `UploadPartCopy`, `PutObjectTagging`, `GetObjectTagging` and `DeleteObjectTagging`, delete markers and `suspended` buckets | Versioning tests in `ceph/s3-tests` pass, and the full differential suite matches AWS S3 across versioned and suspended buckets |
+| 1. Objects | `CreateBucket`, `HeadBucket`, `DeleteBucket`, `ListBuckets`, `PutObject`, `GetObject` (full and `Range`), `HeadObject`, `DeleteObject`, `DeleteObjects`, `CopyObject`, user metadata (`x-amz-meta-*`), object tagging (`PutObjectTagging`, `GetObjectTagging`, `DeleteObjectTagging`), `ListObjects` and `ListObjectsV2` with `prefix` and `delimiter` | Basic bucket, object, range, copy, tagging, `ListObjects` and `ListObjectsV2` tests in `ceph/s3-tests` pass, and `tests/objects/diff.sh` matches AWS S3 or MinIO on single-part workloads |
+| 2. Integrity and Conditions | Conditional reads on `GetObject`, `HeadObject` and `CopyObject` source, conditional writes (`If-Match`, `If-None-Match`) on `PutObject` and `CopyObject`, conditional deletes (`If-Match`) on `DeleteObject` and `DeleteObjects`, `CRC32`, `CRC32C`, `SHA1`, `SHA256` and `CRC64NVME` checksums, `GetObjectAttributes`, and SigV4 header and presigned URL authentication | Conditional-request, checksum, `GetObjectAttributes` and presigned-URL tests in `ceph/s3-tests` pass, and concurrent conditional writes and deletes pass linearizability checks |
+| 3. Multipart | `CreateMultipartUpload`, `UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload` (including conditional writes), `AbortMultipartUpload`, `ListParts`, `ListMultipartUploads`, `GetPart` for in-progress and completed uploads, the `s3:MultipartUpload:PartUploaded` change feed on `objects_parts`, composite and `FULL_OBJECT` checksums, `GetObjectAttributes` `ObjectParts`, and `GetObject` and `HeadObject` `partNumber` reads | Multipart and `GetPart` tests pass, and `tests/objects/diff.sh` matches AWS S3 on randomized multipart uploads, `UploadPartCopy`, aborts, part replacements and range reads |
+| 4. Versioning | `PutBucketVersioning`, `GetBucketVersioning`, `ListObjectVersions`, `versionId` across `GetObject`, `HeadObject`, `GetObjectAttributes`, `DeleteObject`, `DeleteObjects`, `CopyObject`, `UploadPartCopy`, `PutObjectTagging`, `GetObjectTagging` and `DeleteObjectTagging`, delete markers and `suspended` buckets | Versioning tests in `ceph/s3-tests` pass, and the full differential suite matches AWS S3 across versioned and suspended buckets |
 
 ## Types
 
@@ -62,6 +62,9 @@ level and the ones before it.
 | User metadata (`x-amz-meta-*`) | `Map` of lowercase `Str` to `Str`, max 2 KiB total | `json` |
 | Object tags (`PutObjectTagging`, `x-amz-tagging`) | `Map` of case-sensitive `Str` to `Str`, max 10 tags, key 1 to 128 chars, value 0 to 256 chars | `json` |
 | Part layout (`part_numbers`, `part_sizes`) | `List` of `Int` | `list<int>` |
+
+Every S3 type above embeds into core `Value` as listed in the S3 column of
+[07-sql-kv-unification.md](07-sql-kv-unification.md#classification).
 
 Every tenant key is a typed tuple starting with the tenant id, with tenant 0 in
 a single-tenant deployment
@@ -84,29 +87,30 @@ default database, each bucket owns three datasets in the one catalog:
   `last_modified`, `content_type`, optional `content_encoding`,
   `content_disposition`, `content_language`, `cache_control` and `expires`,
   `metadata`, `tags`, optional `checksum_algorithm`, `checksum_value` and
-  `checksum_type`, `part_numbers` and `part_sizes`. Unique indexes sit on
-  `(latest_key)` (index 1, tuple `(tenant, 2, objects_id, 1, latest_key)`),
-  `(key, version_id)` (index 2, tuple
-  `(tenant, 2, objects_id, 2, key, version_id)`) and `(key, upload_id)` (index
-  3, tuple `(tenant, 2, objects_id, 3, key, upload_id)`). Its `dialect` map
+  `checksum_type` (present on live object versions, omitted on delete markers),
+  `part_numbers` and `part_sizes`. Unique indexes sit on `(latest_key)` (index
+  1, tuple `(tenant, 2, objects_id, 1, latest_key)`), `(key, version_id)` (index
+  2, tuple `(tenant, 2, objects_id, 2, key, version_id)`) and `(upload_id)`
+  (index 3, tuple `(tenant, 2, objects_id, 3, upload_id)` when present, or
+  `(tenant, 2, objects_id, 3, Null, key, seq)` when omitted). Its `dialect` map
   holds `versioning` (`"disabled"`, `"enabled"` or `"suspended"`), `parts_id`
   and `uploads_id`.
 - **`t/<tenant>/c/<database>/objects_parts/<bucket>`** (`kind: "object_parts"`).
   Row tuple `(tenant, 2, parts_id, 0, object_id, part_number)`. Columns:
   `object_id`, `part_number`, `key`, optional `upload_id` (present for
   multipart parts written by `UploadPart` and `UploadPartCopy`, omitted for
-  single-part `PutObject` and `CopyObject`), `size`, `etag`, optional
-  `checksum_algorithm` and `checksum_value`, and `data` (`bytes`). Payloads
-  above the 32 KiB blob threshold are stored as immutable content-addressed
-  blobs sealed in AES-256-GCM frames under tenant envelope keys
-  ([14-storage.md](14-storage.md)).
+  single-part `PutObject` and `CopyObject`), `size`, `etag`,
+  `checksum_algorithm`, `checksum_value`, and `data` (`bytes`). Payloads above
+  the 32 KiB blob threshold are stored as immutable content-addressed blobs
+  sealed in AES-256-GCM frames under per-file data keys wrapped by the range's
+  key-encryption key ([14-storage.md](14-storage.md#encryption-at-rest)).
 - **`t/<tenant>/c/<database>/objects_uploads/<bucket>`**
   (`kind: "object_uploads"`). Row tuple
   `(tenant, 2, uploads_id, 0, key, upload_id)`. Columns: `key`, `upload_id`,
-  `initiated`, HTTP metadata columns, `metadata`, `tags`, and optional
-  `checksum_algorithm` and `checksum_type`.
+  `initiated`, HTTP metadata columns, `metadata`, `tags`, `checksum_algorithm`
+  and `checksum_type`.
 
-A key whose escaped tuple encoding exceeds the 1,280-byte core key limit
+A key whose encoded tuple user key exceeds the 1,280-byte core key limit
 ([14-storage.md](14-storage.md#keys)) returns `KeyTooLongError`.
 
 Every other dialect reads these datasets through their standard catalog types:
@@ -114,71 +118,86 @@ SQL reads `objects.<bucket>` as object versions, `objects_parts.<bucket>` as
 parts (`data` as `BYTEA`, returning `54000` past SQL's buffer limit) and
 `objects_uploads.<bucket>` as open uploads. Documents reads each row as a
 `Map`, Key-Value reads by primary key, and Analytical reads `objects.<bucket>`
-and may build columnar projections over its metadata columns. Because a
-description binds every writer
-([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)),
-direct writes to `objects`, `object_parts` or `object_uploads` datasets from
-any other dialect are refused with that dialect's typed error (SQL `0A000`).
+and may build columnar projections over its metadata columns. Every insert,
+update or delete of rows in `objects`, `object_parts` or `object_uploads` lowers
+through the shared dataset-write path
+([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
+That path reads and compares the catalog entry and description of every dataset
+touched, checks each column's `type`, `not_null` and `dialect` rules, maintains
+all declared indexes atomically with row changes by diffing old and new index
+entries so each index key is written at most once
+([07-sql-kv-unification.md](07-sql-kv-unification.md#indexes-are-a-derived-view)),
+and permits range-deletes on indexless `object_parts`. Because a description
+binds every writer, direct writes to `objects`, `object_parts` or
+`object_uploads` datasets from any other dialect, and raw key-value writes
+overlapping their keys, are refused with a typed error (SQL `0A000`).
 
 In reverse, a `table` or `documents` dataset in the `objects` schema with a
 single `text` primary key within 1,024 UTF-8 bytes is readable by `GetObject`
-(with `Range`), `HeadObject`, `ListObjectsV2` and `CopyObject` as source: each
-row renders as canonical UTF-8 JSON (`Content-Type: application/json`), with
-`Last-Modified` from the row's mod timestamp and `ETag` from the MD5 of those
-bytes. Rows containing `bytes`, `decimal`, `interval` or non-finite `float`,
-datasets with a composite, non-`text` or absent primary key, and all S3 writes,
-versioned reads, tagging calls or multipart calls on non-`objects` datasets
-return `NotImplemented`.
+(with `Range`), `HeadObject`, `ListObjects`, `ListObjectsV2` and `CopyObject` as
+source: each row renders as canonical UTF-8 JSON
+(`Content-Type: application/json`), with `Last-Modified` from the row's mod
+timestamp and `ETag` from the MD5 of those bytes. Rows containing `bytes`,
+`decimal`, `interval` or non-finite `float`, datasets with a composite,
+non-`text` or absent primary key, and all S3 writes, versioned reads, tagging
+calls or multipart calls on non-`objects` datasets return `NotImplemented`.
 
 ## Operations
 
 Every row below names one of the seven operation classes in
 [07-sql-kv-unification.md](07-sql-kv-unification.md#why-values-and-transactions-suffice):
 `Point read`, `Range read`, `Create`, `Replace`, `Mutate`, `Delete` or
-`Read-dependent write`. S3 has no `Mutate` operations. Each operation reads the
-bucket's catalog entry and description, plus any companion parts or uploads
-descriptions it touches, at its snapshot and compares them at the versions
-read. A concurrent `DeleteBucket` or `PutBucketVersioning` therefore fails the
-transaction instead of writing into a deleted or changed bucket. Every
-authenticated request may also return `SignatureDoesNotMatch`, `AccessDenied`,
-`RequestTimeTooSkewed`, `ServiceUnavailable`, `InternalError` or
-`NotImplemented`.
+`Read-dependent write`. S3 has no `Mutate` operations. Through the shared
+dataset-write path, each operation reads the bucket's catalog entry and
+description, plus the catalog entry and description of every companion
+`objects_parts.<bucket>` or `objects_uploads.<bucket>` dataset it touches, at
+its snapshot and compares all of them at the versions read. A concurrent
+`DeleteBucket` or `PutBucketVersioning` therefore fails the transaction instead
+of writing into a deleted or changed bucket. Every authenticated request may
+also return `SignatureDoesNotMatch`, `AccessDenied`, `RequestTimeTooSkewed`,
+`ServiceUnavailable`, `InternalError` or `NotImplemented`.
 
 | Operation | Class | Compares, besides the catalog entries and descriptions | Writes | S3 errors |
 |---|---|---|---|---|
-| `CreateBucket` | `Read-dependent write` | None of the three catalog entries exist, and `(tenant, 0)` and the three schema entries are unchanged | Three catalog entries, three descriptions and `(tenant, 0)` incremented by 3 | `InvalidBucketName`, `BucketAlreadyOwnedByYou`, `MalformedXML` |
+| `CreateBucket` | `Read-dependent write` | `(tenant, 1, database)` exists and is unchanged, none of the three catalog entries exist, and `(tenant, 0)` and the three schema entries `(tenant, 1, database, schema)` are unchanged, absent included | `{}` for any absent schema entry among `objects`, `objects_parts` and `objects_uploads`, three catalog entries, three descriptions and `(tenant, 0)` incremented by 3 | `InvalidBucketName`, `BucketAlreadyOwnedByYou`, `MalformedXML` |
 | `HeadBucket` | `Point read` | None | None | `NoSuchBucket` |
 | `ListBuckets` | `Range read` | None | None | `AccessDenied` |
 | `GetBucketVersioning` | `Point read` | None | None | `NoSuchBucket` |
 | `PutBucketVersioning` | `Replace` | Bucket description `(tenant, 2, objects_id)` at the version read | Updated bucket description with `dialect.versioning` set to `"enabled"` or `"suspended"` | `NoSuchBucket`, `MalformedXML`, `IllegalVersioningConfigurationException` |
 | `DeleteBucket` | `Read-dependent write` | `objects.<bucket>` and `objects_uploads.<bucket>` row ranges are empty and unchanged since the snapshot | Deletes all three catalog entries and range-deletes all three dataset prefixes | `NoSuchBucket`, `BucketNotEmpty` |
-| `PutObject` (`If-None-Match: *`) | `Create` | `latest_key` index `(tenant, 2, objects_id, 1, key)` is absent, plus target key version range unchanged on `enabled` or `suspended` (or `(key, 0)` absent on `disabled`) | New row `(key, new_seq)`, indexes, `tags`, part `(object_id, 1)` if `size > 0`, demotes prior delete marker on `enabled` or `suspended`, deletes overwritten `"null"` row on `suspended` | `NoSuchBucket`, `KeyTooLongError`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `BadDigest`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
-| `PutObject` (unconditional or `If-Match`) | `Replace` | Target key's latest version (and `(key, "null")` index when `suspended`). With `If-Match`, matched live object row `(key, old_seq)` unchanged at the version read | New row `(key, new_seq)`, indexes, `tags`, part `(object_id, 1)` if `size > 0`, demotes prior latest, deletes overwritten `"null"` row and range-deletes its parts | `NoSuchBucket`, `NoSuchKey`, `KeyTooLongError`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `BadDigest`, `PreconditionFailed`, `ConditionalRequestConflict` |
-| `GetObject`, `HeadObject` | `Point read` | None (evaluates `If-Match`, `If-Unmodified-Since`, `If-None-Match` and `If-Modified-Since` at the snapshot) | None | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed`, `InvalidRange`, `InvalidPartNumber`, `PreconditionFailed`, `304 Not Modified` |
-| `GetPart` | `Point read` | None (point-reads upload row or completed `(key, upload_id)` index, then part row and blob range) | None | `NoSuchBucket`, `NoSuchUpload`, `NoSuchPart`, `InvalidRequest`, `InvalidArgument`, `InvalidRange` |
+| `PutObject` (`If-None-Match: *`) | `Create` | `latest_key` index `(tenant, 2, objects_id, 1, key)` is absent, plus `(key, 0)` absent on `disabled`, or target key version range `[(key, i64::MIN), (key, old_seq + 1))` (or `[(key, i64::MIN), (key, 1))` when absent) unchanged on `enabled` or `suspended` (plus `(key, "null")` index and any matched `"null"` row `(key, null_seq)` at the versions read, absent included, on `suspended`) | New row `(key, new_seq)`, all three dataset indexes via the shared dataset-write path, `tags`, part `(object_id, 1)` if `size > 0`, demotes prior delete marker on `enabled` or `suspended` when it is not the overwritten `"null"` row, and on `suspended` deletes any overwritten `"null"` row and range-deletes its parts | `NoSuchBucket`, `KeyTooLongError`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `BadDigest`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
+| `PutObject` (unconditional or `If-Match`) | `Replace` | `(key, 0)` at the version read, absent included, on `disabled`, or target key version range `[(key, i64::MIN), (key, old_seq + 1))` (or `[(key, i64::MIN), (key, 1))` when absent) unchanged on `enabled` or `suspended` (plus `(key, "null")` index and any matched `"null"` row `(key, null_seq)` at the versions read, absent included, on `suspended`). With `If-Match`, matched live object row `(key, old_seq)` unchanged at the version read | On `disabled`, replaces `(key, 0)` in place and range-deletes any prior `(key, 0)` parts. On `enabled` or `suspended`, inserts `(key, new_seq)`, demotes prior latest when it is not the overwritten `"null"` row, and on `suspended` deletes any overwritten `"null"` row and range-deletes its parts. In all modes, writes `tags`, part `(object_id, 1)` if `size > 0`, and updates all three dataset indexes via the shared dataset-write path | `NoSuchBucket`, `NoSuchKey`, `KeyTooLongError`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `BadDigest`, `PreconditionFailed`, `ConditionalRequestConflict` |
+| `GetObject`, `HeadObject` | `Point read` | None (evaluates `If-Match`, `If-Unmodified-Since`, `If-None-Match` and `If-Modified-Since` at the snapshot) | None | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed`, `InvalidRequest`, `InvalidArgument`, `InvalidRange`, `InvalidPartNumber`, `PreconditionFailed`, `304 Not Modified` |
+| `GetPart` | `Point read` | None (point-reads upload row or completed `(upload_id)` index matching `key`, then part row and blob range) | None | `NoSuchBucket`, `NoSuchUpload`, `NoSuchPart`, `InvalidRequest`, `InvalidArgument`, `InvalidRange` |
+| `GetObjectAttributes` | `Range read` | None (reads target object row at snapshot and, for multipart objects when `ObjectParts` is requested, scans `[(object_id, part_number_marker + 1), (object_id, 10001))`) | None | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed`, `InvalidArgument` |
 | `GetObjectTagging` | `Point read` | None | None | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed` |
 | `PutObjectTagging` | `Replace` | Target live object row `(key, seq)` (and `latest_key` or `(key, versionId)` index) at the version read | Replaces `tags` map on `(key, seq)` without changing `etag` or `last_modified` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed`, `InvalidTag`, `MalformedXML`, `BadDigest` |
 | `DeleteObjectTagging` | `Replace` | Target live object row `(key, seq)` (and `latest_key` or `(key, versionId)` index) at the version read | Clears `tags` map on `(key, seq)` without changing `etag` or `last_modified` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `MethodNotAllowed` |
-| `ListObjectsV2` | `Range read` | None | None | `NoSuchBucket`, `InvalidArgument` |
+| `ListObjects`, `ListObjectsV2` | `Range read` | None | None | `NoSuchBucket`, `InvalidArgument` |
 | `ListObjectVersions` | `Range read` | None | None | `NoSuchBucket`, `InvalidArgument` |
-| `DeleteObject` (unversioned bucket) | `Delete` | `(key, 0)` at the version read, absent included. With `If-Match`, matched live `(key, 0)` unchanged at the version read | Deletes `(key, 0)`, `latest_key` index, `(key, upload_id)` index if set, and range-deletes its parts | `NoSuchBucket`, `NoSuchKey`, `PreconditionFailed`, `ConditionalRequestConflict` |
-| `DeleteObject` (versioned or suspended bucket, or by `versionId`) | `Read-dependent write` | Without `versionId`: key version range (and `(key, "null")` on `suspended`) unchanged, plus matched live row unchanged when `If-Match` is set. With `versionId`: `(key, versionId)` index and `(key, seq)` at versions read (enforcing `If-Match` if set), plus key range through `(key, next_seq)` if `is_latest` | Without `versionId`: demotes prior latest, deletes any `"null"` row and parts on `suspended`, inserts delete marker `(key, new_seq)`. With `versionId`: deletes `(key, seq)`, indexes and parts, and if `is_latest`, promotes `(key, next_seq)` and restores its `latest_key` index if live | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `PreconditionFailed`, `ConditionalRequestConflict` |
+| `DeleteObject` (unversioned bucket) | `Delete` | `(key, 0)` at the version read, absent included. With `If-Match`, matched live `(key, 0)` unchanged at the version read | If `(key, 0)` existed, deletes `(key, 0)`, removes all three of its index entries via the shared dataset-write path, and range-deletes `[(old_object_id, 1), (old_object_id, 10001))` | `NoSuchBucket`, `NoSuchKey`, `PreconditionFailed`, `ConditionalRequestConflict` |
+| `DeleteObject` (versioned or suspended bucket, or by `versionId`) | `Read-dependent write` | Without `versionId`: key version range (and `(key, "null")` index and any matched `"null"` row `(key, null_seq)` at the versions read, absent included, on `suspended`) unchanged, plus matched live row unchanged when `If-Match` is set. With `versionId`: `(key, versionId)` index and `(key, seq)` at versions read (enforcing `If-Match` if set), plus `[(key, seq), (key, next_seq + 1))` unchanged since the snapshot if `is_latest` and a prior version exists | Without `versionId`: inserts delete marker `(key, new_seq)`, demotes prior latest when it is not the overwritten `"null"` row, deletes any overwritten `"null"` row and range-deletes its parts on `suspended`, and updates all three dataset indexes via the shared dataset-write path. With `versionId`: deletes `(key, seq)`, range-deletes its parts, promotes `(key, next_seq)` if `is_latest` and a prior version exists, and updates all three dataset indexes via the shared dataset-write path | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `PreconditionFailed`, `ConditionalRequestConflict` |
 | `DeleteObjects` | `Read-dependent write` | Runs each `(key, versionId?, ETag?)` entry in request order as one `DeleteObject` transaction | Per-entry writes as `DeleteObject` | `NoSuchBucket`, `MalformedXML`, `BadDigest`, plus per-entry `NoSuchKey`, `NoSuchVersion`, `PreconditionFailed`, `ConditionalRequestConflict` in XML `<Error>` |
-| `CopyObject` | `Read-dependent write` | Source row (and version index) unchanged at the version read after evaluating `x-amz-copy-source-if-*`, source parts range `[(src_object_id, 1), (src_object_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | New part rows `(dst_object_id, p)` reusing source `Bytes` blobs, plus destination version row, indexes, metadata, tags and cleanup as `PutObject` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `InvalidRequest`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
+| `CopyObject` | `Read-dependent write` | Source row (and version index) unchanged at the version read after evaluating `x-amz-copy-source-if-*`, source parts range `[(src_object_id, 1), (src_object_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | New extent rows `(dst_object_id, p)` reusing source `Bytes` blobs, plus destination version row (`upload_id` omitted, single-part MD5 `etag` and `FULL_OBJECT` checksum), all three dataset indexes, metadata, tags and cleanup as `PutObject` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `InvalidRequest`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
 | `CreateMultipartUpload` | `Create` | Upload row `(tenant, 2, uploads_id, 0, key, upload_id)` is absent | Upload row `(key, upload_id)` with metadata, `tags` and checksum configuration | `NoSuchBucket`, `KeyTooLongError`, `MetadataTooLarge`, `InvalidTag`, `InvalidRequest` |
 | `UploadPart` | `Replace` | Upload row `(key, upload_id)` exists and is unchanged | Part row `(upload_id, part_number)` in `objects_parts.<bucket>` with `key`, `upload_id`, size, new `etag`, checksum and blob pointer | `NoSuchBucket`, `NoSuchUpload`, `InvalidArgument`, `EntityTooLarge`, `BadDigest` |
 | `UploadPartCopy` | `Read-dependent write` | Upload row `(key, upload_id)` unchanged, source row (and version index) unchanged after evaluating `x-amz-copy-source-if-*`, and source parts range covering `x-amz-copy-source-range` unchanged since snapshot | Part row `(upload_id, part_number)` in `objects_parts.<bucket>` reusing the source blob for a whole single-part copy or storing a new blob for a sliced or multi-part range | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `NoSuchVersion`, `InvalidArgument`, `InvalidRange`, `EntityTooLarge`, `PreconditionFailed`, `InvalidRequest` |
-| `CompleteMultipartUpload` | `Read-dependent write` | Upload row unchanged, staged parts range `[(upload_id, 1), (upload_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | Version row `(key, new_seq)` with `object_id = upload_id`, `upload_id = upload_id`, `part_numbers`, `part_sizes`, `tags` and checksum, `(key, upload_id)` index, deletes upload row and any omitted staged parts | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`, `BadDigest`, `MalformedXML`, `PreconditionFailed`, `ConditionalRequestConflict`, `InvalidRequest`, `NotImplemented` |
-| `AbortMultipartUpload` | `Delete` | Upload row `(key, upload_id)` at the version read, absent included | Deletes upload row and range-deletes `[(upload_id, 1), (upload_id, 10001))` in `objects_parts.<bucket>` | `NoSuchBucket`, `NoSuchUpload` |
+| `CompleteMultipartUpload` | `Read-dependent write` | Upload row unchanged, staged parts range `[(upload_id, 1), (upload_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | Version row `(key, new_seq)` with `object_id = upload_id`, `upload_id = upload_id`, `part_numbers`, `part_sizes`, `tags` and checksum, all three dataset indexes, prior-version demotion and overwritten row and parts cleanup as `PutObject`, plus deletes upload row and any omitted staged parts | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`, `EntityTooLarge`, `BadDigest`, `MalformedXML`, `PreconditionFailed`, `ConditionalRequestConflict`, `InvalidRequest`, `NotImplemented` |
+| `AbortMultipartUpload` | `Delete` | Upload row `(key, upload_id)` exists and is unchanged | Deletes upload row and range-deletes `[(upload_id, 1), (upload_id, 10001))` in `objects_parts.<bucket>` | `NoSuchBucket`, `NoSuchUpload` |
 | `ListParts` | `Range read` | None (verifies upload row `(key, upload_id)` exists at snapshot and scans parts) | None | `NoSuchBucket`, `NoSuchUpload`, `InvalidArgument` |
 | `ListMultipartUploads` | `Range read` | None | None | `NoSuchBucket`, `InvalidArgument` |
 
 On `disabled` buckets, unconditional `PutObject` and `DeleteObject` pin
-`(key, 0)` at the version read, absent included. On `enabled` and `suspended`
-buckets, they compare `[(key, i64::MIN), (key, old_seq)]` (or
-`[(key, i64::MIN), (key, 1))` when absent) unchanged since the snapshot and
-`(key, new_seq)` absent, so racing writes serialize onto distinct sequence
-numbers.
+`(key, 0)` at the version read, absent included, and `PutObject` replaces
+`(key, 0)` in place so no branch writes `(key, 0)` twice. On `enabled` and
+`suspended` buckets, version-creating writes compare
+`[(key, i64::MIN), (key, old_seq + 1))` (or `[(key, i64::MIN), (key, 1))` when
+absent) unchanged since the snapshot and `(key, new_seq)` absent, so racing
+writes serialize onto distinct sequence numbers. On `suspended` buckets, they
+also compare index 2 `(tenant, 2, objects_id, 2, key, "null")` and any matched
+`"null"` row `(key, null_seq)` at the versions read (absent included), and
+delete that `"null"` row instead of demoting it when `null_seq` equals
+`old_seq`.
 
 ### Conditional Requests
 
@@ -191,16 +210,17 @@ row at the version read:
   - `If-None-Match: *` succeeds when no current object exists or when the
     current version is a delete marker. If a live object exists at the
     snapshot, the request returns `412 PreconditionFailed`. Otherwise the
-    transaction compares the `latest_key` index entry for `key` absent. If a
-    concurrent write or delete invalidates that compare before commit, the
-    request returns `409 ConditionalRequestConflict`. Sending an ETag instead of
+    transaction compares the `latest_key` index entry for `key` absent alongside
+    the target key's version compares in [Operations](#operations). If a key
+    compare fails before commit due to a concurrent write or delete, the request
+    returns `409 ConditionalRequestConflict`. Sending an ETag instead of
     `*` in write `If-None-Match` returns `501 NotImplemented`.
   - `If-Match: <ETag>` succeeds only when a live current object exists and its
     ETag matches. If no current object exists or the current version is a
     delete marker at the snapshot, the request returns `404 NoSuchKey`. If the
     ETag differs at the snapshot, it returns `412 PreconditionFailed`.
     Otherwise the transaction compares the matched object row `(key, old_seq)`
-    at the version read. If that compare fails at commit, the failure branch
+    at the version read. If the key compare fails at commit, the failure branch
     reads `key` at the commit timestamp: a live replacement returns
     `409 ConditionalRequestConflict`, and a concurrent delete returns
     `404 NoSuchKey`.
@@ -214,10 +234,9 @@ row at the version read:
     `404 NoSuchKey` and a current delete marker returns
     `412 PreconditionFailed`.
   - When the condition holds at the snapshot, the transaction compares the
-    matched object row `(key, seq)` at the version read. On compare failure at
-    commit, the failure branch reads `key` at the commit timestamp and returns
-    `409 ConditionalRequestConflict` if a concurrent write won or
-    `404 NoSuchKey` if a concurrent delete won.
+    matched object row `(key, seq)` at the version read. On key compare failure
+    at commit caused by a concurrent write or delete, the request returns
+    `409 ConditionalRequestConflict`.
 - **Conditional reads (`GetObject`, `HeadObject`, and source conditions on
   `CopyObject` and `UploadPartCopy`).** `GetObject` and `HeadObject` evaluate
   `If-Match`, `If-Unmodified-Since`, `If-None-Match` and `If-Modified-Since` at
@@ -250,16 +269,16 @@ land.
 | Bucket or dataset name already taken in the tenant | `BucketAlreadyOwnedByYou` (409) |
 | Bucket name fails S3 naming rules | `InvalidBucketName` (400) |
 | `DeleteBucket` finds objects, old versions, delete markers or open uploads | `BucketNotEmpty` (409) |
-| Object absent, latest version is a delete marker, or concurrent delete won on `If-Match` | `NoSuchKey` (404) |
+| Object absent, latest version is a delete marker, or concurrent delete won on write `If-Match` | `NoSuchKey` (404) |
 | Requested `versionId` absent | `NoSuchVersion` (404) |
-| `GetObject`, `HeadObject` or tagging call targets a delete marker by `versionId` | `MethodNotAllowed` (405) |
+| `GetObject`, `HeadObject`, `GetObjectAttributes` or tagging call targets a delete marker by `versionId` | `MethodNotAllowed` (405) |
 | Multipart upload absent, aborted, or completed object deleted | `NoSuchUpload` (404) |
 | Requested part absent or past the completed upload's part count on `GetPart` | `NoSuchPart` (404) |
-| `GetPart` targets a completed upload with non-consecutive part numbers, or invalid request state | `InvalidRequest` (400) |
+| `GetPart` targets a completed upload with non-consecutive part numbers, `GetObject` or `HeadObject` combines `Range` and `partNumber`, or invalid request state | `InvalidRequest` (400) |
 | Malformed query parameter, part number outside 1 to 10,000, or invalid `max-keys` | `InvalidArgument` (400) |
-| `GetObject` `partNumber` exceeds the object's part count | `InvalidPartNumber` (400) |
+| `GetObject` or `HeadObject` `partNumber` exceeds the object's part count | `InvalidPartNumber` (416) |
 | Key exceeds 1,024 UTF-8 bytes or 1,280 encoded key bytes | `KeyTooLongError` (400) |
-| Object or part exceeds 5 GiB | `EntityTooLarge` (400) |
+| `PutObject`, `CopyObject`, `UploadPart` or `UploadPartCopy` exceeds 5 GiB, or `CompleteMultipartUpload` exceeds 5 TiB | `EntityTooLarge` (400) |
 | Non-final multipart part is smaller than 5 MiB | `EntityTooSmall` (400) |
 | Part missing or ETag mismatches on `CompleteMultipartUpload` | `InvalidPart` (400) |
 | Part numbers unsorted or duplicated on `CompleteMultipartUpload` | `InvalidPartOrder` (400) |
@@ -271,7 +290,7 @@ land.
 | `Range` or `x-amz-copy-source-range` header is unsatisfiable | `InvalidRange` (416) |
 | Precondition fails (`If-Match`, `If-Unmodified-Since`, write `If-None-Match`, copy source condition, or delete `If-Match: *` on a delete marker) | `PreconditionFailed` (412) |
 | Read `If-None-Match` or `If-Modified-Since` fails on `GetObject` or `HeadObject` | `304 Not Modified` (no body) |
-| Concurrent conflicting write wins a conditional write or delete | `ConditionalRequestConflict` (409) |
+| Concurrent write wins a conditional write, or concurrent write or delete wins a conditional delete | `ConditionalRequestConflict` (409) |
 | Snapshot falls below watermark or node is unavailable | `ServiceUnavailable` (503) |
 | Commit outcome is unknown | `InternalError` (500) |
 | Invalid signature or expired presigned URL | `SignatureDoesNotMatch` or `AccessDenied` (403) |
@@ -282,12 +301,17 @@ land.
 
 Reads run at one snapshot without acquiring locks:
 
-- **Point reads (`GetObject`, `HeadObject`, `GetObjectTagging`).** Without
-  `versionId`, seek the first row in `[(key, i64::MIN), (key, 1))`. With
-  `versionId`, look up `(key, versionId)` in index 2. A delete marker returns
-  `404 NoSuchKey` without `versionId`, or `405 MethodNotAllowed` when addressed
-  by `versionId`, with `x-amz-delete-marker: true`. `GetObject` and `HeadObject`
-  return `x-amz-tagging-count` when `tags` is non-empty.
+- **Point reads (`GetObject`, `HeadObject`, `GetObjectAttributes`,
+  `GetObjectTagging`).** Without `versionId`, seek the first row in
+  `[(key, i64::MIN), (key, 1))`. With `versionId`, look up `(key, versionId)` in
+  index 2. A delete marker returns `404 NoSuchKey` without `versionId`, or
+  `405 MethodNotAllowed` when addressed by `versionId`, with
+  `x-amz-delete-marker: true`. `GetObject` and `HeadObject` return
+  `x-amz-tagging-count` when `tags` is non-empty. `GetObjectAttributes` returns
+  requested fields from the version row and, for multipart objects (`upload_id`
+  present) when `ObjectParts` is requested, scans
+  `[(object_id, part_number_marker + 1), (object_id, 10001))` in
+  `objects_parts.<bucket>`.
 - **Part reads (`GetPart`) and `s3:MultipartUpload:PartUploaded`.** `GetPart`
   reads a full part or a single byte range of one part, both while the
   multipart upload is in progress and after it completes. At one snapshot, it
@@ -296,8 +320,9 @@ Reads run at one snapshot without acquiring locks:
   point-reads `(tenant, 2, parts_id, 0, upload_id, part_number)` in
   `objects_parts.<bucket>` (returning `404 NoSuchPart` if absent). If the
   upload row is absent, it point-reads index 3
-  `(tenant, 2, objects_id, 3, key, upload_id)` and the completed version row in
-  `objects.<bucket>` (returning `404 NoSuchUpload` if absent). For a
+  `(tenant, 2, objects_id, 3, upload_id)`, verifies the indexed primary key's
+  `key` matches the request key, and point-reads the completed version row in
+  `objects.<bucket>`, returning `404 NoSuchUpload` if absent or mismatched. For a
   `COMPLETED` upload, if `part_numbers` is not consecutive from 1 through the
   part count, `GetPart` rejects the request with `400 InvalidRequest`, matching
   S3's limit. If `partNumber` exceeds the completed part count, it returns
@@ -319,17 +344,25 @@ Reads run at one snapshot without acquiring locks:
   `key`, `upload_id`, `part_number`, `size` and `etag` in resolved timestamp
   order with no extra lookups, and `CompleteMultipartUpload` leaves retained
   part rows untouched so completion emits no duplicate part events.
-- **Byte-range and `partNumber` reads (`GetObject`).** Single ranges
-  (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`) map `[start, end]`
+- **Byte-range and `partNumber` reads (`GetObject`, `HeadObject`).** Single
+  ranges (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`) map `[start, end]`
   across `part_sizes` in memory, point-read only overlapping
   `(object_id, part_number)` rows at the same snapshot and slice their inline
   bytes or blobs, returning `206 Partial Content` with `Content-Range`.
   Multi-range headers on `GetObject` follow S3 by returning the full object
-  with `200 OK`. `partNumber=k` reads only the `k`-th listed part and returns
-  `x-amz-mp-parts-count` for multipart objects.
-- **Listings (`ListObjectsV2`, `ListObjectVersions`, `ListParts`,
-  `ListMultipartUploads`).** `ListObjectsV2` scans the `latest_key` index in
-  UTF-8 byte order, bounded by `prefix` and before the `FF` (`Null`) tag so old
+  with `200 OK`. Sending both `Range` and `partNumber` returns
+  `400 InvalidRequest`. For a multipart object (`upload_id` present),
+  `partNumber=k` reads only the `k`-th listed part and returns
+  `206 Partial Content`, `Content-Range` and `x-amz-mp-parts-count`. For a
+  single-part object (`upload_id` omitted, including a `CopyObject` of a
+  multipart source), `partNumber=1` returns the full object across all stored
+  extent rows (`206 Partial Content` with `Content-Range` when `size > 0`,
+  `200 OK` when `size = 0`) without `x-amz-mp-parts-count`, and `partNumber > 1`
+  returns `416 InvalidPartNumber`.
+- **Listings (`ListObjects`, `ListObjectsV2`, `ListObjectVersions`, `ListParts`,
+  `ListMultipartUploads`).** `ListObjects` and `ListObjectsV2` scan the
+  `latest_key` index in UTF-8 byte order, bounded by `prefix` (after `marker` or
+  `start-after` / `continuation-token`) and before the `FF` (`Null`) tag so old
   versions and delete markers are skipped. `ListObjectVersions` scans primary
   keys `(key, seq)` in UTF-8 key order and newest-first version order.
   `ListParts` verifies `(key, upload_id)` in `objects_uploads.<bucket>` and
@@ -338,9 +371,13 @@ Reads run at one snapshot without acquiring locks:
   With `delimiter`, emitting a common prefix seeks directly past that prefix so
   each virtual directory costs one seek. `max-keys`, `max-parts` and
   `max-uploads` default to and cap at 1,000.
-- **Zero-copy copies and zero-rewrite multipart assembly.** `CopyObject` reuses
-  source part `Bytes` values so content-addressed blobs copy zero payload
-  bytes. `UploadPartCopy` reuses the source blob when copying a whole single
+- **Zero-copy copies and zero-rewrite multipart assembly.** `CopyObject`
+  produces a single-part object (`upload_id` omitted, single-part MD5 `ETag`
+  and `FULL_OBJECT` checksum) while reusing source part `Bytes` values as extent
+  rows so content-addressed blobs write zero new payload bytes. When the source
+  was multipart, it linearizes CRC part checksums and streams source blobs only
+  to compute the single-part MD5 `ETag` and any `SHA1` or `SHA256` `FULL_OBJECT`
+  checksum. `UploadPartCopy` reuses the source blob when copying a whole single
   part and writes a newly framed content-addressed blob when slicing a byte
   range or concatenating multiple source parts. `CompleteMultipartUpload` keeps
   part rows under `object_id = upload_id`, records `upload_id`, `part_numbers`
@@ -364,10 +401,13 @@ the coordinator reruns it at a fresh snapshot until the request's deadline,
 matching single statements in [16-sql.md](16-sql.md#transactions). Conditional
 writes (`If-Match`, `If-None-Match`) and conditional deletes (`If-Match`) do
 not hide a racing write: if the precondition fails at the snapshot, the request
-returns `412 PreconditionFailed` or `404 NoSuchKey` immediately. If the key
-compare fails at commit, the failure branch reads the key at the commit
-timestamp so the coordinator returns `409 ConditionalRequestConflict` when a
-concurrent write won or `404 NoSuchKey` when a concurrent delete won (for
+returns `412 PreconditionFailed` or `404 NoSuchKey` immediately. If a bucket
+catalog or description compare fails at commit, the coordinator reruns at a
+fresh snapshot and returns `NoSuchBucket` if the bucket was deleted. If a key
+compare fails at commit, a conditional delete returns
+`409 ConditionalRequestConflict`, and a conditional write's failure branch reads
+the key at the commit timestamp to return `409 ConditionalRequestConflict` when
+a concurrent write won or `404 NoSuchKey` when a concurrent delete won (for
 `If-Match`). `DeleteObjects` commits each entry as its own serializable
 transaction in request order. Read-only requests read at one closed snapshot
 ([01-mvcc.md](01-mvcc.md#reads)) and may use a follower that has closed that
@@ -392,15 +432,19 @@ loopback needs neither TLS nor signatures.
 `PutObject` and `UploadPart` honor `Expect: 100-continue` so authentication,
 bucket and precondition errors fail before the client streams the body.
 Checksums support `CRC32`, `CRC32C`, `SHA1`, `SHA256` and `CRC64NVME`, plus
-legacy `Content-MD5`. Single-part uploads store `FULL_OBJECT` checksums for all
-five algorithms and default to `CRC64NVME` when no checksum is specified.
-Multipart uploads support `FULL_OBJECT` checksums for `CRC64NVME`, `CRC32` and
-`CRC32C` (linearized algebraically from part checksums and sizes, checked
-against optional `x-amz-checksum-*` and `x-amz-mp-object-size` headers on
+legacy `Content-MD5`. Single-part and multipart uploads both default to
+`CRC64NVME` (`FULL_OBJECT`) when no checksum algorithm is specified, computing
+part `CRC64NVME` digests server-side on `UploadPart` and `UploadPartCopy` even
+when omitted from `<Part>` in `CompleteMultipartUpload`. Single-part uploads
+store `FULL_OBJECT` checksums for all five algorithms. Multipart uploads support
+`FULL_OBJECT` checksums for `CRC64NVME`, `CRC32` and `CRC32C` (linearized
+algebraically from part checksums and sizes, checked against optional
+`x-amz-checksum-*` and `x-amz-mp-object-size` headers on
 `CompleteMultipartUpload`), and `COMPOSITE` checksums for `CRC32`, `CRC32C`,
 `SHA1` and `SHA256`. `CRC64NVME` supports `FULL_OBJECT` only. Stored checksums
-and checksum types return on `GetObject`, `HeadObject` and `GetPart` when
-`x-amz-checksum-mode: ENABLED` is sent.
+and checksum types return on `GetObject`, `HeadObject`, `GetObjectAttributes`
+and `GetPart` when `x-amz-checksum-mode: ENABLED` is sent (or `Checksum` is
+requested on `GetObjectAttributes`).
 
 User metadata (`x-amz-meta-*`, case-insensitive names normalized to lowercase,
 2 KiB total cap) and object tags (`x-amz-tagging` on `PutObject`, `CopyObject`
@@ -446,7 +490,8 @@ feature below is refused with `NotImplemented` (HTTP 501):
   `s3:IntelligentTiering` and `s3:ReducedRedundancyLostObject` event types
 - Account-managed encryption configuration and headers (`SSE-S3`, `SSE-KMS`,
   `DSSE-KMS`, `SSE-C` and bucket encryption rules), since BasisDB encrypts all
-  storage at rest under tenant envelope keys by default
+  storage at rest by default, wrapping each file's data key under the range's
+  tenant or cluster key-encryption key
   ([14-storage.md](14-storage.md#encryption-at-rest))
 - Access logging, Requester Pays, Transfer Acceleration, bucket tagging,
   directory-bucket-only conditional delete headers
@@ -462,6 +507,7 @@ feature below is refused with `NotImplemented` (HTTP 501):
 | Contract 1 | Objects stores metadata, tags and parts as typed rows | `basisdb-objtest` property | pending |
 | Contract 3 | An unsupported S3 request returns NotImplemented and writes nothing | `basisdb-objtest` property | pending |
 | Contract 4 | Concurrent conditional object writes and deletes serialize | cluster driver | pending |
+| Contract 6 | Writes from another dialect or raw key-value to an objects dataset are refused | cluster driver | pending |
 | Multipart | CompleteMultipartUpload and AbortMultipartUpload never produce a torn object | cluster driver | pending |
 | GetPart | GetPart reads in-progress and completed parts and rejects non-consecutive completed uploads | `basisdb-objtest` property | pending |
 | PartUploaded | The parts change feed emits one event per committed part upload | cluster driver | pending |
