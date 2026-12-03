@@ -10,17 +10,26 @@ export default {
       2,
       "always",
       [
-        // Crates
+        // Crates, one scope per workspace member without its basisdb- prefix.
+        // The basisdb crate holds the bdb command, so its scope is cli.
+        "cli",
         "columnar",
-        "sql",
         "core",
         "mvcc",
-        "consensus",
-        "storage",
         "node",
         "proto",
-        // Clients
+        "sql",
+        "sqltest",
+        "storage",
+        "wal",
+        // The Raft integration across crates.
+        "consensus",
+        // Clients and tools
         "go",
+        "console",
+        "bench",
+        // Specifications, their TLA+ models and Verus proofs.
+        "spec",
         // Infrastructure
         "ci",
         "deps",
