@@ -41,7 +41,7 @@ writes rarely may log to object storage with conditional appends instead.
 
 A value larger than the blob threshold, 32 KiB until benchmarks set it, never
 enters the log. The proposer uploads it as a content-addressed blob first,
-and the entry carries its SHA-256 and length.
+and the entry carries its SHA-256, its 16-byte file id and its length.
 
 ## Engines
 
@@ -139,7 +139,7 @@ A stored value starts with a reserved zero byte, then depends on the kind:
   revision (8 bytes, uninverted big-endian) and the version count (unsigned
   LEB128), or nothing for relative metadata. A payload tag and the payload
   follow. The tag selects inline bytes, an encoded document, or a blob pointer
-  of a 32-byte SHA-256 and an unsigned LEB128 length.
+  of a 32-byte SHA-256, a 16-byte file id and an unsigned LEB128 length.
 - A **tombstone** holds nothing after the reserved byte.
 - A **delta** holds the mutation, the width, the operand, and the number of
   writes it folds, an unsigned LEB128 that is 1 for a single delta.
@@ -441,8 +441,9 @@ backup or an object store bucket learns file sizes, paths and access
 patterns, never contents, and one who changes a byte is detected when it is
 read.
 
-**Keys.** Every file and every log segment gets fresh 256-bit data keys. A
-key-encryption key protects them, and comes from one of three sources:
+**Keys.** Every immutable file, every log segment and the store header has
+its own 256-bit data keys. A key-encryption key protects them, and comes from
+one of three sources:
 
 | Source | Use | Derivation |
 |---|---|---|
@@ -450,43 +451,50 @@ key-encryption key protects them, and comes from one of three sources:
 | Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB and two passes, all stored in the store header, run once at open |
 | Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys in its own authenticated format, and its keys never reach the node |
 
-With a key file or passphrase, a file's header holds a random 256-bit salt,
-and HKDF-SHA-256 of the key-encryption key and that salt gives a one-time
-wrapping key. AES-256-GCM under that key, with a zero nonce, wraps the data
-key, and the header's other fields are its associated data: the format
-version, the key-encryption key's id and the file's id. A one-time key makes
-the fixed nonce safe and puts no limit on how many files one key-encryption
-key protects. The store header carries a value sealed the same way, so a
-wrong key or passphrase fails at open, before any data is read.
+With a key file or passphrase, every wrapped data key carries its own random
+256-bit salt, and HKDF-SHA-256 of the key-encryption key and that salt gives
+a one-time wrapping key. AES-256-GCM under that key, with a zero nonce, wraps
+the data key, and its associated data is the format version, the
+key-encryption key's id and the id of the file or segment that holds it. A
+one-time key makes the fixed nonce safe and puts no limit on how many keys one
+key-encryption key protects. The store header carries a value sealed the same
+way, so a wrong key or passphrase fails at open, before any data is read.
 `encryption = "off"` turns encryption off explicitly, and a store written
 under one setting refuses to open under another.
 
-**File identity.** Every immutable file gets a random 128-bit id before it is
-written, stored in its header and recorded in the `FileRef` or blob pointer
-that names it. A reader passes the id it expects, so a file swapped for
-another valid file fails authentication. A shared object's name is the
-SHA-256 of its encrypted bytes, so publishing a private run copies its bytes
-unchanged, and two writers of one object still write identical bytes.
-Manifests, incarnation objects and log segments, which no `FileRef` names,
-use their path as their id.
+**File identity.** Every file and log segment gets a random 128-bit id before
+it is written, stored in its header and sealed into every frame's associated
+data. A `FileRef` or blob pointer records the id of the file it names, and a
+reader passes the id it expects, so a file swapped for another valid file
+fails authentication. A manifest or incarnation object also seals its range's
+id and its sequence or incarnation, so moving one to another range or slot
+fails, while renaming its directory changes nothing it sealed. A shared
+object's name is the SHA-256 of its encrypted bytes, so publishing a private
+run copies its bytes unchanged, and two writers of one object still write
+identical bytes.
 
 **Frames.** An immutable file is a sequence of frames, each sealed with
-AES-256-GCM under the file's data key. The nonce is the frame's index, which
-never repeats because a data key seals one file. The associated data is the
-file's id, the frame's index and whether the frame is the last, so swapping,
-reordering or truncating frames fails authentication. Each frame costs a
-16-byte tag, and a read decrypts only the frames it needs.
+AES-256-GCM. The nonce is the frame's index, which never repeats within the
+file. The associated data is the file's id, the frame's index and whether the
+frame is the last, so swapping, reordering or truncating frames fails
+authentication. Frames are cut at tenant boundaries, which sorted keys make
+contiguous, and each tenant's frames are sealed under a data key wrapped by
+that tenant's key-encryption key, so a file shared by small tenants still
+keeps each tenant under its own key. Each frame costs a 16-byte tag, and a
+read decrypts only the frames it needs.
 
-**Log segments.** A log segment grows one record at a time, so it has no last
-frame until it closes. Within a segment, each range that writes to it gets a
-fresh data key, recorded wrapped in the segment before the range's first
-record, and its records are sealed under that key with a counter as the
-nonce and the segment's id, the range's id and the counter as associated
-data. Recovery keeps the authenticated prefix of a segment and never appends
-to it again: it opens a new segment with new keys, so a crash cannot reuse a
-nonce. A range's data keys are wrapped by its tenant's key-encryption key
-when it has one, so destroying that key makes every file and record of the
-tenant unreadable.
+**Log segments.** A log segment grows one record at a time and has one data
+key. Its records are sealed with a segment-wide counter as the nonce and the
+segment's id and the counter as associated data, so dropping, reordering or
+splicing records fails authentication. A new segment's header records its
+predecessor's id and final record count. Only the newest open segment may be
+cut back to its authenticated prefix on recovery, and recovery then opens a
+new segment instead of appending, so a crash cannot reuse a nonce. A closed
+segment that fails authentication is corruption, fatal to that replica
+([10-consensus.md](10-consensus.md)). A segment interleaves ranges, so its key
+is wrapped by the cluster's key-encryption key. Destroying a tenant's key
+makes its files unreadable at once, and its log records unreadable once the
+next manifest covers them and their segments are truncated.
 
 **Quantum computers.** Data is sealed only with AES-256, which a quantum
 computer weakens at most to the strength of a 128-bit key (Grover's
@@ -503,12 +511,13 @@ against recording now and decrypting later, not against an attacker who can
 already break signatures on a live connection.
 
 **Cost.** No operation waits on cryptography for more than a millisecond
-except opening a passphrase store:
+except opening a passphrase store and a key service's first unwrap of a data
+key:
 
 | Operation | Cost |
 |---|---|
 | Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
-| Unwrap a file's data key | a few microseconds, once per file open, then cached |
+| Unwrap a file's data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key, then cached for as long as the file stays open |
 | X25519MLKEM768 key exchange | about 100 microseconds of computation, and 1,184 bytes more in the client's hello and 1,088 in the server's, once per connection |
 | Argon2id at passphrase open | about 50 milliseconds, once per process |
 
