@@ -236,6 +236,10 @@ fn order(stored: &Value, target: &Value) -> Result<std::cmp::Ordering, Conflict>
         (Value::Float(float), Value::Int(int)) => {
             Ok(reference::order_exact(*int, float.get()).reverse())
         }
+        // Floats compare as numbers, so -0 equals +0, and NaNs keep the total order.
+        (Value::Float(a), Value::Float(b)) => {
+            Ok(a.get().partial_cmp(&b.get()).unwrap_or_else(|| a.get().total_cmp(&b.get())))
+        }
         _ if stored.kind() == target.kind() => Ok(stored.cmp(target)),
         _ => Err(Conflict::Unordered { stored: stored.kind(), target: target.kind() }),
     }
@@ -690,4 +694,19 @@ impl Model {
 #[hegel::test]
 fn snapshot_reads_match_the_model(tc: TestCase) {
     hegel::stateful::machine(Model::new()).steps(200).run(tc);
+}
+
+/// Invariant: the model orders values as production does, so a run's
+/// outcome never depends on which signed zero the generator drew.
+/// Witness: the drawn floats, signed zeros and NaNs, ordered pairwise.
+#[test]
+fn model_orders_floats_as_production_does() {
+    let edges = [-0.0, 0.0, 0.5, f64::NAN, -f64::NAN];
+    for a in edges {
+        for b in edges {
+            let expected = a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b));
+            let float = |x: f64| Value::Float(OrderedF64::new(x));
+            assert_eq!(order(&float(a), &float(b)), Ok(expected), "{a} against {b}");
+        }
+    }
 }
