@@ -102,6 +102,20 @@ affect cost without weakening a hard constraint.
 The planner lowers locality requirements from Placement IR into range
 descriptors. Operators can inspect the resulting decision.
 
+## Gateways
+
+Every node is a gateway, and there is no separate router tier. Any node
+accepts a client connection on any protocol and coordinates its requests.
+The gateway finds each key's range in its cached copy of the range directory,
+sends the request to that range's leader, and on a stale route refreshes and
+retries ([Range Directory](#range-directory)). It coordinates cross-range
+transactions ([Transaction Routing](#transaction-routing)), serves snapshot
+reads from the nearest replica that has closed their timestamp
+([Follower Reads](#follower-reads)), and merges multi-range scans in key
+order. Nodes are interchangeable, so clients reach any of them through DNS or
+a plain layer-4 load balancer, and leader and replica balancing spread the
+work behind them ([Hotspots](#hotspots)).
+
 ## Transaction Routing
 
 A single-range transaction commits through one Raft group. A cross-range
