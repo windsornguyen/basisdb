@@ -4,9 +4,11 @@
 //===----------------------------------------------------------------------===//
 
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type PluginOption } from 'vite'
+import { sqlPath } from './src/sql.ts'
+import { connectSql, sqlEndpoint } from './src/sqlServer.ts'
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'BASISDB_')
   const backend = new URL(env.BASISDB_API_URL ?? 'http://127.0.0.1:19090')
   // The client token for a node in token mode; the proxy adds it to every call.
@@ -16,9 +18,24 @@ export default defineConfig(({ mode }) => {
   if (!['http:', 'https:'].includes(backend.protocol)) {
     throw new Error('BASISDB_API_URL must use HTTP or HTTPS')
   }
+  const plugins: PluginOption[] = [react()]
+  const sqlPort = command === 'serve' && mode !== 'preview' ? env.BASISDB_SQL_PORT : undefined
+  if (sqlPort !== undefined) {
+    const port = Number(sqlPort)
+    if (!/^\d+$/.test(sqlPort) || port < 1 || port > 65_535) {
+      throw new Error('BASISDB_SQL_PORT must be a TCP port from 1 to 65535')
+    }
+    plugins.push({
+      name: 'basisdb-sql',
+      configureServer(server) {
+        server.middlewares.use(sqlPath, sqlEndpoint(connectSql(port, env.BASISDB_TOKEN ?? '')))
+      },
+    })
+  }
   return {
     base: './',
-    plugins: [react()],
+    plugins,
+    define: { 'import.meta.env.BASISDB_SQL_ENABLED': JSON.stringify(sqlPort !== undefined) },
     server: {
       port: 4173,
       strictPort: true,
