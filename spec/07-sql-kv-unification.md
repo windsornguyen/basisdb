@@ -37,8 +37,8 @@ dialect evaluates its filters and aggregates over what they return.
 Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map | Decimal
 ```
 
-`Map` keys are strings, kept sorted. `Bytes` holds byte data and nothing
-else. `Decimal` is an exact, arbitrary-precision decimal that is always
+`Map` keys are strings, kept sorted. `Bytes` holds byte data or a 16-byte
+UUID, and nothing else. `Decimal` is an exact, arbitrary-precision decimal that is always
 finite and keeps its scale, so `1.00` stays `1.00` while comparing equal to
 `1`. Each variant has a fixed tag in the wire and storage codecs, and new
 variants only append tags.
@@ -97,7 +97,7 @@ Every dialect obeys these invariants. Each has a property that checks it
 1. **Dialects store core values.** A dialect writes values the core model can
    read field by field. It never stores its own byte encoding of a structured
    value. A row is a `Map`, a document is a `Map` or `List`, and only byte
-   data is `Bytes`.
+   data and 16-byte UUIDs are `Bytes`.
 2. **One catalog.** A name in the catalog names exactly one dataset, whatever
    dialect created it, and every dialect resolves names through it.
 3. **Lower exactly or refuse.** A lowering either preserves the source
