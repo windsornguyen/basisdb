@@ -7,6 +7,7 @@
 //! dialect type embeddings satisfy specification 07.
 
 pub mod completeness;
+pub mod dynamodb;
 pub mod embeddings;
 pub mod indexes;
 pub mod keys;
