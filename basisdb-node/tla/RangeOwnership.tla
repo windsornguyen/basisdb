@@ -489,9 +489,10 @@ DecideMerge(m) ==
                          rangeMemberIndex, rangePending, rangeFence,
                          leaderVars, directoryVars, cachedDirectory, appliedViolation>>
 
-\* Left range l receives MergeRequest for m while serving, and preconditions do
-\* not hold (span/generation moved, pending transaction, or move in flight).
-\* Commits AbortMerge { m } in l's log and replies "aborted" to r.
+\* Left range l receives MergeRequest for m and preconditions do not hold: l is
+\* itself fenced, or its span, generation, pending work or membership moved.
+\* Commits AbortMerge { m } in l's log, which changes no data, and replies
+\* "aborted" to r (spec 06: a fenced left range records AbortMerge).
 AbortMergeOnRequest(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -499,10 +500,11 @@ AbortMergeOnRequest(m) ==
            r   == m.right
            mid == m.mergeId
        IN
-       /\ rangeStatus[l] = "serving"
+       /\ rangeStatus[l] \in {"serving", "fenced"}
        /\ rangeLeader[l] # Nil
        /\ rangeMergeDecisions[l][mid] = "undecided"
-       /\ \/ rangeSpan[l].end # m.rightStart
+       /\ \/ rangeStatus[l] = "fenced"
+          \/ rangeSpan[l].end # m.rightStart
           \/ rangeGeneration[l] # m.leftGen
           \/ rangePending[l]
           \/ ~IsPublished(l)
