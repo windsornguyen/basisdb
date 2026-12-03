@@ -130,3 +130,158 @@ preservation.
    parses it as the valid tuple `(Null, Int(0))`. Decoders should distinguish
    cluster keys from tenant keys by inspecting the leading byte before invoking
    tuple decoding.
+
+## 6. Two-Branch Transaction Formula in Specification 07 Executes `F` on Refused Compares
+
+**Contradicted spec text:** `origin/docs/core-sufficiency:spec/07-sql-kv-unification.md`
+("Meaning of a transaction", lines 125-128), versus Compare rule 4 (`spec/07`
+lines 81-84) and `spec/08-transactions.md` Invariant 4 (lines 44-47):
+
+> ```text
+> ⟦t⟧(σ) = (apply(S, σ), true)    if every compare in C holds in σ at τ
+>           (apply(F, σ), false)   otherwise
+> ```
+>
+> 4. **Ordering across types is refused.** Any ordering operator between two
+>    variants that are not both numeric, or on `Null`, lists or maps, refuses
+>    the whole transaction with a typed error naming both types. Every replica
+>    evaluates the same refusal at apply, and the transaction writes nothing.
+>
+> 4. **One branch.** Every participant applies the same branch, chosen by the
+>    conjunction of every participant's compares evaluated at `t`. A compare
+>    that refuses makes the outcome a refusal, and no participant writes
+>    anything.
+
+**Counterexample:** Take store `σ` holding `k_cmp = Value::Str("a")` and a
+transaction `t = (C, S, F)` with `C = [k_cmp < Value::Int(5)]`, `S = []` and
+`F = [Put(k_out, Value::Int(1))]`. Under Compare rule 4, `k_cmp < 5` refuses
+with `UnorderedCompare { left: Str, right: Int }` rather than holding, so the
+two-branch formula's "otherwise" clause applies `F` and writes `k_out = 1` into
+`σ`, contradicting Compare rule 4 and `spec/08` Invariant 4. The same mismatch
+arises when `UnchangedSince` refuses with `Compacted` (`s < watermark`).
+
+**Verus witnesses:**
+- `txn::lemma_spec07_two_way_formula_writes_on_refused_compare`
+- `txn::lemma_refused_txn_leaves_store_unchanged`
+- `txn::lemma_eval_txn_matches_spec07_when_unrefused` (proves `spec/07`'s
+  two-branch equation holds whenever no compare or chosen-branch check refuses)
+
+**Resolution:** State `⟦t⟧(σ, τ)` with three outcomes: `(apply(S, σ, τ), Committed(true))`
+when every compare holds, `(apply(F, σ, τ), Committed(false))` when no compare
+refuses and at least one evaluates to `false`, and `(σ, Refused(err))` when any
+compare or chosen-branch validation refuses.
+
+## 7. `version(k) = v₀` (`version_count`) Compare in `Replace` and `Delete` Suffers an ABA Race Across Tombstones
+
+**Contradicted spec text:** `origin/docs/core-sufficiency:spec/07-sql-kv-unification.md`
+("Derivations" and "Classification", lines 162, 198, 200) combined with
+`spec/01-mvcc.md` (lines 58-60, 89):
+
+> `lower:      C = [version(k) = v, version(desc) = w]`
+>
+> | Replace | `C = [version(k) = v₀]`, `S = [put(k, v)]` |
+> | Delete | `C = [version(k) = v₀]`, `S = [delete(k)]` |
+>
+> - its **version count**, the number of puts since that creation, 1 for the
+>   creating put
+> - its **mod timestamp**, which is the version's own timestamp
+>
+> A range tombstone resets the create timestamp and version count of every key
+> it covers, as a tombstone does, so the next write to a covered key is its
+> creating write.
+
+**Counterexample:** In `basisdb-mvcc/src/txn.rs`, `Target::Version` compares
+`version_count` while `Target::Mod` compares `mod_timestamp`. Suppose `k` is
+created at `t = 1` with `Value::Int(100)` (`version_count = 1`, `mod_ts = 1`)
+and a transaction reads `k` at snapshot `s = 1`. Before commit at `τ = 4`,
+concurrent transactions delete `k` at `t = 2` (resetting `version_count`) and
+recreate `k` at `t = 3` with `Value::Int(5000)` (`version_count = 1`,
+`mod_ts = 3`). At `τ = 4`, `Compare(VersionCount(k) == 1)` holds even though
+`k`'s value changed from `100` to `5000`, silently overwriting the concurrent
+recreation.
+
+**Verus witnesses:**
+- `completeness::lemma_version_count_compare_aba_counterexample`
+- `completeness::lemma_pinned_mod_version_preserves_record` (proves that
+  pinning `ModVersion(k) == r.mod_ts` with `r.mod_ts > 0` guarantees the exact
+  live record `r` read at `s` is unchanged at `τ`)
+
+**Resolution:** Pin `mod_version(k) = m₀` (`Target::Mod`) rather than
+`version(k) = v₀` (`version_count`) in `spec/07`'s `Replace`, `Delete` and
+primary-key `UPDATE` schemas.
+
+## 8. Specification 07 Unique Index Set-Difference Formula Leaves Stale Primary Keys on Primary-Key Updates
+
+**Contradicted spec text:** `origin/docs/core-sufficiency:spec/07-sql-kv-unification.md`
+("Indexes are a derived view", lines 231-235, and "The Catalog", lines
+332-333):
+
+> ```text
+> S += [delete(e) for e in idx(r) - idx(r')]
+>    + [put(e, pk) for e in idx(r') - idx(r)]
+> C += [absent(e) for e in idx(r') - idx(r)]     for a unique index
+> ```
+>
+> A unique index key without `NULL` holds the primary key as its value, so a
+> second row with the same key finds it taken.
+
+**Counterexample:** SQL `UPDATE` and
+`origin/docs/description-binds:spec/07-sql-kv-unification.md` (line 117) allow
+changing a row's primary key from `pk₁ = (1)` to `pk₂ = (2)`. Suppose
+`email = "a@x"` is covered by a non-`NULL` unique index and is unchanged by the
+update (`r = {id: 1, email: "a@x"} -> r' = {id: 2, email: "a@x"}`). Because a
+non-`NULL` unique index key omits the primary key, `idx(r) = {e} = idx(r')`, so
+both `idx(r) - idx(r')` and `idx(r') - idx(r)` are empty. Specification 07's
+formula emits no index write, leaving `Index(σ')[e] = (1)` pointing to the
+vacated primary key instead of `(2)`. Moreover, adding `absent(e)` on such an
+in-place value update would falsely fail because `e` is live before commit.
+
+**Verus witnesses:**
+- `indexes::lemma_spec07_unique_index_pk_change_counterexample`
+- `indexes::lemma_unique_index_view_preserved` (proves
+  `indexes::general_unique_index_diff` preserves the exact unique-index view
+  across inserts, deletes, same-PK updates, PK-changing updates and SQL
+  `NULL`-containing tuples, and agrees with `spec07_unique_index_diff` whenever
+  `opk == npk`)
+
+**Resolution:** Diff unique-index `(key, pk_value)` pairs for writes
+(`put(e, pk')` whenever `e` is unchanged in key but `pk != pk'`), while adding
+`absent(e)` to `C` only when the index key `e` itself is newly claimed
+(`e in idx(r') - idx(r)`).
+
+## 9. Specification 07 MongoDB Field-Compare Derivation Disagrees with BSON Ordering on `NaN` and Cross-Type Fields
+
+**Contradicted spec text:** `origin/docs/core-sufficiency:spec/07-sql-kv-unification.md`
+("Derivations", lines 170-174), versus Compare rules 1 and 4 (`spec/07` lines
+69-74, 81-84) and `origin/docs/dialect-documents:spec/18-documents.md` (lines
+176-178):
+
+> ```text
+> updateOne({_id: 7, qty: {$gte: 5}}, {$inc: {qty: -5}})
+>   lower:  C = [field(k, .qty) >= 5]
+>           S = [add(k, .qty, -5)]
+>           F = []                      matched 0 when C fails
+> ```
+>
+> Document predicates and BSON type matching run in the documents logical level
+> and do not lower to core compares.
+
+**Counterexamples:** In a schemaless MongoDB collection, `qty` in document
+`_id = 7` need not be a finite number:
+
+1. **`qty = Double(NaN)`:** Under Compare rule 1 (`NaN == NaN > +Infinity`),
+   core `field(k, .qty) >= 5` evaluates to `True` and executes the `$inc`
+   branch. Under MongoDB BSON numeric comparison (`spec/18` rank `2` vs rank
+   `4`), `NaN < -Infinity < 5`, so `{qty: {$gte: 5}}` evaluates to `false`
+   (`matched 0`).
+2. **`qty = "a"` (`Str`):** Under Compare rule 4, core `field(k, .qty) >= 5`
+   refuses the transaction with `UnorderedCompare { left: Str, right: Int }`.
+   Under MongoDB BSON type bracketing, `$gte: 5` compares only within the
+   numeric bracket and cleanly returns `false` (`matched 0`, no error).
+
+**Verus witness:** `mongodb::lemma_spec07_mongodb_field_compare_mismatch_counterexample`.
+
+**Resolution:** Follow `spec/18-documents.md` line 177 by evaluating document
+`$match` predicates in the documents logical level (`mongodb::lower_mongo_update`),
+and qualify or replace the schemaless MongoDB field-compare derivation in
+`spec/07-sql-kv-unification.md` lines 166-174.
