@@ -9,6 +9,10 @@ below names the prior art and takes one of two forms:
   design and names, and the primitives only replace the parts that assumed
   another system.
 
+An answer marked **Direction** names the approach and its hard parts, and the
+linked spec carries the protocol once it is designed. This spec never
+carries a protocol itself.
+
 When a question has no answer from the primitives, the missing piece becomes a
 primitive, not a special case. Each answer ends with its trade-offs, stated as
 the question a reader should ask and its answer.
@@ -32,8 +36,8 @@ splits and merges in CockroachDB and TiKV.
 
 A split is one entry in the splitting range's log, a move is a membership
 change, and a merge is decided in the left range's log after the right range
-fences itself. Children and absorbed ranges start from manifests, so nothing
-is copied ([06-sharding-partitioning.md](06-sharding-partitioning.md)).
+fences itself. A child starts from its parent's manifest, and a merged range
+absorbs its neighbor's manifest, so nothing is copied ([06-sharding-partitioning.md](06-sharding-partitioning.md)).
 
 *Why not let the directory decide who owns a key?* The directory would become
 a second authority, and a range acting on a stale cache could accept a write
@@ -44,19 +48,23 @@ directory only routes.
 the right range's fence is a vote, and it stays fenced until it learns the
 left range's decision.
 
+*Why must a range drain before it splits or merges?* A pending transaction
+then never spans a topology change, so no transaction state is divided or
+joined. The cost is a moment of refused admissions, which clients retry.
+
 ## How does a transaction larger than one log entry commit?
 
-**Borrowed**, with its decision rule falling out of one log. Prior art:
-Percolator's provisional writes and primary lock, and CockroachDB's write
-intents and transaction records.
+**Direction, borrowed.** Prior art: Percolator's provisional writes and
+primary lock, and CockroachDB's write intents and transaction records.
 
-Writes stage as intents in each range, each naming one transaction record.
-Committing writes the record once. A reader that meets an intent below its
-snapshot asks the record, using the status query of
-[08-transactions.md](08-transactions.md#failure-cases). If the record is
-undecided and its holder has stopped renewing it, the reader commits
-`Aborted` into the record first, the same rule a merge uses. Spec 08's
-[Intents](08-transactions.md#intents) section carries the protocol.
+Writes stage as intents in each range, each naming one transaction record,
+and the record's range decides the outcome by one log, as every other
+decision in BasisDB is made. Spec 08's [Intents](08-transactions.md#intents)
+section lists the requirements, and it will carry the protocol. Its hard
+parts: how a reader that meets an intent learns the outcome without waiting
+forever on a dead coordinator, how compares on keys a transaction never
+wrote stay serializable, and how the closed timestamp and watermark treat an
+unresolved intent.
 
 *Why not keep buffering writes at the coordinator?* The commit entry must
 then hold the whole write set, and a `COPY` of millions of rows does not fit
@@ -66,9 +74,8 @@ in one log entry.
 sorts before its key's versions, so finding one costs no second lookup
 ([14-storage.md](14-storage.md#keys)).
 
-*How does a reader tell a dead coordinator from a slow one?* It cannot
-without time, so the record carries a lease, the one primitive this answer
-adds.
+*How does a reader tell a dead coordinator from a slow one?* Only with time,
+which is the lease primitive's job.
 
 ## How does an index build while writes continue?
 
@@ -77,19 +84,20 @@ Prior art: online, asynchronous schema change in F1.
 
 F1 moves an index through delete-only, write-only, backfill and public, and
 uses schema leases so no two live servers are more than one state apart.
-BasisDB keeps the states
-([11-indexes-schema.md](11-indexes-schema.md#online-backfill)) and drops the
-leases: every statement compares the table's description at the version it
-read ([16-sql.md](16-sql.md#statements)), and each state step rewrites the
-description. A write planned under the previous state fails its compare and
-reruns under the new one, so exactly one state is live for writers. The
-backfill scans at the fence timestamp and writes each entry only if it is
-absent, and writes after the fence maintain the index themselves.
+BasisDB keeps the lifecycle and backfill of
+[11-indexes-schema.md](11-indexes-schema.md#online-backfill), where a backfill
+entry carries its source version so a newer write or delete always wins, and
+a unique index validates before it becomes readable. It replaces the leases:
+every statement compares the table's description at the version it read
+([16-sql.md](16-sql.md#statements)), and each lifecycle step rewrites the
+description, so a write planned under the previous step fails its compare.
+Exactly one step is live for writers.
 
-*What does dropping the leases cost?* Each state step makes the table's
-in-flight writes rerun once. F1 lets two states coexist to avoid that, at the
-price of wall-clock bounds. An index changes state a handful of times in its
-life, so a few reruns cost less than a lease protocol.
+*What does dropping the leases cost?* Each lifecycle step fails the table's
+in-flight writes once. A single statement reruns on its own, and a
+transaction inside `BEGIN` returns `40001` to its client. F1 lets two steps
+coexist to avoid that, at the price of wall-clock bounds. An index changes
+step a handful of times in its life.
 
 *Does comparing the description make it a hot key?* It is read and compared,
 never written, by ordinary statements, so it causes no conflicts until a
@@ -101,16 +109,18 @@ schema change.
 Kafka's `metadata.version`.
 
 Raft makes replicas agree on the order of entries, not that every binary can
-read them. One key in range 0 holds the cluster version. A node whose binary
-is older than it refuses to start. A new entry kind or file format is written
-only once the cluster version reaches it, and the version advances, through
-one log, once every node reports a binary that supports it.
+read them. Log commands and snapshots carry their encoding's version
+([10-consensus.md](10-consensus.md#upgrades)), so old data stays readable.
+One key in range 0 holds the cluster version, which decides when a new
+encoding may first be written: a node whose binary is older refuses to
+start, and the version advances, through one log, once every node reports a
+binary that reads the new encoding.
 
-*Why not put a version on every message and file?* Every reader would then
-branch on versions forever. One gate means each format has exactly one
-moment from which it may appear.
+*Why not let each writer pick the newest encoding it knows?* A replica on the
+old release would meet a command it cannot apply, and skipping it would make
+replicas diverge.
 
-*What can never change this way?* A format already written must stay
+*What can never change this way?* An encoding already written must stay
 readable by every later release, since old files outlive the upgrade.
 
 ## How is data encrypted at rest?
@@ -130,41 +140,42 @@ elliptic-curve keys are what quantum computers break, so BasisDB never seals
 data with them, and uses a hybrid post-quantum key exchange wherever a key
 crosses machines.
 
-*What does it cost?* A 16-byte tag per frame, and encryption at memory speed
-on processors with AES instructions.
+*What does it cost?* A 16-byte tag per frame, and no common operation waits
+more than a millisecond on cryptography.
 
 ## How are tenants isolated in storage?
 
-**Falls out** of envelope keys and placement. Prior art: per-tenant keys in
-multi-tenant databases.
+**Direction**, falling out of envelope keys and placement. Prior art:
+per-tenant keys in multi-tenant databases.
 
-A tenant's data lives only in its own ranges, since a tenant boundary is a
-range boundary and merges never cross one. A tenant's key wraps the data keys
-of its ranges' files, and each log record is sealed under its range's key, so
-destroying a tenant's key makes all of its data unreadable.
+A tenant's data lives only in its own ranges, so a tenant boundary must be a
+range boundary and merges never cross one. A tenant's key wraps its ranges'
+data keys, so destroying the key makes its data unreadable. The hard part is
+the key layout: catalog keys and data keys ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog))
+carry no tenant prefix today, and the catalog and the range directory hold
+names and boundaries that stay readable under the cluster's key.
 
 *Why not a key per record?* Wrapping a key per record costs a lookup and a
 tag on every value. A key per file costs one wrap per file.
 
 ## How does a database branch, and merge back?
 
-**Falls out** of the manifest, compare at a version and the change feed.
+**Direction**, from the manifest, compare at a version and the change feed.
 Prior art: Neon's copy-on-write timelines, and three-way merges in Git.
 
-A branch at timestamp `s` starts from its source's manifests at `s`, so it
-copies no data, and it takes writes in its own ranges. Merging it back is one
-transaction: it applies the branch's changes since `s`, read from the change
-feed, and compares each changed key on the source as unchanged since `s`. A
-key changed on both sides fails the compare and is reported as a conflict.
-The transaction is large, so it runs through intents.
+A branch at timestamp `s` starts from its source's manifests, reads the
+source's versions at or below `s` only, and takes writes in its own ranges,
+so it copies no data. Merging it back is one transaction that applies the
+branch's changes since `s`, each compared as unchanged on the source since
+`s`, so a key changed on both sides is reported as a conflict, never
+overwritten. Its hard parts: keeping both sides' history at `s` alive
+without stalling garbage collection, merging index entries and constraints
+together with their rows, and a schema that changed on either side. It needs
+intents, since a branch's changes rarely fit one log entry.
 
 *Why not combine both sides' edits to one key?* A value has a type but no
 merge function, so combining edits would invent data. The conflict goes back
 to the user.
-
-*What keeps the source's old data alive for the branch?* A branch registers a
-protected timestamp at `s` ([01-mvcc.md](01-mvcc.md#garbage-collection)), and
-files are deleted only once no manifest names them.
 
 ## How does a session hold a lock that dies with it?
 
@@ -173,7 +184,9 @@ files are deleted only once no manifest names them.
 Compares replace locks for data, but an application's advisory lock must
 outlive one transaction and end when its client dies. Only time tells a dead
 client from a slow one, so this needs the lease primitive: a record its
-holder renews, and keys attached to it vanish when it lapses. The same lease
+holder renews, and keys attached to it vanish when it lapses. The leader
+proposes each expiry as a log entry, so every replica removes the same keys
+at the same index. The same lease
 tells a reader that an intent's coordinator is dead.
 
 *Why not keep the lock until the client releases it?* A crashed client never
