@@ -177,6 +177,8 @@ message RangeStatus {
   uint64 compaction_watermark = 9;
   // Snapshots of the range this node installed from a leader since it started.
   uint64 snapshots_installed = 10;
+  // The committed directory generation, or zero until the directory is ready.
+  uint64 generation = 11;
 }
 
 message ListNamespacesRequest {
@@ -467,4 +469,9 @@ message RangeDescriptor {
   // Empty for the range with no upper bound.
   bytes end_key = 3;
   uint64 generation = 4;
+}
+
+// The server refused the request before applying it. Refresh its route.
+message RangeMismatch {
+  RangeDescriptor current = 1;
 }
