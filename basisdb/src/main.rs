@@ -64,6 +64,9 @@ enum Command {
     /// Interactively find a table, inspect its columns and preview its rows.
     Browse(data::Endpoint),
     /// Open psql on the node's SQL listener.
+    #[command(
+        after_help = "In another terminal, run bdb tables to list tables and bdb describe <table> to see columns and types."
+    )]
     Shell {
         /// SQL listener host.
         #[arg(long, default_value = "127.0.0.1")]

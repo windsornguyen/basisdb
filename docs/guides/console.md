@@ -37,6 +37,10 @@ SELECT data ->> 'did' AS did FROM events LIMIT 5;
 At the `psql` prompt, `\watch 2` repeats the last query every two seconds.
 Press Ctrl+C to stop and `\q` to quit.
 
+On BasisDB, psql’s `\dt` and `\d` fail because they query the PostgreSQL system catalog.
+In another terminal, run `bdb tables` to list BasisDB tables or
+`bdb describe events` to see the columns and types in `events`.
+
 ## Use the console
 
 Start the console from a BasisDB checkout with Node.js 22.12 or later.
