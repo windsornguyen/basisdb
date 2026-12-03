@@ -283,13 +283,19 @@ message AtomicOp {
     MUTATION_MIN = 3;
     // The value followed by param, unless that passes the value limit.
     MUTATION_APPEND_IF_FITS = 4;
+    // Add an exact eight-byte little-endian unsigned param to an eight-byte
+    // counter (zero if missing). Overflow and invalid counters abort the Txn.
+    MUTATION_ADD_U64_CHECKED = 5;
   }
   bytes key = 1;
   Mutation mutation = 2;
   bytes param = 3;
 }
 
-message AtomicOpResult {}
+message AtomicOpResult {
+  // The new counter value, present only for MUTATION_ADD_U64_CHECKED.
+  optional uint64 counter = 1;
+}
 
 message Compare {
   enum Result {
@@ -408,4 +414,13 @@ message NotLeader {
 // The error detail of a refusal whose keys lie in more than one range.
 message CrossRange {
   repeated uint64 range_ids = 1;
+}
+
+// Append an eight-byte big-endian unsigned integer to prefix. The integer
+// is the earlier checked add's result plus offset, with overflow rejected.
+message KeyRef {
+  bytes prefix = 1;
+  // Zero-based index in the same transaction branch.
+  uint32 op = 2;
+  sint64 offset = 3;
 }

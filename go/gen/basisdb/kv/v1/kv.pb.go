@@ -38,6 +38,9 @@ const (
 	AtomicOp_MUTATION_MIN AtomicOp_Mutation = 3
 	// The value followed by param, unless that passes the value limit.
 	AtomicOp_MUTATION_APPEND_IF_FITS AtomicOp_Mutation = 4
+	// Add an exact eight-byte little-endian unsigned param to an eight-byte
+	// counter (zero if missing). Overflow and invalid counters abort the Txn.
+	AtomicOp_MUTATION_ADD_U64_CHECKED AtomicOp_Mutation = 5
 )
 
 // Enum value maps for AtomicOp_Mutation.
@@ -48,13 +51,15 @@ var (
 		2: "MUTATION_MAX",
 		3: "MUTATION_MIN",
 		4: "MUTATION_APPEND_IF_FITS",
+		5: "MUTATION_ADD_U64_CHECKED",
 	}
 	AtomicOp_Mutation_value = map[string]int32{
-		"MUTATION_UNSPECIFIED":    0,
-		"MUTATION_ADD":            1,
-		"MUTATION_MAX":            2,
-		"MUTATION_MIN":            3,
-		"MUTATION_APPEND_IF_FITS": 4,
+		"MUTATION_UNSPECIFIED":     0,
+		"MUTATION_ADD":             1,
+		"MUTATION_MAX":             2,
+		"MUTATION_MIN":             3,
+		"MUTATION_APPEND_IF_FITS":  4,
+		"MUTATION_ADD_U64_CHECKED": 5,
 	}
 )
 
@@ -2007,7 +2012,9 @@ func (x *AtomicOp) GetParam() []byte {
 }
 
 type AtomicOpResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The new counter value, present only for MUTATION_ADD_U64_CHECKED.
+	Counter       *uint64 `protobuf:"varint,1,opt,name=counter,proto3,oneof" json:"counter,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2040,6 +2047,13 @@ func (x *AtomicOpResult) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AtomicOpResult.ProtoReflect.Descriptor instead.
 func (*AtomicOpResult) Descriptor() ([]byte, []int) {
 	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AtomicOpResult) GetCounter() uint64 {
+	if x != nil && x.Counter != nil {
+		return *x.Counter
+	}
+	return 0
 }
 
 type Compare struct {
@@ -2953,6 +2967,69 @@ func (x *CrossRange) GetRangeIds() []uint64 {
 	return nil
 }
 
+// Append an eight-byte big-endian unsigned integer to prefix. The integer
+// is the earlier checked add's result plus offset, with overflow rejected.
+type KeyRef struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Prefix []byte                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	// Zero-based index in the same transaction branch.
+	Op            uint32 `protobuf:"varint,2,opt,name=op,proto3" json:"op,omitempty"`
+	Offset        int64  `protobuf:"zigzag64,3,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *KeyRef) Reset() {
+	*x = KeyRef{}
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *KeyRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KeyRef) ProtoMessage() {}
+
+func (x *KeyRef) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KeyRef.ProtoReflect.Descriptor instead.
+func (*KeyRef) Descriptor() ([]byte, []int) {
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *KeyRef) GetPrefix() []byte {
+	if x != nil {
+		return x.Prefix
+	}
+	return nil
+}
+
+func (x *KeyRef) GetOp() uint32 {
+	if x != nil {
+		return x.Op
+	}
+	return 0
+}
+
+func (x *KeyRef) GetOffset() int64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
 var File_basisdb_kv_v1_kv_proto protoreflect.FileDescriptor
 
 const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
@@ -3102,18 +3179,22 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"\aprev_kv\x18\x03 \x01(\bR\x06prevKv\"c\n" +
 	"\x13DeleteRangeOpResult\x12\x18\n" +
 	"\adeleted\x18\x01 \x01(\x04R\adeleted\x122\n" +
-	"\bprev_kvs\x18\x02 \x03(\v2\x17.basisdb.kv.v1.KeyValueR\aprevKvs\"\xe9\x01\n" +
+	"\bprev_kvs\x18\x02 \x03(\v2\x17.basisdb.kv.v1.KeyValueR\aprevKvs\"\x88\x02\n" +
 	"\bAtomicOp\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12<\n" +
 	"\bmutation\x18\x02 \x01(\x0e2 .basisdb.kv.v1.AtomicOp.MutationR\bmutation\x12\x14\n" +
-	"\x05param\x18\x03 \x01(\fR\x05param\"w\n" +
+	"\x05param\x18\x03 \x01(\fR\x05param\"\x95\x01\n" +
 	"\bMutation\x12\x18\n" +
 	"\x14MUTATION_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fMUTATION_ADD\x10\x01\x12\x10\n" +
 	"\fMUTATION_MAX\x10\x02\x12\x10\n" +
 	"\fMUTATION_MIN\x10\x03\x12\x1b\n" +
-	"\x17MUTATION_APPEND_IF_FITS\x10\x04\"\x10\n" +
-	"\x0eAtomicOpResult\"\xd0\x04\n" +
+	"\x17MUTATION_APPEND_IF_FITS\x10\x04\x12\x1c\n" +
+	"\x18MUTATION_ADD_U64_CHECKED\x10\x05\";\n" +
+	"\x0eAtomicOpResult\x12\x1d\n" +
+	"\acounter\x18\x01 \x01(\x04H\x00R\acounter\x88\x01\x01B\n" +
+	"\n" +
+	"\b_counter\"\xd0\x04\n" +
 	"\aCompare\x125\n" +
 	"\x06result\x18\x01 \x01(\x0e2\x1d.basisdb.kv.v1.Compare.ResultR\x06result\x125\n" +
 	"\x06target\x18\x02 \x01(\x0e2\x1d.basisdb.kv.v1.Compare.TargetR\x06target\x12\x10\n" +
@@ -3189,7 +3270,11 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"\brange_id\x18\x03 \x01(\x04R\arangeId\")\n" +
 	"\n" +
 	"CrossRange\x12\x1b\n" +
-	"\trange_ids\x18\x01 \x03(\x04R\brangeIds2\xea\x06\n" +
+	"\trange_ids\x18\x01 \x03(\x04R\brangeIds\"H\n" +
+	"\x06KeyRef\x12\x16\n" +
+	"\x06prefix\x18\x01 \x01(\fR\x06prefix\x12\x0e\n" +
+	"\x02op\x18\x02 \x01(\rR\x02op\x12\x16\n" +
+	"\x06offset\x18\x03 \x01(\x12R\x06offset2\xea\x06\n" +
 	"\tKvService\x12`\n" +
 	"\x0fRegisterSession\x12%.basisdb.kv.v1.RegisterSessionRequest\x1a&.basisdb.kv.v1.RegisterSessionResponse\x12?\n" +
 	"\x04Head\x12\x1a.basisdb.kv.v1.HeadRequest\x1a\x1b.basisdb.kv.v1.HeadResponse\x12<\n" +
@@ -3218,7 +3303,7 @@ func file_basisdb_kv_v1_kv_proto_rawDescGZIP() []byte {
 }
 
 var file_basisdb_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_basisdb_kv_v1_kv_proto_goTypes = []any{
 	(AtomicOp_Mutation)(0),          // 0: basisdb.kv.v1.AtomicOp.Mutation
 	(Compare_Result)(0),             // 1: basisdb.kv.v1.Compare.Result
@@ -3263,23 +3348,24 @@ var file_basisdb_kv_v1_kv_proto_goTypes = []any{
 	(*CompactResponse)(nil),         // 40: basisdb.kv.v1.CompactResponse
 	(*NotLeader)(nil),               // 41: basisdb.kv.v1.NotLeader
 	(*CrossRange)(nil),              // 42: basisdb.kv.v1.CrossRange
-	(*TypedValue)(nil),              // 43: basisdb.kv.v1.TypedValue
-	(*PathSegment)(nil),             // 44: basisdb.kv.v1.PathSegment
+	(*KeyRef)(nil),                  // 43: basisdb.kv.v1.KeyRef
+	(*TypedValue)(nil),              // 44: basisdb.kv.v1.TypedValue
+	(*PathSegment)(nil),             // 45: basisdb.kv.v1.PathSegment
 }
 var file_basisdb_kv_v1_kv_proto_depIdxs = []int32{
 	16, // 0: basisdb.kv.v1.StatusResponse.ranges:type_name -> basisdb.kv.v1.RangeStatus
 	18, // 1: basisdb.kv.v1.ListNamespacesResponse.namespaces:type_name -> basisdb.kv.v1.Namespace
 	7,  // 2: basisdb.kv.v1.ListResponse.entries:type_name -> basisdb.kv.v1.HeadResponse
-	43, // 3: basisdb.kv.v1.KeyValue.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	44, // 3: basisdb.kv.v1.KeyValue.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	22, // 4: basisdb.kv.v1.RangeResponse.kvs:type_name -> basisdb.kv.v1.KeyValue
-	43, // 5: basisdb.kv.v1.PutOp.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	44, // 5: basisdb.kv.v1.PutOp.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	22, // 6: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
 	22, // 7: basisdb.kv.v1.DeleteRangeOpResult.prev_kvs:type_name -> basisdb.kv.v1.KeyValue
 	0,  // 8: basisdb.kv.v1.AtomicOp.mutation:type_name -> basisdb.kv.v1.AtomicOp.Mutation
 	1,  // 9: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
 	2,  // 10: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
-	44, // 11: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
-	43, // 12: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	45, // 11: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
+	44, // 12: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	23, // 13: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
 	25, // 14: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
 	27, // 15: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
@@ -3333,6 +3419,7 @@ func file_basisdb_kv_v1_kv_proto_init() {
 	}
 	file_basisdb_kv_v1_path_proto_init()
 	file_basisdb_kv_v1_value_proto_init()
+	file_basisdb_kv_v1_kv_proto_msgTypes[26].OneofWrappers = []any{}
 	file_basisdb_kv_v1_kv_proto_msgTypes[27].OneofWrappers = []any{
 		(*Compare_Version)(nil),
 		(*Compare_CreateRevision)(nil),
@@ -3357,7 +3444,7 @@ func file_basisdb_kv_v1_kv_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_basisdb_kv_v1_kv_proto_rawDesc), len(file_basisdb_kv_v1_kv_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   39,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
