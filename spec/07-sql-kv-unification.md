@@ -113,13 +113,16 @@ Every dialect obeys these invariants. Each has a property that checks it
 6. **A description binds every writer.** Every insert, update or delete of a
    dataset's rows lowers through one dataset-write path that every dialect
    shares. It reads the catalog entry and the description at its snapshot and
-   compares both at the versions read. On a `table` dataset it maps only the
-   description's columns and refuses unknown ones, checks each value against
+   compares both at the versions read. On a `table` dataset it reads each matched row and
+   each target primary key, absent included, so an insert or a primary-key
+   change refuses a taken key. It maps only the description's columns and
+   refuses unknown ones, checks each value against
    its column's `type`, `not_null` and `dialect` rules, evaluates `CHECK`
    expressions on each written row and refuses `false`, enforces unique
-   indexes and foreign keys in both directions at the snapshot, adds the
-   compares that keep those reads valid at commit, and writes and deletes the
-   dataset's index entries with its rows. On a `documents` dataset it accepts
+   indexes and foreign keys in both directions against the snapshot overlaid
+   with the transaction's own writes, adds the
+   compares that keep every read valid at commit, deletes vacated primary
+   keys, and writes and deletes the dataset's index entries with its rows. On a `documents` dataset it accepts
    any shape the description allows and maintains the dataset's indexes. A raw
    key-value write whose key or key range overlaps the catalog or any dataset's
    keys is refused with a typed error, so the check depends only on the key.
