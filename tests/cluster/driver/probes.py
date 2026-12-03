@@ -55,6 +55,13 @@ def empty_request() -> dict[str, object]:
     return {"success": [{"requestDeleteRange": deletion}]}
 
 
+def report_deep_catchup(caught_up: bool, lag: int, details: dict[str, object]) -> None:
+    properties.sometimes(
+        caught_up and lag >= DEEP_LAG,
+        "A watcher lags 1,000 revisions and catches up",
+        details,
+    )
+
 
 class ProbeRules:
     """The fill and slow-watch rules, mixed into the driver's state machine."""
@@ -250,11 +257,7 @@ class ProbeRules:
             if ended.get("code") == "out_of_range" and revisions:
                 properties.reachable("A compaction passes a live watch", details)
         caught_up = ended is None and bool(revisions) and revisions[-1] > before.applied
-        properties.sometimes(
-            caught_up and before.applied - start >= DEEP_LAG,
-            "A watcher lags 1,000 revisions and catches up",
-            details,
-        )
+        report_deep_catchup(caught_up, before.applied - start, details)
         if after.installs > before.installs and after.mode != "leader":
             properties.reachable(
                 "A follower installs a snapshot while a watch is open on it", details

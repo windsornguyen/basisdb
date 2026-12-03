@@ -77,14 +77,17 @@ def write(node: int, knobs: Knobs) -> None:
     os.replace(partial, KNOBS / f"node-{node}.toml")
 
 
-def draw_nodes(integer: Draw) -> None:
+def configure_nodes(configs: dict[int, Knobs]) -> None:
     generate(replicas())
-    drawn = {node: draw(integer) for node in range(1, len(replicas()) + 1)}
-    for node, knobs in drawn.items():
+    for node, knobs in configs.items():
         write(node, knobs)
-    details = {f"node-{node}": knobs._asdict() for node, knobs in drawn.items()}
+    details = {f"node-{node}": knobs._asdict() for node, knobs in configs.items()}
     print(f"Storage knobs: {details}", flush=True)
     properties.reachable("Storage knobs drawn", details)
+
+
+def draw_nodes(integer: Draw) -> None:
+    configure_nodes({node: draw(integer) for node in range(1, len(replicas()) + 1)})
 
 
 def harness_integer(low: int, high: int) -> int:
