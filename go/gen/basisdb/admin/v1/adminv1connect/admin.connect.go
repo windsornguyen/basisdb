@@ -52,6 +52,9 @@ const (
 	AdminServiceRejoinProcedure = "/basisdb.admin.v1.AdminService/Rejoin"
 	// AdminServiceDigestProcedure is the fully-qualified name of the AdminService's Digest RPC.
 	AdminServiceDigestProcedure = "/basisdb.admin.v1.AdminService/Digest"
+	// AdminServiceBumpRangeGenerationProcedure is the fully-qualified name of the AdminService's
+	// BumpRangeGeneration RPC.
+	AdminServiceBumpRangeGenerationProcedure = "/basisdb.admin.v1.AdminService/BumpRangeGeneration"
 )
 
 // AdminServiceClient is a client for the basisdb.admin.v1.AdminService service.
@@ -77,6 +80,9 @@ type AdminServiceClient interface {
 	// Digest hashes the keys a read at a revision sees on this node, so
 	// replicas can be compared without sending their data.
 	Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error)
+	// Invalidate cached routes for an existing data range. The descriptor's
+	// bounds and replica placement stay fixed.
+	BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error)
 }
 
 // NewAdminServiceClient constructs a client for the basisdb.admin.v1.AdminService service. By
@@ -126,17 +132,24 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(adminServiceMethods.ByName("Digest")),
 			connect.WithClientOptions(opts...),
 		),
+		bumpRangeGeneration: connect.NewClient[v1.BumpRangeGenerationRequest, v1.BumpRangeGenerationResponse](
+			httpClient,
+			baseURL+AdminServiceBumpRangeGenerationProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("BumpRangeGeneration")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // adminServiceClient implements AdminServiceClient.
 type adminServiceClient struct {
-	membership         *connect.Client[v1.MembershipRequest, v1.MembershipResponse]
-	changeMembership   *connect.Client[v1.ChangeMembershipRequest, v1.ChangeMembershipResponse]
-	setMembers         *connect.Client[v1.SetMembersRequest, v1.ChangeMembershipResponse]
-	transferLeadership *connect.Client[v1.TransferLeadershipRequest, v1.TransferLeadershipResponse]
-	rejoin             *connect.Client[v1.RejoinRequest, v1.RejoinResponse]
-	digest             *connect.Client[v1.DigestRequest, v1.DigestResponse]
+	membership          *connect.Client[v1.MembershipRequest, v1.MembershipResponse]
+	changeMembership    *connect.Client[v1.ChangeMembershipRequest, v1.ChangeMembershipResponse]
+	setMembers          *connect.Client[v1.SetMembersRequest, v1.ChangeMembershipResponse]
+	transferLeadership  *connect.Client[v1.TransferLeadershipRequest, v1.TransferLeadershipResponse]
+	rejoin              *connect.Client[v1.RejoinRequest, v1.RejoinResponse]
+	digest              *connect.Client[v1.DigestRequest, v1.DigestResponse]
+	bumpRangeGeneration *connect.Client[v1.BumpRangeGenerationRequest, v1.BumpRangeGenerationResponse]
 }
 
 // Membership calls basisdb.admin.v1.AdminService.Membership.
@@ -169,6 +182,11 @@ func (c *adminServiceClient) Digest(ctx context.Context, req *connect.Request[v1
 	return c.digest.CallUnary(ctx, req)
 }
 
+// BumpRangeGeneration calls basisdb.admin.v1.AdminService.BumpRangeGeneration.
+func (c *adminServiceClient) BumpRangeGeneration(ctx context.Context, req *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error) {
+	return c.bumpRangeGeneration.CallUnary(ctx, req)
+}
+
 // AdminServiceHandler is an implementation of the basisdb.admin.v1.AdminService service.
 type AdminServiceHandler interface {
 	// Membership returns the configuration the node currently follows.
@@ -192,6 +210,9 @@ type AdminServiceHandler interface {
 	// Digest hashes the keys a read at a revision sees on this node, so
 	// replicas can be compared without sending their data.
 	Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error)
+	// Invalidate cached routes for an existing data range. The descriptor's
+	// bounds and replica placement stay fixed.
+	BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error)
 }
 
 // NewAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -237,6 +258,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(adminServiceMethods.ByName("Digest")),
 		connect.WithHandlerOptions(opts...),
 	)
+	adminServiceBumpRangeGenerationHandler := connect.NewUnaryHandler(
+		AdminServiceBumpRangeGenerationProcedure,
+		svc.BumpRangeGeneration,
+		connect.WithSchema(adminServiceMethods.ByName("BumpRangeGeneration")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/basisdb.admin.v1.AdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AdminServiceMembershipProcedure:
@@ -251,6 +278,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 			adminServiceRejoinHandler.ServeHTTP(w, r)
 		case AdminServiceDigestProcedure:
 			adminServiceDigestHandler.ServeHTTP(w, r)
+		case AdminServiceBumpRangeGenerationProcedure:
+			adminServiceBumpRangeGenerationHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -282,4 +311,8 @@ func (UnimplementedAdminServiceHandler) Rejoin(context.Context, *connect.Request
 
 func (UnimplementedAdminServiceHandler) Digest(context.Context, *connect.Request[v1.DigestRequest]) (*connect.Response[v1.DigestResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.Digest is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) BumpRangeGeneration(context.Context, *connect.Request[v1.BumpRangeGenerationRequest]) (*connect.Response[v1.BumpRangeGenerationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.admin.v1.AdminService.BumpRangeGeneration is not implemented"))
 }
