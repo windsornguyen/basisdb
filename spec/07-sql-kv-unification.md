@@ -113,8 +113,8 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-Every key is a tuple of typed values, encoded with the key encoding below,
-and starts with its tenant. Within a tenant, the catalog maps a database, a
+Every tenant key is a tuple of typed values, encoded with the key encoding
+below, and starts with its tenant. Within a tenant, the catalog maps a database, a
 schema and a name to a dataset:
 
 | Notation | Tuple | Holds |
@@ -135,16 +135,18 @@ and `2` are `Int`s naming the kind of key, and names are `Str`s. Every tenant
 key starts with its tenant, an `Int`, so its first byte is `01`. Cluster keys
 start with the byte `FF` instead, so they sort after every tenant and no
 tenant key can collide with them. A single-tenant
-deployment uses tenant 0. A transaction reads and writes one tenant's keys
-only.
+deployment uses tenant 0. A tenant transaction reads and writes only its own
+tenant's keys, and only cluster transactions, such as creating a tenant, read
+and write cluster keys.
 
 Putting the tenant first keeps each tenant's catalog, rows and indexes
 contiguous. Small tenants share a range in key order, and size splits spread
 them like any other keys. A tenant that grows or runs hot gets ranges of its
 own, since a split prefers the tenant boundary nearest its median
 ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), and
-placement can give those ranges dedicated nodes. A tenant's files and log
-records are sealed under its own key
+placement can give those ranges dedicated nodes. Sorted files cut frames at
+tenant boundaries and seal each tenant's frames under its own key, while log
+segments use the cluster's key until they are truncated
 ([14-storage.md](14-storage.md#encryption-at-rest)).
 
 A database and a schema each have an entry, so an empty one exists and a
@@ -267,7 +269,8 @@ do.
 
 **A tenant inside the catalog instead of first in the key.** A tenant's rows
 would interleave with every other tenant's, so a hot tenant could never get
-ranges of its own and one tenant's key could not seal a file.
+ranges of its own, and one file's frames would mix tenants with no boundary to
+seal them apart.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
