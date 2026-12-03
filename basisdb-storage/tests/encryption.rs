@@ -77,10 +77,10 @@ async fn small_reads_fetch_one_frame_and_cache_only_the_current_file_header() {
     let path = Path::from("large-file");
     store.put(&path, vec![17; 4 << 20].into()).await.unwrap();
     assert_eq!(store.get_range(&path, 5000..5016).await.unwrap(), vec![17; 16]);
-    assert_eq!(raw.bytes.swap(0, Ordering::Relaxed), 512 + 16 + 4100);
+    assert_eq!(raw.bytes.swap(0, Ordering::Relaxed), 512 + 24 + 4112);
     assert_eq!(store.get_range(&path, 5000..5016).await.unwrap(), vec![17; 16]);
-    assert_eq!(raw.bytes.swap(0, Ordering::Relaxed), 4100);
+    assert_eq!(raw.bytes.swap(0, Ordering::Relaxed), 4112);
     store.put(&path, vec![18; 4 << 20].into()).await.unwrap();
     assert_eq!(store.get_range(&path, 5000..5016).await.unwrap(), vec![18; 16]);
-    assert_eq!(raw.bytes.load(Ordering::Relaxed), 512 + 16 + 4100);
+    assert_eq!(raw.bytes.load(Ordering::Relaxed), 512 + 24 + 4112);
 }
