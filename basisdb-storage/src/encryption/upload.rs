@@ -4,7 +4,7 @@
 //===----------------------------------------------------------------------===//
 
 use async_trait::async_trait;
-use basisdb_crypto::{ClusterKey, Encoder, FileCipher};
+use basisdb_crypto::{AuthenticatedCipher, ClusterKey, Encoder};
 use object_store::path::Path;
 use object_store::{
     MultipartUpload, ObjectStore, PutMultipartOptions, PutPayload, PutResult, Result, UploadPart,
@@ -29,7 +29,7 @@ impl EncryptedUpload {
         path: &Path,
         options: PutMultipartOptions,
     ) -> Result<Self> {
-        let (cipher, header) = FileCipher::create(key).map_err(error)?;
+        let (cipher, header) = AuthenticatedCipher::create(key).map_err(error)?;
         let inner = store.put_multipart_opts(path, options).await?;
         Ok(Self {
             inner,

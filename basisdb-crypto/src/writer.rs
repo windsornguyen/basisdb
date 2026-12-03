@@ -8,7 +8,7 @@ use std::path::Path;
 
 use fs_err::File;
 
-use crate::{ClusterKey, Encoder, Error, FileCipher};
+use crate::{AuthenticatedCipher, ClusterKey, Encoder, Error};
 
 /// An append-only file writer that encrypts before bytes reach the filesystem.
 #[derive(Debug)]
@@ -21,7 +21,8 @@ pub struct Writer {
 impl Writer {
     /// Create a new file with fresh key material, or a plaintext file without a key.
     pub fn create(path: &Path, key: Option<&ClusterKey>) -> io::Result<Self> {
-        let encryption = key.map(FileCipher::create).transpose().map_err(io::Error::other)?;
+        let encryption =
+            key.map(AuthenticatedCipher::create).transpose().map_err(io::Error::other)?;
         let mut file = File::create(path)?;
         let encoder = if let Some((cipher, header)) = encryption {
             file.write_all(&header)?;

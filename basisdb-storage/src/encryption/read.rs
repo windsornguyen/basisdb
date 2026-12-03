@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use basisdb_crypto::{ClusterKey, FileCipher, HEADER_LEN, Layout, TRAILER};
+use basisdb_crypto::{AuthenticatedCipher, ClusterKey, HEADER_LEN, Layout, TRAILER};
 use bytes::Bytes;
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectMeta, ObjectStore, Result};
@@ -18,7 +18,7 @@ use super::error;
 pub struct EncryptedObject {
     store: Arc<dyn ObjectStore>,
     options: GetOptions,
-    cipher: FileCipher,
+    cipher: AuthenticatedCipher,
     layout: Layout,
     meta: ObjectMeta,
 }
@@ -58,7 +58,7 @@ impl EncryptedObject {
             async move { store.get_opts(path, options).await?.bytes().await }
         };
         let header = fetch(0..HEADER_LEN as u64).await?;
-        let cipher = FileCipher::open(key, &header).map_err(error)?;
+        let cipher = AuthenticatedCipher::open(key, &header).map_err(error)?;
         let trailer = fetch(physical - TRAILER..physical).await?;
         let layout = Layout::open(&cipher, physical, &trailer).map_err(error)?;
         let mut meta = head.meta;
@@ -112,7 +112,7 @@ mod tests {
     async fn ranges_and_copies_keep_logical_offsets() {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let key = ClusterKey::from_bytes(&[3; 32]).unwrap();
-        let (cipher, header) = FileCipher::create(&key).unwrap();
+        let (cipher, header) = AuthenticatedCipher::create(&key).unwrap();
         let plain = vec![17; 100_000];
         let mut encoder = Encoder::new(cipher);
         let mut raw = header.to_vec();

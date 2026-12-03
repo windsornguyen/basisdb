@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use basisdb_crypto::{ClusterKey, Encoder, FRAME, FileCipher, HEADER_LEN, TRAILER};
+use basisdb_crypto::{
+    AuthenticatedCipher, ClusterKey, Encoder, FRAME, HEADER_LEN, TAG_LEN, TRAILER,
+};
 use futures_util::{
     StreamExt, TryStreamExt,
     stream::{self, BoxStream},
@@ -46,7 +48,7 @@ fn logical_meta(mut meta: ObjectMeta) -> Result<ObjectMeta> {
         .checked_sub(HEADER_LEN as u64 + TRAILER)
         .ok_or_else(|| error(basisdb_crypto::Error::Corruption))?;
     let len = body
-        .checked_sub(body.div_ceil(FRAME + 4) * 4)
+        .checked_sub(body.div_ceil(FRAME + TAG_LEN as u64) * TAG_LEN as u64)
         .ok_or_else(|| error(basisdb_crypto::Error::Corruption))?;
     if (basisdb_crypto::Layout { len }).physical_len().map_err(error)? != meta.size {
         return Err(error(basisdb_crypto::Error::Corruption));
@@ -63,7 +65,7 @@ impl ObjectStore for EncryptedStore {
         payload: PutPayload,
         options: PutOptions,
     ) -> Result<PutResult> {
-        let (cipher, header) = FileCipher::create(&self.key).map_err(error)?;
+        let (cipher, header) = AuthenticatedCipher::create(&self.key).map_err(error)?;
         let mut encoder = Encoder::new(cipher);
         let mut raw = header.to_vec();
         for bytes in payload {

@@ -9,13 +9,13 @@ use std::path::Path;
 
 use fs_err::File;
 
-use crate::{ClusterKey, Error, FileCipher, HEADER_LEN, Layout, TRAILER};
+use crate::{AuthenticatedCipher, ClusterKey, Error, HEADER_LEN, Layout, TAG_LEN, TRAILER};
 
 /// A seekable file exposing plaintext offsets and bounded encrypted range reads.
 #[derive(Debug)]
 pub struct Reader {
     file: File,
-    encrypted: Option<(FileCipher, Layout)>,
+    encrypted: Option<(AuthenticatedCipher, Layout)>,
     len: u64,
     position: u64,
 }
@@ -31,8 +31,8 @@ impl Reader {
             }
             let mut header = [0; HEADER_LEN];
             file.file().read_exact_at(&mut header, 0)?;
-            let cipher = FileCipher::open(key, &header).map_err(io::Error::other)?;
-            let mut trailer = [0; 16];
+            let cipher = AuthenticatedCipher::open(key, &header).map_err(io::Error::other)?;
+            let mut trailer = [0; 8 + TAG_LEN];
             file.file().read_exact_at(&mut trailer, physical - TRAILER)?;
             let layout = Layout::open(&cipher, physical, &trailer).map_err(io::Error::other)?;
             Some((cipher, layout))
@@ -149,7 +149,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         let key = ClusterKey::from_bytes(&[3; 32]).unwrap();
-        let (cipher, header) = FileCipher::create(&key).unwrap();
+        let (cipher, header) = AuthenticatedCipher::create(&key).unwrap();
         let plain = vec![31; 2_000_017];
         let mut encoder = Encoder::new(cipher);
         let mut raw = header.to_vec();
