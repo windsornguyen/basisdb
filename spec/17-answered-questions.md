@@ -1,7 +1,8 @@
 # Answered Questions
 
-BasisDB answers hard design questions with a few primitives. Each answer
-below names the prior art and takes one of two forms:
+BasisDB answers hard design questions with a few primitives. The right
+primitives make the standard design almost no extra work. Each answer below
+names the prior art and takes one of these forms:
 
 - **Falls out.** The answer is a composition of primitives BasisDB already
   has, and it is at least as simple and as fast as the prior art.
