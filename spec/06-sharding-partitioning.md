@@ -56,33 +56,106 @@ A stale owner cannot commit after a newer fence is durable. A read at a
 timestamp requires the replica to have resolved that timestamp
 ([01-mvcc.md](01-mvcc.md#resolved-timestamps)).
 
-## Splits and Merges
+## Who Decides
 
-Ranges split when size, load, or recovery cost exceeds policy. A split:
+Ownership of a key changes only through an entry committed in the log of a
+range that owns it. A range refuses a request for a key outside the span its
+own committed state gives it, whatever a cached route says. The range
+directory is an index of those decisions, published after each commits, so a
+stale directory can delay a request but never misroute a write.
 
-1. chooses a boundary valid for the physical dialect;
-2. records child descriptors and generations transactionally;
-3. transfers state through snapshots or shared immutable files;
-4. activates routing only after both children can serve;
-5. retires the parent after stale requests are fenced.
+A range that must learn another range's decision asks that range, which
+answers only from committed entries. To answer a decision it has not yet
+committed, it first commits the opposite decision, so the answer can never
+change.
 
-Adjacent ranges may merge when their placement and physical formats are
-compatible. The merge has the same atomic routing requirement.
+| Change | Decided in | Crosses groups |
+|---|---|---|
+| Split | the splitting range's log | no |
+| Move | the moving range's log, as a membership change | no |
+| Merge | the left range's log, after the right range's fence | yes |
 
-BasisDB does not silently rewrite keys to spread a hotspot. Salting or
-repartitioning changes access behavior and requires an explicit schema or
-placement decision.
+## Splits
+
+A split is one entry in the splitting range's log, `Split { at, id, generation }`.
+Applying it at index `i`:
+
+1. The range's span becomes `[start, at)` and its generation advances.
+2. A child range with the new `id` takes `[at, end)` at the same generation. It
+   starts as its own Raft group on the same replicas, from a snapshot manifest
+   the parent writes at `i`
+   ([14-storage.md](14-storage.md#snapshots-are-manifests)), so no data is
+   copied.
+3. Each child keeps the parent's closed timestamp and watermark, and every
+   pending transaction that touches its span
+   ([08-transactions.md](08-transactions.md#failure-cases)). A transaction
+   that touches both children is pending on both, and both answer to its
+   identity.
+
+Any key is a valid boundary, since every row, document and index entry is one
+key ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)). The
+leader proposes a split when the range's data passes a size threshold, 512 MiB
+by default, at the median key of its files. The admin RPC `SplitRange` splits
+at a given key, for tests and for splitting ahead of a bulk load.
+
+## Moves
+
+A move changes where a range's replicas run, never what the range owns, so it
+is a membership change in the range's own log
+([10-consensus.md](10-consensus.md#membership-changes)):
+
+1. Add a learner on the destination node. It installs the latest snapshot
+   manifest and catches up from the log.
+2. Promote the learner to voter.
+3. Remove the replica it replaces.
+
+A range never drops below its replica count, and moves one replica at a time.
+The rebalancer moves replicas toward the nodes holding the fewest, within
+placement policy, so a node that joins fills up. A move does not change the
+range's generation, and clients find the new leader through the refusal that
+names it.
+
+## Merges
+
+A merge joins a range `R` into its left neighbor `L`. Both run in different Raft
+groups, so the right range votes and the left range decides:
+
+1. **Colocate.** Moves place a replica of `R` beside every replica of `L`, and
+   `R`'s membership stays fixed until the merge ends.
+2. **Fence.** `R` commits a write fence for merge `m` at index `i`. Writes
+   ordered after the fence are refused at apply, and reads continue. The fence
+   is `R`'s vote.
+3. **Decide.** `L` commits `Merge { m, right, fence_index }`. Applying it, each
+   replica of `L` absorbs `R`'s snapshot manifest at `i` from the replica beside
+   it, waiting until that replica has applied through `i`. `L`'s span becomes
+   `[L.start, R.end)` and its generation advances. It takes the larger closed
+   timestamp and `R`'s pending transactions.
+4. **Retire.** `R` asks `L` for the decision. If `Merge { m }` committed, `R`
+   retires, and its replicas are collected once no manifest names their files.
+   If `L` committed `AbortMerge { m }` first, `R` releases its fence and serves
+   again.
+
+`Merge { m }` and `AbortMerge { m }` share one log, so whichever commits first
+decides, and applying the other is a no-op. A merge is proposed when two
+neighbors together hold less than half the split threshold and share a
+placement policy.
 
 ## Range Directory
 
-The range directory maps a physical-dialect key to its current range
-descriptor. Directory records are versioned, replicated metadata.
+Range 0 holds the directory: one descriptor per range under `meta/`, keyed by
+the range's exclusive end key, with the unbounded last range at the end. A
+change publishes its new descriptors after its decision commits, comparing
+the previous generation so two changes to one range cannot both publish.
 
-Clients and nodes may cache records. A stale route returns the current
-generation and destination. The caller retries the same idempotent operation.
+Nodes and clients cache descriptors. A keyed request carries
+`basisdb-range: <id>/<generation>`. A range whose committed generation or span
+differs refuses it before proposing anything, with the current descriptor, and
+the caller refreshes and retries the same idempotent operation.
 
-Directory availability must not depend on one unreplicated process. The root
-metadata set remains small and strongly replicated.
+One directory range serves up to about 100,000 ranges, so with the default
+split threshold a cluster holds about 50 TB. Past that, range 0 splits into
+metadata ranges and a root range indexes them, keyed by end key the same way,
+so no key changes.
 
 ## Placement Policy
 
@@ -137,6 +210,15 @@ BasisDB can respond to a hotspot by:
 - requesting an explicit repartitioning change.
 
 The system reports which action it selected and why.
+
+## Properties
+
+| Invariant | Property | Where | Status |
+|---|---|---|---|
+| Who decides | Every key has exactly one owning range at every revision | cluster driver | pending |
+| Splits | A split loses and duplicates no key | `basisdb-node` property | pending |
+| Merges | A merge either completes or leaves both ranges serving | cluster driver | pending |
+| Range Directory | A stale route is refused, never served | cluster driver | pending |
 
 ## Tests
 
