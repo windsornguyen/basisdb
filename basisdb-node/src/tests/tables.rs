@@ -242,3 +242,56 @@ async fn wait_for_rows(cluster: &Cluster, node: usize) -> Result<()> {
     })
     .await
 }
+
+/// HTTP reads return the SQL columns and text cells from row and document tables.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_http_rows_follow_sql_within_requested_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cluster = Cluster::start(dir.path(), 8192).await?;
+    let nodes = [0, 1, 2];
+    let leader = wait_for_cluster_leader(&cluster.runtimes, &nodes).await?;
+    let api = &*cluster.apis[leader];
+    for statement in parse(
+        "CREATE TABLE \"select\" (id bigint PRIMARY KEY, label text, yes boolean); \
+         INSERT INTO \"select\" VALUES (9007199254740993, NULL, true), (9007199254740994, 'second', false);",
+    )? {
+        execute(api, &statement).await?;
+    }
+    let session = register_session(&cluster, &nodes).await?;
+    let documents = "{\"n\":4}\n".repeat(201);
+    let (_, status, body) =
+        deliver(&cluster, &nodes, "POST", &ingest_path(session, 1), &documents).await?;
+    assert_eq!(200, status, "{body}");
+    for (path, expected) in [
+        (
+            "/v1/tables/select/rows?limit=1",
+            serde_json::json!({"columns":["id","label","yes"],"rows":[["9007199254740993",null,"t"]]}),
+        ),
+        (
+            "/v1/tables/docs/rows?limit=1",
+            serde_json::json!({"columns":["data"],"rows":[["{\"n\":4}"]]}),
+        ),
+    ] {
+        let (_, status, body) = deliver(&cluster, &nodes, "GET", path, "").await?;
+        assert_eq!(200, status, "{body}");
+        assert_eq!(expected, serde_json::from_str::<serde_json::Value>(&body)?);
+    }
+    for (path, count) in [("/v1/tables/docs/rows", 20), ("/v1/tables/docs/rows?limit=200", 200)] {
+        let (_, status, body) = deliver(&cluster, &nodes, "GET", path, "").await?;
+        assert_eq!(200, status, "{body}");
+        let page: basisdb_sql::catalog::TableRows = serde_json::from_str(&body)?;
+        assert_eq!(count, page.rows.len());
+    }
+    for (path, expected) in [
+        ("/v1/tables/missing/rows", 404),
+        ("/v1/tables/docs/rows?limit=0", 400),
+        ("/v1/tables/docs/rows?limit=201", 400),
+        ("/v1/tables/docs/rows?limit=-1", 400),
+        ("/v1/tables/docs/rows?other=1", 400),
+        ("/v1/tables/bad%22name/rows", 400),
+    ] {
+        let (_, status, body) = deliver(&cluster, &nodes, "GET", path, "").await?;
+        assert_eq!(expected, status, "{path}: {body}");
+    }
+    Ok(())
+}

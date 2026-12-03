@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use basisdb_columnar::exec::ExecError;
 use basisdb_columnar::segment::Segment;
 use basisdb_mvcc::Value;
+use bytes::BytesMut;
 use futures::{Sink, stream};
 use pgwire::api::auth::cleartext::CleartextPasswordAuthStartupHandler;
 use pgwire::api::auth::{
@@ -28,10 +29,13 @@ use pgwire::api::store::PortalStore;
 use pgwire::api::{ClientInfo, ClientPortalStore, NoopHandler, PgWireServerHandlers, Type};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
-use sqlparser::ast::Statement;
+use pgwire::types::ToSqlText;
+use postgres_types::{IsNull, ToSql};
+use sqlparser::ast::{Ident, Statement};
 use tokio::net::TcpListener;
 
 use crate::Error;
+use crate::catalog::TableRows;
 use crate::kv::{Kv, KvError};
 use crate::logical::LType;
 use crate::rows::RowError;
@@ -305,25 +309,97 @@ fn encode(
     let mut encoder = DataRowEncoder::new(Arc::clone(fields));
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        for (value, field) in row.iter().zip(fields.iter()) {
-            match value {
-                Value::Null => encoder.encode_field(&None::<i64>)?,
-                // `->>` on a JSON boolean is the text `true`, not Postgres's `t`.
-                Value::Bool(b) if *field.datatype() == Type::TEXT => {
-                    encoder.encode_field(&b.to_string())?;
-                }
-                Value::Bool(b) => encoder.encode_field(b)?,
-                Value::Int(n) => encoder.encode_field(n)?,
-                Value::Float(x) => encoder.encode_field(&x.get())?,
-                Value::Str(s) => encoder.encode_field(s)?,
-                other => {
-                    return Err(ServeError::Rows(RowError::Unsupported(format!(
-                        "sending {other:?} as a SQL value"
-                    ))));
-                }
-            }
-        }
+        encode_row(&mut encoder, fields, row)?;
         out.push(encoder.take_row());
     }
     Ok(out)
+}
+
+/// Both wire formats use the Postgres text conversion for each SQL field.
+trait FieldSink {
+    fn push<T: ToSql + ToSqlText>(&mut self, value: &T, field: &FieldInfo) -> PgWireResult<()>;
+}
+
+impl FieldSink for DataRowEncoder {
+    fn push<T: ToSql + ToSqlText>(&mut self, value: &T, _: &FieldInfo) -> PgWireResult<()> {
+        self.encode_field(value)
+    }
+}
+
+impl FieldSink for Vec<Option<String>> {
+    fn push<T: ToSql + ToSqlText>(&mut self, value: &T, field: &FieldInfo) -> PgWireResult<()> {
+        let mut buf = BytesMut::new();
+        let cell = match value.to_sql_text(field.datatype(), &mut buf, field.format_options())? {
+            IsNull::Yes => None,
+            IsNull::No => Some(
+                String::from_utf8(buf.into()).map_err(|e| PgWireError::ApiError(Box::new(e)))?,
+            ),
+        };
+        self.push(cell);
+        Ok(())
+    }
+}
+
+fn encode_row(
+    sink: &mut impl FieldSink,
+    fields: &[FieldInfo],
+    row: &[Value],
+) -> Result<(), ServeError> {
+    if row.len() != fields.len() {
+        return Err(ServeError::Rows(RowError::Corrupt(format!(
+            "result row has {} cells for {} columns",
+            row.len(),
+            fields.len()
+        ))));
+    }
+    for (value, field) in row.iter().zip(fields.iter()) {
+        match value {
+            Value::Null => sink.push(&None::<i64>, field)?,
+            // `->>` on a JSON boolean is the text `true`, not Postgres's `t`.
+            Value::Bool(b) if *field.datatype() == Type::TEXT => {
+                sink.push(&b.to_string(), field)?;
+            }
+            Value::Bool(b) => sink.push(b, field)?,
+            Value::Int(n) => sink.push(n, field)?,
+            Value::Float(x) => sink.push(&x.get(), field)?,
+            Value::Str(s) => sink.push(s, field)?,
+            other => {
+                return Err(ServeError::Rows(RowError::Unsupported(format!(
+                    "sending {other:?} as a SQL value"
+                ))));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads a named table through the same SELECT executor as the SQL listener.
+pub async fn read_table<D: Catalog + Kv>(
+    db: &D,
+    name: &str,
+    limit: u32,
+) -> Result<TableRows, ServeError> {
+    let ident = Ident::with_quote('"', name);
+    let statements =
+        crate::parse(&format!("SELECT * FROM {ident} LIMIT {limit}")).map_err(Error::from)?;
+    let [statement @ Statement::Query(_)] = statements.as_slice() else {
+        return Err(ServeError::Rows(RowError::Unsupported(
+            "table read must be one SELECT".into(),
+        )));
+    };
+    let Output::Rows { columns, rows } = session::execute(db, statement).await? else {
+        return Err(ServeError::Rows(RowError::Unsupported(
+            "table read returned no result set".into(),
+        )));
+    };
+    let fields = fields(&columns);
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let mut cells = Vec::with_capacity(row.len());
+            encode_row(&mut cells, &fields, row)?;
+            Ok::<_, ServeError>(cells)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(TableRows { columns: columns.into_iter().map(|(name, _)| name).collect(), rows })
 }

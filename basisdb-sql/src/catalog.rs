@@ -54,24 +54,55 @@ impl TableSchema {
 }
 
 /// A queryable table and its SQL columns.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CatalogTable {
-    name: String,
-    kind: TableKind,
-    columns: Vec<CatalogColumn>,
+    pub name: String,
+    pub kind: TableKind,
+    pub columns: Vec<CatalogColumn>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum TableKind {
+pub enum TableKind {
     Rows,
     Documents,
 }
 
-#[derive(Debug, Serialize)]
-struct CatalogColumn {
-    name: String,
-    data_type: String,
+#[derive(Debug, Deserialize, Serialize)]
+pub struct CatalogColumn {
+    pub name: String,
+    pub data_type: String,
+}
+
+impl TableKind {
+    /// The name used in the HTTP catalog.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rows => "rows",
+            Self::Documents => "documents",
+        }
+    }
+}
+
+/// Rows returned by a table read, as ordered Postgres text cells.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TableRows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+/// Number of rows returned by a read without an explicit limit.
+pub const DEFAULT_ROW_LIMIT: u32 = 20;
+/// Largest number of rows the HTTP table read can return.
+pub const MAX_ROW_LIMIT: u32 = 200;
+
+/// Row and document table names fit in a single URL segment.
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let first = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
+    first
+        && name.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The tables SELECT can resolve. As in SELECT, a document table shadows a

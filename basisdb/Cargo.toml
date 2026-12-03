@@ -19,6 +19,7 @@ workspace = true
 
 [dependencies]
 basisdb-core = { workspace = true }
+basisdb-sql = { workspace = true }
 basisdb-node = { workspace = true }
 basisdb-storage = { workspace = true }
 dedalus-raft = { workspace = true }

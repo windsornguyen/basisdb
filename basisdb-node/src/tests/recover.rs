@@ -37,6 +37,7 @@ async fn invariant_recover_restarts_a_cluster_from_one_survivor() -> Result<()> 
         config.auth = ClientAuth::Token {
             client: TokenDigest::of(CLIENT.as_bytes()),
             admin: TokenDigest::of(ADMIN.as_bytes()),
+            readers: std::collections::BTreeMap::new(),
         };
         if let Durability::Rollback(rollback) = &mut config.durability {
             rollback.admin_token = Some(AdminToken::new(ADMIN)?);

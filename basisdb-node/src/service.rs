@@ -179,14 +179,28 @@ pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let kv = KvServiceExt::register(api.clone(), ConnectRouter::new());
     let connect = AdminServiceExt::register(api.clone(), kv);
     let auth = Arc::new(api.ranges.first().runtime.config().auth.clone());
-    // Routes added after the layer, the health and readiness probes, need no token.
+    // Row reads have their own grant. Health and readiness are public probes.
     AxumRouter::new()
         .route("/v1/tables", get(crate::ingest::list))
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
         .route("/v1/tables/{name}/count", get(crate::ingest::count))
         .route("/metrics", get(crate::metrics::metrics))
         .fallback_service(connect.into_axum_service())
-        .layer(from_fn_with_state(auth, crate::token::require_token))
+        .layer(from_fn_with_state(auth.clone(), crate::token::require_token))
+        .route(
+            "/v1/tables/{name}/rows",
+            get(crate::ingest::rows)
+                .layer(from_fn_with_state(auth, crate::token::require_table_reader)),
+        )
+        .route(
+            "/openapi.json",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    include_str!("../openapi.json"),
+                )
+            }),
+        )
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(crate::metrics::readyz))
         .with_state(api)

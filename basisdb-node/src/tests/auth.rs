@@ -18,6 +18,7 @@ use crate::range::Ranges;
 use crate::service::{KvApi, kv_app};
 use crate::token::{ClientAuth, TokenDigest};
 
+const READER: &str = "events-reader";
 const CLIENT: &str = "client-token";
 const ADMIN: &str = "admin-token";
 const STATUS: &str = "/basisdb.kv.v1.KvService/Status";
@@ -62,6 +63,43 @@ async fn invariant_each_route_accepts_only_its_token() -> Result<()> {
     assert!(![401, 403].contains(&status), "the client token reaches the table routes");
     assert_eq!(200, request_with(http, "GET", "/healthz", "", "")?.0);
 
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+/// A reader can inspect only its named table, including when a client creates it after startup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_reader_token_grants_one_table_read() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (http, sql, tasks) = serve(dir.path()).await?;
+    let call = |method, path, token, body| request_with(http, method, path, &bearer(token), body);
+    let (status, body) = call("POST", "/basisdb.kv.v1.KvService/RegisterSession", CLIENT, "{}")?;
+    assert_eq!(200, status, "{body}");
+    let session: serde_json::Value = serde_json::from_str(&body)?;
+    let Some(id) = session["clientId"].as_str() else { bail!("session has no ID") };
+    let path = format!("/v1/tables/events/ingest?client_id={id}&sequence=1");
+    let (status, body) = call("POST", &path, CLIENT, r#"{"id":1}"#)?;
+    assert_eq!(200, status, "{body}");
+    let (status, body) = call("GET", "/v1/tables/events/rows", READER, "")?;
+    assert_eq!(200, status, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!({"columns":["data"],"rows":[[r#"{"id":1}"#]]})
+    );
+    for (method, path) in [
+        ("GET", "/v1/tables/other/rows"),
+        ("GET", TABLES),
+        ("GET", COUNT),
+        ("POST", &path),
+        ("POST", RANGE),
+        ("POST", MEMBERSHIP),
+    ] {
+        assert_eq!(403, call(method, path, READER, "")?.0, "{method} {path}");
+    }
+    let denied = tokio::task::spawn_blocking(move || login(sql, READER)).await??;
+    assert!(contains(&denied, b"C28P01"));
     for task in tasks {
         task.abort();
     }
@@ -201,6 +239,7 @@ async fn serve(
     config.auth = ClientAuth::Token {
         client: TokenDigest::of(CLIENT.as_bytes()),
         admin: TokenDigest::of(ADMIN.as_bytes()),
+        readers: [("events".to_owned(), TokenDigest::of(READER.as_bytes()))].into(),
     };
     let (ranges, runtime, _) = Ranges::open_first(&config).await?;
     let driver = tokio::spawn(runtime.clone().run());
