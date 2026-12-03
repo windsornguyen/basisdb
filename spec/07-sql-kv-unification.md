@@ -113,23 +113,30 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-Every key starts with its tenant, and within a tenant the catalog maps a
-database, a schema and a name to a dataset:
+Every key is a tuple of typed values, encoded with the key encoding below,
+and starts with its tenant. Within a tenant, the catalog maps a database, a
+schema and a name to a dataset:
 
-| Key | Holds |
-|---|---|
-| `t/<tenant>/c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
-| `t/<tenant>/c/next` | The tenant's next dataset id |
-| `t/<tenant>/d/<id>/c` | The dataset's description |
-| `t/<tenant>/d/<id>/r/<primary key>` | One row or document |
-| `t/<tenant>/d/<id>/i/<index id>/<index key>` | One index entry |
-| `sys/tenants/<name>` | `{ id: Int }`, a tenant's id |
-| `sys/tenants/next` | The next tenant id to allocate |
+| Notation | Tuple | Holds |
+|---|---|---|
+| `t/<tenant>/next` | `(tenant, 0)` | The tenant's next dataset id |
+| `t/<tenant>/c/<database>` | `(tenant, 1, database)` | `{}`, the database exists |
+| `t/<tenant>/c/<database>/<schema>` | `(tenant, 1, database, schema)` | `{}`, the schema exists |
+| `t/<tenant>/c/<database>/<schema>/<name>` | `(tenant, 1, database, schema, name)` | `{ id: Int }`, the dataset's id |
+| `t/<tenant>/d/<id>` | `(tenant, 2, id)` | The dataset's description |
+| `t/<tenant>/d/<id>/r/<primary key>` | `(tenant, 2, id, 0, primary key...)` | One row or document |
+| `t/<tenant>/d/<id>/i/<index id>/<index key>` | `(tenant, 2, id, index id, index key...)` | One index entry, with index ids from 1 |
+| `sys/tenants/next` | `FF`, then `(0)` | The next tenant id |
+| `sys/tenants/<name>` | `FF`, then `(1, name)` | `{ id: Int }`, a tenant's id |
 
-`<tenant>`, `<id>` and `<index id>` are big-endian `u64`s, and `<database>`,
-`<schema>` and `<name>` use the text encoding below, so any identifier is one
-segment. A single-tenant deployment uses tenant 0. A transaction reads and
-writes one tenant's keys only.
+The notation is how keys are written in docs, logs and debug output. The
+tuple is what is stored: `tenant`, `id` and `index id` are `Int`s, `0`, `1`
+and `2` are `Int`s naming the kind of key, and names are `Str`s. Every tenant
+key starts with its tenant, an `Int`, so its first byte is `01`. Cluster keys
+start with the byte `FF` instead, so they sort after every tenant and no
+tenant key can collide with them. A single-tenant
+deployment uses tenant 0. A transaction reads and writes one tenant's keys
+only.
 
 Putting the tenant first keeps each tenant's catalog, rows and indexes
 contiguous. Small tenants share a range in key order, and size splits spread
@@ -138,15 +145,17 @@ own, since a split prefers the tenant boundary nearest its median
 ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), and
 placement can give those ranges dedicated nodes. A tenant's files and log
 records are sealed under its own key
-([14-storage.md](14-storage.md#encryption-at-rest)), and the cluster's own
-keys under `sys/` stay apart from every tenant.
-Creating a dataset reads `c/next`, writes the incremented value and the
-catalog entry, and compares that the tenant's `c/next` and the entry are
-unchanged. Ids
-are never reused, so dropping a dataset and creating another under its name
-never mixes their histories, and renaming a dataset changes only its catalog
-entry. A dataset's description, rows and indexes share one prefix, so a write
-that checks its description usually stays in one range.
+([14-storage.md](14-storage.md#encryption-at-rest)).
+
+A database and a schema each have an entry, so an empty one exists and a
+dataset is created only inside an existing schema. Creating a dataset reads
+the tenant's next id, writes the incremented value and the catalog entry,
+and compares that the next id, the catalog entry and the schema entry are
+unchanged, so a concurrent `DROP SCHEMA` and `CREATE TABLE` cannot both
+commit. Ids are never reused, so dropping a dataset and creating another
+under its name never mixes their histories, and renaming a dataset changes
+only its catalog entry. A dataset's description, rows and indexes share one
+prefix, so a write that checks its description usually stays in one range.
 
 A description is a `Map`:
 
@@ -186,7 +195,7 @@ components:
 
 | Tag | Value | Encoding |
 |---|---|---|
-| `01` | `Int` | Sign bit flipped, big-endian |
+| `01` | `Int` | One header byte that orders by sign and length, then the fewest big-endian bytes, so 0 to 109 take the header byte alone and any `i64` takes at most nine bytes |
 | `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
 | `03` | `Bool` | One byte |
 | `04` | `Bytes` | As `Str` |
@@ -241,6 +250,24 @@ needs its own cross-dialect property.
 dataset's keys to one dialect and to its current name. A rename then
 rewrites every key, and a dropped table's history mixes with a new table of
 the same name. A numeric dataset id under a neutral catalog avoids both.
+
+**Readable key prefixes.** Strings such as `t/<tenant>/d/<id>/r/` with
+fixed 8-byte ids cost about 27 bytes before the primary key, which doubles a
+small key in memory, in the log and on the wire. A tuple of typed values
+needs one encoding rule for the whole key, and its small integers take two
+bytes each, so a row's prefix costs about eight. The readable notation
+survives in docs and debug output. Sorted files compress shared prefixes, so
+the saving is mostly in memory and in the log.
+
+**Fixed-width integers in keys.** Eight bytes per integer keep the encoding
+trivial but spend seven bytes on the tenant, dataset and index ids every
+key carries, and on most integer primary keys. The variable-length encoding
+keeps byte order equal to numeric order, as CockroachDB's ordered varints
+do.
+
+**A tenant inside the catalog instead of first in the key.** A tenant's rows
+would interleave with every other tenant's, so a hot tenant could never get
+ranges of its own and one tenant's key could not seal a file.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
