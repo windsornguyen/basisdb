@@ -8,16 +8,17 @@
 # spec sentence nobody tests turns the build red. CI runs it from the
 # repository root, and so can a person. Each spec's Properties table has the
 # columns Invariant, Property, Where and Status. A row whose status is
-# `checked` must have its exact property name in a test. Any other status
-# names the issue that will add the test, and the row is only listed.
+# `checked` must have its whole property name in a test, as a quoted string
+# or a `Property: <name>.` doc line. Any other status is only listed.
 set -euo pipefail
 
 # The specs whose Properties tables the script reads.
 readonly -a SPECS=(spec/*.md)
 
-# Where tests live: the cluster driver and every Rust source. The specs and
-# docs name every property themselves, so they never count as tests.
-readonly -a TEST_PATHS=(tests ':(glob)**/*.rs')
+# Where tests live: the cluster driver's Python and shell, and every Rust
+# source. Documentation, the specs and tests/README.md included, names every
+# property itself, so it never counts as a test.
+readonly -a TEST_PATHS=(':(glob)tests/**/*.py' ':(glob)tests/**/*.sh' ':(glob)**/*.rs')
 
 # The heading that opens a spec's table, and the status that requires a test.
 readonly TABLE_HEADING='## Properties'
@@ -54,9 +55,11 @@ property_rows() {
   done < "$1"
 }
 
-# Whether some test names the property $1 verbatim.
+# Whether some test names the whole property $1: as a quoted string, as the
+# driver reports it, or as a Rust test's `Property:` doc line. A longer name
+# that starts with $1 is a different property and does not count.
 is_tested() {
-  git grep -qF -- "$1" -- "${TEST_PATHS[@]}"
+  git grep -qF -e "\"$1\"" -e "Property: $1." -- "${TEST_PATHS[@]}"
 }
 
 # Sort every listed property: a checked one with no test is missing, and any
