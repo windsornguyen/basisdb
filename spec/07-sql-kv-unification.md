@@ -25,9 +25,9 @@ dialect is shared.
 A dialect owns the first two levels. Everything from the transaction level
 down is shared, and no dialect adds a private format below it.
 
-Writes always lower to transactions. Reads lower to scans at one snapshot,
-which may run a dialect's filters and decomposable aggregates at each range,
-or read a projection that is fresh at that snapshot.
+Writes always lower to transactions. Reads lower to key and range scans at
+one snapshot, or to a projection that is fresh at that snapshot, and the
+dialect evaluates its filters and aggregates over what they return.
 
 ## The Core Model
 
@@ -39,7 +39,8 @@ Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map | Decimal
 
 `Map` keys are strings, kept sorted. `Bytes` holds byte data and nothing
 else. `Decimal` is an exact, arbitrary-precision decimal that is always
-finite. Each variant has a fixed tag in the wire and storage codecs, and new
+finite and keeps its scale, so `1.00` stays `1.00` while comparing equal to
+`1`. Each variant has a fixed tag in the wire and storage codecs, and new
 variants only append tags.
 
 `Value` also has a derived order, variant first and then contents. Only
@@ -58,10 +59,11 @@ find nothing. Absent is not `Null`.
 A transaction is a set of compares, a success branch and a failure branch
 ([08-transactions.md](08-transactions.md#transaction-shapes)). Compares are
 preconditions on the whole transaction, never row filters. An operation is a
-put, a range delete, an atomic mutation, a blind delta on bytes
+put, a range delete, an atomic mutation, a blind delta
 ([01-mvcc.md](01-mvcc.md#blind-deltas)), or a range read. A compare targets a
-key's create version, mod version or version count, its whole value, or one
-field of its value by path.
+key's create version, mod version or version count, its whole value, one
+field of its value by path, or "unchanged since `s`" over a key range, which
+counts deletes ([08-transactions.md](08-transactions.md#transaction-shapes)).
 
 ### Compare Semantics
 
@@ -71,14 +73,15 @@ A value compare evaluates `stored <op> target` with these rules:
    pairing, compare as numbers, exactly. An `i64` above 2^53 is never rounded
    through `f64`, and `-0.0` equals `+0.0`. Every NaN equals every other NaN
    and orders above `+Infinity`, as in Postgres.
-2. **Other same variants compare by contents.** Strings compare bytewise,
-   which is Postgres's `C` collation. Lists and maps support only `Equal` and
-   `NotEqual`, applying these rules to each element.
+2. **Other same variants compare by contents.** Strings and bytes compare
+   bytewise, which for strings is Postgres's `C` collation, and `false` orders
+   below `true`. `Null`, lists and maps support only `Equal` and `NotEqual`,
+   applying these rules to each element.
 3. **Equality across types is defined.** Values of two variants that are not
    both numeric are unequal. `Null` equals only `Null`.
-4. **Ordering across types is refused.** `Greater` or `Less` between two
-   variants that are not both numeric, or between lists or maps, refuses the
-   whole transaction with a typed error naming both types. Every replica
+4. **Ordering across types is refused.** Any ordering operator between two
+   variants that are not both numeric, or on `Null`, lists or maps, refuses
+   the whole transaction with a typed error naming both types. Every replica
    evaluates the same refusal at apply, and the transaction writes nothing.
 5. **Absent fails every compare.** A path that finds nothing makes the
    compare false, whatever the operator.
@@ -111,44 +114,74 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-The catalog maps a schema and a name to a dataset:
+The catalog maps a database, a schema and a name to a dataset:
 
 | Key | Holds |
 |---|---|
-| `c/<schema>/<name>` | `{ id: Int }`, the dataset's id |
+| `c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
+| `c/next` | The next dataset id to allocate |
 | `d/<id>/c` | The dataset's description |
 | `d/<id>/r/<primary key>` | One row or document |
-| `d/<id>/i/<index>/<index key>` | One index entry |
+| `d/<id>/i/<index id>/<index key>` | One index entry |
 
-A dataset id is allocated once and never reused, so dropping a dataset and
-creating another under its name never mixes their histories, and renaming a
-dataset changes only its catalog entry. A dataset's description, rows and
-indexes share one prefix, so a write that checks its description usually
-stays in one range.
+`<database>`, `<schema>` and `<name>` use the text encoding below, so any
+identifier is one segment. `<id>` and `<index id>` are big-endian `u64`s.
+Creating a dataset reads `c/next`, writes the incremented value and the
+catalog entry, and compares that `c/next` and the entry are unchanged. Ids
+are never reused, so dropping a dataset and creating another under its name
+never mixes their histories, and renaming a dataset changes only its catalog
+entry. A dataset's description, rows and indexes share one prefix, so a write
+that checks its description usually stays in one range.
 
-A description is a `Map` in dialect-neutral terms:
+A description is a `Map`:
 
 ```text
-{ kind: Str, primary_key: [Str], columns: [ { name: Str, type: Str, not_null: Bool } ] }
+{
+  kind: Str,
+  primary_key: [Str],
+  next_field: Int,
+  columns: [ { name: Str, field: Str, type: Str, not_null: Bool,
+               added_at: Int?, default: Value?, dialect: Map? } ],
+  indexes: [ { id: Int, columns: [Str], unique: Bool } ],
+}
 ```
 
-`kind` is `table` or `documents`. A column's `type` is one of `bool`, `int`,
-`float`, `decimal`, `text`, `bytes`, `timestamp`, `date`, `time`, `interval`,
-`uuid` or `json`. A dialect maps its own type names onto these, and any
-dialect can read any dataset through its description. A `documents` dataset
-has one column, `data` of type `json`, and holds documents whose shape may
-change from row to row.
+`kind` is `table` or `documents`, and other dialects add kinds as they need
+them. A row stores each column under its `field`, a key that never changes
+and is never reused: renaming a column changes only `name`, and dropping one
+retires its field. A column added after rows exist records `added_at`, the
+revision that added it, and its `default`, and a row last written before
+`added_at` that lacks the field reads the default.
 
-A primary key encodes so that byte order is value order. Each column of the
-key writes a type tag and then its value, so a composite key is the
-concatenation of its columns:
+A column's `type` is one of `bool`, `int`, `float`, `decimal`, `text`,
+`bytes`, `timestamp`, `date`, `time`, `interval`, `uuid` or `json`, or
+`list<T>` for one of them. Any dialect reads any dataset through these types.
+`dialect` holds what only the creating dialect needs, such as SQL's exact type
+and its modifiers, and other dialects ignore it.
 
-- **Integer:** tag `01`, then the value with its sign bit flipped, big-endian.
-- **Text:** tag `02`, then the bytes with each NUL escaped as `00 FF`, then
-  `00 01`, which sorts below every escaped byte.
+A `documents` dataset holds documents whose shape may change from one to the
+next. Each is stored whole as the row's value, and its `primary_key` names
+its key fields, or is empty for a random row id.
 
-A dataset with no primary key gets a random 128-bit row id. Other key types
-gain tags as dialects need them.
+A key encodes so that byte order is value order. Each component writes a tag
+and then its value, so a composite key is the concatenation of its
+components:
+
+| Tag | Value | Encoding |
+|---|---|---|
+| `01` | `Int` | Sign bit flipped, big-endian |
+| `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
+| `03` | `Bool` | One byte |
+| `04` | `Bytes` | As `Str` |
+| `05` | `Float` | IEEE bits, sign flipped for positives and all bits for negatives, NaN last |
+| `06` | `Decimal` | Order-preserving sign, exponent and digits |
+| `FF` | `Null` | Nothing, so `NULL` sorts last |
+
+A dataset with no primary key gets a random 128-bit row id. A non-unique
+index key, and a unique index key containing `NULL`, ends with the row's
+primary key. A unique index key without `NULL` holds the primary key as its
+value, so a second row with the same key finds it taken. Lists, maps and
+`json` values cannot be keys.
 
 ## Physical Projections
 
@@ -172,6 +205,7 @@ test that names it.
 | Contract 1 | A row written in one dialect reads the same in every dialect | cluster driver | checked |
 | Contract 1 | SQL stores rows as typed maps | `basisdb-sqltest` property | checked |
 | Contract 2 | One name names one dataset | cluster driver | ENG-1200 |
+| Catalog | A renamed column keeps its values | `basisdb-sqltest` property | pending |
 | Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
 | Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |

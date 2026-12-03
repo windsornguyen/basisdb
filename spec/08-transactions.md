@@ -57,15 +57,20 @@ when such applications need it.
 A **compare-and-branch transaction** holds compares, a success branch and a
 failure branch. If every compare holds, the success branch runs, otherwise the
 failure branch. A compare tests every live key in a key range against a
-target: a value, a create timestamp, a mod timestamp, a version count, or
-"unchanged since `s`", which holds when no version of any key in the range has
-a timestamp in `(s, t]`. Only this transaction can write at `t` in the range,
+target: a value, a create timestamp, a mod timestamp or a version count. A key
+that is absent has create and mod timestamp 0 and version count 0. The compare
+"unchanged since `s`" instead covers every version in the range, deletes and
+range deletes included, and holds when none has a timestamp in `(s, t]`. Only this transaction can write at `t` in the range,
 so the compare sees the writes of every other transaction. An operation is a put, a range delete, an atomic
 mutation, or a range read that sees the branch's earlier operations. A branch
 writes each key at most once.
 
-Writes depend on reads only through compares, so a range needs one bit from
-every other participant, never their values.
+Writes depend on reads only through compares, so a range needs one answer
+from every other participant, never their values. An answer is a bit, or a
+typed refusal when a compare cannot be evaluated
+([07-sql-kv-unification.md](07-sql-kv-unification.md#compare-semantics)). Any
+refusal aborts the attempt on every participant, which then writes nothing,
+and the client receives the refusal.
 
 - A **one-shot** transaction arrives whole. It is single-range when every key
   it compares, reads or writes lies in one range, otherwise cross-range.
@@ -85,9 +90,10 @@ A definite refusal ends an attempt. The retry is a new attempt with a new
 identity and a new timestamp. A client session deduplicates retries of one
 logical request across attempts.
 
-The node that receives a request owns its retries. It retries admission
-refusals and a range's leader moving, until the request's deadline, so a
-client never sees them. A failed compare is an answer, never a retry: it
+The node that receives a request owns its retries, until the request's
+deadline, so a client never sees them. After a leader moves it resends the
+same attempt, which the identity deduplicates. After an admission refusal it
+starts a new attempt. A failed compare is an answer, never a retry: it
 chooses the failure branch. Each dialect decides what reaches its client, as
 SQL does in [16-sql.md](16-sql.md#transactions).
 
