@@ -63,7 +63,8 @@ create timestamp, a mod timestamp or a version count. An absent key has
 create and mod timestamp 0 and version count 0, and fails every value
 compare. A range compare tests every live key in a range against a target and
 holds when the range has none. The compare "unchanged since `s`" covers every
-version in a range instead, deletes and range deletes included, and holds
+version in a range instead, deletes and range deletes included, refuses with
+`Compacted` when `s` lies below the range's watermark, and otherwise holds
 when none has a timestamp in `(s, t]`. A delete of a key that had no live
 version is not a change. Only this transaction can write at `t` in the range,
 so the compare sees the writes of every other transaction. An operation is a put, a range delete, an atomic
@@ -74,8 +75,8 @@ Writes depend on reads only through compares, so a range needs one answer
 from every other participant, never their values. An answer is a bit, or a
 typed refusal when a compare cannot be evaluated
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#compare-semantics)). Any
-refusal aborts the attempt on every participant, which then writes nothing,
-and the client receives the refusal.
+such refusal makes the outcome a refusal: no participant writes anything, and
+the client receives it.
 
 - A **one-shot** transaction arrives whole. It is single-range when every key
   it compares, reads or writes lies in one range, otherwise cross-range.
@@ -93,10 +94,10 @@ Ranges record admissions and outcomes by identity, so a repeated `Admit` or
 
 The node that receives a request owns its retries, until the request's
 deadline, so a client never sees them. After a leader moves it resends the
-same attempt, which the identity deduplicates. After an admission refusal it
-resolves the attempt through the status query, and starts a new attempt, with
-a new identity and timestamp, only once the old one is known not to commit,
-so a request never applies twice. A client session deduplicates retries of
+same attempt, which the identity deduplicates. After an admission refusal other than `Compacted`, which returns to the
+caller at once, it resolves the attempt through the status query and starts a
+new attempt, with a new identity and timestamp, only once the old one is known
+not to commit, so a request never applies twice. A client session deduplicates retries of
 one logical request across attempts. A failed compare is an answer, never a
 retry: it chooses the failure branch. Each dialect decides what reaches its client, as
 SQL does in [16-sql.md](16-sql.md#transactions).
@@ -171,14 +172,15 @@ leader changes and snapshot installs.
    branches' operations for that range.
 4. **Decide admission.** Each leader proposes an admission entry, and every
    replica decides it at apply ([Admission](#admission)). The leader replies
-   `Admitted`, `Late { closed }`, `Duplicate` or `Future`.
+   `Admitted`, `Late { closed }`, `Duplicate`, `Future` or `Compacted`.
 5. **Abort on a refusal.** If any participant refused, the attempt aborted.
    The coordinator sends `Decide { id, aborted }` to the participants that
-   admitted it and retries as a new attempt
-   ([Admission Lead](#admission-lead)).
+   admitted it and, unless a participant answered `Compacted`, retries as a
+   new attempt ([Admission Lead](#admission-lead)).
 6. **Evaluate at `t`.** Each participant, once it has closed `t` and no other
-   pending transaction below `t` writes the keys its compares and reads
-   cover, evaluates its compares against the state below `t`. It replies
+   pending transaction or deferred entry below `t` writes the keys its
+   compares and reads cover, evaluates its compares against the state below
+   `t`. It replies
    with its bit or its refusal, and with the responses of its range reads
    under each branch.
 7. **Choose the branch.** The coordinator ANDs the bits, or chooses the
@@ -191,9 +193,10 @@ leader changes and snapshot installs.
 9. **Acknowledge.** The coordinator acknowledges once every participant
    admitted the transaction, it knows the branch, and `now().earliest > t`. It
    does not wait for step 8.
-10. **Forget.** Once every participant has applied its decide entry and the
-    request's deadline has passed, each one drops the transaction from
-    `decided`. Until then the status query answers from it.
+10. **Forget.** Once every participant has applied its decide entry and `t`
+    lies below the range's watermark, each one drops the transaction from
+    `decided`, as a single-range transaction does once `ts` lies below it.
+    Until then the status query answers from `decided`.
 
 A transaction without compares skips step 6, and its branch is known when the
 last admission arrives.
@@ -218,6 +221,7 @@ answer:
 | `t <= closed` before this entry | `Late { closed }` |
 | `t` names an admitted transaction | `Duplicate { closed }` |
 | `t` exceeds the entry's timestamp plus the maximum admission lead | `Future { closed }` |
+| `snapshot` lies below `watermark` | `Compacted { closed }` |
 | otherwise | `Admitted`, and the transaction joins `pending` |
 
 The entry then closes its own timestamp as every entry does. The answer
@@ -229,8 +233,8 @@ replies `Late` from a closed timestamp that is proposed but not committed.
 
 `Future` keeps a coordinator with a bad clock from pinning a range far ahead.
 
-`Duplicate` and `Future` are recorded by identity, so the range never admits
-that attempt, and by the commit rule the attempt aborts. `Late` needs no
+`Duplicate`, `Future` and `Compacted` are recorded by identity, so the range
+never admits that attempt, and by the commit rule the attempt aborts. `Late` needs no
 record, since `closed` already implies it. Every refusal carries the range's
 closed timestamp.
 
@@ -311,16 +315,17 @@ Replicas apply entries in log order, but a range's state must equal applying
 its writes in timestamp order. One rule connects the two.
 
 **Deferral.** An entry `e` at timestamp `ts` waits behind a pending
-transaction `T` at `t` when `t < ts` and `T` writes a key that `e` compares,
-reads or writes. Writes count because a put reads the previous record for its
+transaction or deferred entry `T` at `t` when `t < ts` and `T` writes a key
+that `e` compares, reads or writes. Writes count because a put reads the previous record for its
 metadata. `e` may be a local transaction or the decide entry of another
 cross-range transaction. Admission and empty entries never wait.
 
 **Release.** When `T`'s outcome applies, the entries deferred behind it apply
 in timestamp order, each once nothing else blocks it.
 
-**Evaluation.** A participant evaluates `T`'s compares only once no other
-pending transaction below `t` writes the keys those compares read.
+**Evaluation.** A participant evaluates `T`'s compares and reads only once no
+other pending transaction or deferred entry below `t` writes the keys they
+cover.
 
 Every wait points to a strictly lower timestamp, and timestamps within a range
 are unique, so no cycle forms and no deadlock is possible. A pending
@@ -356,9 +361,14 @@ recovery task, resolves `T` once the participant has closed `t` and holds no
 outcome after a configured recovery delay:
 
 1. It sends `Status { id, t }` to every participant in the admission's set.
-2. Each participant answers from its committed log: `Admitted`, with its bit
-   or its refusal once it can evaluate at `t`, or `NotAdmitted { closed }`.
+2. Each participant answers from its committed state: the outcome in
+   `decided`, `Admitted` with its bit or its refusal from `pending` once it
+   can evaluate at `t`, `Compacted` when `t` lies below its watermark, or
+   `NotAdmitted { closed }`.
 3. `NotAdmitted` with `closed >= t` is a final refusal, by the commit rule.
+   `Compacted` is also a final refusal to a resolver that still holds `T` in
+   `pending`, since no participant can have forgotten `T` yet, and remains
+   ambiguous to a client.
    `NotAdmitted` with `closed < t` is not yet an answer. That participant
    closes `t`, appending an empty entry when its clock has passed `t`, and
    answers again. If the admission reaches its log first, it answers

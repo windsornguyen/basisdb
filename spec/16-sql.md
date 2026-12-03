@@ -68,7 +68,7 @@ the map lacks, so a JSON `null` inside `JSONB` stays distinct from SQL
 arrays of `JSONB`, and arrays of more than one dimension return `0A000`, and
 a timestamp outside the `i64` range returns `22008`. Invalid input returns
 `22P02`. Intervals, `JSON`, `JSONB` and arrays cannot be key or index
-columns, and a range filter on an enum key stays in SQL's logical level,
+columns of a `table` dataset, and a range filter on an enum key stays in SQL's logical level,
 since labels sort as text there. SQL never compares values of two different
 SQL types through a core compare.
 
@@ -82,21 +82,24 @@ changed table.
 | Statement | Compares, besides the catalog entry and description | Writes |
 |---|---|---|
 | `CREATE TABLE` | The catalog entry does not exist, and `c/next` is unchanged | Catalog entry, `c/next` and description |
-| `DROP TABLE` | None | Deletes the catalog entry, the description and the dataset's prefix |
+| `DROP TABLE` | None | Deletes the catalog entry and the dataset's prefix |
 | `INSERT` | Each new row's key does not exist | Each row |
-| `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included, and each new primary key an `UPDATE` moves a row to does not exist | Each matched row |
-| `UPDATE`, `DELETE` with a scan | Each matched row at the version read, each new primary key does not exist, and no live entry above the snapshot in the scanned row or index range | Each matched row |
+| `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included, and each new primary key outside the matched keys does not exist | Each resulting row, and deletes each vacated primary key |
+| `UPDATE`, `DELETE` with a scan | Each matched row and each row read through an index at the version read, each new primary key outside the matched keys does not exist, and no live entry above the snapshot in the scanned row or index range | Each resulting row, and deletes each vacated primary key |
 | `SELECT` outside `BEGIN` | None | None |
 | `SELECT` inside `BEGIN` | "Unchanged since the snapshot" over every key and range it read, checked at `COMMIT` | None |
 
-An `INSERT` reads each key at its snapshot first, so a key already taken
-returns `23505`, and only a key taken after the snapshot fails the compare
-with `40001`. A pinned key's compare covers a key the statement found absent,
-so an insert racing an update conflicts instead of slipping past it. A scan statement
-pins every row it writes, so a concurrent delete of one of them conflicts,
-and its range compare catches a row that started to match. A row the
-statement did not write cannot change its outcome while its predicate reads
-one row at a time. A statement whose outcome depends on other rows, such as
+An `INSERT` or `UPDATE` reads each new key outside its matched keys at its
+snapshot first, and checks that no two rows write one key, so a key already
+taken returns `23505` and only a key taken after the snapshot fails the
+compare with `40001`. A pinned key's compare covers a key the statement found
+absent, so an insert racing an update conflicts instead of slipping past it.
+A scan statement pins every row it writes and every row it reads through an
+index, so a concurrent delete or unindexed update of one of them conflicts,
+and its range compare catches any other row that started to match. A deleted
+row the statement did not write cannot change its outcome while its
+predicate reads one row at a time. A statement whose outcome depends on
+other rows, such as
 one with a subquery, compares "unchanged since the snapshot" over what it
 read. Inside `BEGIN`, every statement records what it read instead, and
 `COMMIT` checks all of it at once.
@@ -107,7 +110,7 @@ read. Inside `BEGIN`, every statement records what it read instead, and
 | The commit's outcome is unknown | `40003` statement completion unknown |
 | The snapshot fell below the history kept | `40001` serialization failure |
 | The request's deadline passed | `57014` query canceled |
-| An `INSERT` finds its key taken | `23505` unique violation |
+| An `INSERT` or `UPDATE` finds a new key taken | `23505` unique violation |
 | A `NOT NULL` column receives `NULL` | `23502` not-null violation |
 | A statement names a table the catalog lacks | `42P01` undefined table |
 | `CREATE TABLE` names a taken name | `42P07` duplicate table |
@@ -148,9 +151,10 @@ plan runs interpreted, one operator at a time, and streams its rows. A faster
 executor replaces an operator only when it returns the same rows.
 
 A `documents` dataset binds as a table with its key fields, each as `JSONB`,
-and one `JSONB` column, `data`. Predicates on its fields run in SQL's logical level, where a
+and one `JSONB` column, `data`. Planner rules 1 and 2 do not apply to it:
+predicates on its key fields and `data` run in SQL's logical level, where a
 field that changes type between documents compares by SQL's rules, never by
-core compare rule 4.
+key tag order or core compare rule 4.
 
 ## Transactions
 

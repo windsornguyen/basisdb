@@ -59,8 +59,7 @@ find nothing. Absent is not `Null`.
 A transaction is a set of compares, a success branch and a failure branch
 ([08-transactions.md](08-transactions.md#transaction-shapes)). Compares are
 preconditions on the whole transaction, never row filters. An operation is a
-put, a range delete, an atomic mutation, a blind delta
-([01-mvcc.md](01-mvcc.md#blind-deltas)), or a range read. A compare targets a
+put, a range delete, an atomic mutation or a range read. A compare targets a
 key's create version, mod version or version count, its whole value, one
 field of its value by path, or "unchanged since `s`" over a key range, which
 counts deletes ([08-transactions.md](08-transactions.md#transaction-shapes)).
@@ -149,7 +148,8 @@ A description is a `Map`:
 `kind` is `table` or `documents`, and other dialects add kinds as they need
 them. A row stores each column under its `field`, a key that never changes
 and is never reused: renaming a column changes only `name`, and dropping one
-retires its field. `primary_key` and an index's `columns` name fields. How a
+retires its field. A row omits a field whose value is SQL `NULL`.
+`primary_key` and an index's `columns` name fields. How a
 column added to existing rows gets its value is decided with the statement
 that adds it.
 
@@ -163,7 +163,8 @@ A `documents` dataset holds documents whose shape may change from one to the
 next. Each is stored whole as the row's value, and its `primary_key` names
 its key fields, or is empty for a random row id.
 
-A key encodes so that byte order is value order. Each component writes a tag
+Within one tag, a key encodes so that byte order is value order. Across
+tags, keys sort by tag, so `NULL` sorts last. Each component writes a tag
 and then its value, so a composite key is the concatenation of its
 components:
 
@@ -173,7 +174,7 @@ components:
 | `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
 | `03` | `Bool` | One byte |
 | `04` | `Bytes` | As `Str` |
-| `05` | `Float` | `-0.0` written as `+0.0` and every NaN as one NaN, then the IEEE bits with the sign flipped for positives and all bits flipped for negatives, so NaN sorts last |
+| `05` | `Float` | `-0.0` written as `+0.0` and every NaN as one positive NaN, then the IEEE bits big-endian, with the sign flipped for positives and all bits flipped for negatives, so NaN sorts last |
 | `06` | `Decimal` | Trailing zeros dropped and `-0` written as `0`, then a sign byte, the exponent and the digits, each ordered and self-delimiting |
 | `FF` | `Null` | Nothing, so `NULL` sorts last |
 

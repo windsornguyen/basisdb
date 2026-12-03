@@ -70,7 +70,7 @@ correctness contract.
 5. [Bounded-time analysis](04-truetime-analysis.md)
 6. [AWS ClockBound backend](05-aws-time-infrastructure.md)
 7. [Sharding and placement](06-sharding-partitioning.md)
-8. [Multi-model intermediate representation](07-sql-kv-unification.md)
+8. [The core model and its dialects](07-sql-kv-unification.md)
 9. [Transaction protocol](08-transactions.md)
 10. [Product rationale](09-market-analysis.md)
 11. [Consensus and replication](10-consensus.md)
