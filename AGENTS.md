@@ -7,7 +7,7 @@
 - Validate commit messages against `commitlint.config.js` using
   `.agents/skills/commit/scripts/check.sh`.
 - Regenerate GitHub Actions workflows from `ci/*.ts` with `npm run ci:generate`
-  and verify with `npm run check:workflows`; never edit `.github/workflows/`
+  and verify with `npm run check:workflows`. Never edit `.github/workflows/`
   directly.
 
 ## Protocol Models
