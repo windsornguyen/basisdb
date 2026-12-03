@@ -2265,6 +2265,7 @@ proof fn lemma_ddb_point_ops_unique_branch_writes(ops: Seq<Op>)
 }
 
 /// Helper proving `collect_transact_actions` emits only `ModVersion` compares and pairwise-distinct `Put`/`DeleteKey` ops whose keys are a subset of `rks`.
+#[verifier::rlimit(40)]
 proof fn lemma_collect_transact_actions_well_formed(
     store: Store,
     actions: Seq<DdbTransactAction>,
