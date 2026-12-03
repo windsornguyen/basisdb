@@ -38,6 +38,7 @@ mod image;
 mod incarnation;
 mod leader;
 mod listener;
+mod meta_range;
 mod ranges;
 mod ready;
 mod recover;
