@@ -13,6 +13,9 @@ homepage = { workspace = true }
 workspace = true
 
 [dependencies]
+async-trait = "0.1.89"
+basisdb-crypto = { workspace = true }
+bytes = "1"
 basisdb-core = { workspace = true }
 basisdb-mvcc = { workspace = true }
 crc32fast = { workspace = true }
