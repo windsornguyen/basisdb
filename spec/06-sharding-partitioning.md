@@ -78,25 +78,33 @@ change.
 ## Splits
 
 A split is one entry in the splitting range's log, `Split { at, id, generation }`.
-Applying it at index `i`:
+The leader takes the child's `id` from a counter in range 0 before proposing.
+Applying the entry at index `i` first checks that the range is not fenced,
+that `start < at < end`, and that `generation` is one more than the range's
+own. Otherwise it applies as a no-op. When the checks pass:
 
-1. The range's span becomes `[start, at)` and its generation advances.
+1. The range's span becomes `[start, at)` and its generation becomes
+   `generation`.
 2. A child range with the new `id` takes `[at, end)` at the same generation. It
    starts as its own Raft group on the same replicas, from a snapshot manifest
    the parent writes at `i`
    ([14-storage.md](14-storage.md#snapshots-are-manifests)), so no data is
-   copied.
-3. Each child keeps the parent's closed timestamp and watermark, and every
-   pending transaction that touches its span
-   ([08-transactions.md](08-transactions.md#failure-cases)). A transaction
-   that touches both children is pending on both, and both answer to its
-   identity.
+   copied. A replica that already hosts the child skips creating it, so replay
+   is idempotent.
+3. Each child keeps the parent's closed timestamp, watermark, protected
+   timestamps, sessions and decided outcomes, and the deferred entries in its
+   span. Every pending transaction stays pending on both children, each
+   keeping only the compares and operations in its span, and the parent's
+   entry in the transaction's participants becomes both children, so neither
+   resolves it without the other
+   ([08-transactions.md](08-transactions.md#failure-cases)).
 
-Any key is a valid boundary, since every row, document and index entry is one
-key ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)). The
-leader proposes a split when the range's data passes a size threshold, 512 MiB
-by default, at the median key of its files. The admin RPC `SplitRange` splits
-at a given key, for tests and for splitting ahead of a bulk load.
+The leader proposes a split when the range's data passes a size threshold,
+512 MiB by default, at the median key of its files, or of its memtable when it
+has no files. Any key is a valid boundary, since every row, document and index
+entry is one key ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)).
+The admin RPC `SplitRange` splits at a given key, for tests and for splitting
+ahead of a bulk load.
 
 ## Moves
 
@@ -105,9 +113,11 @@ is a membership change in the range's own log
 ([10-consensus.md](10-consensus.md#membership-changes)):
 
 1. Add a learner on the destination node. It installs the latest snapshot
-   manifest and catches up from the log.
+   manifest and catches up from the log. A learner that fails to catch up is
+   removed.
 2. Promote the learner to voter.
-3. Remove the replica it replaces.
+3. Remove the replica it replaces, transferring leadership first when that
+   replica leads.
 
 A range never drops below its replica count, and moves one replica at a time.
 The rebalancer moves replicas toward the nodes holding the fewest, within
@@ -120,37 +130,53 @@ names it.
 A merge joins a range `R` into its left neighbor `L`. Both run in different Raft
 groups, so the right range votes and the left range decides:
 
-1. **Colocate.** Moves place a replica of `R` beside every replica of `L`, and
-   `R`'s membership stays fixed until the merge ends.
-2. **Fence.** `R` commits a write fence for merge `m` at index `i`. Writes
-   ordered after the fence are refused at apply, and reads continue. The fence
-   is `R`'s vote.
-3. **Decide.** `L` commits `Merge { m, right, fence_index }`. Applying it, each
-   replica of `L` absorbs `R`'s snapshot manifest at `i` from the replica beside
-   it, waiting until that replica has applied through `i`. `L`'s span becomes
-   `[L.start, R.end)` and its generation advances. It takes the larger closed
-   timestamp and `R`'s pending transactions.
-4. **Retire.** `R` asks `L` for the decision. If `Merge { m }` committed, `R`
-   retires, and its replicas are collected once no manifest names their files.
-   If `L` committed `AbortMerge { m }` first, `R` releases its fence and serves
-   again.
+1. **Prepare.** `R` finishes any membership change and keeps its membership
+   fixed until the merge ends.
+2. **Fence.** `R` commits a fence for merge `m` at index `i`. Writes and
+   admissions ordered after it are refused at apply, and `R` stops advancing
+   its closed timestamp, so it serves reads only at or below the closed
+   timestamp it had at `i`. The fence is `R`'s vote. `R`'s leader then writes
+   a snapshot manifest of shared files at `i`.
+3. **Decide.** `L` commits `Merge { m, right, manifest }` at an entry
+   timestamp above `R`'s closed timestamp at `i`. Applying it records
+   `AbortMerge { m }` instead if `L` is fenced or `L.end` is not `R.start`.
+   Otherwise each replica of `L` absorbs `R`'s manifest, `L`'s span becomes
+   `[L.start, R.end)`, its generation advances, and its closed timestamp
+   becomes the entry's timestamp. Its watermark becomes the larger of the two,
+   and it takes the union of both ranges' protected timestamps, sessions,
+   decided outcomes, merge decisions, deferred entries and pending
+   transactions, joining the parts of a transaction pending on both.
+4. **Retire.** `R` asks `L` for the decision, or the range now owning
+   `L.start` if `L` has itself merged away, since that range inherited `L`'s
+   decisions. If `Merge { m }` committed, `R` retires, and its files are
+   collected once no manifest names them. If `AbortMerge { m }` committed
+   first, `R` commits a fence release and serves again.
 
 `Merge { m }` and `AbortMerge { m }` share one log, so whichever commits first
-decides, and applying the other is a no-op. A merge is proposed when two
-neighbors together hold less than half the split threshold and share a
-placement policy.
+decides, and applying the other is a no-op. A merge decision is kept until no
+fence for it can still be waiting. A merge is proposed when two neighbors
+together hold less than half the split threshold and share a placement policy.
 
 ## Range Directory
 
 Range 0 holds the directory: one descriptor per range under `meta/`, keyed by
-the range's exclusive end key, with the unbounded last range at the end. A
-change publishes its new descriptors after its decision commits, comparing
-the previous generation so two changes to one range cannot both publish.
+the range's exclusive end key, with the unbounded last range at the end. Each
+descriptor carries the range's generation and the log index of its latest
+membership change. A change publishes its descriptors in one range 0
+transaction after its decision commits:
+
+- A split compares the parent's previous generation.
+- A merge compares both ranges' previous generations, replaces them with the
+  merged descriptor, and keeps a record mapping `R`'s id to its span, so a
+  status query addressed to `R` reaches the range that now owns it.
+- A move replaces the replica set only if its membership index is newer.
 
 Nodes and clients cache descriptors. A keyed request carries
-`basisdb-range: <id>/<generation>`. A range whose committed generation or span
-differs refuses it before proposing anything, with the current descriptor, and
-the caller refreshes and retries the same idempotent operation.
+`basisdb-range: <id>/<generation>`. A range checks it against its own
+committed span and generation before proposing and again at apply, and a read
+checks again after it resolves its timestamp. On a mismatch it refuses with
+its current descriptor, or both children's after a split, and the caller
+refreshes and retries the same idempotent operation.
 
 One directory range serves up to about 100,000 ranges, so with the default
 split threshold a cluster holds about 50 TB. Past that, range 0 splits into
@@ -183,9 +209,8 @@ transaction uses the distributed protocol in
 
 Range movement and splitting preserve transaction identity. A request routed
 across a generation change either reaches the authoritative range or returns a
-typed retry result. Children inherit the parent's closed timestamp, watermark
-and pending transactions
-([08-transactions.md](08-transactions.md#failure-cases)).
+typed retry result. Children and merged ranges inherit the transaction state
+listed in [Splits](#splits) and [Merges](#merges).
 
 ## Follower Reads
 
@@ -218,6 +243,8 @@ The system reports which action it selected and why.
 | Who decides | Every key has exactly one owning range at every revision | cluster driver | pending |
 | Splits | A split loses and duplicates no key | `basisdb-node` property | pending |
 | Merges | A merge either completes or leaves both ranges serving | cluster driver | pending |
+| Moves | A move keeps every acknowledged key readable and the range reachable | cluster driver | pending |
+| Splits | A transaction spanning a split or merge commits or aborts as a whole | cluster driver | pending |
 | Range Directory | A stale route is refused, never served | cluster driver | pending |
 
 ## Tests
