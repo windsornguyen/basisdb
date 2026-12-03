@@ -6,7 +6,7 @@
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use basisdb_crypto::LogFile;
+use basisdb_crypto::{ClusterKey, LogFile};
 use fs_err::File;
 
 use crate::error::{Result, WalError};
@@ -55,12 +55,14 @@ pub struct Wal {
     /// Bytes of every segment on disk, preallocated zeros included, as recovery counts them.
     total_len: u64,
     active: LogFile,
+    key: Option<ClusterKey>,
     poisoned: bool,
 }
 
 /// Streaming WAL records in LSN order.
 pub struct Records<'a> {
     dir: &'a Path,
+    key: Option<&'a ClusterKey>,
     segment_size: u64,
     segment_ids: std::vec::IntoIter<u64>,
     segment: Option<SegmentReader>,
@@ -85,7 +87,7 @@ impl Iterator for Records<'_> {
                     }
                 }
             } else if let Some(segment_id) = self.segment_ids.next() {
-                match SegmentReader::open(self.dir, segment_id, self.segment_size) {
+                match SegmentReader::open(self.dir, segment_id, self.segment_size, self.key) {
                     Ok(segment) => self.segment = Some(segment),
                     Err(error) => {
                         self.done = true;
@@ -107,12 +109,12 @@ impl Wal {
         let dir = absolute_path(dir.as_ref())?;
         segment::create_dir_all(&dir)?;
         let lock = segment::lock(&dir)?;
-        let (active_id, active_len) = segment::recover(&dir, options.segment_size)?;
+        let (active_id, active_len) = segment::recover(&dir, options.segment_size, None)?;
         let total_len = segment::total_len(&dir)?;
         if total_len > options.max_size {
             return Err(WalError::WalFull { len: total_len, max_size: options.max_size });
         }
-        let active = segment::open_segment(&dir, active_id)?;
+        let active = segment::open_segment(&dir, active_id, None)?;
         let mut wal = Self {
             dir,
             options,
@@ -123,6 +125,7 @@ impl Wal {
             allocated: active_len,
             total_len,
             active,
+            key: None,
             poisoned: false,
         };
         wal.active.seek(SeekFrom::Start(active_len)).map_err(|source| {
@@ -200,6 +203,7 @@ impl Wal {
         }
         Ok(Records {
             dir: &self.dir,
+            key: self.key.as_ref(),
             segment_size: self.options.segment_size,
             segment_ids: segment::segment_ids(&self.dir)?.into_iter(),
             segment: None,
@@ -232,7 +236,7 @@ impl Wal {
             self.allocated = self.active_len;
             self.sync()?;
             let active_id = self.active_id.checked_add(1).ok_or(WalError::SegmentIdExhausted)?;
-            let active = segment::open_segment(&self.dir, active_id)?;
+            let active = segment::open_segment(&self.dir, active_id, self.key.as_ref())?;
             segment::sync_dir(&self.dir)?;
             self.active_id = active_id;
             self.active = active;

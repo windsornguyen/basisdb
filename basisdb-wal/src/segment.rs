@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-use basisdb_crypto::LogFile;
+use basisdb_crypto::{ClusterKey, LogFile};
 use std::path::{Path, PathBuf};
 
 use fs_err::{self as fs, File, OpenOptions};
@@ -18,26 +18,34 @@ const LOCK_FILE: &str = "LOCK";
 const SECTOR: u64 = 512;
 const SECTOR_USIZE: usize = 512;
 
-pub(crate) fn recover(dir: &Path, segment_size: u64) -> Result<(u64, u64)> {
+pub(crate) fn recover(
+    dir: &Path,
+    segment_size: u64,
+    key: Option<&ClusterKey>,
+) -> Result<(u64, u64)> {
     let mut ids = segment_ids(dir)?;
     if ids.is_empty() {
         let segment_id = 0;
-        File::create(segment_path(dir, segment_id))
-            .map_err(|source| WalError::io(segment_path(dir, segment_id), source))?;
+        open_segment(dir, segment_id, key)?;
         sync_dir(dir)?;
         ids.push(segment_id);
     }
     let (last, sealed) = ids.split_last().ok_or(WalError::SegmentIdExhausted)?;
     for segment_id in sealed {
-        check_sealed(dir, *segment_id, segment_size)?;
+        check_sealed(dir, *segment_id, segment_size, key)?;
     }
-    Ok((*last, recover_last(dir, *last, segment_size)?))
+    Ok((*last, recover_last(dir, *last, segment_size, key)?))
 }
 
 /// A sealed segment was cut to its records and synced before the next one began, so its
 /// records end exactly at its length, and anything else is damage to synced records.
-fn check_sealed(dir: &Path, segment_id: u64, segment_size: u64) -> Result<()> {
-    let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
+fn check_sealed(
+    dir: &Path,
+    segment_id: u64,
+    segment_size: u64,
+    key: Option<&ClusterKey>,
+) -> Result<()> {
+    let (scan, physical_len) = scan(dir, segment_id, segment_size, key)?;
     let (offset, reason) = match scan {
         Scan::End(offset) if offset == physical_len => return Ok(()),
         Scan::End(offset) => (offset, Corruption::SyncedDamage { synced: physical_len }),
@@ -48,12 +56,17 @@ fn check_sealed(dir: &Path, segment_id: u64, segment_size: u64) -> Result<()> {
 
 /// The active segment's valid length, after cutting off its preallocated space and any record a
 /// crash left half written. A damaged record with no unwritten sector is corruption, not a crash.
-fn recover_last(dir: &Path, segment_id: u64, segment_size: u64) -> Result<u64> {
-    let (scan, physical_len) = scan(dir, segment_id, segment_size)?;
+fn recover_last(
+    dir: &Path,
+    segment_id: u64,
+    segment_size: u64,
+    key: Option<&ClusterKey>,
+) -> Result<u64> {
+    let (scan, physical_len) = scan(dir, segment_id, segment_size, key)?;
     let len = match scan {
         Scan::End(offset) | Scan::Damaged(offset, Corruption::IncompleteRecord) => offset,
         Scan::Damaged(offset, reason) => {
-            if !is_torn(dir, segment_id, offset, physical_len)? {
+            if !is_torn(dir, segment_id, offset, physical_len, key)? {
                 return Err(WalError::CorruptRecord { lsn: Lsn { segment_id, offset }, reason });
             }
             offset
@@ -63,22 +76,28 @@ fn recover_last(dir: &Path, segment_id: u64, segment_size: u64) -> Result<u64> {
         return Ok(len);
     }
     // A record past the break that a sync covered makes the break damage, not a torn write.
-    let synced = synced_past(dir, segment_id, len, physical_len)?;
+    let synced = synced_past(dir, segment_id, len, physical_len, key)?;
     if synced > len {
         return Err(WalError::CorruptRecord {
             lsn: Lsn { segment_id, offset: len },
             reason: Corruption::SyncedDamage { synced },
         });
     }
-    truncate_segment(dir, segment_id, len)?;
+    truncate_segment(dir, segment_id, len, key)?;
     Ok(len)
 }
 
 /// The furthest synced offset any record header past `cut` declares, or zero when none does.
-fn synced_past(dir: &Path, segment_id: u64, cut: u64, physical_len: u64) -> Result<u64> {
+fn synced_past(
+    dir: &Path,
+    segment_id: u64,
+    cut: u64,
+    physical_len: u64,
+    key: Option<&ClusterKey>,
+) -> Result<u64> {
     let tail = usize::try_from(physical_len - cut).map_err(|_| WalError::SegmentIdExhausted)?;
     let mut bytes = vec![0; tail];
-    read_at(dir, segment_id, cut, &mut bytes)?;
+    read_at(dir, segment_id, cut, &mut bytes, key)?;
     let magic = format::MAGIC.to_le_bytes();
     let starts = memchr::memmem::find_iter(&bytes, &magic);
     Ok(starts.filter_map(|start| format::header_synced(&bytes[start..])).max().unwrap_or(0))
@@ -94,10 +113,15 @@ pub(crate) struct SegmentReader {
 }
 
 impl SegmentReader {
-    pub(crate) fn open(dir: &Path, segment_id: u64, segment_size: u64) -> Result<Self> {
+    pub(crate) fn open(
+        dir: &Path,
+        segment_id: u64,
+        segment_size: u64,
+        key: Option<&ClusterKey>,
+    ) -> Result<Self> {
         let path = segment_path(dir, segment_id);
         let file =
-            LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+            LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
         let physical_len = file.len().map_err(|source| WalError::io(path.clone(), source))?;
         Ok(Self { path, segment_id, segment_size, physical_len, offset: 0, file })
     }
@@ -147,12 +171,16 @@ pub(crate) fn segment_path(dir: &Path, segment_id: u64) -> PathBuf {
     dir.join(format!("{segment_id:020}.wal"))
 }
 
-pub(crate) fn open_segment(dir: &Path, segment_id: u64) -> Result<LogFile> {
+pub(crate) fn open_segment(
+    dir: &Path,
+    segment_id: u64,
+    key: Option<&ClusterKey>,
+) -> Result<LogFile> {
     let path = segment_path(dir, segment_id);
     let file = if path.try_exists().map_err(|source| WalError::io(path.clone(), source))? {
-        LogFile::open(&path, None)
+        LogFile::open(&path, key)
     } else {
-        LogFile::create(&path, None)
+        LogFile::create(&path, key)
     };
     file.map_err(|source| WalError::io(path, source))
 }
@@ -199,10 +227,15 @@ enum Scan {
     Damaged(u64, Corruption),
 }
 
-fn scan(dir: &Path, segment_id: u64, segment_size: u64) -> Result<(Scan, u64)> {
+fn scan(
+    dir: &Path,
+    segment_id: u64,
+    segment_size: u64,
+    key: Option<&ClusterKey>,
+) -> Result<(Scan, u64)> {
     let path = segment_path(dir, segment_id);
     let mut file =
-        LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+        LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
     let physical_len = file.len().map_err(|source| WalError::io(path.clone(), source))?;
     let mut offset = 0;
     loop {
@@ -225,21 +258,35 @@ fn scan(dir: &Path, segment_id: u64, segment_size: u64) -> Result<(Scan, u64)> {
 
 /// Whether the record at `offset` has a sector no write reached: sectors land whole, so a record
 /// the crash cut short keeps the zeros preallocation left, where corruption leaves none.
-fn is_torn(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Result<bool> {
+fn is_torn(
+    dir: &Path,
+    segment_id: u64,
+    offset: u64,
+    physical_len: u64,
+    key: Option<&ClusterKey>,
+) -> Result<bool> {
     let mut header = [0; format::HEADER_LEN];
-    read_at(dir, segment_id, offset, &mut header)?;
+    read_at(dir, segment_id, offset, &mut header, key)?;
     let extent = format::record_extent(&header).min(physical_len - offset);
     let mut record = vec![0; usize::try_from(extent).map_err(|_| WalError::SegmentIdExhausted)?];
-    read_at(dir, segment_id, offset, &mut record)?;
+    let path = segment_path(dir, segment_id);
+    let file = LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
+    file.read_raw_at(&mut record, offset).map_err(|source| WalError::io(path, source))?;
     let first = usize::try_from(SECTOR - offset % SECTOR).unwrap_or(record.len()).min(record.len());
     let (head, rest) = record.split_at(first);
     let mut sectors = std::iter::once(head).chain(rest.chunks(SECTOR_USIZE));
     Ok(sectors.any(format::is_zero))
 }
 
-fn read_at(dir: &Path, segment_id: u64, offset: u64, buf: &mut [u8]) -> Result<()> {
+fn read_at(
+    dir: &Path,
+    segment_id: u64,
+    offset: u64,
+    buf: &mut [u8],
+    key: Option<&ClusterKey>,
+) -> Result<()> {
     let path = segment_path(dir, segment_id);
-    let file = LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+    let file = LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
     file.read_exact_at(buf, offset).map_err(|source| WalError::io(path, source))
 }
 
@@ -263,9 +310,9 @@ pub(crate) fn total_len(dir: &Path) -> Result<u64> {
     })
 }
 
-fn truncate_segment(dir: &Path, segment_id: u64, len: u64) -> Result<()> {
+fn truncate_segment(dir: &Path, segment_id: u64, len: u64, key: Option<&ClusterKey>) -> Result<()> {
     let path = segment_path(dir, segment_id);
-    let file = LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+    let file = LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
     file.set_len(len).map_err(|source| WalError::io(path.clone(), source))?;
     file.sync_all().map_err(|source| WalError::io(path, source))
 }
