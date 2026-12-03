@@ -73,7 +73,7 @@ fn synced_ciphertext_damage_is_not_recovered_as_a_torn_write() {
 fn capacity_counts_encryption_headers() {
     let dir = tempfile::tempdir().unwrap();
     let options =
-        WalOptions { segment_size: 64, max_size: HEADER_LEN as u64 + 64, sync_on_append: true };
+        WalOptions { segment_size: 80, max_size: HEADER_LEN as u64 + 80, sync_on_append: true };
     let mut wal = Wal::open_encrypted(dir.path(), options.clone(), key()).unwrap();
     wal.append(RecordKind::new(1).unwrap(), [17; 32]).unwrap();
     drop(wal);

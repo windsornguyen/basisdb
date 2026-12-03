@@ -93,11 +93,13 @@ struct Appended {
     /// How far into its segment the last completed sync reached when the WAL wrote
     /// this record, which its header carries.
     covers: u64,
+    tag_len: usize,
 }
 
 impl Appended {
     fn end(&self) -> u64 {
-        self.lsn.offset + u64::try_from(HEADER + self.record.payload.len()).expect("fits")
+        self.lsn.offset
+            + u64::try_from(HEADER + self.record.payload.len() + self.tag_len).expect("fits")
     }
 
     fn header(&self) -> Range<usize> {
@@ -265,14 +267,15 @@ impl Model {
         let record = Record { kind, payload: draw_payload(&tc) };
         let lsn = wal.append(kind, &record.payload).expect("an append fits");
         let len = self.active_len();
-        let encoded = u64::try_from(HEADER + record.payload.len()).expect("fits");
+        let tag_len = if self.encrypted { basisdb_crypto::TAG_LEN } else { 0 };
+        let encoded = u64::try_from(HEADER + record.payload.len() + tag_len).expect("fits");
         if self.seal_before_append || (len != 0 && len + encoded > SEGMENT_SIZE) {
             self.seal();
             self.seal_before_append = false;
         }
         let expected = Lsn { segment_id: self.active, offset: self.active_len() };
         assert_eq!(lsn, expected, "an append lands right after the last record");
-        self.records.push(Appended { lsn, record, covers: self.covered });
+        self.records.push(Appended { lsn, record, covers: self.covered, tag_len });
     }
 
     #[rule(weight = 2.0)]
