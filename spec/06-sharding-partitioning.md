@@ -110,9 +110,9 @@ The gateway finds each key's range in its cached copy of the range directory,
 sends the request to that range's leader, and on a stale route refreshes and
 retries ([Range Directory](#range-directory)). It coordinates cross-range
 transactions ([Transaction Routing](#transaction-routing)), serves snapshot
-reads from the nearest replica that has closed their timestamp
-([Follower Reads](#follower-reads)), and merges multi-range scans in key
-order. Nodes are interchangeable, so clients reach any of them through DNS or
+reads from the nearest replica that may serve them once it has resolved their
+timestamp ([Follower Reads](#follower-reads)), and merges multi-range scans
+in key order. Nodes are interchangeable, so clients reach any of them through DNS or
 a plain layer-4 load balancer, and leader and replica balancing spread the
 work behind them ([Hotspots](#hotspots)).
 
@@ -153,9 +153,9 @@ tenant boundary that isolates the busiest tenant. Otherwise it picks the
 sampled key that best balances requests on its two sides, counting a request
 that spans the key as a cost. A key that carries most of the load alone
 cannot be split, so the leader reports it as a hot key instead. Range 0 and
-other metadata ranges split by size only. A range split for load merges back only
-after its load stays below half the threshold for 5 minutes, so splits do not
-flap.
+other metadata ranges split by size only. Two neighbors split for load merge back
+only after their combined load stays below half the threshold for 5
+minutes, so splits do not flap.
 
 **Leader and replica balancing.** Leadership moves from a node whose leader
 load exceeds the cluster mean by 10 percent to another replica of the same
@@ -173,13 +173,16 @@ linear and the load bound unchanged under node losses.
 serial id or a `uuid_v7()`, sends every insert to the last range of its
 table, and no split fixes that. BasisDB never salts keys silently. A table
 or index declared `USING HASH (buckets = n)`, 16 by default and recorded in
-its description, adds a bucket right after its dataset prefix in each typed
-key tuple ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)),
-so the tenant and dataset prefixes stay intact. The bucket is the xxHash64,
-modulo `n`, of the encoded primary key for a table, or of the indexed columns
-alone for an index, so an equality read on the indexed columns finds its
-bucket. Inserts spread over `n` ranges. A point read computes its bucket, and
-a range scan reads all `n` buckets and merges them in key order.
+its description, adds a bucket right after its row or index prefix in each
+typed key tuple, `(tenant, 2, id, 0, bucket, primary key...)` for a table and
+`(tenant, 2, id, index id, bucket, index key...)` for an index
+([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)), so the
+tenant, dataset and row or index prefixes stay intact. The bucket is the
+xxHash64, modulo `n`, of the encoded primary key for a table, or of the
+indexed columns alone for an index, so an equality read on the indexed
+columns finds its bucket. Inserts spread over `n` buckets. A point read
+computes its bucket, and a range scan reads all `n` buckets and merges them
+in primary-key or index-key order.
 
 ## Tests
 
