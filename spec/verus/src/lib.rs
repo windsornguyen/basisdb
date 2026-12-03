@@ -8,6 +8,7 @@
 
 pub mod completeness;
 pub mod embeddings;
+pub mod indexes;
 pub mod keys;
 pub mod txn;
 pub mod value;
