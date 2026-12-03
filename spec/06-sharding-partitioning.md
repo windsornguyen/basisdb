@@ -225,6 +225,14 @@ Placement constraints describe:
 Hard constraints fail when the cluster cannot satisfy them. Preferences may
 affect cost without weakening a hard constraint.
 
+A range's replica count is odd, 3 by default. A cluster with fewer nodes
+than the count places every range on all of its nodes, and a range tolerates
+the failure of fewer than half its replicas. One node is local mode: one
+replica, with the same log and invariants. Two nodes keep every range on both
+nodes, which is safe but tolerates no failure, so losing either node stops
+writes until it returns. `bdb status` warns when any range tolerates no
+failure.
+
 The planner lowers locality requirements from Placement IR into range
 descriptors. Operators can inspect the resulting decision.
 
