@@ -5,17 +5,32 @@
 
 import { createClient } from '@connectrpc/connect'
 import { createConnectTransport } from '@connectrpc/connect-web'
+import { AdminService } from './gen/basisdb/admin/v1/admin_pb'
 import { KvService } from './gen/basisdb/kv/v1/kv_pb'
 import { createWriter } from './writes'
 
-export const api = createClient(
-  KvService,
-  createConnectTransport({
-    baseUrl: window.location.origin,
-    useBinaryFormat: false,
-    defaultTimeoutMs: 10_000,
-  }),
-)
+const transport = createConnectTransport({
+  baseUrl: window.location.origin,
+  useBinaryFormat: false,
+  defaultTimeoutMs: 10_000,
+})
+
+export const api = createClient(KvService, transport)
+export const readMembership = createClient(AdminService, transport).membership
+
+export type SqlTable = {
+  name: string
+  kind: 'rows' | 'documents'
+  columns: { name: string; data_type: string }[]
+}
+
+export async function listTables(signal: AbortSignal): Promise<SqlTable[]> {
+  const response = await fetch('/v1/tables', { signal })
+  if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/json')) {
+    throw new Error(`Table catalog unavailable (HTTP ${response.status})`)
+  }
+  return (await response.json()) as SqlTable[]
+}
 
 export const writer = createWriter(api)
 

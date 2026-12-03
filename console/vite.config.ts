@@ -5,6 +5,7 @@
 
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type PluginOption } from 'vite'
+import { fromLocalOrigin } from './src/localOrigin.ts'
 import { sqlPath } from './src/sql.ts'
 import { connectSql, sqlEndpoint } from './src/sqlServer.ts'
 
@@ -41,6 +42,18 @@ export default defineConfig(({ command, mode }) => {
       strictPort: true,
       proxy: {
         '/basisdb.kv.v1.KvService/': { target: backend.origin, changeOrigin: true, headers },
+        ...(mode !== 'preview' && {
+          '^/v1/tables$': { target: backend.origin, changeOrigin: true, headers },
+          '^/basisdb\\.admin\\.v1\\.AdminService/Membership$': {
+            target: backend.origin,
+            changeOrigin: true,
+            headers: env.BASISDB_ADMIN_TOKEN
+              ? { Authorization: `Bearer ${env.BASISDB_ADMIN_TOKEN}` }
+              : {},
+            bypass: (request) =>
+              request.method === 'POST' && fromLocalOrigin(request) ? undefined : false,
+          },
+        }),
       },
     },
   }

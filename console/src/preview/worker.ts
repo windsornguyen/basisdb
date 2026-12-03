@@ -13,6 +13,7 @@ import {
 } from '@bufbuild/protobuf'
 import { http, HttpResponse } from 'msw'
 import { setupWorker } from 'msw/browser'
+import { MembershipResponseSchema } from '../gen/basisdb/admin/v1/admin_pb'
 import * as pb from '../gen/basisdb/kv/v1/kv_pb'
 
 type Row = { namespace: string; key: string; body: Uint8Array; etag: string; generation: bigint }
@@ -62,14 +63,26 @@ function metadata(row: Row) {
 }
 
 export const worker = setupWorker(
+  http.get('*/v1/tables', () =>
+    HttpResponse.json([
+      { name: 'events', kind: 'documents', columns: [{ name: 'data', data_type: 'json' }] },
+    ]),
+  ),
+  http.post('*/basisdb.admin.v1.AdminService/Membership', () =>
+    json(MembershipResponseSchema, {
+      voters: [1n, 4_294_967_297n, 8_589_934_593n],
+    }),
+  ),
   http.post('*/basisdb.kv.v1.KvService/:method', async ({ request, params }) => {
     const body = (await request.json()) as JsonValue
     switch (params.method) {
       case 'Status':
         return json(pb.StatusResponseSchema, {
-          nodeId: 0n,
+          nodeId: 1n,
           mode: 'leader',
           keyCount: BigInt(rows.size),
+          limitBytes: 4_294_967_296n,
+          ranges: [{ rangeId: 1n, mode: 'leader', keyCount: BigInt(rows.size) }],
         })
       case 'RegisterSession':
         return json(pb.RegisterSessionResponseSchema, { clientId: client++ })

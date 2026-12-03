@@ -6,6 +6,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { text } from 'node:stream/consumers'
 import pg from 'pg'
+import { fromLocalOrigin } from './localOrigin.ts'
 import type { SqlReply, SqlResult } from './sql'
 
 const maxRequestBytes = 64 * 1024
@@ -24,13 +25,7 @@ export function sqlEndpoint(execute: (sql: string) => Promise<SqlResult[]>) {
       return send(405, { error: 'Use POST to run a query' })
     }
 
-    const { host, origin } = request.headers
-    const port = request.socket.localPort
-    if (
-      request.socket.localAddress !== '127.0.0.1' ||
-      (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) ||
-      origin !== `http://${host}`
-    ) {
+    if (!fromLocalOrigin(request)) {
       return send(403, { error: 'Run SQL from the local console' })
     }
 
