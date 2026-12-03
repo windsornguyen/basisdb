@@ -25,10 +25,10 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, SharedPin, Target, Txn, Value};
+use basisdb_mvcc::{Compare, CompareResult, KeyRange, KeyValue, Op, Target, Txn, Value};
 
 use crate::catalog::TableDesc;
-use crate::kv::keys;
+use crate::kv::{Snapshot, keys};
 use crate::logical::{CmpOp, LExpr, Literal};
 use crate::rows::{RowError, eval, keeps, to_value};
 
@@ -42,7 +42,7 @@ const ROW_PAGE: usize = 1000;
 /// A statement's reads and writes, and the compares its reads imply.
 pub(crate) struct Plan<'a> {
     /// The snapshot every read of the statement sees.
-    pin: &'a SharedPin,
+    pin: &'a dyn Snapshot,
     /// One version compare per key read or written.
     compares: Vec<Compare>,
     /// The keys `compares` already covers, so a key read then written
@@ -53,19 +53,19 @@ pub(crate) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub(crate) fn new(pin: &'a SharedPin) -> Self {
+    pub(crate) fn new(pin: &'a dyn Snapshot) -> Self {
         Self { pin, compares: Vec::new(), compared: BTreeSet::new(), ops: Vec::new() }
     }
 
     /// The key as the snapshot holds it. The commit requires it unchanged.
-    pub(crate) fn get(&mut self, key: Vec<u8>) -> Option<KeyValue> {
-        let found = self.pin.get(&key);
+    pub(crate) async fn get(&mut self, key: Vec<u8>) -> Result<Option<KeyValue>, RowError> {
+        let found = self.pin.get(&key).await?;
         self.compare(key, found.as_ref());
-        found
+        Ok(found)
     }
 
     /// Every live key in `range`. The commit requires none changed or new.
-    fn scan(&mut self, range: KeyRange) -> Vec<KeyValue> {
+    async fn scan(&mut self, range: KeyRange) -> Result<Vec<KeyValue>, RowError> {
         let newer = Target::Mod(self.pin.version() + 1);
         self.compares.push(Compare {
             keys: range.clone(),
@@ -76,13 +76,13 @@ impl<'a> Plan<'a> {
         let mut start = range.0.clone();
         let mut out = Vec::new();
         loop {
-            let page = self.pin.scan(&(start.clone(), range.1.clone()), ROW_PAGE);
+            let page = self.pin.scan(&(start.clone(), range.1.clone()), ROW_PAGE).await?;
             if let Some(last) = page.kvs.last() {
                 start = Bound::Excluded(last.key.clone());
             }
             out.extend(page.kvs);
             if !page.more {
-                return out;
+                return Ok(out);
             }
         }
     }
@@ -125,20 +125,21 @@ impl<'a> Plan<'a> {
     }
 
     /// The table `name`, or `None` when it does not exist.
-    pub(crate) fn describe(&mut self, name: &str) -> Result<Option<TableDesc>, RowError> {
+    pub(crate) async fn describe(&mut self, name: &str) -> Result<Option<TableDesc>, RowError> {
         self.get(keys::descriptor(name))
+            .await?
             .map(|kv| keys::decode_descriptor(&kv.record.value))
             .transpose()
     }
 
     /// The table `name`, which must exist.
-    pub(crate) fn require_table(&mut self, name: &str) -> Result<TableDesc, RowError> {
-        self.describe(name)?.ok_or_else(|| RowError::UndefinedTable(name.to_owned()))
+    pub(crate) async fn require_table(&mut self, name: &str) -> Result<TableDesc, RowError> {
+        self.describe(name).await?.ok_or_else(|| RowError::UndefinedTable(name.to_owned()))
     }
 
     /// The rows that can pass `filter`: those at the primary keys it pins,
     /// or else the whole table. The caller still applies the filter.
-    pub(crate) fn read(
+    pub(crate) async fn read(
         &mut self,
         desc: &TableDesc,
         filter: Option<&LExpr>,
@@ -151,9 +152,15 @@ impl<'a> Plan<'a> {
                         limit: MAX_STATEMENT_ROWS,
                     });
                 }
-                keys.into_iter().filter_map(|key| self.get(key)).collect()
+                let mut found = Vec::new();
+                for key in keys {
+                    if let Some(kv) = self.get(key).await? {
+                        found.push(kv);
+                    }
+                }
+                found
             }
-            None => self.scan(keys::rows(&desc.name)),
+            None => self.scan(keys::rows(&desc.name)).await?,
         };
 
         let mut rows = Vec::with_capacity(found.len());
@@ -165,13 +172,13 @@ impl<'a> Plan<'a> {
     }
 
     /// The rows `filter` keeps, at most [`MAX_STATEMENT_ROWS`] of them.
-    fn select_matching(
+    async fn select_matching(
         &mut self,
         desc: &TableDesc,
         filter: Option<&LExpr>,
     ) -> Result<Vec<(KeyValue, Vec<Value>)>, RowError> {
         let mut kept = Vec::new();
-        for (kv, row) in self.read(desc, filter)? {
+        for (kv, row) in self.read(desc, filter).await? {
             if filter.map_or(Ok(true), |pred| keeps(pred, &row))? {
                 kept.push((kv, row));
             }
@@ -184,33 +191,34 @@ impl<'a> Plan<'a> {
     }
 }
 
-pub(crate) fn create(
+pub(crate) async fn create(
     plan: &mut Plan<'_>,
     desc: &TableDesc,
     documents: &BTreeSet<String>,
 ) -> Result<(), RowError> {
-    if documents.contains(&desc.name) || plan.describe(&desc.name)?.is_some() {
+    if documents.contains(&desc.name) || plan.describe(&desc.name).await?.is_some() {
         return Err(RowError::DuplicateTable(desc.name.clone()));
     }
     plan.put(keys::descriptor(&desc.name), keys::encode_descriptor(desc)?, None);
     Ok(())
 }
 
-pub(crate) fn drop(plan: &mut Plan<'_>, name: &str) -> Result<(), RowError> {
+pub(crate) async fn drop(plan: &mut Plan<'_>, name: &str) -> Result<(), RowError> {
     let seen = plan
         .get(keys::descriptor(name))
+        .await?
         .ok_or_else(|| RowError::UndefinedTable(name.to_owned()))?;
     plan.delete_range(keys::rows(name));
     plan.delete(&seen);
     Ok(())
 }
 
-pub(crate) fn insert(
+pub(crate) async fn insert(
     plan: &mut Plan<'_>,
     table: &str,
     rows: &[Vec<LExpr>],
 ) -> Result<u64, RowError> {
-    let desc = plan.require_table(table)?;
+    let desc = plan.require_table(table).await?;
     if rows.len() > MAX_STATEMENT_ROWS {
         return Err(RowError::TooManyRows { rows: rows.len(), limit: MAX_STATEMENT_ROWS });
     }
@@ -223,7 +231,7 @@ pub(crate) fn insert(
 
         let pk = &row[desc.primary_key];
         let key = keys::row(&desc.name, pk)?;
-        if plan.get(key.clone()).is_some() || !inserted.insert(key.clone()) {
+        if plan.get(key.clone()).await?.is_some() || !inserted.insert(key.clone()) {
             return Err(RowError::Unique { table: desc.name.clone(), key: render(pk) });
         }
         plan.put(key, keys::encode_row(&desc, &row), None);
@@ -231,14 +239,14 @@ pub(crate) fn insert(
     Ok(rows.len() as u64)
 }
 
-pub(crate) fn update(
+pub(crate) async fn update(
     plan: &mut Plan<'_>,
     table: &str,
     sets: &[(usize, LExpr)],
     filter: Option<&LExpr>,
 ) -> Result<u64, RowError> {
-    let desc = plan.require_table(table)?;
-    let matched = plan.select_matching(&desc, filter)?;
+    let desc = plan.require_table(table).await?;
+    let matched = plan.select_matching(&desc, filter).await?;
     for (seen, old) in &matched {
         let mut new = old.clone();
         for (index, expr) in sets {
@@ -250,13 +258,13 @@ pub(crate) fn update(
     Ok(matched.len() as u64)
 }
 
-pub(crate) fn delete(
+pub(crate) async fn delete(
     plan: &mut Plan<'_>,
     table: &str,
     filter: Option<&LExpr>,
 ) -> Result<u64, RowError> {
-    let desc = plan.require_table(table)?;
-    let matched = plan.select_matching(&desc, filter)?;
+    let desc = plan.require_table(table).await?;
+    let matched = plan.select_matching(&desc, filter).await?;
     for (seen, _) in &matched {
         plan.delete(seen);
     }

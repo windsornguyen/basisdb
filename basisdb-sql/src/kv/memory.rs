@@ -11,7 +11,7 @@ use std::future;
 use std::sync::{Arc, Mutex};
 
 use basisdb_columnar::segment::Segment;
-use basisdb_mvcc::{Events, SharedPin, Store, Txn};
+use basisdb_mvcc::{Events, Store, Txn};
 
 use super::{Kv, KvError};
 use crate::serve::{Catalog, CatalogError};
@@ -38,9 +38,12 @@ impl Memory {
 }
 
 impl Kv for Memory {
-    fn snapshot(&self) -> impl Future<Output = Result<SharedPin, KvError>> + Send {
+    fn snapshot(&self) -> impl Future<Output = Result<Box<dyn super::Snapshot>, KvError>> + Send {
         let pin = self.store.pin_shared(self.store.applied());
-        future::ready(pin.map_err(|e| KvError::Internal(e.to_string())))
+        future::ready(
+            pin.map(|pin| Box::new(pin) as Box<dyn super::Snapshot>)
+                .map_err(|e| KvError::Internal(e.to_string())),
+        )
     }
 
     async fn commit(&self, txn: Txn) -> Result<bool, KvError> {
