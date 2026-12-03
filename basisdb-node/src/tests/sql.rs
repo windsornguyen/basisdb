@@ -198,3 +198,37 @@ async fn invariant_full_table_update_conflicts_with_insert() -> Result<()> {
     assert_eq!(vec![Value::Str("a".into()), Value::Str("b".into()), Value::Str("c".into())], names);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sql_reads_the_run_store_across_flushes_and_restarts() -> Result<()> {
+    for encrypted in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut cluster = if encrypted {
+            let key = basisdb_crypto::ClusterKey::from_bytes(&[7; 32])?;
+            let mut cluster = Cluster::start_encrypted(dir.path(), key, true).await?;
+            cluster.launch(2)?;
+            cluster
+        } else {
+            Cluster::start_runs(dir.path(), &[]).await?
+        };
+        run(&cluster, &ALL, "CREATE TABLE durable (id BIGINT PRIMARY KEY, v TEXT)").await?;
+        for id in 0..30 {
+            run(
+                &cluster,
+                &ALL,
+                &format!("INSERT INTO durable VALUES ({id}, 'sql-confidential-value')"),
+            )
+            .await?;
+        }
+        run(&cluster, &ALL, "UPDATE durable SET v = 'updated' WHERE id = 7").await?;
+        let query = "SELECT id, v FROM durable ORDER BY id";
+        let expected = rows(run(&cluster, &ALL, query).await?)?;
+        assert_eq!(expected.len(), 30);
+        assert_eq!(expected[7], vec![Value::Int(7), Value::Str("updated".into())]);
+        cluster = cluster.restart().await?;
+        assert_eq!(rows(run(&cluster, &ALL, query).await?)?, expected);
+        run(&cluster, &ALL, "DELETE FROM durable WHERE id = 7").await?;
+        assert_eq!(rows(run(&cluster, &ALL, query).await?)?.len(), 29);
+    }
+    Ok(())
+}
