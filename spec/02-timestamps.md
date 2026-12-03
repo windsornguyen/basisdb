@@ -210,7 +210,9 @@ ever hold at or below `closed` is already in its committed log.
 **Closing.** Applying an entry closes the entry's timestamp. `closed` is the
 timestamp of the last applied entry. It lives in the log, so a restarted
 replica and a new leader recover it by replay, and a snapshot carries it in
-its manifest.
+its manifest. A range fenced for a merge is the one exception: its
+`closed` stays at the fence's timestamp until the fence is released
+([06-sharding-partitioning.md](06-sharding-partitioning.md#merges)).
 
 **Admission.** A cross-range transaction at `t` is admitted only by an entry
 applied while `closed < t`

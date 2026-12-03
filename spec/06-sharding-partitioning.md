@@ -94,17 +94,25 @@ only in such a gap. When the checks pass:
 2. A child range with the new `id` takes `[at, end)` at the same generation.
    Each replica publishes its state at `i` as shared objects
    ([14-storage.md](14-storage.md#snapshots-are-manifests)) and writes the
-   parent's durable manifest at `i`, which names the child and the objects
-   its first manifest holds. That parent manifest is the split's commit point
-   on the replica. The replica then writes the child's first manifest from
-   those objects, if it does not exist yet, and starts the child as its own
-   Raft group on the same replicas. No data is copied, and no private file is
-   shared between two ranges. On restart, a replica that finds a parent
-   manifest at or past `i` without the child's manifest writes it before
-   booting the child, and a replica whose parent manifest predates `i`
-   replays the split, which no child has started from yet.
+   parent's durable manifest at `i`, naming the child and the objects its
+   first manifest holds. That parent manifest is the split's commit point on
+   the replica. The replica then writes the child's first manifest from those
+   objects and starts the child as its own Raft group on the same replicas,
+   unless it holds a tombstone for the child. No data is copied, and no
+   private file is shared between two ranges. On restart, a replica finishes
+   any child its parent manifest names the same way, and a replica whose
+   parent manifest predates `i` replays the split.
 3. Each child keeps the parent's closed timestamp, watermark, protected
    timestamps, sessions, decided outcomes and merge decisions.
+
+A replica that leaves a range, or whose range retires, writes a tombstone for
+the range's id, so no restart or replayed split ever recreates it. A replica
+that receives a Raft message for a range it does not host, and holds no
+tombstone for, creates an empty replica that can vote and installs a snapshot
+from the leader. A replica that installed the parent's snapshot past `i`
+joins the child this way, so a lagging replica never leaves the child short
+of a quorum. Session ids are unique across the cluster, so a session copied
+into both children never collides with another.
 
 The leader proposes a split when the range's data passes a size threshold,
 512 MiB by default, at the median key of its files, or of its memtable when it
@@ -145,26 +153,31 @@ groups, so the right range votes and the left range decides:
 2. **Fence.** `R` commits `Fence { m, generation }` at index `i`. It applies
    only if `R` is not already fenced, its generation equals `generation`, and
    it holds no pending transaction or deferred entry. Otherwise it is a no-op.
-   After the fence, `R` changes no data, and its closed timestamp stays at its
+   While fenced, `R` changes no data, and its closed timestamp stays at its
    value at `i` whatever it applies. It serves reads at or below that
-   timestamp, and records merge decisions and the fence's release. The fence is `R`'s vote. `R`'s
+   timestamp and records merge decisions. Applying the fence's release ends
+   the fence and advances the closed timestamp to the release entry's
+   timestamp. The fence is `R`'s vote. `R`'s
    leader then writes a snapshot manifest of shared files at `i`.
 3. **Decide.** `L` commits `Merge { m, generation, right, manifest }` at an
    entry timestamp above `R`'s closed timestamp at `i`. Applying it
    records `AbortMerge { m }` instead if `L` is itself fenced, which changes
    no data and leaves `L`'s frozen closed timestamp alone, or if `L.end` is not `R.start`, if
    `generation` is not one more than `L`'s own, if `L` holds a pending
-   transaction or deferred entry, or if the two watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest,
+   transaction or deferred entry, or if the two watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest into a durable
+   manifest at the `Merge` entry,
    `L`'s span becomes `[L.start, R.end)`, its generation advances, its closed
    timestamp becomes the entry's timestamp, and it takes the union of both
-   ranges' protected timestamps, sessions, decided outcomes and merge
-   decisions. A transaction decides once, so the union never holds two
+   ranges' protected timestamps, decided outcomes and merge decisions. A
+   session present in both keeps the higher sequence and its reply. A transaction decides once, so the union never holds two
    outcomes for one transaction.
 4. **Retire.** `R` asks `L` for the decision, or the range now owning
    `L.start` if `L` has itself merged away, since that range inherited `L`'s
-   decisions. If `Merge { m }` committed, `R` retires once every replica
-   of `L` has a durable manifest past the `Merge` entry, and until then `R`'s
-   snapshot manifest stays published, so its shared objects stay named. Its
+   decisions. If `Merge { m }` committed, `R` retires once every current
+   member of `L` has a durable manifest at or past the `Merge` entry, or `L`
+   has itself retired into a range whose manifests name `R`'s objects. Until
+   then `R`'s snapshot manifest stays published, so its shared objects stay
+   named. Its
    files are collected once no manifest names them. If `AbortMerge { m }` committed
    first, `R` commits a fence release and serves again.
 
