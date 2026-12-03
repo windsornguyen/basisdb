@@ -5,6 +5,8 @@ An experimental database in Rust. Pre-release.
 
 The goal is SQLite-like local use, Spanner-style distributed transactions,
 and SQL, KV, document, object and analytical interfaces over typed IRs.
+By default, BDB shards automatically, and transactions are serializable
+across ranges.
 Each interface keeps its semantics and lowers to specialized operators
 and data layouts. Think MLIR for databases.
 
