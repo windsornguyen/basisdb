@@ -136,6 +136,121 @@ Every dialect obeys these invariants. Each has a property that checks it
    On a `documents` dataset, the path accepts any shape the description allows.
    It maintains the dataset's indexes.
 
+## Why Values and Transactions Suffice
+
+Every dialect lowers to two primitives: `Value`, what data is, and the
+transaction, how data changes. Keys, the catalog, indexes and every dialect
+operation are functions over these two, not further primitives.
+
+### Meaning of a transaction
+
+A store state `σ` maps each key to its versions. A transaction
+`t = (C, S, F)` committed at timestamp `τ` means:
+
+```text
+⟦t⟧(σ) = (apply(S, σ), true)    if every compare in C holds in σ at τ
+          (apply(F, σ), false)   otherwise
+```
+
+`apply` is a pure function of the state and the operations (contract 5), so
+every replica computes the same result.
+
+### Completeness
+
+Any dialect operation `o` whose effect depends only on the store lowers to
+reads at a snapshot `s` followed by one transaction:
+
+```text
+read at s:   R = keys and ranges o reads,   r = their values
+compute:     W = f(r), the writes o would make
+lower:       t = ( C = [unchanged since s over R],  S = W,  F = [] )
+```
+
+If `t` commits at `τ`, nothing in `R` changed between `s` and `τ`, so `f(r)`
+is exactly what `o` computes at `τ`, and `o` ran atomically at `τ`. If a
+compare fails, `o` reruns at a new snapshot. This is backward-validated
+optimistic concurrency, so every serializable operation of every dialect
+lowers to `Value` and one transaction. A dialect adds meaning, such as
+parsing, binding and its own logic, never a primitive. Narrower compares,
+such as a key's version or one field, replace "unchanged since `s`" when the
+operation read only that much, and atomic mutations remove the read
+altogether.
+
+### Derivations
+
+A SQL update by primary key, with `k = (tenant, 2, accounts, 0, 7)`:
+
+```text
+UPDATE accounts SET balance = balance - 10 WHERE id = 7
+  read at s:  k → row r at version v,  description d at version w
+  SQL level:  r' = r with balance - 10,  CHECK holds on r' or 23514
+  lower:      C = [version(k) = v, version(desc) = w]
+              S = [put(k, r')] + index changes of r → r'
+```
+
+A MongoDB conditional increment needs no read, since an atomic mutation and
+a field compare express it directly:
+
+```text
+updateOne({_id: 7, qty: {$gte: 5}}, {$inc: {qty: -5}})
+  lower:  C = [field(k, .qty) >= 5]
+          S = [add(k, .qty, -5)]
+          F = []                      matched 0 when C fails
+```
+
+A create-only write is the same transaction in S3 and in DynamoDB:
+
+```text
+PutObject with If-None-Match: *
+PutItem with attribute_not_exists(pk)
+  lower:  C = [create_version(k) = 0]       the key is absent
+          S = [put(k, metadata)]            object bytes already stored by hash
+          F = []                            412 or ConditionalCheckFailed
+```
+
+### Indexes are a derived view
+
+An index with key function `idx` maps each row to its entries. Its contents
+are a view of the rows:
+
+```text
+Index(σ) = { idx(r) → pk(r) : r in rows(σ) }
+```
+
+The table-write lowering turns a row change `r → r'` into one transaction:
+
+```text
+S += [delete(e) for e in idx(r) - idx(r')]
+   + [put(e, pk) for e in idx(r') - idx(r)]
+C += [absent(e) for e in idx(r') - idx(r)]     for a unique index
+```
+
+If `Index(σ)` is the view of `rows(σ)` before the transaction, it is the view
+of the rows after it, since the row and its index changes commit together and
+no state holds one without the other. Index maintenance commutes with apply:
+`view(apply(row change)) = apply(index change)(view(σ))`.
+
+### Lowering as a functor
+
+Each dialect `D` is a category whose objects are its states and whose arrows
+are its operations. The core is a category whose objects are store states
+and whose arrows are transactions, composed by committing one after another.
+A lowering `L_D` sends each state to its encoded values and each operation to
+its transaction, and keeps the structure:
+
+- `L_D(identity)` is the empty transaction.
+- `L_D(g ∘ f) = L_D(g) ∘ L_D(f)`: inside `BEGIN` and `COMMIT`, each
+  statement's reads and writes join one transaction
+  ([08-transactions.md](08-transactions.md#interactive-transactions)).
+- Every read of every dialect is a function of the core state alone, so a
+  write in dialect `A` followed by a read in dialect `B` gives the same answer
+  as the same steps in the core. This commuting square is contract 1.
+- "Lower exactly or refuse" makes `L_D` partial: an operation outside the
+  supported subset has no image and returns a typed error.
+
+The properties of contracts 1 and 4 check these laws on the running system.
+They are tested, not proved.
+
 ## The Catalog
 
 Every tenant key is a typed tuple that starts with its `Int` tenant id. Its
