@@ -6,6 +6,9 @@
 //! Encrypted object storage with bounded range reads.
 
 mod read;
+mod store;
+
+pub use store::EncryptedStore;
 mod upload;
 
 pub use upload::EncryptedUpload;
