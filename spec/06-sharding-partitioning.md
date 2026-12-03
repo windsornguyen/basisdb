@@ -127,16 +127,36 @@ Geographic proximity is not a consistency proof.
 
 ## Hotspots
 
-BasisDB can respond to a hotspot by:
+Size splits keep ranges small but do not follow load. Three mechanisms spread
+load, and each reports what it did and why.
 
-- splitting at a measured boundary;
-- moving the leader;
-- adding replicas for safe reads;
-- selecting a different physical projection;
-- applying admission control;
-- requesting an explicit repartitioning change.
+**Load-based splits.** Each range leader counts requests and CPU time per
+second over a 10-second decaying window, and keeps a reservoir sample of 20
+request keys. When a range stays above its load threshold for 10 seconds, the
+leader picks the sampled key that best balances requests on its two sides,
+counting a request that spans the key as a cost, and proposes a split there.
+A key that carries most of the load alone cannot be split, so the leader
+reports it as a hot key instead. A range split for load merges back only
+after its load stays below half the threshold for 5 minutes, so splits do not
+flap.
 
-The system reports which action it selected and why.
+**Leader and replica balancing.** Leadership moves from a node whose leader
+load exceeds the cluster mean by 10 percent to another replica of the same
+range. New and moved replicas go to the less loaded of two nodes drawn at
+random from those that placement allows. Two random choices keep the most
+loaded node within `O(log log n)` of the mean, where one random choice leaves
+it at `O(log n / log log n)`, and avoid every balancer sending work to the
+same least loaded node. When a node is lost, its replicas spread in two
+groups by the same rule, which keeps the move count linear and the load
+bound unchanged.
+
+**Hash-sharded keys.** A key that grows with time, such as a timestamp, a
+serial id or a `uuid_v7()`, sends every insert to the last range of its
+table, and no split fixes that. BasisDB never salts keys silently. A table
+or index declared `USING HASH (buckets = n)`, 16 by default, starts each key
+with a bucket, the key's xxHash64 modulo `n`, so inserts spread over `n`
+ranges. A point read computes its bucket, and a range scan reads all `n`
+buckets and merges them in key order.
 
 ## Tests
 
@@ -151,3 +171,10 @@ Placement tests cover:
 - follower closed-timestamp enforcement;
 - cross-range transactions during topology changes;
 - local one-replica recovery.
+
+## References
+
+- Y. Azar, A. Z. Broder, A. R. Karlin and E. Upfal, "Balanced Allocations",
+  SIAM Journal on Computing 29(1), 1999.
+- H. Kaplan, S. Sapir and U. Stemmer, "Load Balancing Under Adaptive Bin
+  Deletions", APPROX/RANDOM 2026.

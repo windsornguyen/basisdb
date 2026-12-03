@@ -100,6 +100,8 @@ Deliver:
 
 - range metadata and routing;
 - split, merge, and replica movement;
+- load-based splits, leader and replica balancing, and hash-sharded keys
+  ([06-sharding-partitioning.md](06-sharding-partitioning.md#hotspots));
 - closed timestamps and pending transactions in each range's log;
 - single-round timestamp commit across ranges;
 - participant-driven recovery of coordinator failure;
@@ -108,6 +110,8 @@ Deliver:
 Exit tests:
 
 - split and merge under load;
+- a skewed workload spreads across nodes, and time-ordered inserts into a
+  hash-sharded table reach every bucket;
 - participant and coordinator failure;
 - ambiguous client outcomes;
 - leader change during admission and commit-wait;
