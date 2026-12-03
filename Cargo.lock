@@ -480,6 +480,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "basisdb-crypto"
+version = "0.1.0-alpha.4"
+dependencies = [
+ "fs-err",
+ "getrandom 0.4.3",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "basisdb-mvcc"
 version = "0.1.0-alpha.4"
 dependencies = [
