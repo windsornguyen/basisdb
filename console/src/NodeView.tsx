@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+import RangeTopology from './RangeTopology'
+import './cluster.css'
 import { Database, HardDrive, Server } from 'lucide-react'
 import type { StatusResponse } from './gen/basisdb/kv/v1/kv_pb'
 import { ErrorState, LoadingRows } from './ui'
@@ -21,6 +23,7 @@ export function NodeView({
   if (!status) return null
   return (
     <section className="node-surface">
+      {status.ranges[0] && <RangeTopology range={status.ranges[0]} localMember={status.nodeId} />}
       <div className="node-summary">
         <div>
           <Server size={18} />

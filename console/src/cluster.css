@@ -1,0 +1,25 @@
+/*===----------------------------------------------------------------------===*/
+/* Copyright (c) 2026 Dedalus Labs, Inc. and its contributors */
+/* SPDX-License-Identifier: MIT */
+/*===----------------------------------------------------------------------===*/
+
+.range-map { height: clamp(285px, 48dvh, 500px); background: #17181d; }
+.range-map .react-flow { background: transparent; }
+.range-map .react-flow__node {
+  width: 152px;
+  height: 74px;
+  display: grid;
+  place-items: center;
+  background: #25252d;
+  color: #eeedf1;
+  border: 1px solid #484556;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.range-map .react-flow__handle { opacity: 0; }
+.range-map .range-map-root { background: #302a46; border-color: #77699a; }
+.range-map .range-map-local { border-color: #9b8ec8; }
+.range-map-label { display: grid; place-items: center; gap: 4px; }
+.range-map-label svg { color: var(--accent); }
+.range-map-label span { color: var(--muted); font-size: 11px; }
+.range-map .react-flow__controls-button { background: #272830; color: #eeedf1; border-color: #373740; }
