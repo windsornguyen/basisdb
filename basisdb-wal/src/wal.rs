@@ -158,7 +158,7 @@ impl Wal {
             return Err(WalError::Poisoned);
         }
         let payload = payload.as_ref();
-        let record_len = format::encoded_len(payload.len())?;
+        let record_len = format::encoded_len(payload.len(), self.active.tag_len())?;
         let record_bytes = u64::try_from(record_len)
             .map_err(|_| WalError::PayloadTooLarge { len: payload.len() })?;
         let next_total = self.total_len.saturating_add(self.growth(record_bytes));
@@ -166,8 +166,8 @@ impl Wal {
             return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
         }
         self.make_room(record_len)?;
-        let encoded = format::encode_record(kind, payload, self.synced)?;
         let lsn = Lsn { segment_id: self.active_id, offset: self.active_len };
+        let encoded = format::encode_record(&self.active, lsn, kind, payload, self.synced)?;
         let next_len = checked_add_len(self.active_len, encoded.len())?;
         self.allocate(next_len)?;
         write_record(&mut self.active, &encoded, &mut self.poisoned).map_err(|source| {

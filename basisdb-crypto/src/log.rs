@@ -9,7 +9,7 @@ use std::path::Path;
 
 use fs_err::{File, OpenOptions};
 
-use crate::{ClusterKey, Error, FileCipher, HEADER_LEN};
+use crate::{AuthenticatedCipher, ClusterKey, Error, HEADER_LEN, TAG_LEN};
 
 /// A WAL file exposing logical offsets while retaining raw unwritten sectors.
 ///
@@ -18,7 +18,7 @@ use crate::{ClusterKey, Error, FileCipher, HEADER_LEN};
 #[derive(Debug)]
 pub struct LogFile {
     file: File,
-    cipher: Option<FileCipher>,
+    cipher: Option<AuthenticatedCipher>,
     position: u64,
 }
 
@@ -28,7 +28,8 @@ impl LogFile {
         if path.try_exists()? {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "WAL segment exists"));
         }
-        let encryption = key.map(FileCipher::create).transpose().map_err(io::Error::other)?;
+        let encryption =
+            key.map(AuthenticatedCipher::create).transpose().map_err(io::Error::other)?;
         let temp = path.with_extension("creating");
         let mut file = File::create(&temp)?;
         if let Some((_, header)) = encryption {
@@ -45,7 +46,7 @@ impl LogFile {
         let cipher = if let Some(key) = key {
             let mut header = [0; HEADER_LEN];
             file.file().read_exact_at(&mut header, 0)?;
-            Some(FileCipher::open(key, &header).map_err(io::Error::other)?)
+            Some(AuthenticatedCipher::open(key, &header).map_err(io::Error::other)?)
         } else {
             let mut magic = [0; 8];
             if file.metadata()?.len() >= 8 {
@@ -83,12 +84,9 @@ impl LogFile {
         self.file.file().read_exact_at(buf, self.physical(offset)?)
     }
 
-    /// Read decrypted bytes at a logical offset.
+    /// Read raw record bytes at a logical offset.
     pub fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         self.read_raw_at(buf, offset)?;
-        if let Some(cipher) = &self.cipher {
-            cipher.apply(offset, buf).map_err(io::Error::other)?;
-        }
         Ok(())
     }
 
@@ -108,12 +106,33 @@ impl LogFile {
         }
         self.position =
             start.checked_add(len as u64).ok_or_else(|| io::Error::other(Error::Offset))?;
-        if let Some(cipher) = &self.cipher
-            && buf[..len].iter().any(|&byte| byte != 0)
-        {
-            cipher.apply(start, &mut buf[..len]).map_err(io::Error::other)?;
-        }
         Ok(len)
+    }
+
+    /// Extra bytes charged to each encrypted record.
+    pub fn tag_len(&self) -> usize {
+        if self.cipher.is_some() { TAG_LEN } else { 0 }
+    }
+
+    /// Seal a record before writing it once at its append offset.
+    pub fn seal_record(&self, offset: u64, aad: &[u8], payload: &mut Vec<u8>) -> Result<(), Error> {
+        if let Some(cipher) = &self.cipher {
+            cipher.seal(3, offset, aad, payload)?;
+        }
+        Ok(())
+    }
+
+    /// Verify a record before exposing any payload bytes.
+    pub fn unseal_record(
+        &self,
+        offset: u64,
+        aad: &[u8],
+        payload: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        if let Some(cipher) = &self.cipher {
+            cipher.unseal(3, offset, aad, payload)?;
+        }
+        Ok(())
     }
 
     /// Preallocate raw zeros without consuming any cipher counters.
@@ -144,9 +163,6 @@ impl LogFile {
 impl Read for LogFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let len = self.file.file().read_at(buf, self.physical(self.position)?)?;
-        if let Some(cipher) = &self.cipher {
-            cipher.apply(self.position, &mut buf[..len]).map_err(io::Error::other)?;
-        }
         self.position += len as u64;
         Ok(len)
     }
@@ -154,14 +170,7 @@ impl Read for LogFile {
 
 impl Write for LogFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut encrypted;
-        let bytes = if let Some(cipher) = &self.cipher {
-            encrypted = buf.to_vec();
-            cipher.apply(self.position, &mut encrypted).map_err(io::Error::other)?;
-            encrypted.as_slice()
-        } else {
-            buf
-        };
+        let bytes = buf;
         let next = self
             .position
             .checked_add(bytes.len() as u64)
@@ -203,7 +212,7 @@ mod tests {
         file.sync_all().unwrap();
         let mut raw = [0; 512];
         file.read_raw_at(&mut raw, 0).unwrap();
-        assert_ne!(raw, [17; 512]);
+        assert_eq!(raw, [17; 512]);
         file.read_exact_at(&mut raw, 0).unwrap();
         assert_eq!(raw, [17; 512]);
         file.read_raw_at(&mut raw, 1024).unwrap();

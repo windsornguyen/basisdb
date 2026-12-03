@@ -100,6 +100,9 @@ impl WalError {
 /// Specific corruption detected while scanning records.
 #[derive(Debug, Error)]
 pub enum Corruption {
+    /// The encrypted record does not authenticate at its segment and offset.
+    #[error("record authentication failed")]
+    Authentication,
     /// The record header does not start with the WAL magic number.
     #[error("bad magic {found:#x}")]
     BadMagic {

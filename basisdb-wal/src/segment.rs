@@ -267,7 +267,9 @@ fn is_torn(
 ) -> Result<bool> {
     let mut header = [0; format::HEADER_LEN];
     read_at(dir, segment_id, offset, &mut header, key)?;
-    let extent = format::record_extent(&header).min(physical_len - offset);
+    let extent =
+        format::record_extent(&header, if key.is_some() { basisdb_crypto::TAG_LEN } else { 0 })
+            .min(physical_len - offset);
     let mut record = vec![0; usize::try_from(extent).map_err(|_| WalError::SegmentIdExhausted)?];
     let path = segment_path(dir, segment_id);
     let file = LogFile::open(&path, key).map_err(|source| WalError::io(path.clone(), source))?;
