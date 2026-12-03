@@ -27,7 +27,7 @@ the question a reader should ask and its answer.
 | Generation | A version number on a shape, and a request carrying an older one is refused | [06-sharding-partitioning.md](06-sharding-partitioning.md#range-directory) |
 | Change feed | Every committed change to a key range since a revision, in order | [01-mvcc.md](01-mvcc.md#change-streams) |
 | Envelope key | Each file has its own data key, wrapped by a key-encryption key | [14-storage.md](14-storage.md#encryption-at-rest) |
-| Lease | A record that ends when its holder stops renewing it | not yet specified |
+| Lease | A record with an expiry timestamp, renewed by its holder through one log and expired through that log once the range's closed timestamp passes it | [02-timestamps.md](02-timestamps.md), [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing) |
 
 ## How does a range split, move or merge?
 
@@ -49,8 +49,10 @@ the right range's fence is a vote, and it stays fenced until it learns the
 left range's decision.
 
 *Why must a range drain before it splits or merges?* A pending transaction
-then never spans a topology change, so no transaction state is divided or
-joined. The cost is a moment of refused admissions, which clients retry.
+then never spans a topology change, so none is divided, joined or rerouted,
+while children and merged ranges still keep decided outcomes and timestamps.
+The cost is a moment of refused admissions, which coordinators resolve and
+retry.
 
 ## How does a transaction larger than one log entry commit?
 
@@ -71,18 +73,21 @@ then hold the whole write set, and a `COPY` of millions of rows does not fit
 in one log entry.
 
 *Does every reader pay for intents?* Only a reader that meets one. An intent
-sorts before its key's versions, so finding one costs no second lookup
+sorts at its timestamp in the same keyspace, before any resolved version at
+that timestamp, so a read's seek finds it with no second lookup
 ([14-storage.md](14-storage.md#keys)).
 
-*How does a reader tell a dead coordinator from a slow one?* Only with time,
-which is the lease primitive's job.
+*How does a reader tell a dead coordinator from a slow one?* The transaction
+record is a lease: it carries an expiry timestamp the coordinator renews, and
+once the record's range closes a timestamp past it, a reader may commit
+`Aborted` into the record.
 
 ## How does an index build while writes continue?
 
 **Borrowed** lifecycle, with the fence falling out of compare at a version.
 Prior art: online, asynchronous schema change in F1.
 
-F1 moves an index through delete-only, write-only, backfill and public, and
+F1 moves an index through delete-only, write-only and public, backfilling while write-only, and
 uses schema leases so no two live servers are more than one state apart.
 BasisDB keeps the lifecycle and backfill of
 [11-indexes-schema.md](11-indexes-schema.md#online-backfill), where a backfill
@@ -99,9 +104,14 @@ transaction inside `BEGIN` returns `40001` to its client. F1 lets two steps
 coexist to avoid that, at the price of wall-clock bounds. An index changes
 step a handful of times in its life.
 
-*Does comparing the description make it a hot key?* It is read and compared,
-never written, by ordinary statements, so it causes no conflicts until a
-schema change.
+*Does comparing the description make it a hot key?* Not while the table and
+its description share one range: ordinary statements only read and compare
+it, so it causes no conflicts until a schema change. Once a table spans
+ranges, the description's range joins every write as a participant
+([08-transactions.md](08-transactions.md#cross-range-transactions)). Keeping
+that cost off large tables is open: each range could hold a copy of its
+table's description, renewed as a lease, so a schema change rewrites every
+copy instead.
 
 ## How do nodes of two releases share a cluster?
 
@@ -160,17 +170,19 @@ tag on every value. A key per file costs one wrap per file.
 
 ## How does a database branch, and merge back?
 
-**Direction**, from the manifest, compare at a version and the change feed.
-Prior art: Neon's copy-on-write timelines, and three-way merges in Git.
+**Falls out** of the manifest and compare at a version. Prior art: Neon's
+copy-on-write timelines, and three-way merges in Git.
 
 A branch at timestamp `s` starts from its source's manifests, reads the
 source's versions at or below `s` only, and takes writes in its own ranges,
-so it copies no data. Merging it back is one transaction that applies the
-branch's changes since `s`, each compared as unchanged on the source since
-`s`, so a key changed on both sides is reported as a conflict, never
-overwritten. Its hard parts: keeping both sides' history at `s` alive
-without stalling garbage collection, merging index entries and constraints
-together with their rows, and a schema that changed on either side. It needs
+so it copies no data. Merging it back is one long transaction that started
+at `s`: it applies the branch's writes and compares every key the branch
+read or wrote as unchanged on the source since `s`. Rows, index entries,
+catalog entries and constraints are all keys, so a unique index, a foreign
+key or a schema change made on either side conflicts like any row, and the
+merge reports it instead of overwriting. The source keeps its history since
+`s` through a protected timestamp
+([01-mvcc.md](01-mvcc.md#garbage-collection)), and the merge runs through
 intents, since a branch's changes rarely fit one log entry.
 
 *Why not combine both sides' edits to one key?* A value has a type but no
@@ -179,15 +191,17 @@ to the user.
 
 ## How does a session hold a lock that dies with it?
 
-**Missing primitive.** Prior art: Chubby's sessions and etcd's leases.
+**Falls out** of bounded time and one log. Prior art: Chubby's sessions and
+etcd's leases.
 
 Compares replace locks for data, but an application's advisory lock must
 outlive one transaction and end when its client dies. Only time tells a dead
-client from a slow one, so this needs the lease primitive: a record its
-holder renews, and keys attached to it vanish when it lapses. The leader
-proposes each expiry as a log entry, so every replica removes the same keys
-at the same index. The same lease
-tells a reader that an intent's coordinator is dead.
+client from a slow one, so a lock is a lease: a record with an expiry
+timestamp that its holder renews through the range's log. Once the range's
+closed timestamp passes the expiry, the leader proposes the expiry as a log
+entry, so every replica removes the lock at the same index, and bounded time
+([02-timestamps.md](02-timestamps.md)) keeps the holder from acting past it.
+The same record shape tells a reader that an intent's coordinator is dead.
 
 *Why not keep the lock until the client releases it?* A crashed client never
 releases it, and the lock blocks every other client forever.
