@@ -7,6 +7,10 @@
 
 //! Encryption at the durable storage boundary.
 
+mod cipher;
+
+pub use cipher::{FileCipher, HEADER_LEN};
+
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
