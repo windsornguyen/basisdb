@@ -52,7 +52,7 @@ pub(crate) fn encode_record(kind: RecordKind, payload: &[u8], synced: u64) -> Re
 
 pub(crate) fn read_one(
     path: &Path,
-    reader: &mut impl Read,
+    reader: &mut basisdb_crypto::LogFile,
     lsn: Lsn,
     segment_size: u64,
     physical_len: u64,
@@ -92,7 +92,7 @@ pub(crate) fn read_one(
     })?;
 
     let mut payload = vec![0; payload_len];
-    if matches!(fill(path, reader, &mut payload)?, ReadExact::Incomplete(_) | ReadExact::Eof) {
+    if matches!(fill(path, reader, &mut payload)?, ReadExact::Incomplete | ReadExact::Eof) {
         return Ok(ReadOne::Incomplete);
     }
     if crc32(&payload) != read_u32(&header, 12) {
@@ -104,15 +104,19 @@ pub(crate) fn read_one(
 /// Fill `header`, or say how the records end before one: at the file's end, in zeros, or cut short.
 fn read_header(
     path: &Path,
-    reader: &mut impl Read,
+    reader: &mut basisdb_crypto::LogFile,
     header: &mut [u8; HEADER_LEN],
 ) -> Result<Option<ReadOne>> {
-    Ok(match fill(path, reader, header)? {
-        ReadExact::Eof => Some(ReadOne::Eof),
-        ReadExact::Incomplete(read) if is_zero(&header[..read]) => Some(ReadOne::Zero),
-        ReadExact::Incomplete(_) => Some(ReadOne::Incomplete),
-        ReadExact::Complete if is_zero(header) => Some(ReadOne::Zero),
-        ReadExact::Complete => None,
+    let read =
+        reader.read_header(header).map_err(|source| WalError::io(path.to_path_buf(), source))?;
+    Ok(if read == 0 {
+        Some(ReadOne::Eof)
+    } else if is_zero(&header[..read]) {
+        Some(ReadOne::Zero)
+    } else if read < HEADER_LEN {
+        Some(ReadOne::Incomplete)
+    } else {
+        None
     })
 }
 
@@ -142,8 +146,8 @@ pub(crate) fn encoded_len(payload_len: usize) -> Result<usize> {
 enum ReadExact {
     Complete,
     Eof,
-    /// The reader ended after this many bytes.
-    Incomplete(usize),
+    /// The reader ended before filling the requested bytes.
+    Incomplete,
 }
 
 pub(crate) fn is_zero(bytes: &[u8]) -> bool {
@@ -155,7 +159,7 @@ fn fill(path: &Path, reader: &mut impl Read, buf: &mut [u8]) -> Result<ReadExact
     while filled < buf.len() {
         match reader.read(&mut buf[filled..]) {
             Ok(0) if filled == 0 => return Ok(ReadExact::Eof),
-            Ok(0) => return Ok(ReadExact::Incomplete(filled)),
+            Ok(0) => return Ok(ReadExact::Incomplete),
             Ok(n) => filled += n,
             Err(source) if source.kind() == ErrorKind::Interrupted => {}
             Err(source) => return Err(WalError::io(path.to_path_buf(), source)),

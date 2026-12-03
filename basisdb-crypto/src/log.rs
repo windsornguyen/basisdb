@@ -83,15 +83,37 @@ impl LogFile {
         self.file.file().read_exact_at(buf, self.physical(offset)?)
     }
 
-    /// Read decrypted bytes, preserving an entirely unwritten region's zero marker.
+    /// Read decrypted bytes at a logical offset.
     pub fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         self.read_raw_at(buf, offset)?;
-        if let Some(cipher) = &self.cipher
-            && buf.iter().any(|&byte| byte != 0)
-        {
+        if let Some(cipher) = &self.cipher {
             cipher.apply(offset, buf).map_err(io::Error::other)?;
         }
         Ok(())
+    }
+
+    /// Read a complete record header, retaining raw zero markers for unwritten space.
+    pub fn read_header(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let start = self.position;
+        let mut len = 0;
+        while len < buf.len() {
+            let offset =
+                start.checked_add(len as u64).ok_or_else(|| io::Error::other(Error::Offset))?;
+            match self.file.file().read_at(&mut buf[len..], self.physical(offset)?) {
+                Ok(0) => break,
+                Ok(read) => len += read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.position =
+            start.checked_add(len as u64).ok_or_else(|| io::Error::other(Error::Offset))?;
+        if let Some(cipher) = &self.cipher
+            && buf[..len].iter().any(|&byte| byte != 0)
+        {
+            cipher.apply(start, &mut buf[..len]).map_err(io::Error::other)?;
+        }
+        Ok(len)
     }
 
     /// Preallocate raw zeros without consuming any cipher counters.
@@ -122,9 +144,7 @@ impl LogFile {
 impl Read for LogFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let len = self.file.file().read_at(buf, self.physical(self.position)?)?;
-        if let Some(cipher) = &self.cipher
-            && buf[..len].iter().any(|&byte| byte != 0)
-        {
+        if let Some(cipher) = &self.cipher {
             cipher.apply(self.position, &mut buf[..len]).map_err(io::Error::other)?;
         }
         self.position += len as u64;
