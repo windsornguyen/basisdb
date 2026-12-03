@@ -113,6 +113,16 @@
   (reusable? [_ _test]
     true))
 
+(defn- seed-dependency
+  "Try to record a write and a dependent read on one worker. Each append
+  attempt uses a fresh value in case a previous outcome was indeterminate."
+  []
+  (let [key -1
+        writes (map (fn [v] {:f :txn :value [[:append key v]]}) (range 3))
+        read-op {:f :txn :value [[:r key nil]]}
+        reads (repeat 3 read-op)]
+    (gen/reserve 1 (gen/phases (gen/until-ok writes) (gen/until-ok reads)) [])))
+
 (defn workload
   "The list-append test: a few keys, so transactions conflict often."
   [opts]
@@ -124,6 +134,8 @@
      :checker   (checker/compose {:elle       (bj/client-only (:checker elle))
                                   :exceptions (bj/->NoExceptionsChecker)
                                   :timeline   (timeline/html)})
-     :generator (cond->> (gen/clients (:generator elle))
-                  (pos? (:stagger opts)) (gen/stagger (:stagger opts))
-                  (:time-limit opts)     (gen/time-limit (:time-limit opts)))}))
+     :generator (let [steady (cond->> (:generator elle)
+                                (pos? (:stagger opts)) (gen/stagger (:stagger opts))
+                                (:time-limit opts)     (gen/time-limit (:time-limit opts)))]
+                  ;; Even a slow warm-up leaves the concurrent workload its full window.
+                  (gen/clients (gen/phases (seed-dependency) steady)))}))
