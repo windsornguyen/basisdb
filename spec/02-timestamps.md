@@ -295,8 +295,10 @@ Local mode uses the assumed bound with a zero offset, so both bounds
 are the local clock. It
 serves one process without special hardware. Local mode keeps the same
 timestamp type, assignment rule and closed timestamps, so a local database
-promotes to a cluster without rewriting its versions. It does not advertise
-cross-machine external consistency.
+promotes to a cluster without rewriting its versions. One process orders
+every transaction through its own log, so local mode is externally consistent
+without a clock bound. Once promoted, the cluster claims external consistency
+across machines only with a bounded-time provider.
 
 ## Logical Clocks
 
