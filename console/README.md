@@ -1,13 +1,13 @@
 # BasisDB Console
 
-A TypeScript client for the public BasisDB API. The first version provides
-namespace browsing, paginated key metadata, value inspection, conditional
-writes and deletes, and node status.
+A local TypeScript client for BasisDB. Data browses KV namespaces and supports
+conditional writes and deletes. Query runs BasisDB SQL. Node shows the status of
+the connected node.
 
 The layout takes the data-first navigation of Supabase Studio and the compact,
 API-oriented approach of Oxide's console. The application uses React, Vite,
-TanStack Query, and generated Protobuf/Connect bindings. It has no server-side
-JavaScript application and no privileged database connection.
+TanStack Query, and generated Protobuf/Connect bindings. The Vite development
+server forwards requests using the existing client credentials.
 
 ## Development
 
@@ -30,6 +30,26 @@ The console uses the existing API's access model. It is a local development
 tool; the database's public API does not yet provide production user
 authentication. Do not expose the dev server as a hosted administration service.
 
+## Run SQL
+
+Set `sql_port = 5433` in the local leader's `[node]` section and start `bdb`.
+Set the same port in the console environment when starting Vite.
+
+```bash
+BASISDB_SQL_PORT=5433 npm run dev
+```
+
+The console opens at `http://127.0.0.1:4173`. Query sends the editor text over
+the local Postgres wire connection. For token-mode nodes the Vite server uses
+`BASISDB_TOKEN` for SQL as well as KV. Each run uses a fresh session. The console
+shows up to 200 rows per result and preserves the exact text of each value.
+In a batch, earlier statements can take effect before a later statement fails.
+
+**Copy for agent** puts a dialect guide and the current editor text on the
+clipboard so an agent can draft SQL for review. Agents with their own database
+access can use [psql](../docs/quickstart.md#json-in-sql-out) or the
+[KV API](../docs/api.md) directly.
+
 ## Visual Preview
 
 ```bash
@@ -38,8 +58,8 @@ npm run dev:preview
 
 Preview mode explicitly selects a browser-only Mock Service Worker fixture and
 labels the connection as **Preview**. Writes affect that fixture until reload.
-An unreachable live API never switches to preview data. Production builds do
-not activate the preview.
+SQL execution is available in the live development server. Preview mode and
+static builds can edit and copy SQL.
 
 ## Checks
 
@@ -72,10 +92,8 @@ ambiguous failures keep the original operation available for retry.
 
 ## Next Capabilities
 
-Table and schema editors require the catalog and relational dialect. SQL query
-execution requires a SQL endpoint. Cluster-wide topology and metrics require an
-administration API. These views should be added with their corresponding typed
-contracts, not inferred from KV values or PostgreSQL-specific system tables.
+Table and schema browsers need a catalog discovery API. Cluster-wide topology
+and metrics need an administration API.
 
 ## References
 

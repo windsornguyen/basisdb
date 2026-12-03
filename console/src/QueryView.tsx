@@ -1,0 +1,194 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+import { useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, Clipboard, Database, Play } from 'lucide-react'
+import { sqlPath, type SqlReply, type SqlResult } from './sql'
+import { ErrorState } from './ui'
+import './query.css'
+
+const sqlDocs =
+  'https://github.com/dedalus-labs/basisdb/blob/main/docs/quickstart.md#json-in-sql-out'
+
+async function runSql(sql: string) {
+  const response = await fetch(sqlPath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sql }),
+  })
+  const reply = (await response.json()) as SqlReply
+  if ('error' in reply) throw new Error(reply.error)
+  return reply.results
+}
+
+export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) => void }) {
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const client = useQueryClient()
+  const run = useMutation({
+    mutationFn: runSql,
+    onSettled: () => {
+      // A batch can commit writes before a later statement fails.
+      void client.invalidateQueries()
+    },
+  })
+  const enabled = import.meta.env.BASISDB_SQL_ENABLED
+  const preview = import.meta.env.DEV && import.meta.env.MODE === 'preview'
+  const canRun = enabled && !run.isPending && Boolean(sql.trim())
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
+
+  async function copyForAgent() {
+    const prompt = [
+      "Draft a query for BasisDB's PostgreSQL dialect for me to review and run.",
+      'Ask me which table or document fields to use if that information is missing.',
+      `[BasisDB SQL guide](${sqlDocs})`,
+    ].join('\n')
+    try {
+      await navigator.clipboard.writeText(
+        sql.trim() ? `${prompt}\n\nCurrent draft\n${sql}` : prompt,
+      )
+      setCopy('copied')
+    } catch {
+      setCopy('failed')
+    }
+  }
+
+  return (
+    <div className="query-view">
+      <form
+        className="query-editor"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (canRun) run.mutate(sql)
+        }}
+      >
+        <div className="query-toolbar">
+          <label htmlFor="sql-draft">SQL</label>
+          <span className="query-dialect">PostgreSQL dialect</span>
+          <button type="button" className="button query-copy" onClick={() => void copyForAgent()}>
+            {copy === 'copied' ? <Check size={14} /> : <Clipboard size={14} />}
+            {copy === 'copied' ? 'Copied for agent' : 'Copy for agent'}
+          </button>
+          <button
+            className="button primary"
+            type="submit"
+            disabled={!canRun}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+          >
+            <Play size={14} />
+            Run
+            <kbd aria-hidden="true">{shortcut} Enter</kbd>
+          </button>
+        </div>
+        {copy === 'failed' && <ErrorState error={new Error('Clipboard unavailable')} />}
+        <div className="query-input">
+          <textarea
+            id="sql-draft"
+            className="mono"
+            placeholder="SELECT * FROM events LIMIT 10;"
+            value={sql}
+            readOnly={run.isPending}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoComplete="off"
+            onChange={(event) => {
+              setSql(event.target.value)
+              setCopy('idle')
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
+            }}
+          />
+        </div>
+      </form>
+
+      <section
+        className="query-results"
+        aria-labelledby="query-results-title"
+        aria-busy={run.isPending}
+      >
+        <div className="query-results-heading">
+          <h2 id="query-results-title">Results</h2>
+          {run.data && run.variables !== sql && <span>Previous run</span>}
+        </div>
+        {!enabled ? (
+          <div className="query-empty">
+            <Database size={20} strokeWidth={1.5} />
+            <p>
+              {preview
+                ? 'Connect a live node to run SQL.'
+                : 'The console needs a local SQL listener.'}
+            </p>
+            <a href={sqlDocs} target="_blank" rel="noreferrer">
+              SQL setup guide
+            </a>
+            {import.meta.env.DEV && <code>BASISDB_SQL_PORT=5433 npm run dev</code>}
+          </div>
+        ) : run.isPending ? (
+          <div className="query-empty" role="status">
+            Running query…
+          </div>
+        ) : run.isError ? (
+          <ErrorState error={run.error} />
+        ) : run.data ? (
+          run.data.map((result, index) => <Result key={index} result={result} />)
+        ) : (
+          <div className="query-empty">
+            <Database size={20} strokeWidth={1.5} />
+            <p>Run a query to see results here.</p>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function Result({ result }: { result: SqlResult }) {
+  const { columns, command, rows, rowCount } = result
+  const displayed = rows.length
+  const count = rowCount ?? 0
+
+  return (
+    <div className="query-result">
+      <p role="status">
+        {command || 'No statement'}
+        {rowCount !== null && ` · ${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'}`}
+        {columns.length > 0 && count > displayed && ` · Showing first ${displayed}`}
+      </p>
+      {columns.length > 0 && (
+        <div
+          className="query-result-scroll"
+          tabIndex={0}
+          role="region"
+          aria-label="SQL result rows"
+        >
+          <table className="query-result-table">
+            <thead>
+              <tr>
+                {columns.map((column, index) => (
+                  <th key={index} scope="col">
+                    {column}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={index}>
+                  {row.map((value, cell) => (
+                    <td key={cell}>{value === null ? <i>NULL</i> : value}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
