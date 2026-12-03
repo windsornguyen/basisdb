@@ -74,7 +74,14 @@ columns of a `table` dataset, and a range filter on an enum key stays in SQL's l
 since labels sort as text there. SQL never compares values of two different
 SQL types through a core compare. A `UUID` is stored as its 16 bytes, so its byte
 order is Postgres's `uuid` order and the order of its lowercase text, at
-under half the size of the text.
+under half the size of the text. Every UUID version stores the same 16 bytes, since
+the version lives inside the value (RFC 9562), so a later version needs only
+a new generator. `gen_random_uuid()` returns a version 4 UUID, as Postgres's
+does, and `uuidv7()` returns a version 7 UUID, whose first 48 bits are its
+creation time in milliseconds, so its byte order is creation order. Keys that
+grow with time land on the last range of their table, so the random row id
+of a table without a primary key stays version 4 until ranges split by load
+([06-sharding-partitioning.md](06-sharding-partitioning.md#hotspots)).
 
 ## Statements
 
