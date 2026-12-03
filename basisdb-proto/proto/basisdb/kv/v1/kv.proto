@@ -459,3 +459,12 @@ message ValuePatch {
 
 // An existing-object check failed, before the transaction wrote anything.
 message JsonGuardFailed {}
+
+// A committed route for a span of the user keyspace.
+message RangeDescriptor {
+  uint64 range_id = 1;
+  bytes start_key = 2;
+  // Empty for the range with no upper bound.
+  bytes end_key = 3;
+  uint64 generation = 4;
+}

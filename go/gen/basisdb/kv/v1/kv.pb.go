@@ -3312,6 +3312,76 @@ func (*JsonGuardFailed) Descriptor() ([]byte, []int) {
 	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{43}
 }
 
+// A committed route for a span of the user keyspace.
+type RangeDescriptor struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	RangeId  uint64                 `protobuf:"varint,1,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
+	StartKey []byte                 `protobuf:"bytes,2,opt,name=start_key,json=startKey,proto3" json:"start_key,omitempty"`
+	// Empty for the range with no upper bound.
+	EndKey        []byte `protobuf:"bytes,3,opt,name=end_key,json=endKey,proto3" json:"end_key,omitempty"`
+	Generation    uint64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RangeDescriptor) Reset() {
+	*x = RangeDescriptor{}
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RangeDescriptor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RangeDescriptor) ProtoMessage() {}
+
+func (x *RangeDescriptor) ProtoReflect() protoreflect.Message {
+	mi := &file_basisdb_kv_v1_kv_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RangeDescriptor.ProtoReflect.Descriptor instead.
+func (*RangeDescriptor) Descriptor() ([]byte, []int) {
+	return file_basisdb_kv_v1_kv_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *RangeDescriptor) GetRangeId() uint64 {
+	if x != nil {
+		return x.RangeId
+	}
+	return 0
+}
+
+func (x *RangeDescriptor) GetStartKey() []byte {
+	if x != nil {
+		return x.StartKey
+	}
+	return nil
+}
+
+func (x *RangeDescriptor) GetEndKey() []byte {
+	if x != nil {
+		return x.EndKey
+	}
+	return nil
+}
+
+func (x *RangeDescriptor) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
 var File_basisdb_kv_v1_kv_proto protoreflect.FileDescriptor
 
 const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
@@ -3584,7 +3654,14 @@ const file_basisdb_kv_v1_kv_proto_rawDesc = "" +
 	"ValuePatch\x12\x0e\n" +
 	"\x02op\x18\x01 \x01(\rR\x02op\x12\x0e\n" +
 	"\x02at\x18\x02 \x01(\rR\x02at\"\x11\n" +
-	"\x0fJsonGuardFailed2\xea\x06\n" +
+	"\x0fJsonGuardFailed\"\x82\x01\n" +
+	"\x0fRangeDescriptor\x12\x19\n" +
+	"\brange_id\x18\x01 \x01(\x04R\arangeId\x12\x1b\n" +
+	"\tstart_key\x18\x02 \x01(\fR\bstartKey\x12\x17\n" +
+	"\aend_key\x18\x03 \x01(\fR\x06endKey\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x04R\n" +
+	"generation2\xea\x06\n" +
 	"\tKvService\x12`\n" +
 	"\x0fRegisterSession\x12%.basisdb.kv.v1.RegisterSessionRequest\x1a&.basisdb.kv.v1.RegisterSessionResponse\x12?\n" +
 	"\x04Head\x12\x1a.basisdb.kv.v1.HeadRequest\x1a\x1b.basisdb.kv.v1.HeadResponse\x12<\n" +
@@ -3613,7 +3690,7 @@ func file_basisdb_kv_v1_kv_proto_rawDescGZIP() []byte {
 }
 
 var file_basisdb_kv_v1_kv_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_basisdb_kv_v1_kv_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_basisdb_kv_v1_kv_proto_goTypes = []any{
 	(AtomicOp_Mutation)(0),          // 0: basisdb.kv.v1.AtomicOp.Mutation
 	(Compare_Result)(0),             // 1: basisdb.kv.v1.Compare.Result
@@ -3663,16 +3740,17 @@ var file_basisdb_kv_v1_kv_proto_goTypes = []any{
 	(*JsonUpdate)(nil),              // 45: basisdb.kv.v1.JsonUpdate
 	(*ValuePatch)(nil),              // 46: basisdb.kv.v1.ValuePatch
 	(*JsonGuardFailed)(nil),         // 47: basisdb.kv.v1.JsonGuardFailed
-	(*TypedValue)(nil),              // 48: basisdb.kv.v1.TypedValue
-	(*PathSegment)(nil),             // 49: basisdb.kv.v1.PathSegment
+	(*RangeDescriptor)(nil),         // 48: basisdb.kv.v1.RangeDescriptor
+	(*TypedValue)(nil),              // 49: basisdb.kv.v1.TypedValue
+	(*PathSegment)(nil),             // 50: basisdb.kv.v1.PathSegment
 }
 var file_basisdb_kv_v1_kv_proto_depIdxs = []int32{
 	16, // 0: basisdb.kv.v1.StatusResponse.ranges:type_name -> basisdb.kv.v1.RangeStatus
 	18, // 1: basisdb.kv.v1.ListNamespacesResponse.namespaces:type_name -> basisdb.kv.v1.Namespace
 	7,  // 2: basisdb.kv.v1.ListResponse.entries:type_name -> basisdb.kv.v1.HeadResponse
-	48, // 3: basisdb.kv.v1.KeyValue.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	49, // 3: basisdb.kv.v1.KeyValue.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	22, // 4: basisdb.kv.v1.RangeResponse.kvs:type_name -> basisdb.kv.v1.KeyValue
-	48, // 5: basisdb.kv.v1.PutOp.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	49, // 5: basisdb.kv.v1.PutOp.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	43, // 6: basisdb.kv.v1.PutOp.key_ref:type_name -> basisdb.kv.v1.KeyRef
 	46, // 7: basisdb.kv.v1.PutOp.value_patch:type_name -> basisdb.kv.v1.ValuePatch
 	22, // 8: basisdb.kv.v1.PutOpResult.prev_kv:type_name -> basisdb.kv.v1.KeyValue
@@ -3681,8 +3759,8 @@ var file_basisdb_kv_v1_kv_proto_depIdxs = []int32{
 	45, // 11: basisdb.kv.v1.AtomicOp.json_update:type_name -> basisdb.kv.v1.JsonUpdate
 	1,  // 12: basisdb.kv.v1.Compare.result:type_name -> basisdb.kv.v1.Compare.Result
 	2,  // 13: basisdb.kv.v1.Compare.target:type_name -> basisdb.kv.v1.Compare.Target
-	49, // 14: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
-	48, // 15: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
+	50, // 14: basisdb.kv.v1.Compare.path:type_name -> basisdb.kv.v1.PathSegment
+	49, // 15: basisdb.kv.v1.Compare.typed_value:type_name -> basisdb.kv.v1.TypedValue
 	23, // 16: basisdb.kv.v1.Op.request_range:type_name -> basisdb.kv.v1.RangeRequest
 	25, // 17: basisdb.kv.v1.Op.request_put:type_name -> basisdb.kv.v1.PutOp
 	27, // 18: basisdb.kv.v1.Op.request_delete_range:type_name -> basisdb.kv.v1.DeleteRangeOp
@@ -3763,7 +3841,7 @@ func file_basisdb_kv_v1_kv_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_basisdb_kv_v1_kv_proto_rawDesc), len(file_basisdb_kv_v1_kv_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   44,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
