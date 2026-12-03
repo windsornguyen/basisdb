@@ -50,9 +50,10 @@ when such applications need it.
    state below `t`, the transaction, and the branch, on identical code.
 6. **Timestamp order.** Each range's state equals applying its writes one at a
    time in timestamp order ([01-mvcc.md](01-mvcc.md#invariants)).
-7. **Acknowledgment.** The coordinator acknowledges a commit only after every
-   participant admitted it, the branch is known, and `now().earliest > t` under
-   interval time or the local revision floor `R` is at least `t` in local mode
+7. **Acknowledgment.** BasisDB reports a commit, through coordinator
+   acknowledgment or a client status query, only after every participant
+   admitted it, the branch is known, and `now().earliest > t` under interval
+   time or the local revision floor `R` is at least `t` in local mode
    ([02-timestamps.md](02-timestamps.md#local-mode)).
 8. **Waits point down.** An entry waits only for a transaction at a strictly
    lower timestamp, so waits never form a cycle.
@@ -126,7 +127,7 @@ the old one is resolved.
    identity.
 5. The leader acknowledges after the entry applies and `now().earliest > ts`
    under interval time. In local mode it acknowledges as soon as the entry
-   applies, because proposing the entry already raised `R` to `ts`.
+   applies, because proposing the entry already raised `R` to at least `ts`.
 
 The entry carries every value needed to apply it, and applying it closes `ts`,
 so a single-range transaction never waits for a closed timestamp.
@@ -170,8 +171,11 @@ leader changes and snapshot installs.
    no durable state. It maps every key to a range through the range
    directory. Every range the transaction compares, reads or writes is a
    participant.
-2. **Pick `t`.** It reads a valid interval and takes `t = now().latest +
-   lead`, where `lead` is the [admission lead](#admission-lead).
+2. **Pick `t`.** Under interval time, it reads a valid interval and takes
+   `t = now().latest + lead`, where `lead` is the
+   [admission lead](#admission-lead). In local mode, it picks `t` above
+   `max(R, revision(local_utc))` within the maximum admission lead
+   ([02-timestamps.md](02-timestamps.md#local-mode)).
 3. **Admit.** It sends `Admit { id, t, participants, part }` to every
    participant leader in parallel. `part` holds the compares and both
    branches' operations for that range.
@@ -191,20 +195,25 @@ leader changes and snapshot installs.
 7. **Choose the branch.** The coordinator ANDs the bits, or chooses the
    refusal if any participant refused. It sends `Decide {
    id, committed, branch }` to every participant.
-8. **Apply.** Each participant proposes a decide entry. Applying it writes the
-   chosen branch at `t`, computing atomic mutations and record metadata from
-   the state below `t`, then removes the transaction from `pending` and
-   releases the entries deferred behind it.
+8. **Apply.** Each participant proposes a decide entry. For a committed
+   transaction, the participant proposes it only once it has closed `t` or at
+   an entry timestamp that closes `t`, without waiting on the wall clock in
+   local mode. An abort needs no close. Applying it writes the chosen branch at
+   `t`, computing atomic mutations and record metadata from the state below
+   `t`, then removes the transaction from `pending` and releases the entries
+   deferred behind it.
 9. **Acknowledge.** The coordinator acknowledges once every participant
-   admitted the transaction, it knows the branch, and `now().earliest > t`. It
-   does not wait for step 8.
+   admitted the transaction, it knows the branch, and `now().earliest > t`
+   under interval time or the coordinator has raised `R` to at least `t` in
+   local mode ([02-timestamps.md](02-timestamps.md#local-mode)). It does not
+   wait for step 8.
 10. **Forget.** Once every participant has applied its decide entry and `t`
     lies below the range's watermark, each one drops the transaction from
     `decided`, as a single-range transaction does once `ts` lies below it.
     Until then the status query answers from `decided`.
 
 A transaction without compares skips step 6, and its branch is known when the
-last admission arrives.
+last admission arrives. Its participants still close `t` as step 8 requires.
 
 **Cost.** The critical path holds one consensus round on every participant,
 run in parallel, plus waiting for every participant to close `t`, which takes
@@ -245,15 +254,17 @@ closed timestamp.
 
 ### Admission Lead
 
-The coordinator picks `t = now().latest + lead`. The admission lead `lead`
-separates safety from liveness.
+Under interval time, the coordinator picks `t = now().latest + lead`. In local
+mode, it picks `t` above `max(R, revision(local_utc))` within the maximum
+admission lead. The admission lead `lead` separates safety from liveness.
 
 **Safety never depends on the lead.** A participant refuses every `t` at or
 below its closed timestamp, by one deterministic comparison against durable
-state at apply time, and external consistency comes from commit-wait,
-`now().earliest > t` before acknowledgment. No argument in
-[Why It Is Safe](#why-it-is-safe) mentions `lead`, so any lead, zero
-included, is safe.
+state at apply time. External consistency comes from commit-wait
+(`now().earliest > t` before reporting a commit) under interval time, or from
+raising `R` to at least `t` before reporting a commit in local mode. No
+argument in [Why It Is Safe](#why-it-is-safe) mentions `lead`, so any lead,
+zero included, is safe.
 
 **Liveness depends only on the lead.** A participant `p` admits `T` when `t`
 exceeds its closed timestamp at the admission entry. Let the coordinator read
@@ -279,21 +290,26 @@ That is the one-way delay to the farthest participant plus its close
 interval, with the interval width as margin.
 
 **Too small** costs a refusal: the attempt aborts and retries, one more
-admission round. **Too large** costs latency: participants wait for their
-clocks to reach `t` before applying, commit-wait holds the acknowledgment
-until `now().earliest > t`, and writers of the transaction's spans wait as
-long behind it.
+admission round. **Too large** costs latency: under interval time, participants
+wait for their clocks to reach `t` before applying, commit-wait holds the
+acknowledgment until `now().earliest > t`, and writers of the transaction's
+spans wait as long behind it. In local mode, participants close `t` without
+waiting on the wall clock and the coordinator skips wall-clock commit-wait.
 
-**Retry.** Every refusal carries the participant's closed timestamp `c`. The
-retry is a new attempt at:
+**Retry.** Every refusal carries the participant's closed timestamp `c`. Under
+interval time, the retry is a new attempt at:
 
 ```text
 t' = max(c over every refusal, now().latest) + lead
 ```
 
-`t'` exceeds every reported closed timestamp, so a participant that refused
-refuses the retry only if it closed further meanwhile, which the bound above
-limits.
+In local mode, the retry picks `t'` above
+`max(c over every refusal, R, revision(local_utc))` within the maximum
+admission lead.
+
+`t'` exceeds every reported closed timestamp (and `R` in local mode), so a
+participant that refused refuses the retry only if it closed further meanwhile,
+which the bound above limits.
 
 ### Outcome
 
@@ -375,8 +391,9 @@ outcome after a configured recovery delay:
    `pending`, since no participant can have forgotten `T` yet, and remains
    ambiguous to a client.
    `NotAdmitted` with `closed < t` is not yet an answer. That participant
-   closes `t`, appending an empty entry when its clock has passed `t`, and
-   answers again. If the admission reaches its log first, it answers
+   closes `t`, appending an empty entry once its clock has passed `t` under
+   interval time or immediately without waiting on the wall clock in local
+   mode, and answers again. If the admission reaches its log first, it answers
    `Admitted` instead.
 4. With every answer final, the resolver computes the outcome and sends
    `Decide` to every participant.
@@ -417,7 +434,8 @@ answer is the parent's.
 watermark, and the union of both ranges' records.
 
 **Client disconnect.** The client receives an ambiguous result with the
-identity and resolves it through `Status` at any participant.
+identity and resolves it through `Status` at any participant, which enforces
+invariant 7 before reporting a commit.
 
 ## Interactive Transactions
 
@@ -436,8 +454,9 @@ identity and resolves it through `Status` at any participant.
 
 Another transaction's write in `(s, t]` to a key or range this one read,
 inserts included, fails a compare, so a committed transaction read exactly
-what it would have read at `t`. It serializes at `t`, and commit-wait makes it
-externally consistent whatever `s` was.
+what it would have read at `t`. It serializes at `t`, and commit-wait (or the
+revision floor `R` in local mode) makes it externally consistent whatever `s`
+was.
 
 A transaction whose snapshot falls below a participant's watermark before
 commit fails with `Compacted`. A transaction expected to outlive the retention
@@ -478,12 +497,13 @@ every compare and read of a transaction at `t` sees exactly the writes below
 timestamp share no range and commute. The history therefore equals a serial
 execution in timestamp order.
 
-**External consistency.** Under interval time, every acknowledgment waits until
-`now().earliest > t`, and every later transaction takes a timestamp at or above
-a later `now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)). In
-local mode, one exclusively locked process raises its monotonic revision floor
-`R` to at least `t` before acknowledging, and every later read or write takes a
-timestamp at or above `R` ([02-timestamps.md](02-timestamps.md#local-mode)).
+**External consistency.** Under interval time, every reported commit waits
+until `now().earliest > t`, and every later transaction takes a timestamp at or
+above a later `now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)).
+In local mode, one exclusively locked process raises its monotonic revision
+floor `R` to at least `t` before reporting a commit, and every later read or
+write takes a timestamp at or above `R`
+([02-timestamps.md](02-timestamps.md#local-mode)).
 
 **Progress.** Waits point to lower timestamps only. A transaction blocks
 indefinitely only while one of its participants has no quorum, and then only

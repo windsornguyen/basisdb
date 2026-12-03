@@ -47,9 +47,10 @@ BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
 Local mode runs one process under an exclusive directory lock on a disk that
 does not roll back. It orders every read and write through a process-wide
-monotonic revision floor recovered from its range logs, so it is externally
-consistent on one machine without clock hardware. A cluster claims external
-consistency across machines only while a bounded-time provider is healthy.
+monotonic revision floor recovered from its range manifests and logs, so it is
+externally consistent on one machine without clock hardware. A cluster claims
+external consistency across machines only while a bounded-time provider is
+healthy.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and

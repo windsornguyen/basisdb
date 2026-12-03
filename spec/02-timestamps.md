@@ -147,11 +147,15 @@ range manifest records both the applied index and the closed timestamp
 
 ## Assigning Timestamps in a Range
 
-The leader of a range assigns every entry it proposes a timestamp:
+Under interval time, the leader of a range assigns every entry it proposes a
+timestamp:
 
 ```text
 entry.timestamp = max(last + 1, revision(now().latest))
 ```
+
+In local mode, the leader assigns `entry.timestamp` from the process-wide
+revision floor `R` instead ([Local mode](#local-mode)).
 
 `last` is the greatest timestamp of any entry in the leader's log, including
 entries it proposed that are not yet committed. Every entry carries one,
@@ -159,8 +163,9 @@ including entries that write nothing. When the result names a cross-range
 transaction the range has admitted, the leader takes the next revision that
 names none.
 
-The leader may assign a timestamp above `now().latest`, for example to close a
-timestamp a reader asked for. It never assigns one below.
+Under interval time, the leader may assign a timestamp above `now().latest`,
+for example to close a timestamp a reader asked for. It never assigns one
+below.
 
 A new leader derives `last` from the greater of its manifest's `closed`
 timestamp and the greatest entry timestamp in its own log before it proposes
@@ -174,11 +179,14 @@ reorder.
 ## Coordinator Timestamps
 
 A cross-range transaction takes its timestamp from its coordinator, not from
-any range:
+any range. Under interval time:
 
 ```text
 t = revision(now().latest + lead)
 ```
+
+In local mode, the coordinator picks `t` above `max(R, revision(local_utc))`
+within the maximum admission lead ([Local mode](#local-mode)).
 
 `lead` is the **admission lead**, a duration that only sets how often
 participants refuse the transaction as late. Safety never depends on it. Its
@@ -309,15 +317,17 @@ timestamp recovered across all of its ranges
 ([08-transactions.md](08-transactions.md#range-state)). It uses
 `max(R >> 11, local_utc)` as its UTC instant for skew and retention bounds,
 and fails closed with a typed time-source error if `local_utc` falls outside
-`[0, 2^52)` microseconds.
+`[0, 2^52)` microseconds or a candidate revision reaches `2^63`.
 
-Every range proposal atomically raises `R` to at least
-`max(R + 1, revision(local_utc))`, and to at least the entry timestamp when
-closing a requested future snapshot or skipping a pending timestamp. Every
-current read takes `s = max(R, revision(local_utc))` and raises `R` to `s`. A
+Every range proposal atomically assigns `entry.timestamp` at or above
+`max(last + 1, R + 1, revision(local_utc))` and at or above any timestamp it
+closes, skips admitted pending timestamps on that range, and raises `R` to at
+least `entry.timestamp`. Every current read takes
+`s = max(R, revision(local_utc))` and raises `R` to at least `s`. A
 cross-range coordinator picks `t` above `max(R, revision(local_utc))` within
-the admission lead, participants close `t` without waiting on the wall clock,
-and the coordinator raises `R` to at least `t` before acknowledging. One
+the maximum admission lead (and above every reported `closed` on retry),
+participants close `t` without waiting on the wall clock, and any coordinator
+or status query raises `R` to at least `t` before reporting a commit. One
 exclusively locked process therefore orders every read and write in real time
 across its ranges and across restarts even when `local_utc` steps backward.
 

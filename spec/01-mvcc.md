@@ -179,8 +179,10 @@ Pending and deferred entries are defined in
 
 **Snapshot read.** A read at an explicit timestamp `s` may run on any replica
 of the range. The replica serves it once it has resolved `s` for the read's
-keys. A read above `now().latest` plus the configured maximum skew fails with
-a typed error. A read below the watermark fails with `Compacted`.
+keys. A read above `now().latest` (or `max(R >> 11, local_utc)` in local mode,
+[02-timestamps.md](02-timestamps.md#local-mode)) plus the configured maximum
+skew fails with a typed error. A read below the watermark fails with
+`Compacted`.
 
 **Current read.** Under interval time, a read with no timestamp takes
 `s = now().latest` on the serving node, then reads as a snapshot read at `s`.
@@ -189,7 +191,7 @@ When the replica's closed timestamp is below `s`, it asks the leader to close
 consensus round as confirming leadership. The read returns only after
 `now().earliest > s` ([02-timestamps.md](02-timestamps.md#commit-wait)). In
 local mode, a current read takes `s = max(R, revision(local_utc))`, raises `R`
-to `s`, resolves `s`, and returns without wall-clock commit-wait
+to at least `s`, resolves `s`, and returns without wall-clock commit-wait
 ([02-timestamps.md](02-timestamps.md#local-mode)). A current read that starts
 after a write was acknowledged sees it, on any replica.
 
@@ -297,7 +299,9 @@ applies the rule at apply, flush and compaction.
 applies the same watermark at the same position. It never advances `w` past
 the smallest of:
 
-1. `now().earliest` minus the configured retention
+1. `now().earliest` (or `max(R >> 11, local_utc)` in local mode,
+   [02-timestamps.md](02-timestamps.md#local-mode)) minus the configured
+   retention
 2. every protected timestamp registered in the range
 3. the snapshot of every pending transaction the range holds, and its
    timestamp when it has no snapshot
