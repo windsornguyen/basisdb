@@ -8,8 +8,9 @@ dialect over the core model and its catalog
 ([07-sql-kv-unification.md](07-sql-kv-unification.md)): it decides what a
 statement means and what its rows look like, never how they are stored.
 
-This spec grows with the dialect. A statement is implemented only after its
-row in [Statements](#statements) gives its compares, writes and errors.
+This spec grows with the dialect. A statement or constraint is implemented
+only after its row in [Statements](#statements) gives its compares, writes
+and errors.
 
 ## Conformance
 
@@ -34,11 +35,11 @@ before it.
 
 | Level | Adds | Exit |
 |---|---|---|
-| 1. Tables | Every type in [Types](#types) but serials, composite and absent primary keys, schemas and `search_path` | Our services' `CREATE TABLE` statements, without constraints, run and accept their rows |
+| 1. Tables | Every type in [Types](#types) but serials and enums, composite and absent primary keys, in the `public` schema | Our services' `CREATE TABLE` statements, without constraints, run and accept their rows |
 | 2. Queries | Joins, subqueries, `UNION`, non-recursive CTEs, aggregates, `DISTINCT`, `HAVING`, `SELECT` without `FROM` | sqllogictest `select1` to `select5` pass |
-| 3. Schema | Secondary indexes, `UNIQUE`, defaults, sequences, serials and identity, `CHECK`, foreign keys, `ALTER TABLE`, `TRUNCATE`, `CREATE TYPE` for enums | Our services' migration DDL applies over the simple protocol |
-| 4. Sessions | The extended protocol, transactions, `SET`, `SHOW` and `DISCARD`, `COPY`, `RETURNING`, `ON CONFLICT`, advisory locks, the catalogs our ORMs read, the intent protocol for large transactions | Our services and their migration tools run against BasisDB unchanged, and a `pg_dump` of their data loads |
-| 5. Corpus | Whatever else the captured corpus uses, such as recursive CTEs, `INTERSECT`, `EXCEPT`, windows and `LATERAL` | The captured corpus passes in full |
+| 3. Schema | Secondary indexes, `UNIQUE`, defaults, sequences, serials and identity, `CHECK`, foreign keys, `ALTER TABLE`, `TRUNCATE`, enums, schemas and `search_path` | Our services' migration DDL applies over the simple protocol |
+| 4. Sessions | The extended protocol, transactions, `SET`, `SHOW` and `DISCARD`, `COPY`, `RETURNING`, `ON CONFLICT`, the catalogs our ORMs read, the intent protocol for large transactions | Our services and their migration tools run against BasisDB unchanged, and a `pg_dump` of their data loads |
+| 5. Corpus | Whatever else the captured corpus uses, such as recursive CTEs, `INTERSECT`, `EXCEPT`, windows, `LATERAL` and advisory locks, which first need a session lease in [08-transactions.md](08-transactions.md) | The captured corpus passes in full |
 
 ## Types
 
@@ -51,20 +52,24 @@ before it.
 | `TEXT`, `VARCHAR`, `VARCHAR(n)`, enums | `Str`, `n` counted in characters, enum labels checked at write | `text` |
 | `BOOLEAN` | `Bool` | `bool` |
 | `BYTEA` | `Bytes` | `bytes` |
-| `UUID` | `Str`, 36 lowercase characters | `uuid` |
+| `UUID` | `Str`, normalized to 36 lowercase characters | `uuid` |
 | `TIMESTAMPTZ`, `TIMESTAMP` | `Int`, microseconds since the Unix epoch | `timestamp` |
 | `DATE` | `Int`, days since the Unix epoch | `date` |
 | `TIME` | `Int`, microseconds since midnight | `time` |
 | `INTERVAL` | `Map` of `months`, `days` and `micros` | `interval` |
-| `JSONB` | `Null`, `Bool`, `Int`, `Decimal`, `Str`, `List` or `Map` | `json` |
-| `JSON` | `Str`, the text as given | `text` |
+| `JSONB` | `Null`, `Bool`, `Int`, `Decimal`, `Str`, `List` or `Map`, and finite `Float` when read from a `documents` dataset | `json` |
+| `JSON` | `Str`, the text as given after a syntax check, with no equality or order | `text` |
 | One-dimensional arrays | `List`, with `Null` for a `NULL` element | `list<T>` |
 
 The column's `dialect` map records the exact SQL type and its modifiers. A
 row is a `Map` from each column's field to its value. SQL `NULL` is a field
 the map lacks, so a JSON `null` inside `JSONB` stays distinct from SQL
-`NULL`. `NUMERIC` `NaN` and infinities, arrays of `JSONB`, and arrays of more
-than one dimension return `0A000`. SQL never compares values of two different
+`NULL`. `NUMERIC` `NaN` and infinities, timestamp and date infinities,
+arrays of `JSONB`, and arrays of more than one dimension return `0A000`, and
+a timestamp outside the `i64` range returns `22008`. Invalid input returns
+`22P02`. Intervals, `JSON`, `JSONB` and arrays cannot be key or index
+columns, and a range filter on an enum key stays in SQL's logical level,
+since labels sort as text there. SQL never compares values of two different
 SQL types through a core compare.
 
 ## Statements
@@ -79,44 +84,50 @@ changed table.
 | `CREATE TABLE` | The catalog entry does not exist, and `c/next` is unchanged | Catalog entry, `c/next` and description |
 | `DROP TABLE` | None | Deletes the catalog entry, the description and the dataset's prefix |
 | `INSERT` | Each new row's key does not exist | Each row |
-| `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included | Changed and deleted rows |
-| `UPDATE`, `DELETE` with a scan | Each row it writes at the version read, and no live row in the row range above the snapshot | Changed and deleted rows |
+| `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included, and each new primary key an `UPDATE` moves a row to does not exist | Each matched row |
+| `UPDATE`, `DELETE` with a scan | Each matched row at the version read, each new primary key does not exist, and no live entry above the snapshot in the scanned row or index range | Each matched row |
 | `SELECT` outside `BEGIN` | None | None |
 | `SELECT` inside `BEGIN` | "Unchanged since the snapshot" over every key and range it read, checked at `COMMIT` | None |
 
-A pinned key's compare covers a key the statement found absent, so an insert
-racing an update conflicts instead of slipping past it. A scan statement
+An `INSERT` reads each key at its snapshot first, so a key already taken
+returns `23505`, and only a key taken after the snapshot fails the compare
+with `40001`. A pinned key's compare covers a key the statement found absent,
+so an insert racing an update conflicts instead of slipping past it. A scan statement
 pins every row it writes, so a concurrent delete of one of them conflicts,
 and its range compare catches a row that started to match. A row the
 statement did not write cannot change its outcome while its predicate reads
 one row at a time. A statement whose outcome depends on other rows, such as
 one with a subquery, compares "unchanged since the snapshot" over what it
-read.
+read. Inside `BEGIN`, every statement records what it read instead, and
+`COMMIT` checks all of it at once.
 
 | Outcome | SQLSTATE |
 |---|---|
 | A compare fails because another write landed | `40001` serialization failure |
 | The commit's outcome is unknown | `40003` statement completion unknown |
+| The snapshot fell below the history kept | `40001` serialization failure |
+| The request's deadline passed | `57014` query canceled |
 | An `INSERT` finds its key taken | `23505` unique violation |
 | A `NOT NULL` column receives `NULL` | `23502` not-null violation |
 | A statement names a table the catalog lacks | `42P01` undefined table |
 | `CREATE TABLE` names a taken name | `42P07` duplicate table |
 | A transaction writes more than one log entry holds | `54000` program limit exceeded |
-| A `SELECT` would buffer more rows than its limit | `54000` program limit exceeded |
+| A `SELECT` would buffer more than 100,000 rows | `54000` program limit exceeded |
 | The node cannot read what the statement needs | `57P03` cannot connect now |
 | The statement is outside the supported subset | `0A000` feature not supported |
 
 A transaction larger than one log entry
 ([14-storage.md](14-storage.md#limits)) returns `54000` until the intent
-protocol lands at level 4. SQL evaluates `WHERE` with three-valued logic in
-its own logical level. Predicates do not lower to core compares.
+protocol lands at level 4. `RETURNING` sends its rows only after the commit.
+SQL evaluates `WHERE` with three-valued logic in its own logical level.
+Predicates do not lower to core compares.
 
 ## Plans
 
 A statement binds to a relational plan: scans, filters, projections, joins,
 semi-joins, anti-joins, dependent joins, aggregates, set operations, distinct,
 sorts and limits. An `IN` or `EXISTS` that is a top-level conjunct of `WHERE`
-or `ON` becomes a semi-join, a `NOT IN` or `NOT EXISTS` there becomes an
+or of an inner join's `ON` becomes a semi-join, a `NOT IN` or `NOT EXISTS` there becomes an
 anti-join that keeps `NULL` semantics, and any other subquery runs through a
 dependent join, which checks that a scalar subquery returns at most one row.
 A CTE is inlined only when it is not marked `MATERIALIZED`, has no side
@@ -136,8 +147,8 @@ benchmark shows the need for a shared scan expression below the dialect. The
 plan runs interpreted, one operator at a time, and streams its rows. A faster
 executor replaces an operator only when it returns the same rows.
 
-A `documents` dataset binds as a table with its key fields and one `JSONB`
-column, `data`. Predicates on its fields run in SQL's logical level, where a
+A `documents` dataset binds as a table with its key fields, each as `JSONB`,
+and one `JSONB` column, `data`. Predicates on its fields run in SQL's logical level, where a
 field that changes type between documents compares by SQL's rules, never by
 core compare rule 4.
 
@@ -166,8 +177,9 @@ Sequences and identity columns hand out values outside the user's
 transaction, in blocks cached per node, so concurrent inserts never conflict
 on a counter. A `UNIQUE` index allows many `NULL`s. A child write compares
 the parent row's key at the version read, and a parent delete or key update
-compares "unchanged since the snapshot" over the child index range, so one
-of two racing transactions fails.
+compares "unchanged since the snapshot" over the child index range, or the
+child's row range when it has no index, so one of two racing transactions
+fails.
 
 ## Protocol
 
@@ -199,4 +211,4 @@ depend on them:
 | Conformance 2 | SQL answers match Postgres | `tests/sql/diff.sh` | pending |
 | Semantics shared with SQLite | SQL answers match SQLite | cluster driver | checked |
 | Protocol | A prepared statement answers as its simple query does | `basisdb-sqltest` property | pending |
-| Transactions | A single statement never returns a serialization failure | cluster driver | pending |
+| Transactions | A single statement reruns its serialization failures until its deadline | cluster driver | pending |

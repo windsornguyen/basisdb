@@ -140,18 +140,18 @@ A description is a `Map`:
   kind: Str,
   primary_key: [Str],
   next_field: Int,
-  columns: [ { name: Str, field: Str, type: Str, not_null: Bool,
-               added_at: Int?, default: Value?, dialect: Map? } ],
-  indexes: [ { id: Int, columns: [Str], unique: Bool } ],
+  next_index: Int,
+  columns: [ { name: Str, field: Str, type: Str, not_null: Bool, dialect: Map? } ],
+  indexes: [ { id: Int, name: Str, columns: [Str], unique: Bool, dialect: Map? } ],
 }
 ```
 
 `kind` is `table` or `documents`, and other dialects add kinds as they need
 them. A row stores each column under its `field`, a key that never changes
 and is never reused: renaming a column changes only `name`, and dropping one
-retires its field. A column added after rows exist records `added_at`, the
-revision that added it, and its `default`, and a row last written before
-`added_at` that lacks the field reads the default.
+retires its field. `primary_key` and an index's `columns` name fields. How a
+column added to existing rows gets its value is decided with the statement
+that adds it.
 
 A column's `type` is one of `bool`, `int`, `float`, `decimal`, `text`,
 `bytes`, `timestamp`, `date`, `time`, `interval`, `uuid` or `json`, or
@@ -173,15 +173,15 @@ components:
 | `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
 | `03` | `Bool` | One byte |
 | `04` | `Bytes` | As `Str` |
-| `05` | `Float` | IEEE bits, sign flipped for positives and all bits for negatives, NaN last |
-| `06` | `Decimal` | Order-preserving sign, exponent and digits |
+| `05` | `Float` | `-0.0` written as `+0.0` and every NaN as one NaN, then the IEEE bits with the sign flipped for positives and all bits flipped for negatives, so NaN sorts last |
+| `06` | `Decimal` | Trailing zeros dropped and `-0` written as `0`, then a sign byte, the exponent and the digits, each ordered and self-delimiting |
 | `FF` | `Null` | Nothing, so `NULL` sorts last |
 
 A dataset with no primary key gets a random 128-bit row id. A non-unique
 index key, and a unique index key containing `NULL`, ends with the row's
 primary key. A unique index key without `NULL` holds the primary key as its
-value, so a second row with the same key finds it taken. Lists, maps and
-`json` values cannot be keys.
+value, so a second row with the same key finds it taken. Lists, maps,
+intervals and `json` values cannot be keys.
 
 ## Physical Projections
 
