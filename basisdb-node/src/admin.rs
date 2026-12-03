@@ -11,10 +11,10 @@ use std::time::Duration;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderValue, Uri};
 use basisdb_proto::generated::basisdb::admin::v1::{
-    AdminService, AdminServiceClient, ChangeMembershipRequest, ChangeMembershipResponse,
-    DigestRequest, DigestResponse, MembershipChange, MembershipRequest, MembershipResponse,
-    RejoinRequest, RejoinResponse, SetMembersRequest, TransferLeadershipRequest,
-    TransferLeadershipResponse,
+    AdminService, AdminServiceClient, BumpRangeGenerationRequest, BumpRangeGenerationResponse,
+    ChangeMembershipRequest, ChangeMembershipResponse, DigestRequest, DigestResponse,
+    MembershipChange, MembershipRequest, MembershipResponse, RejoinRequest, RejoinResponse,
+    SetMembersRequest, TransferLeadershipRequest, TransferLeadershipResponse,
 };
 use connectrpc::client::{ClientConfig, HttpClient};
 use connectrpc::{ConnectError, RequestContext, Response, ServiceRequest, ServiceResult};
@@ -168,6 +168,20 @@ impl AdminService for KvApi {
         }
         let index = admit(runtime, member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
+    }
+
+    async fn bump_range_generation(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, BumpRangeGenerationRequest>,
+    ) -> ServiceResult<BumpRangeGenerationResponse> {
+        let generation = crate::meta::bump_generation(
+            &self.ranges,
+            crate::range::RangeId(request.range_id),
+            request.expected_generation,
+        )
+        .await?;
+        Response::ok(BumpRangeGenerationResponse { generation, ..Default::default() })
     }
 
     async fn digest(

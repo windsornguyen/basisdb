@@ -36,6 +36,10 @@ service AdminService {
   // Digest hashes the keys a read at a revision sees on this node, so
   // replicas can be compared without sending their data.
   rpc Digest(DigestRequest) returns (DigestResponse);
+
+  // Invalidate cached routes for an existing data range. The descriptor's
+  // bounds and replica placement stay fixed.
+  rpc BumpRangeGeneration(BumpRangeGenerationRequest) returns (BumpRangeGenerationResponse);
 }
 
 enum MembershipChange {
@@ -129,4 +133,14 @@ message DigestResponse {
   string digest = 1;
   // The log index of the last entry this node applied.
   uint64 applied = 2;
+}
+
+
+message BumpRangeGenerationRequest {
+  uint64 range_id = 1;
+  uint64 expected_generation = 2;
+}
+
+message BumpRangeGenerationResponse {
+  uint64 generation = 1;
 }
