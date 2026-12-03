@@ -81,7 +81,7 @@ that timestamp, so a read's seek finds it with no second lookup
 *How does a reader tell a dead coordinator from a slow one?* The transaction
 record is a lease: it carries an expiry timestamp the coordinator renews, and
 once the record's leader sees `now().earliest` pass it, a reader may commit
-`Aborted` into the record.
+`Aborted` into an undecided record.
 
 ## How does an index build while writes continue?
 
@@ -164,18 +164,32 @@ tenant prefixes in multi-tenant databases, and per-tenant keys.
 
 Every tenant key starts with its tenant
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)), so a
-tenant's data is contiguous. Small tenants share ranges, and a growing tenant
-splits into ranges of its own at a tenant boundary
-([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)). A range
-that holds one tenant seals its files under that tenant's key, and erasing a
-tenant splits it into ranges of its own, compacts them under its key and
-waits for the log to truncate before destroying the key
-([14-storage.md](14-storage.md#encryption-at-rest)). Every copy, backups
-included, then becomes unreadable at once.
+tenant's data is contiguous. Small tenants share ranges under the cluster's
+key, and a growing tenant splits into ranges of its own at its tenant
+boundaries ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
+A range that holds one tenant seals every file it writes under that tenant's
+key ([14-storage.md](14-storage.md#encryption-at-rest)).
+
+Erasing a tenant takes four steps:
+
+1. Split the tenant into ranges of its own at its tenant boundaries.
+2. Compact those ranges so every file they name is sealed under the tenant's
+   key.
+3. Delete the tenant's data and retire its ranges, so no live range, manifest
+   or sweeper needs the key, and wait for the log segments holding its writes
+   to truncate.
+4. Destroy the tenant's key.
+
+Every file and backup sealed under the tenant's key, including any backup
+taken after step 2, becomes unreadable at once. Copies made before step 2,
+such as backups taken while the tenant shared a range and pre-split shared
+files still named by neighbor ranges, are sealed under the cluster's key.
+Neighbor ranges drop those shared files when they compact, and those earlier
+backups become unreadable only when backup retention deletes them.
 
 *Why not a key per record?* Wrapping a key per record costs a lookup and a
-tag on every value. A key per range costs one wrap per file, and splitting a
-tenant out before erasing it costs one split.
+tag on every value. A key per range costs one wrap per file, and isolating a
+tenant at its boundaries costs at most two splits.
 
 ## How does a database branch, and merge back?
 
@@ -217,9 +231,9 @@ and a session node stops serving the lease once its own `now().latest`
 passes the expiry ([02-timestamps.md](02-timestamps.md)). Clients have no
 bounded clocks, and a request delayed after that check can still land past
 the expiry, so the lock alone is advisory. Preventing overlap takes comparing
-the lock's key at its version in BasisDB, or passing that version as a
-fencing token to an external system, as Chubby's sequencers do. The same
-record shape tells a reader that an intent's coordinator is dead.
+the lock's key at its create timestamp in BasisDB, or passing that create
+timestamp as a fencing token to an external system, as Chubby's sequencers do.
+The same record shape tells a reader that an intent's coordinator is dead.
 
 *Why not keep the lock until the client releases it?* A crashed client never
 releases it, and the lock blocks every other client forever.

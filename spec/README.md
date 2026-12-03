@@ -80,6 +80,7 @@ correctness contract.
 15. [Storage and durability](14-storage.md)
 16. [Range runtime](15-range-runtime.md)
 17. [SQL](16-sql.md)
+18. [Answered questions](17-answered-questions.md)
 
 ## Specification Map
 
