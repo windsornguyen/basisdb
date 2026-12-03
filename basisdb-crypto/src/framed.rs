@@ -243,7 +243,5 @@ mod tests {
         assert!(layout.decode(&other, 0..8192, &original).is_err());
         assert!(Layout::open(&cipher, physical - STRIDE, &trailer).is_err());
         assert!(Layout::open(&other, physical, &trailer).is_err());
-        let (_, ctr) = crate::FileCipher::create(&key).unwrap();
-        assert!(AuthenticatedCipher::open(&key, &ctr).is_err());
     }
 }

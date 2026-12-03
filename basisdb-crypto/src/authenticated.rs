@@ -136,6 +136,9 @@ mod tests {
         let (cipher, header) = AuthenticatedCipher::create(&key).unwrap();
         assert_eq!(AuthenticatedCipher::open(&key, &header).unwrap().id(), cipher.id());
         assert_ne!(AuthenticatedCipher::create(&key).unwrap().0.id(), cipher.id());
+        let mut old = header;
+        old[8..16].fill(0);
+        assert!(AuthenticatedCipher::open(&key, &old).is_err());
         for at in 0..HEADER_LEN {
             let mut damaged = header;
             damaged[at] ^= 1;
