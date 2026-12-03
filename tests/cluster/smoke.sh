@@ -8,7 +8,8 @@
 # restart. Run it by hand from any directory, one instance per Docker engine:
 # the cluster's fixed subnet admits only one.
 #
-#   BASISDB_TLS   Set to 1 to exercise mutual TLS on peer and client ports.
+#   BASISDB_TLS          Set to 1 to exercise mutual TLS on peer and client ports.
+#   BASISDB_ENCRYPTION   Set to 1 to encrypt and inspect database volumes.
 set -euo pipefail
 
 # The directory that holds this script, build.sh and the Compose config.
@@ -20,6 +21,10 @@ COMPOSE=(docker compose -p "basisdb-smoke-$$" -f "$HERE/config/docker-compose.ya
 # Enable mutual TLS on both node ports when this run requests it.
 if [[ "${BASISDB_TLS:-0}" == 1 ]]; then
   COMPOSE+=(-f "$HERE/config/docker-compose.tls.yaml")
+fi
+# Exercise encryption with keys mounted outside the inspected database volumes.
+if [[ "${BASISDB_ENCRYPTION:-0}" == 1 ]]; then
+  COMPOSE+=(-f "$HERE/config/docker-compose.encryption.yaml")
 fi
 readonly -a COMPOSE
 

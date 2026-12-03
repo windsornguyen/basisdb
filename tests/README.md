@@ -227,3 +227,10 @@ template runs one history against all four nodes and fails when Jepsen finds
 it invalid, and the harness picks the register workload or the list-append
 one for each Jepsen timeline. Run the list-append workload locally with
 `WORKLOAD=append tests/cluster/jepsen.sh 120`.
+
+Run `BASISDB_ENCRYPTION=1 tests/cluster/smoke.sh` to exercise encrypted WALs,
+run files, manifests, and snapshots across a leader kill and a full restart.
+Combine it with `BASISDB_TLS=1` to test both transport and storage encryption.
+The encryption overlay mounts the cluster key outside database volumes. The
+driver checks persisted headers and searches those volumes for its recovery
+probe value after faults stop.
