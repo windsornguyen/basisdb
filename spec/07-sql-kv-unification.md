@@ -110,13 +110,19 @@ Every dialect obeys these invariants. Each has a property that checks it
 5. **Apply is deterministic.** A lowered transaction applies as a pure
    function of the range's state, the transaction and the branch
    ([08-transactions.md](08-transactions.md#invariants)).
-6. **A description binds every writer.** A dataset's rows are written only
-   through one table-write lowering that every dialect shares. It checks each
-   value against its column's type and `not_null`, compares the description
-   at the version it read, and adds the compares that the dataset's unique
-   indexes, checks and foreign keys need. A raw key-value write to a `table`
-   dataset's keys is refused with a typed error. A `documents` dataset still
-   accepts any shape its description allows.
+6. **A description binds every writer.** Every insert, update or delete of a
+   dataset's rows lowers through one dataset-write path that every dialect
+   shares. It reads the catalog entry and the description at its snapshot and
+   compares both at the versions read. On a `table` dataset it maps only the
+   description's columns and refuses unknown ones, checks each value against
+   its column's `type`, `not_null` and `dialect` rules, evaluates `CHECK`
+   expressions on each written row and refuses `false`, enforces unique
+   indexes and foreign keys in both directions at the snapshot, adds the
+   compares that keep those reads valid at commit, and writes and deletes the
+   dataset's index entries with its rows. On a `documents` dataset it accepts
+   any shape the description allows and maintains the dataset's indexes. A raw
+   key-value write whose key or key range overlaps the catalog or any dataset's
+   keys is refused with a typed error, so the check depends only on the key.
 
 ## The Catalog
 
@@ -190,8 +196,9 @@ that adds it.
 A column's `type` is one of `bool`, `int`, `float`, `decimal`, `text`,
 `bytes`, `timestamp`, `date`, `time`, `interval`, `uuid` or `json`, or
 `list<T>` for one of them. Any dialect reads any dataset through these types.
-`dialect` holds what only the creating dialect needs, such as SQL's exact type
-and its modifiers, and other dialects ignore it.
+`dialect` holds rules the creating dialect adds, such as SQL's exact type and
+its modifiers. Other dialects ignore it on reads, and the shared dataset-write
+path enforces it on writes.
 
 A `documents` dataset holds documents whose shape may change from one to the
 next. Each is stored whole as the row's value, and its `primary_key` names
@@ -242,10 +249,10 @@ test that names it.
 | Contract 2 | One name names one dataset | cluster driver | pending |
 | Catalog | A renamed column keeps its values | `basisdb-sqltest` property | pending |
 | Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
-| Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
 | Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |
 | Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
+| Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
 
 ## Rationale and Rejected Alternatives
 
