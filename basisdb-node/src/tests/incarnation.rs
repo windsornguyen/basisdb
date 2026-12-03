@@ -253,15 +253,33 @@ pub(super) struct Running {
 
 impl Running {
     pub(super) async fn boot(config: NodeConfig, sockets: &Arc<Sockets>) -> Result<Self> {
+        Self::boot_ranges(config, sockets, false).await
+    }
+
+    pub(super) async fn boot_ranges(
+        config: NodeConfig,
+        sockets: &Arc<Sockets>,
+        with_meta: bool,
+    ) -> Result<Self> {
         let (raft, client) = sockets.listeners().await?;
-        let (ranges, runtime, state) = Ranges::open_first(&config).await?;
+        let ranges = if with_meta {
+            Arc::new(Ranges::open(&config).await?)
+        } else {
+            Ranges::open_first(&config).await?.0
+        };
+        let runtime = ranges.first().runtime.clone();
+        let state = ranges.first().state.clone();
         let api = Arc::new(KvApi::new(ranges.clone()));
         let raft_app = raft_app(ranges.clone());
         let mut tasks = vec![
             tokio::spawn(async move { drop(axum::serve(raft, raft_app).await) }),
             tokio::spawn(async move { drop(axum::serve(client, kv_app(api)).await) }),
         ];
-        for range in ranges.iter() {
+        if with_meta {
+            let catalog = ranges.clone();
+            tasks.push(tokio::spawn(async move { drop(crate::meta::run(&catalog).await) }));
+        }
+        for range in ranges.all() {
             let driver = range.runtime.clone();
             tasks.push(tokio::spawn(async move { drop(driver.run().await) }));
         }
@@ -285,7 +303,9 @@ impl Running {
         for task in self.tasks {
             let _ = task.await;
         }
-        self.runtime.ended().await;
+        for range in self.ranges.all() {
+            range.runtime.ended().await;
+        }
         self.sockets.refuse()?;
         Ok(self.runtime)
     }

@@ -100,8 +100,15 @@ async fn invariant_readyz_waits_for_a_leader_and_metrics_need_the_token() -> Res
     let mut nodes = Nodes(vec![start(dir.path(), 1, client_port, raft_port)?]);
 
     // Alone, the node serves its API but can never elect.
-    let alone = wait_for(|| call(first, "GET", "/readyz", None, "")).await?;
-    assert_eq!((503, "range 1: no leader is known\n".to_owned()), alone);
+    let (status, body) = wait_for(|| call(first, "GET", "/readyz", None, "")).await?;
+    assert_eq!(503, status, "{body}");
+    for reason in [
+        "range directory is not ready",
+        "range 0: no leader is known",
+        "range 1: no leader is known",
+    ] {
+        assert!(body.lines().any(|line| line == reason), "{reason} missing from:\n{body}");
+    }
 
     for id in 2..=3 {
         nodes.0.push(start(dir.path(), id, client_port, raft_port)?);

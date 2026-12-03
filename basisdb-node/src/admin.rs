@@ -31,7 +31,6 @@ use crate::transport::PeerTransport;
 
 /// Long enough for the leader to add the learner, catch it up and swap it in.
 const REJOIN_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// An automatic rejoin may be forwarded once, using the receiver's applied peer addresses.
 const FOLLOW_REJOIN: &str = "basisdb-follow-rejoin";
 
@@ -81,6 +80,9 @@ impl AdminService for KvApi {
             route_new_node(runtime, transport, node, request.raft_addr, request.client_addr)
                 .await?;
         }
+        if let ConfigChange::AddVoter(node) = change {
+            require_metadata_voter(self, node)?;
+        }
         let index = runtime.change_membership(change).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
     }
@@ -99,6 +101,9 @@ impl AdminService for KvApi {
                 "node {} has no Raft address; add it with ADD_LEARNER and raft_addr first",
                 node.0
             )));
+        }
+        for node in &voters {
+            require_metadata_voter(self, *node)?;
         }
         let index = runtime.set_members(voters, learners).await?;
         Response::ok(ChangeMembershipResponse { index, ..Default::default() })
@@ -132,7 +137,15 @@ impl AdminService for KvApi {
         }
         let raft_addr = parse_addr("raft_addr", request.raft_addr)?;
         let client_addr = parse_addr("client_addr", request.client_addr)?;
-        let runtime = &self.ranges.select(request.range_id)?.runtime;
+        let range = if request.meta_range {
+            if request.range_id != 0 {
+                return Err(ConnectError::invalid_argument("metadata rejoin must name range zero"));
+            }
+            self.ranges.meta().ok_or_else(|| ConnectError::not_found("metadata range is absent"))?
+        } else {
+            self.ranges.select(request.range_id)?
+        };
+        let runtime = &range.runtime;
         if ctx.headers().contains_key(FOLLOW_REJOIN)
             && let Some(addr) = rejoin_leader_address(runtime)
         {
@@ -149,6 +162,9 @@ impl AdminService for KvApi {
             )
             .await?;
             return Response::ok(response);
+        }
+        if !request.meta_range {
+            require_metadata_voter(self, member.node())?;
         }
         let index = admit(runtime, member, raft_addr, client_addr).await?;
         Response::ok(RejoinResponse { index, ..Default::default() })
@@ -179,6 +195,16 @@ impl AdminService for KvApi {
             ..Default::default()
         })
     }
+}
+
+/// A replica may serve point requests as soon as it leads a data range.
+fn require_metadata_voter(api: &KvApi, node: NodeId) -> Result<(), ConnectError> {
+    if let Some(meta) = api.ranges.meta()
+        && !meta.runtime.status().borrow().configuration.is_voter(node)
+    {
+        return Err(ConnectError::unavailable("the node must join the metadata range first"));
+    }
+    Ok(())
 }
 
 fn parse_addr(field: &str, addr: &str) -> Result<SocketAddr, ConnectError> {
