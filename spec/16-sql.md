@@ -54,7 +54,7 @@ before it.
 | `TEXT`, `VARCHAR`, `VARCHAR(n)`, enums | `Str`, `n` counted in characters, enum labels checked at write | `text` |
 | `BOOLEAN` | `Bool` | `bool` |
 | `BYTEA` | `Bytes` | `bytes` |
-| `UUID` | `Bytes`, exactly 16, printed as 36 lowercase characters | `uuid` |
+| `UUID` | `Bytes`, 16 bytes, printed as 36 lowercase characters | `uuid` |
 | `TIMESTAMPTZ`, `TIMESTAMP` | `Int`, microseconds since the Unix epoch | `timestamp` |
 | `DATE` | `Int`, days since the Unix epoch | `date` |
 | `TIME` | `Int`, microseconds since midnight | `time` |
@@ -72,18 +72,26 @@ a timestamp outside the `i64` range returns `22008`. Invalid input returns
 `22P02`. Intervals, `JSON`, `JSONB` and arrays cannot be key or index
 columns of a `table` dataset, and a range filter on an enum key stays in SQL's logical level,
 since labels sort as text there. SQL never compares values of two different
-SQL types through a core compare. A `UUID` is stored as its 16 bytes, so its byte
-order is Postgres's `uuid` order and the order of its lowercase text. A value
-holds 16 bytes instead of 36, and a key about 19 instead of 39, since the
-key encoding adds a tag, a terminator and an escape byte per zero byte. Every UUID version stores the same 16 bytes, since
-the version lives inside the value (RFC 9562), so a later version needs only
-a new generator. `uuid_v7()` returns a version 7 UUID, whose first 48 bits are
-its creation time in milliseconds, so its byte order follows creation time
-to the millisecond, up to clock skew between nodes, and
-`uuid_v4()` returns a random one. Keys that
-grow with time land on the last range of their table, and load-based splits
-only move older keys off it, so the random row id of a table without a
-primary key is version 4
+SQL types through a core compare.
+
+### UUID
+
+SQL stores each `UUID` as 16 bytes. Its byte order matches Postgres `uuid`
+order and lowercase text order. A value uses 16 bytes instead of 36. Key
+encoding adds a tag, a terminator, and one escape byte per zero byte. A key
+uses 19 bytes plus any escape bytes instead of 39.
+
+Every UUID version uses the same 16-byte layout. RFC 9562 encodes the version
+inside those 16 bytes. A later UUID version needs nothing beyond a new
+generator.
+
+`uuid_v7()` returns a version 7 UUID. Its first 48 bits hold creation time in
+milliseconds. Its byte order follows creation time to the millisecond, up to
+clock skew between nodes. `uuid_v4()` returns a random version 4 UUID.
+
+A table without a primary key uses a version 4 UUID as its random row id. Keys
+that grow with time land on the table's last range. Load-based splits move
+older keys off that range and leave new writes on it
 ([06-sharding-partitioning.md](06-sharding-partitioning.md#hotspots)).
 
 ## Statements
