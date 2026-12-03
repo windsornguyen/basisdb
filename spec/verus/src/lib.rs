@@ -1,0 +1,9 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026 Dedalus Labs, Inc. and its contributors
+// SPDX-License-Identifier: MIT
+//===----------------------------------------------------------------------===//
+
+//! Machine-checked proofs that BasisDB's core values, ordered tuple keys and
+//! dialect type embeddings satisfy specification 07.
+
+pub mod value;
