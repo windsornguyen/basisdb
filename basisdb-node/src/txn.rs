@@ -56,10 +56,13 @@ impl TxnCommand {
     /// Every key the transaction compares, reads or writes, as ranges.
     fn key_ranges(&self) -> Vec<KeyRange> {
         let ops = self.txn.success.iter().chain(&self.txn.failure).map(|op| match op {
-            Op::Put { key, .. } | Op::Atomic { key, .. } | Op::CounterAdd { key, .. } => {
+            Op::Put { key, .. }
+            | Op::Atomic { key, .. }
+            | Op::CounterAdd { key, .. }
+            | Op::JsonUpdate { key, .. } => {
                 (Bound::Included(key.clone()), Bound::Included(key.clone()))
             }
-            Op::PutRef { key, .. } => {
+            Op::PutRef { key, .. } | Op::PutRefPatched { key, .. } => {
                 (Bound::Included(key.encode(0)), Bound::Included(key.encode(u64::MAX)))
             }
             Op::DeleteRange { keys } | Op::Range { keys, .. } => keys.clone(),
@@ -108,11 +111,13 @@ pub(crate) fn admit(request: &TxnRequest) -> Result<(TxnCommand, usize), Connect
         .flatten()
         .map(|op| match op {
             Op::Put { key, value } => key.len() + value.payload_bytes(),
-            // The value an append grows is unknown until apply, so it counts as the largest.
-            Op::Atomic { key, mutation: Mutation::AppendIfFits, .. } => key.len() + MAX_VALUE_BYTES,
+            // These results are sized at apply, so charge for the largest value.
+            Op::Atomic { key, mutation: Mutation::AppendIfFits, .. }
+            | Op::JsonUpdate { key, .. } => key.len() + MAX_VALUE_BYTES,
             Op::Atomic { key, param, .. } => key.len() + param.len(),
             Op::CounterAdd { key, .. } => key.len() + 8,
             Op::PutRef { key, value } => key.prefix.len() + 8 + value.payload_bytes(),
+            Op::PutRefPatched { key, bytes, .. } => key.prefix.len() + 8 + bytes.len(),
             Op::DeleteRange { .. } | Op::Range { .. } => 0,
         })
         .sum();
@@ -401,6 +406,11 @@ fn op_result(
         Response::CounterAdd(counter) => {
             WireResponse::from(AtomicOpResult { counter: Some(counter), ..Default::default() })
         }
+        Response::JsonUpdate { counter, maximum } => WireResponse::from(AtomicOpResult {
+            counter: Some(counter),
+            maximum,
+            ..Default::default()
+        }),
         Response::DeleteRange { deleted } => WireResponse::from(DeleteRangeOpResult {
             deleted,
             prev_kvs: previous,

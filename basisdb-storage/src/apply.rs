@@ -52,7 +52,7 @@ impl Engine {
             let mut resolved = Vec::with_capacity(ops.len());
             let mut replies = Vec::with_capacity(ops.len());
             for op in ops {
-                let current = if let Op::CounterAdd { key, .. } = &op {
+                let current = if let Some(key) = op.resolution_input() {
                     view.get(key, last).await?.map(|kv| kv.record.value)
                 } else {
                     None
@@ -164,7 +164,10 @@ async fn execute(
             write(view, key, delta, version, events).await?;
             Ok(Response::Atomic)
         }
-        Op::CounterAdd { .. } | Op::PutRef { .. } => unreachable!("operations were resolved"),
+        Op::CounterAdd { .. }
+        | Op::PutRef { .. }
+        | Op::JsonUpdate { .. }
+        | Op::PutRefPatched { .. } => unreachable!("operations were resolved"),
         Op::DeleteRange { keys } => delete(view, &Span::of(&keys), version, events).await,
         Op::Range { keys, limit } => {
             Ok(Response::Range(view.scan(&Span::of(&keys), version, limit).await?))

@@ -12,6 +12,7 @@ use std::ops::{Bound, RangeBounds};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::json_update::JsonUpdate;
 use crate::mutation::Mutation;
 use crate::store::{Event, Page, Record, Version};
 use crate::value::Value;
@@ -89,6 +90,34 @@ pub enum Op {
         key: KeyRef,
         value: Value,
     },
+    /// Edit a JSON object and return the computed unsigned fields.
+    JsonUpdate {
+        key: Vec<u8>,
+        update: JsonUpdate,
+    },
+    /// Also write a returned maximum into the bytes at a fixed offset.
+    PutRefPatched {
+        key: KeyRef,
+        bytes: Vec<u8>,
+        patch: ValuePatch,
+    },
+}
+
+impl Op {
+    /// The key whose previous value resolution needs.
+    pub fn resolution_input(&self) -> Option<&Vec<u8>> {
+        match self {
+            Self::CounterAdd { key, .. } | Self::JsonUpdate { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+}
+
+/// Write eight big-endian bytes at `at` from an earlier JSON maximum.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValuePatch {
+    pub op: u32,
+    pub at: u32,
 }
 
 /// A checked offset from an earlier counter result in the same branch.
@@ -118,6 +147,7 @@ pub enum Response {
     Range(Page),
     CounterAdd(u64),
     PutRef(Vec<u8>),
+    JsonUpdate { counter: u64, maximum: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +168,9 @@ pub enum Conflict {
     NotBytes { key: Vec<u8> },
     #[error("A compare cannot order {stored} against {target}.")]
     Unordered { stored: &'static str, target: &'static str },
-    #[error("Operation {index} must reference an earlier counter add in its branch (got {op}).")]
+    #[error(
+        "Operation {index} must reference an earlier compatible result in its branch (got {op})."
+    )]
     InvalidReference { index: usize, op: u32 },
     #[error("Counter key {} must hold an eight-byte unsigned integer.", .key.escape_ascii())]
     InvalidCounter { key: Vec<u8> },
@@ -248,7 +280,11 @@ pub fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
         .collect();
     let mut puts = HashSet::with_capacity(ops.len());
     for op in ops {
-        let (Op::Put { key, .. } | Op::Atomic { key, .. } | Op::CounterAdd { key, .. }) = op else {
+        let (Op::Put { key, .. }
+        | Op::Atomic { key, .. }
+        | Op::CounterAdd { key, .. }
+        | Op::JsonUpdate { key, .. }) = op
+        else {
             continue;
         };
         let deleted = deletes.iter().any(|keys| keys.contains(key));
@@ -259,17 +295,36 @@ pub fn check_writes(ops: &[Op]) -> Result<(), Conflict> {
     Ok(())
 }
 
-/// References are local to one branch and point directly at a prior counter add.
+/// A reference must point at an earlier operation with the required result.
 pub fn check_refs(ops: &[Op]) -> Result<(), Conflict> {
     for (index, op) in ops.iter().enumerate() {
-        let Op::PutRef { key, .. } = op else { continue };
-        if key.op as usize >= index
-            || !matches!(ops.get(key.op as usize), Some(Op::CounterAdd { .. }))
-        {
+        let key = match op {
+            Op::PutRef { key, .. } => key,
+            Op::PutRefPatched { key, bytes, patch } => {
+                if !matches!(ops[..index].get(patch.op as usize),
+                    Some(Op::JsonUpdate { update, .. }) if update.maximum.is_some())
+                {
+                    return Err(Conflict::InvalidReference { index, op: patch.op });
+                }
+                if !patch_fits(bytes, patch) {
+                    return Err(Conflict::InvalidPatch { index });
+                }
+                key
+            }
+            _ => continue,
+        };
+        if !matches!(
+            ops[..index].get(key.op as usize),
+            Some(Op::CounterAdd { .. } | Op::JsonUpdate { .. })
+        ) {
             return Err(Conflict::InvalidReference { index, op: key.op });
         }
     }
     Ok(())
+}
+
+fn patch_fits(bytes: &[u8], patch: &ValuePatch) -> bool {
+    (patch.at as usize).checked_add(8).is_some_and(|end| end <= bytes.len())
 }
 
 /// Resolve a counter or generated put to an ordinary put before any writes.
@@ -293,21 +348,54 @@ pub fn resolve_op(
             let value = Value::Bytes(total.to_le_bytes().to_vec());
             Ok((Op::Put { key, value }, Some(Response::CounterAdd(total))))
         }
-        Op::PutRef { key, value } => {
-            let Some(Some(Response::CounterAdd(total))) = replies.get(key.op as usize) else {
-                return Err(Conflict::InvalidReference { index: replies.len(), op: key.op });
+        Op::JsonUpdate { key, update } => {
+            let (value, counter, maximum) = update.apply(&key, current)?;
+            Ok((Op::Put { key, value }, Some(Response::JsonUpdate { counter, maximum })))
+        }
+        Op::PutRef { key, value } => resolve_put(&key, value, replies),
+        Op::PutRefPatched { key, mut bytes, patch } => {
+            let Some(Some(Response::JsonUpdate { maximum: Some(maximum), .. })) =
+                replies.get(patch.op as usize)
+            else {
+                return Err(Conflict::InvalidReference { index: replies.len(), op: patch.op });
             };
-            let total = total
-                .checked_add_signed(key.offset)
-                .ok_or(Conflict::ReferenceOverflow { op: key.op })?;
-            let key = key.encode(total);
-            Ok((Op::Put { key: key.clone(), value }, Some(Response::PutRef(key))))
+            if !patch_fits(&bytes, &patch) {
+                return Err(Conflict::InvalidPatch { index: replies.len() });
+            }
+            let at = patch.at as usize;
+            bytes[at..at + 8].copy_from_slice(&maximum.to_be_bytes());
+            resolve_put(&key, Value::Bytes(bytes), replies)
         }
         op => Ok((op, None)),
     }
 }
 
+fn resolve_put(
+    key: &KeyRef,
+    value: Value,
+    replies: &[Option<Response>],
+) -> Result<(Op, Option<Response>), Conflict> {
+    let total = match replies.get(key.op as usize) {
+        Some(Some(Response::CounterAdd(total) | Response::JsonUpdate { counter: total, .. })) => {
+            *total
+        }
+        _ => return Err(Conflict::InvalidReference { index: replies.len(), op: key.op }),
+    };
+    let total =
+        total.checked_add_signed(key.offset).ok_or(Conflict::ReferenceOverflow { op: key.op })?;
+    let key = key.encode(total);
+    Ok((Op::Put { key: key.clone(), value }, Some(Response::PutRef(key))))
+}
+
 /// Ordinary transactions skip the resolution pass.
 pub fn needs_resolution(ops: &[Op]) -> bool {
-    ops.iter().any(|op| matches!(op, Op::CounterAdd { .. } | Op::PutRef { .. }))
+    ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::CounterAdd { .. }
+                | Op::PutRef { .. }
+                | Op::JsonUpdate { .. }
+                | Op::PutRefPatched { .. }
+        )
+    })
 }
