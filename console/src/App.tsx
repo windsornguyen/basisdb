@@ -29,7 +29,7 @@ import { RecordPanel } from './RecordPanel'
 import { ErrorState, IconButton } from './ui'
 
 type Location = { view: 'data' | 'query' | 'node'; namespace: string }
-const viewNames = { data: 'Data', query: 'Query', node: 'Node' }
+const viewNames = { data: 'Data', query: 'Query', node: 'Cluster' }
 function location(): Location {
   const params = new URLSearchParams(window.location.hash.slice(1))
   const view = params.get('view')
@@ -151,7 +151,7 @@ export function App() {
             aria-current={route.view === 'node' ? 'page' : undefined}
           >
             <Server size={16} />
-            Node
+            Cluster
           </a>
         </nav>
         {route.view === 'data' && (

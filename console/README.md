@@ -1,8 +1,8 @@
 # BasisDB Console
 
 A local TypeScript client for BasisDB. Data browses KV namespaces and supports
-conditional writes and deletes. Query runs BasisDB SQL. Node shows the status of
-the connected node.
+conditional writes and deletes. Query browses the SQL catalog and runs statements.
+Cluster shows range membership, quorum requirements, and local storage.
 
 The layout takes the data-first navigation of Supabase Studio and the compact,
 API-oriented approach of Oxide's console. The application uses React, Vite,
@@ -45,8 +45,13 @@ the local Postgres wire connection. For token-mode nodes the Vite server uses
 shows up to 200 rows per result and preserves the exact text of each value.
 In a batch, earlier statements can take effect before a later statement fails.
 
+The table catalog lists typed tables and document tables available to SQL.
+Choose a table to see its columns and draft a bounded SELECT. Use the results
+to inspect the fields in ingested JSON documents.
+
 **Copy for agent** puts a dialect guide and the current editor text on the
-clipboard so an agent can draft SQL for review. Agents with their own database
+clipboard so an agent can draft SQL for review. A selected table adds its
+column names and types. Agents with their own database
 access can use [psql](../docs/quickstart.md#json-in-sql-out) or the
 [KV API](../docs/api.md) directly.
 
@@ -90,12 +95,20 @@ refreshes cannot advance that ETag; adopting a newer value requires an explicit
 reload. Definite validation and precondition rejections unlock the form, while
 ambiguous failures keep the original operation available for retry.
 
-## Next Capabilities
+## Cluster
 
-Table and schema browsers need a catalog discovery API. Cluster-wide topology
-and metrics need an administration API.
+Topology reads the connected node's membership for one range at a time.
+Voters count toward quorum. Learners replicate without a vote. A joint
+configuration requires a majority of each voter set. The map shows configured
+membership and the status reported by the connected node.
+
+In token mode, set `BASISDB_ADMIN_TOKEN` on the Vite server for the Membership
+RPC. The server forwards this token only for that read. Ranges and Storage use
+the client token and report the connected node's ranges, applied indexes,
+compaction watermarks, and snapshots installed.
 
 ## References
 
 - [Oxide console architecture](https://github.com/oxidecomputer/console)
+- [React Flow](https://reactflow.dev/)
 - [Supabase Studio](https://github.com/supabase/supabase/tree/master/apps/studio)
