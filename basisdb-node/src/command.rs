@@ -322,9 +322,17 @@ pub(crate) fn conflict_error(conflict: &Conflict) -> ConnectError {
     match conflict {
         Conflict::DuplicateKey { .. }
         | Conflict::Unordered { .. }
-        | Conflict::InvalidReference { .. } => ConnectError::invalid_argument(conflict.to_string()),
-        Conflict::NotBytes { .. } | Conflict::InvalidCounter { .. } => {
-            ConnectError::failed_precondition(conflict.to_string())
+        | Conflict::InvalidReference { .. }
+        | Conflict::InvalidPatch { .. }
+        | Conflict::JsonTooLarge { .. } => ConnectError::invalid_argument(conflict.to_string()),
+        Conflict::NotBytes { .. }
+        | Conflict::InvalidCounter { .. }
+        | Conflict::InvalidJson { .. } => ConnectError::failed_precondition(conflict.to_string()),
+        Conflict::JsonGuardFailed { .. } => {
+            let detail = basisdb_proto::generated::basisdb::kv::v1::JsonGuardFailed::default();
+            ConnectError::failed_precondition(conflict.to_string()).with_detail(
+                connectrpc::ErrorDetail::from_message("basisdb.kv.v1.JsonGuardFailed", &detail),
+            )
         }
         Conflict::CounterOverflow { .. } | Conflict::ReferenceOverflow { .. } => {
             ConnectError::out_of_range(conflict.to_string())

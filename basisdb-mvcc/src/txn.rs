@@ -146,6 +146,14 @@ pub enum Conflict {
     CounterOverflow { key: Vec<u8> },
     #[error("Key reference to operation {op} is outside the unsigned 64-bit range.")]
     ReferenceOverflow { op: u32 },
+    #[error("Key reference at operation {index} has an invalid value offset.")]
+    InvalidPatch { index: usize },
+    #[error("Key {} does not hold the expected JSON object.", .key.escape_ascii())]
+    InvalidJson { key: Vec<u8> },
+    #[error("Key {} does not satisfy the JSON guard.", .key.escape_ascii())]
+    JsonGuardFailed { key: Vec<u8> },
+    #[error("The JSON update exceeds the value limit at key {}.", .key.escape_ascii())]
+    JsonTooLarge { key: Vec<u8> },
 }
 
 impl Compare {
