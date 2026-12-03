@@ -6,4 +6,5 @@
 //! Machine-checked proofs that BasisDB's core values, ordered tuple keys and
 //! dialect type embeddings satisfy specification 07.
 
+pub mod keys;
 pub mod value;
