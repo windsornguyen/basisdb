@@ -633,6 +633,26 @@ head. Starting from 100, this writes records 101 and 102 together with the new h
 Concurrent appends reserve disjoint intervals when they use the same head and exclusively own
 the record prefix. Include a session and sequence when retrying an append of unknown outcome.
 
+#### Guarded JSON updates
+
+`MUTATION_UPDATE_JSON` operates on an existing byte value containing a JSON object.
+Its `jsonUpdate` names a counter field to advance by `delta`, an optional inclusive
+`limit`, and an optional maximum field to raise to at least `floor`. The counter
+can be an unsigned JSON number or a canonical decimal string. The update preserves
+that representation. A missing maximum starts at zero.
+
+Each check names a top-level field and supplies a JSON scalar to match. Set
+`allowMissing` when an absent field also satisfies the check. An absent object
+or failed check refuses the transaction with a `JsonGuardFailed` error detail.
+The literal fields in `set` must be distinct from the computed fields. Other fields
+keep their values.
+
+The atomic result carries `counter` and, when requested, `maximum`. A later
+`keyRef` can use the counter. A byte put with a referenced key can use `valuePatch`
+to write an earlier JSON maximum as eight big-endian bytes at a fixed offset.
+The key reference and value patch must both name earlier operations in the same
+branch. Bad offsets, overflow and conflicting writes abort the transaction.
+
 #### Atomic mutations
 
 A `requestAtomic` combines a key's value with `param` when the transaction's entry applies, so
