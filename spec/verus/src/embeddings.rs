@@ -328,6 +328,8 @@ pub proof fn lemma_sql_scalar_embeddings_injective_and_ordered(
     f2: u64,
     d1: KeyDecimalSpec,
     d2: KeyDecimalSpec,
+    dec1: Decimal,
+    dec2: Decimal,
 )
     requires
         decimal_is_canonical(d1),
@@ -342,31 +344,58 @@ pub proof fn lemma_sql_scalar_embeddings_injective_and_ordered(
             encode_component_spec(KeyValueSpec::Int(i1)),
             encode_component_spec(KeyValueSpec::Int(i2)),
         ),
+        (embed_sql_timestamp(i1) == embed_sql_timestamp(i2)) <==> (i1 == i2),
+        (i1 < i2) <==> (values_order(embed_sql_timestamp(i1), embed_sql_timestamp(i2)) == Some(
+            CmpOrder::Less,
+        )),
+        (embed_sql_time(i1) == embed_sql_time(i2)) <==> (i1 == i2),
+        (i1 < i2) <==> (values_order(embed_sql_time(i1), embed_sql_time(i2)) == Some(
+            CmpOrder::Less,
+        )),
         // INTEGER / DATE
         (embed_sql_integer(j1) == embed_sql_integer(j2)) <==> (j1 == j2),
+        (j1 < j2) <==> (values_order(embed_sql_integer(j1), embed_sql_integer(j2)) == Some(
+            CmpOrder::Less,
+        )),
         (j1 < j2) <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Int(j1 as i64)),
             encode_component_spec(KeyValueSpec::Int(j2 as i64)),
         ),
+        (embed_sql_date(j1) == embed_sql_date(j2)) <==> (j1 == j2),
+        (j1 < j2) <==> (values_order(embed_sql_date(j1), embed_sql_date(j2)) == Some(
+            CmpOrder::Less,
+        )),
         // SMALLINT
         (embed_sql_smallint(s1) == embed_sql_smallint(s2)) <==> (s1 == s2),
+        (s1 < s2) <==> (values_order(embed_sql_smallint(s1), embed_sql_smallint(s2)) == Some(
+            CmpOrder::Less,
+        )),
         (s1 < s2) <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Int(s1 as i64)),
             encode_component_spec(KeyValueSpec::Int(s2 as i64)),
         ),
         // BOOLEAN
         (embed_sql_bool(b1) == embed_sql_bool(b2)) <==> (b1 == b2),
+        (!b1 && b2) <==> (values_order(embed_sql_bool(b1), embed_sql_bool(b2)) == Some(
+            CmpOrder::Less,
+        )),
         (!b1 && b2) <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Bool(b1)),
             encode_component_spec(KeyValueSpec::Bool(b2)),
         ),
         // TEXT and BYTEA
         (embed_sql_text(t1) == embed_sql_text(t2)) <==> (t1 == t2),
+        bytes_lt(t1, t2) <==> (values_order(embed_sql_text(t1), embed_sql_text(t2)) == Some(
+            CmpOrder::Less,
+        )),
         bytes_lt(t1, t2) <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Str(t1)),
             encode_component_spec(KeyValueSpec::Str(t2)),
         ),
         (embed_sql_bytea(t1) == embed_sql_bytea(t2)) <==> (t1 == t2),
+        bytes_lt(t1, t2) <==> (values_order(embed_sql_bytea(t1), embed_sql_bytea(t2)) == Some(
+            CmpOrder::Less,
+        )),
         bytes_lt(t1, t2) <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Bytes(t1)),
             encode_component_spec(KeyValueSpec::Bytes(t2)),
@@ -374,11 +403,20 @@ pub proof fn lemma_sql_scalar_embeddings_injective_and_ordered(
         // DOUBLE PRECISION
         (embed_sql_double(f1) == embed_sql_double(f2)) <==> (f1 == f2),
         (ext_real_cmp(float_to_extended_real(f1), float_to_extended_real(f2)) == CmpOrder::Less)
+            <==> (values_order(embed_sql_double(f1), embed_sql_double(f2)) == Some(
+            CmpOrder::Less,
+        )),
+        (ext_real_cmp(float_to_extended_real(f1), float_to_extended_real(f2)) == CmpOrder::Less)
             <==> bytes_lt(
             encode_component_spec(KeyValueSpec::Float(f1)),
             encode_component_spec(KeyValueSpec::Float(f2)),
         ),
-        // NUMERIC (canonical decimal keys and exact decimal rows)
+        // NUMERIC (scale-preserving exact decimal rows and canonical decimal keys)
+        (embed_sql_numeric(dec1) == embed_sql_numeric(dec2)) <==> (dec1 == dec2),
+        (rat_cmp(decimal_to_rational(dec1), decimal_to_rational(dec2)) == CmpOrder::Less)
+            <==> (values_order(embed_sql_numeric(dec1), embed_sql_numeric(dec2)) == Some(
+            CmpOrder::Less,
+        )),
         (embed_sql_numeric(key_decimal_to_decimal(d1)) == embed_sql_numeric(
             key_decimal_to_decimal(d2),
         )) ==> (d1 == d2),
@@ -391,6 +429,10 @@ pub proof fn lemma_sql_scalar_embeddings_injective_and_ordered(
         ),
 {
     assert((i1 as int) * 1int == i1 as int && (i2 as int) * 1int == i2 as int);
+    assert((j1 as int) * 1int == j1 as int && (j2 as int) * 1int == j2 as int);
+    assert((s1 as int) * 1int == s1 as int && (s2 as int) * 1int == s2 as int);
+    lemma_bytes_lt_irreflexive(t1);
+    lemma_bytes_lt_trichotomy(t1, t2);
     lemma_single_component_monotone(KeyValueSpec::Int(i1), KeyValueSpec::Int(i2));
     lemma_single_component_monotone(KeyValueSpec::Int(j1 as i64), KeyValueSpec::Int(j2 as i64));
     lemma_single_component_monotone(KeyValueSpec::Int(s1 as i64), KeyValueSpec::Int(s2 as i64));
@@ -885,7 +927,29 @@ pub open spec fn embed_s3_upload_key(key: Seq<u8>, upload_id: Seq<u8>) -> Seq<Ke
     seq![KeyValueSpec::Str(key), KeyValueSpec::Str(upload_id)]
 }
 
-/// S3 scalar and metadata embeddings are injective, and S3 composite keys preserve listing, version and part order.
+/// Helper: S3 user metadata map embedding is injective.
+proof fn lemma_embed_s3_metadata_injective(
+    m1: Seq<(Seq<u8>, Seq<u8>)>,
+    m2: Seq<(Seq<u8>, Seq<u8>)>,
+)
+    requires
+        embed_s3_metadata(m1) == embed_s3_metadata(m2),
+    ensures
+        m1 == m2,
+{
+    let em1 = Seq::new(m1.len(), |i: int| (m1[i].0, Value::Str(m1[i].1)));
+    let em2 = Seq::new(m2.len(), |i: int| (m2[i].0, Value::Str(m2[i].1)));
+    assert(embed_s3_metadata(m1) == Value::Map(em1));
+    assert(embed_s3_metadata(m2) == Value::Map(em2));
+    assert(em1 == em2);
+    assert(em1.len() == m1.len() && em2.len() == m2.len());
+    assert forall|i: int| 0 <= i < m1.len() implies m1[i] == m2[i] by {
+        assert(em1[i] == em2[i]);
+    }
+    assert(m1 =~= m2);
+}
+
+/// S3 metadata and composite key embeddings are injective, and S3 composite keys preserve listing, version, part and upload order.
 pub proof fn lemma_s3_embeddings_injective_and_ordered(
     k1: Seq<u8>,
     k2: Seq<u8>,
@@ -895,6 +959,8 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
     oid2: Seq<u8>,
     p1: i64,
     p2: i64,
+    u1: Seq<u8>,
+    u2: Seq<u8>,
     m1: Seq<(Seq<u8>, Seq<u8>)>,
     m2: Seq<(Seq<u8>, Seq<u8>)>,
 )
@@ -907,9 +973,17 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
             encode_tuple_spec(embed_s3_object_version_key(k2, seq2)),
         ),
         // Multipart part key `(object_id, part_number)`: ascending part_number within object_id.
+        (embed_s3_part_key(oid1, p1) == embed_s3_part_key(oid2, p2)) <==> (oid1 == oid2
+            && p1 == p2),
         (bytes_lt(oid1, oid2) || (oid1 == oid2 && p1 < p2)) <==> bytes_lt(
             encode_tuple_spec(embed_s3_part_key(oid1, p1)),
             encode_tuple_spec(embed_s3_part_key(oid2, p2)),
+        ),
+        // Multipart upload key `(key, upload_id)`: ascending key then ascending upload_id.
+        (embed_s3_upload_key(k1, u1) == embed_s3_upload_key(k2, u2)) <==> (k1 == k2 && u1 == u2),
+        (bytes_lt(k1, k2) || (k1 == k2 && bytes_lt(u1, u2))) <==> bytes_lt(
+            encode_tuple_spec(embed_s3_upload_key(k1, u1)),
+            encode_tuple_spec(embed_s3_upload_key(k2, u2)),
         ),
         // User metadata map embedding is injective.
         (embed_s3_metadata(m1) == embed_s3_metadata(m2)) <==> (m1 == m2),
@@ -917,6 +991,7 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
     reveal_with_fuel(tuple_lt, 3);
     lemma_bytes_lt_irreflexive(k1);
     lemma_bytes_lt_irreflexive(oid1);
+    lemma_bytes_lt_irreflexive(u1);
     let ov1 = embed_s3_object_version_key(k1, seq1);
     let ov2 = embed_s3_object_version_key(k2, seq2);
     assert(tuple_valid(ov1) && tuple_valid(ov2));
@@ -935,15 +1010,17 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
     assert(pk1.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
     assert(pk2.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
 
+    let uk1 = embed_s3_upload_key(k1, u1);
+    let uk2 = embed_s3_upload_key(k2, u2);
+    assert(tuple_valid(uk1) && tuple_valid(uk2));
+    lemma_encode_tuple_strictly_monotone(uk1, uk2);
+    assert(uk1.subrange(1, 2) =~= seq![KeyValueSpec::Str(u1)]);
+    assert(uk2.subrange(1, 2) =~= seq![KeyValueSpec::Str(u2)]);
+    assert(uk1.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    assert(uk2.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+
     if embed_s3_metadata(m1) == embed_s3_metadata(m2) {
-        let em1 = match embed_s3_metadata(m1) { Value::Map(m) => m, _ => Seq::empty() };
-        let em2 = match embed_s3_metadata(m2) { Value::Map(m) => m, _ => Seq::empty() };
-        assert(em1 == em2);
-        assert(m1.len() == m2.len());
-        assert forall|i: int| 0 <= i < m1.len() implies m1[i] == m2[i] by {
-            assert(em1[i] == em2[i]);
-        }
-        assert(m1 =~= m2);
+        lemma_embed_s3_metadata_injective(m1, m2);
     }
 }
 
@@ -951,7 +1028,7 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
 // 4. MongoDB / Documents Dialect Embeddings (spec/07 and spec/18-documents.md)
 // ============================================================================
 
-/// BSON value model covering all 15 supported BSON types in specification 18.
+/// BSON value model covering all 16 supported BSON types in specification 18 (with Binary split into generic subtype 0 and typed subtypes 1..=255).
 pub enum BsonValue {
     Document(Seq<(Seq<u8>, BsonValue)>),
     Array(Seq<BsonValue>),
@@ -961,7 +1038,7 @@ pub enum BsonValue {
     Double(u64),
     Int32(i32),
     Int64(i64),
-    Decimal128(KeyDecimalSpec),
+    Decimal128(Decimal),
     BinGeneric(Seq<u8>),
     BinTyped { subtype: u8, data: Seq<u8> },
     ObjectId(Seq<u8>),
@@ -1000,7 +1077,7 @@ pub open spec fn embed_bson_spec07(v: BsonValue) -> Value
         BsonValue::Double(bits) => Value::Float(FloatBits { bits }),
         BsonValue::Int32(n) => Value::Int(n as i64),
         BsonValue::Int64(n) => Value::Int(n),
-        BsonValue::Decimal128(d) => Value::Decimal(key_decimal_to_decimal(d)),
+        BsonValue::Decimal128(d) => Value::Decimal(d),
         BsonValue::BinGeneric(b) => Value::Bytes(b),
         BsonValue::BinTyped { subtype: _, data } => Value::Bytes(data),
         BsonValue::ObjectId(oid) => Value::Bytes(oid),
@@ -1114,7 +1191,7 @@ pub open spec fn embed_bson_spec18(v: BsonValue) -> Value
         BsonValue::Double(bits) => Value::Float(FloatBits { bits }),
         BsonValue::Int32(n) => Value::Int(n as i64),
         BsonValue::Int64(n) => Value::Int(n),
-        BsonValue::Decimal128(d) => Value::Decimal(key_decimal_to_decimal(d)),
+        BsonValue::Decimal128(d) => Value::Decimal(d),
         BsonValue::BinGeneric(b) => Value::Bytes(b),
         BsonValue::BinTyped { subtype, data } => Value::Map(
             seq![
@@ -1155,16 +1232,17 @@ pub open spec fn bson_spec18_wf_unified_int(v: BsonValue) -> bool
 {
     match v {
         BsonValue::Int32(_) => false,
-        BsonValue::Decimal128(d) => decimal_is_canonical(d),
         BsonValue::BinTyped { subtype, data: _ } => subtype != 0u8,
         BsonValue::ObjectId(oid) => oid.len() == 12,
         BsonValue::Array(xs) => forall|i: int|
             #![auto]
             0 <= i < xs.len() ==> bson_spec18_wf_unified_int(xs[i]),
-        BsonValue::Document(entries) => !is_reserved_bson_wrapper_keys(entries)
+        BsonValue::Document(entries) => map_keys_sorted(
+            Seq::new(entries.len(), |i: int| (entries[i].0, Value::Null)),
+        ) && !is_reserved_bson_wrapper_keys(entries)
             && forall|i: int|
-            #![auto]
-            0 <= i < entries.len() ==> bson_spec18_wf_unified_int(entries[i].1),
+                #![auto]
+                0 <= i < entries.len() ==> bson_spec18_wf_unified_int(entries[i].1),
         _ => true,
     }
 }
@@ -1181,9 +1259,7 @@ pub proof fn lemma_spec18_mongodb_embedding_injective_unified_int(a: BsonValue, 
 {
     match (a, b) {
         (BsonValue::Decimal128(da), BsonValue::Decimal128(db)) => {
-            if da != db {
-                lemma_canonical_decimal_unique_rational(da, db);
-            }
+            assert(da == db);
         }
         (BsonValue::ObjectId(oa), BsonValue::ObjectId(ob)) => {
             if let (Value::Map(ma), Value::Map(mb)) = (embed_bson_spec18(a), embed_bson_spec18(b)) {

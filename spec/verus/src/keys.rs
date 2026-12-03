@@ -2453,6 +2453,7 @@ pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalS
                 assert(pow10(0) == 1int);
                 assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
                 assert(rb.num == 0int * pow10(0));
+                assert(0int * 1int == 0int);
                 assert(rb.num == 0int);
             }
             assert(sa != sb);
@@ -2543,6 +2544,7 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
                 assert(pow10(0) == 1int);
                 assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
                 assert(rb.num == 0int * pow10(0));
+                assert(0int * 1int == 0int);
                 assert(rb.num == 0int);
             }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
@@ -2609,6 +2611,7 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
                 assert(pow10(0) == 1int);
                 assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
                 assert(rb.num == 0int * pow10(0));
+                assert(0int * 1int == 0int);
                 assert(rb.num == 0int);
             }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
@@ -3613,7 +3616,26 @@ pub proof fn lemma_encode_tuple_prefix_iff(p: Seq<KeyValueSpec>, t: Seq<KeyValue
     }
 }
 
-/// Every key of tenant `t1` sorts strictly before every key of tenant `t2` when `t1 < t2`, and every tenant key sorts strictly before every cluster key starting with `0xFF`.
+/// Every tenant key sorts strictly before every cluster key starting with `0xFF`.
+pub proof fn lemma_tenant_key_before_cluster_key(
+    t: i64,
+    rest: Seq<KeyValueSpec>,
+    cluster_rest: Seq<u8>,
+)
+    requires
+        tuple_valid(rest),
+    ensures
+        bytes_lt(
+            encode_tuple_spec(seq![KeyValueSpec::Int(t)] + rest),
+            seq![0xFFu8] + cluster_rest,
+        ),
+{
+    let k = seq![KeyValueSpec::Int(t)] + rest;
+    assert(encode_tuple_spec(k)[0] == TAG_INT);
+    assert((seq![0xFFu8] + cluster_rest)[0] == 0xFFu8);
+}
+
+/// Every key of tenant `t1` sorts strictly before every key of tenant `t2` when `t1 < t2`, and both sort strictly before every cluster key starting with `0xFF`.
 pub proof fn lemma_tenant_and_cluster_key_isolation(
     t1: i64,
     t2: i64,
@@ -3634,14 +3656,17 @@ pub proof fn lemma_tenant_and_cluster_key_isolation(
             encode_tuple_spec(seq![KeyValueSpec::Int(t1)] + rest1),
             seq![0xFFu8] + cluster_rest,
         ),
+        bytes_lt(
+            encode_tuple_spec(seq![KeyValueSpec::Int(t2)] + rest2),
+            seq![0xFFu8] + cluster_rest,
+        ),
 {
     let k1 = seq![KeyValueSpec::Int(t1)] + rest1;
     let k2 = seq![KeyValueSpec::Int(t2)] + rest2;
     assert(tuple_lt(k1, k2));
     lemma_encode_tuple_monotone_fwd(k1, k2);
-    let e1 = encode_tuple_spec(k1);
-    assert(e1[0] == TAG_INT);
-    assert((seq![0xFFu8] + cluster_rest)[0] == 0xFFu8);
+    lemma_tenant_key_before_cluster_key(t1, rest1, cluster_rest);
+    lemma_tenant_key_before_cluster_key(t2, rest2, cluster_rest);
 }
 
 /// Executable single-component encoder appending to `out`.

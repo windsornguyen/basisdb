@@ -1607,6 +1607,11 @@ pub open spec fn op_point_write_key(op: Op) -> Option<RawKey> {
     }
 }
 
+/// Two key ranges overlap iff some key belongs to both.
+pub open spec fn ranges_overlap(r1: KeyRange, r2: KeyRange) -> bool {
+    exists|k: RawKey| #[trigger] key_in_range(k, r1) && key_in_range(k, r2)
+}
+
 /// Check that no key is written twice in `ops` (`spec/08` single-write-per-key rule).
 pub open spec fn check_unique_branch_writes(ops: Seq<Op>) -> Option<TxnRefusal> {
     if exists|i: int, j: int|
@@ -1633,6 +1638,30 @@ pub open spec fn check_unique_branch_writes(ops: Seq<Op>) -> Option<TxnRefusal> 
                     _ => false,
                 };
         Some(TxnRefusal::DuplicateBranchWrite { key: op_point_write_key(ops[i]).unwrap() })
+    } else if exists|i: int, j: int|
+        0 <= i < j < ops.len()
+            && match (#[trigger] ops[i], #[trigger] ops[j]) {
+                (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                    ranges_overlap(r1, r2)
+                }
+                _ => false,
+            }
+    {
+        let (i, j) = choose|i: int, j: int|
+            0 <= i < j < ops.len()
+                && match (#[trigger] ops[i], #[trigger] ops[j]) {
+                    (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                        ranges_overlap(r1, r2)
+                    }
+                    _ => false,
+                };
+        match (ops[i], ops[j]) {
+            (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                let k = choose|k: RawKey| #[trigger] key_in_range(k, r1) && key_in_range(k, r2);
+                Some(TxnRefusal::DuplicateBranchWrite { key: k })
+            }
+            _ => None,
+        }
     } else {
         None
     }
@@ -1823,40 +1852,241 @@ pub open spec fn eval_txn_two_way_spec07(
 // 5. Determinism, Non-Interference and Specification Findings
 // ============================================================================
 
-/// Applying a branch of operations is a deterministic pure function of the store, branch and timestamp.
-pub proof fn lemma_apply_ops_deterministic(
-    ops1: Seq<Op>,
-    ops2: Seq<Op>,
+/// Helper: stores with identical visible records at `commit_ts` produce identical range scans.
+proof fn lemma_scan_range_extensional(
     s1: Store,
     s2: Store,
-    ts1: Timestamp,
-    ts2: Timestamp,
+    range: KeyRange,
+    commit_ts: Timestamp,
 )
     requires
-        ops1 == ops2,
-        s1 == s2,
-        ts1 == ts2,
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
     ensures
-        apply_ops(ops1, s1, ts1) == apply_ops(ops2, s2, ts2),
+        scan_range(s1, range, commit_ts) == scan_range(s2, range, commit_ts),
 {
+    lemma_scan_range_sound_and_complete(s1.events, range, commit_ts, Seq::empty());
+    lemma_scan_range_sound_and_complete(s2.events, range, commit_ts, Seq::empty());
+    assert forall|k: RawKey|
+        #[trigger] scan_entries_lookup(scan_range(s1, range, commit_ts), k)
+            == scan_entries_lookup(scan_range(s2, range, commit_ts), k) by {
+        lemma_scan_range_sound_and_complete(s1.events, range, commit_ts, k);
+        lemma_scan_range_sound_and_complete(s2.events, range, commit_ts, k);
+        assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+    }
+    lemma_sorted_scan_entries_extensional(
+        scan_range(s1, range, commit_ts),
+        scan_range(s2, range, commit_ts),
+    );
 }
 
-/// Evaluating a transaction is a deterministic pure function of the store, transaction and commit timestamp.
-pub proof fn lemma_eval_txn_deterministic(
-    t1: Txn,
-    t2: Txn,
+/// Helper: applying one operation to extensionally equivalent stores produces identical responses and extensionally equivalent post-states.
+proof fn lemma_apply_single_op_deterministic(
+    op: Op,
     s1: Store,
     s2: Store,
-    ts1: Timestamp,
-    ts2: Timestamp,
+    commit_ts: Timestamp,
 )
     requires
-        t1 == t2,
-        s1 == s2,
-        ts1 == ts2,
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
     ensures
-        eval_txn(t1, s1, ts1) == eval_txn(t2, s2, ts2),
+        apply_single_op(op, s1, commit_ts).1 == apply_single_op(op, s2, commit_ts).1,
+        forall|k: RawKey|
+            #[trigger] visible_record(apply_single_op(op, s1, commit_ts).0, k, commit_ts)
+                == visible_record(apply_single_op(op, s2, commit_ts).0, k, commit_ts),
 {
+    match op {
+        Op::Put { key, value } => {
+            assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            let a1 = apply_put_event(s1, key, value, commit_ts);
+            let a2 = apply_put_event(s2, key, value, commit_ts);
+            assert forall|k: RawKey|
+                #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts) by {
+                assert(a1.events.drop_last() =~= s1.events);
+                assert(a2.events.drop_last() =~= s2.events);
+                assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+            }
+        }
+        Op::DeleteKey { key } => {
+            assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            let a1 = apply_single_op(op, s1, commit_ts).0;
+            let a2 = apply_single_op(op, s2, commit_ts).0;
+            assert forall|k: RawKey|
+                #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts) by {
+                assert(a1.events.drop_last() =~= s1.events);
+                assert(a2.events.drop_last() =~= s2.events);
+                assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+            }
+        }
+        Op::DeleteRange { range } => {
+            lemma_scan_range_extensional(s1, s2, range, commit_ts);
+            let a1 = apply_single_op(op, s1, commit_ts).0;
+            let a2 = apply_single_op(op, s2, commit_ts).0;
+            assert forall|k: RawKey|
+                #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts) by {
+                assert(a1.events.drop_last() =~= s1.events);
+                assert(a2.events.drop_last() =~= s2.events);
+                assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+            }
+        }
+        Op::AtomicBytes { key, .. } => {
+            assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            let a1 = apply_single_op(op, s1, commit_ts).0;
+            let a2 = apply_single_op(op, s2, commit_ts).0;
+            assert forall|k: RawKey|
+                #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts) by {
+                assert(a1.events.drop_last() =~= s1.events);
+                assert(a2.events.drop_last() =~= s2.events);
+                assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+            }
+        }
+        Op::MutateMap { key, map_mutation } => {
+            assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            if apply_map_mutation(visible_value(s1, key, commit_ts), map_mutation).is_some() {
+                let a1 = apply_single_op(op, s1, commit_ts).0;
+                let a2 = apply_single_op(op, s2, commit_ts).0;
+                assert forall|k: RawKey|
+                    #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts) by {
+                    assert(a1.events.drop_last() =~= s1.events);
+                    assert(a2.events.drop_last() =~= s2.events);
+                    assert(visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts));
+                }
+            }
+        }
+        Op::RangeRead { range, .. } => {
+            lemma_scan_range_extensional(s1, s2, range, commit_ts);
+        }
+    }
+}
+
+/// Applying a branch to stores with identical visible state at `commit_ts` produces identical responses and extensionally equivalent post-states.
+pub proof fn lemma_apply_ops_deterministic(
+    ops: Seq<Op>,
+    s1: Store,
+    s2: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
+    ensures
+        apply_ops(ops, s1, commit_ts).1 == apply_ops(ops, s2, commit_ts).1,
+        forall|k: RawKey|
+            #[trigger] visible_record(apply_ops(ops, s1, commit_ts).0, k, commit_ts)
+                == visible_record(apply_ops(ops, s2, commit_ts).0, k, commit_ts),
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        lemma_apply_single_op_deterministic(ops[0], s1, s2, commit_ts);
+        let (m1, _) = apply_single_op(ops[0], s1, commit_ts);
+        let (m2, _) = apply_single_op(ops[0], s2, commit_ts);
+        lemma_apply_ops_deterministic(ops.subrange(1, ops.len() as int), m1, m2, commit_ts);
+    }
+}
+
+/// Helper: `eval_compares` is extensionally deterministic over stores with identical watermark, visible records and change history at `commit_ts`.
+proof fn lemma_eval_compares_extensional(
+    compares: Seq<Compare>,
+    s1: Store,
+    s2: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        s1.watermark == s2.watermark,
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
+        forall|r: KeyRange, snap: Timestamp|
+            #[trigger] events_unchanged_since(s1.events, r, snap, commit_ts)
+                == events_unchanged_since(s2.events, r, snap, commit_ts),
+    ensures
+        eval_compares(compares, s1, commit_ts) == eval_compares(compares, s2, commit_ts),
+    decreases compares.len(),
+{
+    if compares.len() > 0 {
+        match compares[0] {
+            Compare::Point { key, .. } => {
+                assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            }
+            Compare::Range { range, .. } => {
+                lemma_scan_range_extensional(s1, s2, range, commit_ts);
+            }
+            Compare::UnchangedSince { range, snapshot } => {
+                assert(events_unchanged_since(s1.events, range, snapshot, commit_ts)
+                    == events_unchanged_since(s2.events, range, snapshot, commit_ts));
+            }
+        }
+        lemma_eval_compares_extensional(compares.subrange(1, compares.len() as int), s1, s2, commit_ts);
+    }
+}
+
+/// Helper: `check_atomic_targets` is extensionally deterministic over stores with identical visible records at `commit_ts`.
+proof fn lemma_check_atomic_targets_extensional(
+    ops: Seq<Op>,
+    s1: Store,
+    s2: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
+    ensures
+        check_atomic_targets(ops, s1, commit_ts) == check_atomic_targets(ops, s2, commit_ts),
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        match ops[0] {
+            Op::AtomicBytes { key, .. } | Op::MutateMap { key, .. } => {
+                assert(visible_record(s1, key, commit_ts) == visible_record(s2, key, commit_ts));
+            }
+            _ => {}
+        }
+        lemma_check_atomic_targets_extensional(ops.subrange(1, ops.len() as int), s1, s2, commit_ts);
+    }
+}
+
+/// Evaluating a transaction on stores with identical watermark, visible records and change history at `commit_ts` yields identical outcomes, responses and visible post-states.
+pub proof fn lemma_eval_txn_deterministic(
+    txn: Txn,
+    s1: Store,
+    s2: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        s1.watermark == s2.watermark,
+        forall|k: RawKey| #[trigger] visible_record(s1, k, commit_ts) == visible_record(s2, k, commit_ts),
+        forall|r: KeyRange, snap: Timestamp|
+            #[trigger] events_unchanged_since(s1.events, r, snap, commit_ts)
+                == events_unchanged_since(s2.events, r, snap, commit_ts),
+    ensures
+        match (eval_txn(txn, s1, commit_ts), eval_txn(txn, s2, commit_ts)) {
+            (
+                TxnExecResult::Refused { reason: r1, .. },
+                TxnExecResult::Refused { reason: r2, .. },
+            ) => r1 == r2,
+            (
+                TxnExecResult::Committed { store: a1, succeeded: ok1, responses: res1 },
+                TxnExecResult::Committed { store: a2, succeeded: ok2, responses: res2 },
+            ) => ok1 == ok2 && res1 == res2 && forall|k: RawKey|
+                #[trigger] visible_record(a1, k, commit_ts) == visible_record(a2, k, commit_ts),
+            _ => false,
+        },
+{
+    if check_unique_branch_writes(txn.success).is_none()
+        && check_unique_branch_writes(txn.failure).is_none()
+    {
+        lemma_eval_compares_extensional(txn.compares, s1, s2, commit_ts);
+        match eval_compares(txn.compares, s1, commit_ts) {
+            ComparesEval::Refused(_) => {}
+            ComparesEval::AllTrue => {
+                lemma_check_atomic_targets_extensional(txn.success, s1, s2, commit_ts);
+                if check_atomic_targets(txn.success, s1, commit_ts).is_none() {
+                    lemma_apply_ops_deterministic(txn.success, s1, s2, commit_ts);
+                }
+            }
+            ComparesEval::SomeFalse => {
+                lemma_check_atomic_targets_extensional(txn.failure, s1, s2, commit_ts);
+                if check_atomic_targets(txn.failure, s1, commit_ts).is_none() {
+                    lemma_apply_ops_deterministic(txn.failure, s1, s2, commit_ts);
+                }
+            }
+        }
+    }
 }
 
 /// Any transaction refusal leaves the store state completely unchanged (`spec/07` Contract 3 and `spec/08` Invariant 4).
@@ -2205,8 +2435,41 @@ pub open spec fn events_up_to(events: Seq<StoreEvent>, ts: Timestamp) -> Seq<Sto
     }
 }
 
-/// Invariant 5 (`spec/08`): evaluating compares at `commit_ts` depends only on the store's events at or below `commit_ts` and its watermark.
-pub proof fn lemma_compares_depend_only_on_state_below_commit_ts(
+/// Prefix of committed events with timestamps strictly below `ts`.
+pub open spec fn events_strictly_below(events: Seq<StoreEvent>, ts: Timestamp) -> Seq<StoreEvent>
+    decreases events.len(),
+{
+    if events.len() == 0 {
+        Seq::empty()
+    } else if events.last().ts >= ts {
+        events_strictly_below(events.drop_last(), ts)
+    } else {
+        events
+    }
+}
+
+/// When no committed event carries timestamp `ts`, `events_up_to(events, ts)` equals `events_strictly_below(events, ts)`.
+proof fn lemma_events_up_to_eq_strictly_below_when_none_at(events: Seq<StoreEvent>, ts: Timestamp)
+    requires
+        forall|i: int| 0 <= i < events.len() ==> (#[trigger] events[i]).ts != ts,
+    ensures
+        events_up_to(events, ts) == events_strictly_below(events, ts),
+    decreases events.len(),
+{
+    if events.len() > 0 {
+        assert(events[events.len() - 1].ts != ts);
+        if events.last().ts > ts {
+            let prev = events.drop_last();
+            assert forall|i: int| 0 <= i < prev.len() implies (#[trigger] prev[i]).ts != ts by {
+                assert(prev[i] == events[i]);
+            }
+            lemma_events_up_to_eq_strictly_below_when_none_at(prev, ts);
+        }
+    }
+}
+
+/// Evaluating compares at `commit_ts` depends only on the store's events at or below `commit_ts` and its watermark.
+pub proof fn lemma_compares_depend_only_on_state_at_or_below_commit_ts(
     compares: Seq<Compare>,
     s1: Store,
     s2: Store,
@@ -2246,13 +2509,35 @@ pub proof fn lemma_compares_depend_only_on_state_below_commit_ts(
                 lemma_unchanged_since_ignores_future_events(pref, l2, range, snapshot, commit_ts);
             }
         }
-        lemma_compares_depend_only_on_state_below_commit_ts(
+        lemma_compares_depend_only_on_state_at_or_below_commit_ts(
             compares.subrange(1, compares.len() as int),
             s1,
             s2,
             commit_ts,
         );
     }
+}
+
+/// Invariant 5 (`spec/08`): because only this transaction writes at `commit_ts`, evaluating compares at `commit_ts` depends only on the store's events strictly below `commit_ts` and its watermark.
+pub proof fn lemma_compares_depend_only_on_state_below_commit_ts(
+    compares: Seq<Compare>,
+    s1: Store,
+    s2: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        store_wf(s1),
+        store_wf(s2),
+        s1.watermark == s2.watermark,
+        forall|i: int| 0 <= i < s1.events.len() ==> (#[trigger] s1.events[i]).ts != commit_ts,
+        forall|i: int| 0 <= i < s2.events.len() ==> (#[trigger] s2.events[i]).ts != commit_ts,
+        events_strictly_below(s1.events, commit_ts) == events_strictly_below(s2.events, commit_ts),
+    ensures
+        eval_compares(compares, s1, commit_ts) == eval_compares(compares, s2, commit_ts),
+{
+    lemma_events_up_to_eq_strictly_below_when_none_at(s1.events, commit_ts);
+    lemma_events_up_to_eq_strictly_below_when_none_at(s2.events, commit_ts);
+    lemma_compares_depend_only_on_state_at_or_below_commit_ts(compares, s1, s2, commit_ts);
 }
 
 /// Decompose a well-formed event sequence into `events_up_to(events, ts)` followed by events strictly above `ts`.

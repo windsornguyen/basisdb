@@ -1162,7 +1162,56 @@ pub open spec fn schema_read_dependent_write<Out>(
     lower_optimistic_op(op, store_s, snapshot)
 }
 
-/// Class 7 lemma: Read-dependent write commits with the exact effect and output of atomic execution at `commit_ts` when `op.reads` is unchanged since `snapshot`, and leaves `store_tau` unchanged otherwise.
+/// Every point or range read in `reads` has no effective change in `(snapshot, commit_ts]`.
+pub open spec fn reads_unchanged_since(
+    store: Store,
+    reads: Seq<ReadReq>,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+) -> bool
+    decreases reads.len(),
+{
+    if reads.len() == 0 {
+        true
+    } else {
+        let range = match reads[0] {
+            ReadReq::Point(k) => point_range(k),
+            ReadReq::Range(r) => r,
+        };
+        events_unchanged_since(store.events, range, snapshot, commit_ts)
+            && reads_unchanged_since(
+                store,
+                reads.subrange(1, reads.len() as int),
+                snapshot,
+                commit_ts,
+            )
+    }
+}
+
+/// Helper: when `snapshot >= store.watermark` and every read in `reads` is unchanged since `snapshot`, all generated `UnchangedSince` compares hold.
+proof fn lemma_reads_unchanged_implies_compares_all_true(
+    reads: Seq<ReadReq>,
+    store: Store,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+)
+    requires
+        snapshot >= store.watermark,
+        reads_unchanged_since(store, reads, snapshot, commit_ts),
+    ensures
+        eval_compares(unchanged_compares_for_reads(reads, snapshot), store, commit_ts) == ComparesEval::AllTrue,
+    decreases reads.len(),
+{
+    if reads.len() > 0 {
+        let rest = reads.subrange(1, reads.len() as int);
+        let cmps = unchanged_compares_for_reads(reads, snapshot);
+        let tail = unchanged_compares_for_reads(rest, snapshot);
+        assert(cmps.subrange(1, cmps.len() as int) =~= tail);
+        lemma_reads_unchanged_implies_compares_all_true(rest, store, snapshot, commit_ts);
+    }
+}
+
+/// Class 7 lemma: Read-dependent write commits with the exact effect and output of atomic execution at `commit_ts` when `snapshot >= store_tau.watermark`, `op.reads` is unchanged since `snapshot` and its computed branch is valid, and leaves `store_tau` unchanged on conflict or refusal.
 pub proof fn lemma_class_read_dependent_write<Out>(
     op: StoreOp<Out>,
     store_s: Store,
@@ -1179,17 +1228,34 @@ pub proof fn lemma_class_read_dependent_write<Out>(
     ensures
         ({
             let (txn, out_s) = schema_read_dependent_write(op, store_s, snapshot);
-            match eval_txn(txn, store_tau, commit_ts) {
+            (match eval_txn(txn, store_tau, commit_ts) {
                 TxnExecResult::Committed { store: after, succeeded: true, responses } => {
                     (TxnExecResult::Committed { store: after, succeeded: true, responses }, out_s)
                         == run_op_atomically(op, store_tau, commit_ts)
                 }
                 TxnExecResult::Committed { store: after, succeeded: false, .. }
                 | TxnExecResult::Refused { store: after, .. } => after == store_tau,
-            }
+            })
+                && ((snapshot >= store_tau.watermark
+                    && reads_unchanged_since(store_tau, op.reads, snapshot, commit_ts)
+                    && check_unique_branch_writes(txn.success).is_none()
+                    && check_atomic_targets(txn.success, store_tau, commit_ts).is_none())
+                    ==> eval_txn(txn, store_tau, commit_ts) matches TxnExecResult::Committed {
+                        succeeded: true,
+                        ..
+                    })
         }),
 {
     lemma_optimistic_completeness(op, store_s, later, store_tau, snapshot, commit_ts);
+    let (txn, _out_s) = schema_read_dependent_write(op, store_s, snapshot);
+    lemma_empty_branch_valid(store_tau, commit_ts);
+    if snapshot >= store_tau.watermark
+        && reads_unchanged_since(store_tau, op.reads, snapshot, commit_ts)
+        && check_unique_branch_writes(txn.success).is_none()
+        && check_atomic_targets(txn.success, store_tau, commit_ts).is_none()
+    {
+        lemma_reads_unchanged_implies_compares_all_true(op.reads, store_tau, snapshot, commit_ts);
+    }
 }
 
 // ============================================================================
@@ -1590,11 +1656,10 @@ proof fn lemma_buffer_lookup_head_tail(ws: Seq<BufferedWrite>, probe: RawKey)
     }
 }
 
-/// Functor composition law (`L_D(g ∘ f) = L_D(g) ∘ L_D(f)`): buffering `f`'s writes so `g` reads snapshot overlaid with `f`'s buffer and committing `merge_writes(wf, wg)` produces the exact same visible values on every key as applying `f` atomically at `t1` and then `g` atomically at `t2`.
-pub proof fn lemma_functor_interactive_composition(
+/// Interactive buffered write-overlay equivalence for visible values (`create_ts` and `version_count` reflect single-commit semantics): buffering `wf` so `g` reads `read_key_g` through the overlay and applying `merge_writes(buf_f, wg)` at `commit_ts` produces the same visible value on every key as applying `wf` at `t1` and `wg` at `t2`.
+pub proof fn lemma_buffered_point_write_overlay_value_equivalence(
     store: Store,
     wf: Seq<BufferedWrite>,
-    wg_from_view: spec_fn(RawKey) -> Option<Value>,
     read_key_g: RawKey,
     compute_wg: spec_fn(Option<Value>) -> Seq<BufferedWrite>,
     t1: Timestamp,
@@ -1607,7 +1672,6 @@ pub proof fn lemma_functor_interactive_composition(
         t1 > store_last_ts(store),
         t2 > t1,
         commit_ts > store_last_ts(store),
-        wg_from_view == (|k: RawKey| read_with_buffer(store, wf, k, commit_ts)),
     ensures
         ({
             let buf_f = merge_writes(Seq::empty(), wf);

@@ -307,6 +307,21 @@ pub open spec fn extract_ddb_key_tuple(
     }
 }
 
+/// Validate an exact DynamoDB `Key` map (sorted unique keys, no non-key attributes and valid key types).
+pub open spec fn validate_ddb_key_map(
+    key_attrs: DdbItem,
+    table: DdbTable,
+) -> Result<Seq<KeyValueSpec>, DdbError> {
+    let expected_len: nat = if table.sk_attr.is_some() { 2 } else { 1 };
+    if !map_keys_sorted(Seq::new(key_attrs.len(), |i: int| (key_attrs[i].0, Value::Null)))
+        || key_attrs.len() != expected_len
+    {
+        Err(DdbError::ValidationException)
+    } else {
+        extract_ddb_key_tuple(key_attrs, table)
+    }
+}
+
 /// Every validated DynamoDB key tuple is canonical (`tuple_canonical`).
 pub proof fn lemma_validated_ddb_key_canonical(item: DdbItem, table: DdbTable)
     ensures
@@ -452,7 +467,7 @@ pub open spec fn eval_ddb_cond(cond: DdbCondExpr, current: Option<DdbItem>) -> b
     match cond {
         DdbCondExpr::Compare { attr, op, target } => match ddb_item_lookup(item, attr) {
             Some(v) => eval_ddb_value_cmp(v, op, target),
-            None => false,
+            None => op == DdbCmpOp::Ne,
         },
         DdbCondExpr::Between { attr, low, high } => match ddb_item_lookup(item, attr) {
             Some(v) => {
@@ -555,9 +570,71 @@ pub open spec fn is_ddb_key_attr(attr: Seq<u8>, table: DdbTable) -> bool {
     }
 }
 
-/// Apply one `DdbUpdateClause` to `item`, refusing key mutations or incompatible operand types with `ValidationException`.
+/// Target attribute name written by `c`.
+pub open spec fn clause_target_attr(c: DdbUpdateClause) -> Seq<u8> {
+    match c {
+        DdbUpdateClause::Set { attr, .. }
+        | DdbUpdateClause::Remove { attr }
+        | DdbUpdateClause::AddStringSet { attr, .. }
+        | DdbUpdateClause::DeleteStringSet { attr, .. } => attr,
+    }
+}
+
+/// Whether two clauses in `clauses` target the same attribute name.
+pub open spec fn has_duplicate_update_targets(clauses: Seq<DdbUpdateClause>) -> bool {
+    exists|i: int, j: int|
+        0 <= i < j < clauses.len()
+            && clause_target_attr(#[trigger] clauses[i]) == clause_target_attr(#[trigger] clauses[j])
+}
+
+/// Helper checking per-clause static validity (no primary-key mutations, non-empty set operands).
+pub open spec fn validate_ddb_update_clauses_static_items(
+    clauses: Seq<DdbUpdateClause>,
+    table: DdbTable,
+) -> Result<(), DdbError>
+    decreases clauses.len(),
+{
+    if clauses.len() == 0 {
+        Ok(())
+    } else {
+        let ok = match clauses[0] {
+            DdbUpdateClause::Set { attr, .. } | DdbUpdateClause::Remove { attr } => {
+                !is_ddb_key_attr(attr, table)
+            }
+            DdbUpdateClause::AddStringSet { attr, add_elems } => {
+                !is_ddb_key_attr(attr, table) && add_elems.len() > 0
+            }
+            DdbUpdateClause::DeleteStringSet { attr, del_elems } => {
+                !is_ddb_key_attr(attr, table) && del_elems.len() > 0
+            }
+        };
+        if !ok {
+            Err(DdbError::ValidationException)
+        } else {
+            validate_ddb_update_clauses_static_items(
+                clauses.subrange(1, clauses.len() as int),
+                table,
+            )
+        }
+    }
+}
+
+/// Static `UpdateExpression` validation (runs before `ConditionExpression`): non-empty clauses, no duplicate targets, no key mutations and non-empty set operands.
+pub open spec fn validate_ddb_update_clauses_static(
+    clauses: Seq<DdbUpdateClause>,
+    table: DdbTable,
+) -> Result<(), DdbError> {
+    if clauses.len() == 0 || has_duplicate_update_targets(clauses) {
+        Err(DdbError::ValidationException)
+    } else {
+        validate_ddb_update_clauses_static_items(clauses, table)
+    }
+}
+
+/// Apply one `DdbUpdateClause` to `cur_item` while reading right-hand operands from the pre-update `orig_item`.
 pub open spec fn apply_ddb_update_clause(
-    item: DdbItem,
+    orig_item: DdbItem,
+    cur_item: DdbItem,
     clause: DdbUpdateClause,
     table: DdbTable,
 ) -> Result<DdbItem, DdbError> {
@@ -567,18 +644,18 @@ pub open spec fn apply_ddb_update_clause(
                 Err(DdbError::ValidationException)
             } else {
                 match rhs {
-                    DdbSetValue::Direct(v) => Ok(ddb_item_put(item, attr, v)),
+                    DdbSetValue::Direct(v) => Ok(ddb_item_put(cur_item, attr, v)),
                     DdbSetValue::IfNotExists { attr: src, default_val } => {
-                        let chosen = match ddb_item_lookup(item, src) {
+                        let chosen = match ddb_item_lookup(orig_item, src) {
                             Some(existing) => existing,
                             None => default_val,
                         };
-                        Ok(ddb_item_put(item, attr, chosen))
+                        Ok(ddb_item_put(cur_item, attr, chosen))
                     }
                     DdbSetValue::ListAppend { attr: src, suffix } => {
-                        match ddb_item_lookup(item, src) {
+                        match ddb_item_lookup(orig_item, src) {
                             Some(DdbValue::L(existing)) => {
-                                Ok(ddb_item_put(item, attr, DdbValue::L(existing + suffix)))
+                                Ok(ddb_item_put(cur_item, attr, DdbValue::L(existing + suffix)))
                             }
                             _ => Err(DdbError::ValidationException),
                         }
@@ -590,21 +667,21 @@ pub open spec fn apply_ddb_update_clause(
             if is_ddb_key_attr(attr, table) {
                 Err(DdbError::ValidationException)
             } else {
-                Ok(ddb_item_remove(item, attr))
+                Ok(ddb_item_remove(cur_item, attr))
             }
         }
         DdbUpdateClause::AddStringSet { attr, add_elems } => {
             if is_ddb_key_attr(attr, table) || add_elems.len() == 0 {
                 Err(DdbError::ValidationException)
             } else {
-                match ddb_item_lookup(item, attr) {
+                match ddb_item_lookup(orig_item, attr) {
                     None => {
                         let merged = union_sorted_strings(Seq::empty(), add_elems);
-                        Ok(ddb_item_put(item, attr, DdbValue::SS(merged)))
+                        Ok(ddb_item_put(cur_item, attr, DdbValue::SS(merged)))
                     }
                     Some(DdbValue::SS(existing)) => {
                         let merged = union_sorted_strings(existing, add_elems);
-                        Ok(ddb_item_put(item, attr, DdbValue::SS(merged)))
+                        Ok(ddb_item_put(cur_item, attr, DdbValue::SS(merged)))
                     }
                     _ => Err(DdbError::ValidationException),
                 }
@@ -614,15 +691,15 @@ pub open spec fn apply_ddb_update_clause(
             if is_ddb_key_attr(attr, table) || del_elems.len() == 0 {
                 Err(DdbError::ValidationException)
             } else {
-                match ddb_item_lookup(item, attr) {
-                    None => Ok(item),
+                match ddb_item_lookup(orig_item, attr) {
+                    None => Ok(cur_item),
                     Some(DdbValue::SS(existing)) => {
                         let remaining = filter_out_strings(existing, del_elems);
                         // Specification 21 line 62: a DELETE update removing the last element deletes the attribute.
                         if remaining.len() == 0 {
-                            Ok(ddb_item_remove(item, attr))
+                            Ok(ddb_item_remove(cur_item, attr))
                         } else {
-                            Ok(ddb_item_put(item, attr, DdbValue::SS(remaining)))
+                            Ok(ddb_item_put(cur_item, attr, DdbValue::SS(remaining)))
                         }
                     }
                     _ => Err(DdbError::ValidationException),
@@ -632,25 +709,39 @@ pub open spec fn apply_ddb_update_clause(
     }
 }
 
-/// Apply a sequence of `DdbUpdateClause`s in order.
-pub open spec fn apply_ddb_update_clauses(
-    item: DdbItem,
+/// Apply `clauses` to `cur_item` while evaluating every right-hand operand against the pre-update `orig_item`.
+pub open spec fn apply_ddb_update_clauses_from(
+    orig_item: DdbItem,
+    cur_item: DdbItem,
     clauses: Seq<DdbUpdateClause>,
     table: DdbTable,
 ) -> Result<DdbItem, DdbError>
     decreases clauses.len(),
 {
     if clauses.len() == 0 {
-        Ok(item)
+        Ok(cur_item)
     } else {
-        match apply_ddb_update_clause(item, clauses[0], table) {
+        match apply_ddb_update_clause(orig_item, cur_item, clauses[0], table) {
             Err(e) => Err(e),
-            Ok(mid) => apply_ddb_update_clauses(
+            Ok(mid) => apply_ddb_update_clauses_from(
+                orig_item,
                 mid,
                 clauses.subrange(1, clauses.len() as int),
                 table,
             ),
         }
+    }
+}
+
+/// Validate static rules and apply a sequence of `DdbUpdateClause`s with pre-update operand reads.
+pub open spec fn apply_ddb_update_clauses(
+    item: DdbItem,
+    clauses: Seq<DdbUpdateClause>,
+    table: DdbTable,
+) -> Result<DdbItem, DdbError> {
+    match validate_ddb_update_clauses_static(clauses, table) {
+        Err(e) => Err(e),
+        Ok(()) => apply_ddb_update_clauses_from(item, item, clauses, table),
     }
 }
 
@@ -685,7 +776,7 @@ pub open spec fn ddb_get_item_spec(
     } else if read_ddb_table_versions(store, table, ts).is_none() {
         Err(DdbError::ResourceNotFoundException)
     } else {
-        match extract_ddb_key_tuple(key_attrs, table) {
+        match validate_ddb_key_map(key_attrs, table) {
             Err(e) => Err(e),
             Ok(kt) => match visible_value(store, row_key(table.tenant, table.dataset_id, kt), ts) {
                 None => Ok(None),
@@ -759,44 +850,47 @@ pub open spec fn ddb_update_item_spec(
     if read_ddb_table_versions(store, table, commit_ts).is_none() {
         Err((store, DdbError::ResourceNotFoundException))
     } else {
-        match extract_ddb_key_tuple(key_attrs, table) {
+        match validate_ddb_key_map(key_attrs, table) {
             Err(e) => Err((store, e)),
-            Ok(kt) => {
-                let rk = row_key(table.tenant, table.dataset_id, kt);
-                let old_item = match visible_value(store, rk, commit_ts) {
-                    Some(v) => decode_item(v),
-                    None => None,
-                };
-                let cond_ok = match cond {
-                    Some(c) => eval_ddb_cond(c, old_item),
-                    None => true,
-                };
-                if !cond_ok {
-                    let carried = match ret_on_fail {
-                        DdbReturnOnCondFailure::AllOld => old_item,
-                        DdbReturnOnCondFailure::None => None,
+            Ok(kt) => match validate_ddb_update_clauses_static(clauses, table) {
+                Err(e) => Err((store, e)),
+                Ok(()) => {
+                    let rk = row_key(table.tenant, table.dataset_id, kt);
+                    let old_item = match visible_value(store, rk, commit_ts) {
+                        Some(v) => decode_item(v),
+                        None => None,
                     };
-                    Err((store, DdbError::ConditionalCheckFailed { old_item: carried }))
-                } else {
-                    let base_item = match old_item {
-                        Some(existing) => existing,
-                        None => key_attrs,
+                    let cond_ok = match cond {
+                        Some(c) => eval_ddb_cond(c, old_item),
+                        None => true,
                     };
-                    match apply_ddb_update_clauses(base_item, clauses, table) {
-                        Err(e) => Err((store, e)),
-                        Ok(new_item) => {
-                            let next_store =
-                                apply_put_event(store, rk, encode_item(new_item), commit_ts);
-                            let ret = match ret_vals {
-                                DdbReturnValues::None => None,
-                                DdbReturnValues::AllOld => old_item,
-                                DdbReturnValues::AllNew => Some(new_item),
-                            };
-                            Ok((next_store, ret))
+                    if !cond_ok {
+                        let carried = match ret_on_fail {
+                            DdbReturnOnCondFailure::AllOld => old_item,
+                            DdbReturnOnCondFailure::None => None,
+                        };
+                        Err((store, DdbError::ConditionalCheckFailed { old_item: carried }))
+                    } else {
+                        let base_item = match old_item {
+                            Some(existing) => existing,
+                            None => key_attrs,
+                        };
+                        match apply_ddb_update_clauses(base_item, clauses, table) {
+                            Err(e) => Err((store, e)),
+                            Ok(new_item) => {
+                                let next_store =
+                                    apply_put_event(store, rk, encode_item(new_item), commit_ts);
+                                let ret = match ret_vals {
+                                    DdbReturnValues::None => None,
+                                    DdbReturnValues::AllOld => old_item,
+                                    DdbReturnValues::AllNew => Some(new_item),
+                                };
+                                Ok((next_store, ret))
+                            }
                         }
                     }
                 }
-            }
+            },
         }
     }
 }
@@ -817,7 +911,7 @@ pub open spec fn ddb_delete_item_spec(
     } else if ret_vals == DdbReturnValues::AllNew {
         Err((store, DdbError::ValidationException))
     } else {
-        match extract_ddb_key_tuple(key_attrs, table) {
+        match validate_ddb_key_map(key_attrs, table) {
             Err(e) => Err((store, e)),
             Ok(kt) => {
                 let rk = row_key(table.tenant, table.dataset_id, kt);
@@ -886,7 +980,7 @@ pub open spec fn lower_ddb_get_item(
         Ok(Some(_)) => match read_key_at_snapshot(store_s, dk, snapshot) {
             Err(_) => Err(DdbError::InternalServerErrorCompacted),
             Ok(None) => Err(DdbError::ResourceNotFoundException),
-            Ok(Some(_)) => match extract_ddb_key_tuple(key_attrs, table) {
+            Ok(Some(_)) => match validate_ddb_key_map(key_attrs, table) {
                 Err(e) => Err(e),
                 Ok(kt) => {
                     let rk = row_key(table.tenant, table.dataset_id, kt);
@@ -1260,67 +1354,70 @@ pub open spec fn lower_ddb_update_item(
     } else {
         match read_ddb_table_versions(store_s, table, snapshot) {
             None => DdbLoweredWritePlan::ImmediateError(DdbError::ResourceNotFoundException),
-            Some((c_mod, d_mod)) => match extract_ddb_key_tuple(key_attrs, table) {
+            Some((c_mod, d_mod)) => match validate_ddb_key_map(key_attrs, table) {
                 Err(e) => DdbLoweredWritePlan::ImmediateError(e),
-                Ok(kt) => {
-                    let rk = row_key(table.tenant, table.dataset_id, kt);
-                    let old_rec = visible_record(store_s, rk, snapshot);
-                    let old_mod: Timestamp = match old_rec {
-                        Some(r) => r.mod_ts,
-                        None => 0,
-                    };
-                    let old_item = match old_rec {
-                        Some(r) => decode_item(r.value),
-                        None => None,
-                    };
-                    let cond_ok = match cond {
-                        Some(c) => eval_ddb_cond(c, old_item),
-                        None => true,
-                    };
-                    if !cond_ok {
-                        let carried = match ret_on_fail {
-                            DdbReturnOnCondFailure::AllOld => old_item,
-                            DdbReturnOnCondFailure::None => None,
+                Ok(kt) => match validate_ddb_update_clauses_static(clauses, table) {
+                    Err(e) => DdbLoweredWritePlan::ImmediateError(e),
+                    Ok(()) => {
+                        let rk = row_key(table.tenant, table.dataset_id, kt);
+                        let old_rec = visible_record(store_s, rk, snapshot);
+                        let old_mod: Timestamp = match old_rec {
+                            Some(r) => r.mod_ts,
+                            None => 0,
                         };
-                        DdbLoweredWritePlan::ImmediateError(DdbError::ConditionalCheckFailed {
-                            old_item: carried,
-                        })
-                    } else {
-                        let base_item = match old_item {
-                            Some(existing) => existing,
-                            None => key_attrs,
+                        let old_item = match old_rec {
+                            Some(r) => decode_item(r.value),
+                            None => None,
                         };
-                        match apply_ddb_update_clauses(base_item, clauses, table) {
-                            Err(e) => DdbLoweredWritePlan::ImmediateError(e),
-                            Ok(new_item) => {
-                                let row_cmp = Compare::Point {
-                                    key: rk,
-                                    target: CompareTarget::ModVersion {
-                                        op: CompareOp::Equal,
-                                        expected_ts: old_mod,
-                                    },
-                                };
-                                let ret = match ret_vals {
-                                    DdbReturnValues::None => None,
-                                    DdbReturnValues::AllOld => old_item,
-                                    DdbReturnValues::AllNew => Some(new_item),
-                                };
-                                DdbLoweredWritePlan::CommitTxn {
-                                    txn: Txn {
-                                        compares: ddb_table_version_compares(table, c_mod, d_mod)
-                                            .push(row_cmp),
-                                        success: seq![Op::Put {
-                                            key: rk,
-                                            value: encode_item(new_item),
-                                        }],
-                                        failure: Seq::empty(),
-                                    },
-                                    return_item: ret,
+                        let cond_ok = match cond {
+                            Some(c) => eval_ddb_cond(c, old_item),
+                            None => true,
+                        };
+                        if !cond_ok {
+                            let carried = match ret_on_fail {
+                                DdbReturnOnCondFailure::AllOld => old_item,
+                                DdbReturnOnCondFailure::None => None,
+                            };
+                            DdbLoweredWritePlan::ImmediateError(DdbError::ConditionalCheckFailed {
+                                old_item: carried,
+                            })
+                        } else {
+                            let base_item = match old_item {
+                                Some(existing) => existing,
+                                None => key_attrs,
+                            };
+                            match apply_ddb_update_clauses(base_item, clauses, table) {
+                                Err(e) => DdbLoweredWritePlan::ImmediateError(e),
+                                Ok(new_item) => {
+                                    let row_cmp = Compare::Point {
+                                        key: rk,
+                                        target: CompareTarget::ModVersion {
+                                            op: CompareOp::Equal,
+                                            expected_ts: old_mod,
+                                        },
+                                    };
+                                    let ret = match ret_vals {
+                                        DdbReturnValues::None => None,
+                                        DdbReturnValues::AllOld => old_item,
+                                        DdbReturnValues::AllNew => Some(new_item),
+                                    };
+                                    DdbLoweredWritePlan::CommitTxn {
+                                        txn: Txn {
+                                            compares: ddb_table_version_compares(table, c_mod, d_mod)
+                                                .push(row_cmp),
+                                            success: seq![Op::Put {
+                                                key: rk,
+                                                value: encode_item(new_item),
+                                            }],
+                                            failure: Seq::empty(),
+                                        },
+                                        return_item: ret,
+                                    }
                                 }
                             }
                         }
                     }
-                }
+                },
             },
         }
     }
@@ -1422,7 +1519,7 @@ pub proof fn lemma_ddb_update_item_refines(
         decode_item,
         snapshot,
     ) {
-        let kt = unwrap_ok(extract_ddb_key_tuple(key_attrs, table));
+        let kt = unwrap_ok(validate_ddb_key_map(key_attrs, table));
         let rk = row_key(table.tenant, table.dataset_id, kt);
         let old_item = match visible_record(store_s, rk, snapshot) {
             Some(r) => decode_item(r.value),
@@ -1481,7 +1578,7 @@ pub open spec fn lower_ddb_delete_item(
                 if ret_vals == DdbReturnValues::AllNew {
                     DdbLoweredWritePlan::ImmediateError(DdbError::ValidationException)
                 } else {
-                    match extract_ddb_key_tuple(key_attrs, table) {
+                    match validate_ddb_key_map(key_attrs, table) {
                         Err(e) => DdbLoweredWritePlan::ImmediateError(e),
                         Ok(kt) => {
                             let rk = row_key(table.tenant, table.dataset_id, kt);
@@ -1616,7 +1713,7 @@ pub proof fn lemma_ddb_delete_item_refines(
         decode_item,
         snapshot,
     ) {
-        let kt = unwrap_ok(extract_ddb_key_tuple(key_attrs, table));
+        let kt = unwrap_ok(validate_ddb_key_map(key_attrs, table));
         let rk = row_key(table.tenant, table.dataset_id, kt);
         crate::completeness::lemma_single_op_branch_unique(Op::DeleteKey { key: rk });
         lemma_empty_branch_valid(store_tau, commit_ts);
@@ -1676,24 +1773,32 @@ pub enum DdbTransactAction {
     },
 }
 
-/// Extract the target encoded row key of a `DdbTransactAction`, validating table existence and key attributes.
+/// Extract the target encoded row key of a `DdbTransactAction`, validating table existence and key attributes (exact `Key` map for `ConditionCheck`/`Update`/`Delete`, full item for `Put`).
 pub open spec fn validate_transact_action_target(
     store: Store,
     action: DdbTransactAction,
     ts: Timestamp,
 ) -> Result<(RawKey, Timestamp, Timestamp), DdbError> {
-    let (table, key_source) = match action {
-        DdbTransactAction::ConditionCheck { table, key_attrs, .. } => (table, key_attrs),
-        DdbTransactAction::Put { table, item, .. } => (table, item),
-        DdbTransactAction::Update { table, key_attrs, .. } => (table, key_attrs),
-        DdbTransactAction::Delete { table, key_attrs, .. } => (table, key_attrs),
+    let table = match action {
+        DdbTransactAction::ConditionCheck { table, .. }
+        | DdbTransactAction::Put { table, .. }
+        | DdbTransactAction::Update { table, .. }
+        | DdbTransactAction::Delete { table, .. } => table,
     };
     match read_ddb_table_versions(store, table, ts) {
         None => Err(DdbError::ResourceNotFoundException),
-        Some((c_mod, d_mod)) => match extract_ddb_key_tuple(key_source, table) {
-            Err(e) => Err(e),
-            Ok(kt) => Ok((row_key(table.tenant, table.dataset_id, kt), c_mod, d_mod)),
-        },
+        Some((c_mod, d_mod)) => {
+            let kt_res = match action {
+                DdbTransactAction::Put { item, .. } => extract_ddb_key_tuple(item, table),
+                DdbTransactAction::ConditionCheck { key_attrs, .. }
+                | DdbTransactAction::Update { key_attrs, .. }
+                | DdbTransactAction::Delete { key_attrs, .. } => validate_ddb_key_map(key_attrs, table),
+            };
+            match kt_res {
+                Err(e) => Err(e),
+                Ok(kt) => Ok((row_key(table.tenant, table.dataset_id, kt), c_mod, d_mod)),
+            }
+        }
     }
 }
 
@@ -1771,14 +1876,10 @@ pub open spec fn eval_transact_action_step(
                     }
                 }
                 DdbTransactAction::Update { key_attrs, clauses, cond, ret_on_fail, .. } => {
-                    let base_item = match old_item {
-                        Some(existing) => existing,
-                        None => key_attrs,
-                    };
-                    // Validate update expression shape even if condition fails, matching DynamoDB validation order.
-                    match apply_ddb_update_clauses(base_item, clauses, table) {
+                    // Static expression validation runs before ConditionExpression, while runtime operand checks run only after ConditionExpression holds.
+                    match validate_ddb_update_clauses_static(clauses, table) {
                         Err(e) => Err(e),
-                        Ok(new_item) => {
+                        Ok(()) => {
                             let cond_ok = match cond {
                                 Some(c) => eval_ddb_cond(c, old_item),
                                 None => true,
@@ -1795,12 +1896,19 @@ pub open spec fn eval_transact_action_step(
                                     Seq::empty(),
                                 ))
                             } else {
-                                Ok((
-                                    rk,
-                                    DdbCancelCode::None,
-                                    cmps,
-                                    seq![Op::Put { key: rk, value: encode_item(new_item) }],
-                                ))
+                                let base_item = match old_item {
+                                    Some(existing) => existing,
+                                    None => key_attrs,
+                                };
+                                match apply_ddb_update_clauses(base_item, clauses, table) {
+                                    Err(e) => Err(e),
+                                    Ok(new_item) => Ok((
+                                        rk,
+                                        DdbCancelCode::None,
+                                        cmps,
+                                        seq![Op::Put { key: rk, value: encode_item(new_item) }],
+                                    )),
+                                }
                             }
                         }
                     }
@@ -2117,6 +2225,45 @@ proof fn lemma_collect_transact_actions_replay(
     }
 }
 
+/// Helper: a branch of pairwise-distinct `Put` and `DeleteKey` operations passes `check_unique_branch_writes`.
+proof fn lemma_ddb_point_ops_unique_branch_writes(ops: Seq<Op>)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::Put { .. } | Op::DeleteKey { .. } => true,
+                _ => false,
+            },
+        forall|i: int, j: int|
+            0 <= i < j < ops.len() ==> op_point_write_key(#[trigger] ops[i])
+                != op_point_write_key(#[trigger] ops[j]),
+    ensures
+        check_unique_branch_writes(ops).is_none(),
+{
+    assert forall|i: int, j: int|
+        0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
+        implies !match #[trigger] ops[j] {
+            Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
+            _ => false,
+        } by {
+        assert(match ops[j] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        });
+    }
+    assert forall|i: int, j: int|
+        0 <= i < j < ops.len() implies !match (#[trigger] ops[i], #[trigger] ops[j]) {
+            (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                crate::txn::ranges_overlap(r1, r2)
+            }
+            _ => false,
+        } by {
+        assert(match ops[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        });
+    }
+}
+
 /// Helper proving `collect_transact_actions` emits only `ModVersion` compares and pairwise-distinct `Put`/`DeleteKey` ops whose keys are a subset of `rks`.
 proof fn lemma_collect_transact_actions_well_formed(
     store: Store,
@@ -2243,17 +2390,7 @@ proof fn lemma_collect_transact_actions_well_formed(
             }
         }
 
-        assert forall|i: int, j: int|
-            0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
-            implies !match #[trigger] ops[j] {
-                Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
-                _ => false,
-            } by {
-            assert(match ops[j] {
-                Op::Put { .. } | Op::DeleteKey { .. } => true,
-                _ => false,
-            });
-        }
+        lemma_ddb_point_ops_unique_branch_writes(ops);
 
         if ops0.len() == 0 {
             assert(ops =~= rest_ops);

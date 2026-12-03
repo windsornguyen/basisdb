@@ -293,6 +293,49 @@ pub proof fn lemma_dataset_key_disjointness(
 // 2. Row Column Extraction and Derived Index Views
 // ============================================================================
 
+/// Positive integer `mag >= 1` converted to big-endian base-10 digits `0..=9` with no leading zero.
+pub open spec fn pos_int_to_digits(mag: nat) -> Seq<u8>
+    decreases mag,
+{
+    if mag < 10 {
+        seq![mag as u8]
+    } else {
+        pos_int_to_digits(mag / 10) + seq![(mag % 10) as u8]
+    }
+}
+
+/// Strip trailing base-10 zeros from `mag >= 1`, returning `(stripped_mag, zeros_removed)`.
+pub open spec fn strip_trailing_zeros(mag: nat) -> (nat, int)
+    decreases mag,
+{
+    if mag == 0 || mag % 10 != 0 {
+        (mag, 0int)
+    } else {
+        let (m, k) = strip_trailing_zeros(mag / 10);
+        (m, k + 1)
+    }
+}
+
+/// Canonicalize a core `Decimal` into `KeyDecimalSpec` (`-0` -> `0`, trailing zeros dropped), returning `None` if the normalized scientific exponent overflows `i64`.
+pub open spec fn canonicalize_decimal_for_key(
+    d: crate::value::Decimal,
+) -> Option<crate::keys::KeyDecimalSpec> {
+    if d.coeff == 0 {
+        Some(crate::keys::KeyDecimalSpec::Zero)
+    } else {
+        let neg = d.coeff < 0;
+        let abs_mag: nat = (if neg { -d.coeff } else { d.coeff }) as nat;
+        let (stripped, tz) = strip_trailing_zeros(abs_mag);
+        let digits = pos_int_to_digits(stripped);
+        let sci_exp: int = d.exp + tz + (digits.len() as int - 1);
+        if i64::MIN as int <= sci_exp && sci_exp <= i64::MAX as int {
+            Some(crate::keys::KeyDecimalSpec::NonZero { neg, exp: sci_exp as i64, digits })
+        } else {
+            None
+        }
+    }
+}
+
 /// Convert an optional column value (omitted field means SQL NULL) to a canonical key component.
 pub open spec fn column_to_key_component(val: Option<Value>) -> Option<KeyValueSpec> {
     match val {
@@ -302,6 +345,10 @@ pub open spec fn column_to_key_component(val: Option<Value>) -> Option<KeyValueS
         Some(Value::Bool(b)) => Some(KeyValueSpec::Bool(b)),
         Some(Value::Bytes(b)) => Some(KeyValueSpec::Bytes(b)),
         Some(Value::Float(f)) => Some(KeyValueSpec::Float(canonical_float_bits(f.bits))),
+        Some(Value::Decimal(d)) => match canonicalize_decimal_for_key(d) {
+            Some(kd) => Some(KeyValueSpec::Decimal(kd)),
+            None => None,
+        },
         _ => None,
     }
 }
@@ -380,6 +427,63 @@ proof fn lemma_canonical_float_idempotent(bits: u64)
     }
 }
 
+/// Helper: `strip_trailing_zeros` on a positive integer produces a positive integer not divisible by 10.
+proof fn lemma_strip_trailing_zeros_nonzero(mag: nat)
+    requires
+        mag >= 1,
+    ensures
+        strip_trailing_zeros(mag).0 >= 1,
+        strip_trailing_zeros(mag).0 % 10 != 0,
+    decreases mag,
+{
+    if mag % 10 == 0 {
+        lemma_strip_trailing_zeros_nonzero(mag / 10);
+    }
+}
+
+/// Helper: `pos_int_to_digits` on a positive integer produces valid base-10 digits with nonzero leading digit and last digit `mag % 10`.
+proof fn lemma_pos_int_to_digits_props(mag: nat)
+    requires
+        mag >= 1,
+    ensures
+        pos_int_to_digits(mag).len() >= 1,
+        forall|i: int| 0 <= i < pos_int_to_digits(mag).len() ==> pos_int_to_digits(mag)[i] <= 9u8,
+        pos_int_to_digits(mag)[0] >= 1u8,
+        pos_int_to_digits(mag)[pos_int_to_digits(mag).len() - 1] == (mag % 10) as u8,
+    decreases mag,
+{
+    let ds = pos_int_to_digits(mag);
+    if mag >= 10 {
+        lemma_pos_int_to_digits_props(mag / 10);
+        let pref = pos_int_to_digits(mag / 10);
+        assert(ds == pref + seq![(mag % 10) as u8]);
+        assert(ds[0] == pref[0]);
+        assert(ds[ds.len() - 1] == (mag % 10) as u8);
+        assert forall|i: int| 0 <= i < ds.len() implies ds[i] <= 9u8 by {
+            if i < pref.len() {
+                assert(ds[i] == pref[i]);
+            }
+        }
+    }
+}
+
+/// Helper: every `KeyDecimalSpec` produced by `canonicalize_decimal_for_key` is canonical.
+proof fn lemma_canonicalize_decimal_for_key_canonical(d: crate::value::Decimal)
+    ensures
+        match canonicalize_decimal_for_key(d) {
+            Some(kd) => crate::keys::decimal_is_canonical(kd),
+            None => true,
+        },
+{
+    if d.coeff != 0 {
+        let neg = d.coeff < 0;
+        let abs_mag: nat = (if neg { -d.coeff } else { d.coeff }) as nat;
+        lemma_strip_trailing_zeros_nonzero(abs_mag);
+        let (stripped, _) = strip_trailing_zeros(abs_mag);
+        lemma_pos_int_to_digits_props(stripped);
+    }
+}
+
 /// Extracted index tuples always have canonical components and exact length `col_fields.len()`.
 pub proof fn lemma_extract_index_cols_canonical(row: Value, col_fields: Seq<Seq<u8>>)
     ensures
@@ -395,6 +499,11 @@ pub proof fn lemma_extract_index_cols_canonical(row: Value, col_fields: Seq<Seq<
                 if let KeyValueSpec::Float(b) = head {
                     if let Some(Value::Float(f)) = map_lookup(entries, col_fields[0]) {
                         lemma_canonical_float_idempotent(f.bits);
+                    }
+                }
+                if let KeyValueSpec::Decimal(_) = head {
+                    if let Some(Value::Decimal(d)) = map_lookup(entries, col_fields[0]) {
+                        lemma_canonicalize_decimal_for_key_canonical(d);
                     }
                 }
                 assert(key_value_canonical(head));
@@ -3314,25 +3423,56 @@ proof fn lemma_unique_null_entry_check(
     }
 }
 
-/// Counterexample: on a primary-key update `pk1 -> pk2` where the unique-indexed column is unchanged (`idx(r) == idx(r')`), specification 07's literal `idx(r') - idx(r)` formula omits `put(e, pk2)` and leaves `Index(after)[e] == pk1` pointing to the deleted primary key.
+/// Witness predicate for Finding 8: a well-formed store satisfying `unique_index_matches_rows` where `spec07_unique_index_diff` commits a primary-key change whose post-state violates `unique_index_matches_rows`.
+pub open spec fn spec07_pk_change_corrupts_unique_index(
+    store: Store,
+    idx: IndexSpec,
+    pk1: Seq<KeyValueSpec>,
+    pk2: Seq<KeyValueSpec>,
+    row: Value,
+    iv: Seq<KeyValueSpec>,
+) -> bool {
+    store_wf(store)
+        && unique_index_matches_rows(store, 0, 1, 1, idx, 2)
+        && pk1 != pk2
+        && extract_index_cols(row, idx.col_fields) == Some(iv)
+        && !tuple_has_null(iv)
+        && ({
+            let (r_cmps, r_ops) =
+                row_change_compares_and_ops(0, 1, Some((pk1, row, 1)), Some((pk2, row)));
+            let (i_cmps, i_ops) =
+                spec07_unique_index_diff(0, 1, idx, Some((pk1, row)), Some((pk2, row)));
+            let txn = Txn {
+                compares: r_cmps + i_cmps,
+                success: r_ops + i_ops,
+                failure: Seq::empty(),
+            };
+            match eval_txn(txn, store, 3) {
+                TxnExecResult::Committed { store: after, succeeded: true, .. } => {
+                    visible_value(after, row_key(0, 1, pk1), 3).is_none()
+                        && visible_value(after, row_key(0, 1, pk2), 3) == Some(row)
+                        && visible_value(after, index_key(0, 1, idx.index_id, iv), 3)
+                            == Some(pk_to_value(pk1))
+                        && pk_to_value(pk1) != pk_to_value(pk2)
+                        && !unique_index_matches_rows(after, 0, 1, 1, idx, 3)
+                }
+                _ => false,
+            }
+        })
+}
+
+/// Counterexample: on a primary-key update `pk1 -> pk2` where the unique-indexed column is unchanged (`idx(r) == idx(r')`), specification 07's literal `idx(r') - idx(r)` formula omits `put(e, pk2)` and commits a transaction whose resulting store violates `unique_index_matches_rows` by leaving `Index(after)[e] == pk1`.
 pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     ensures
         exists|
             store: Store,
-            after: Store,
             idx: IndexSpec,
             pk1: Seq<KeyValueSpec>,
             pk2: Seq<KeyValueSpec>,
+            row: Value,
             iv: Seq<KeyValueSpec>,
         |
-            #![auto]
-            unique_index_matches_rows(store, 0, 1, 1, idx, 2)
-                && pk1 != pk2
-                && visible_value(after, row_key(0, 1, pk1), 3).is_none()
-                && visible_value(after, row_key(0, 1, pk2), 3).is_some()
-                && visible_value(after, index_key(0, 1, idx.index_id, iv), 3)
-                    == Some(pk_to_value(pk1))
-                && pk_to_value(pk1) != pk_to_value(pk2),
+            #[trigger] spec07_pk_change_corrupts_unique_index(store, idx, pk1, pk2, row, iv),
 {
     let email_col: Seq<u8> = seq![b'e'];
     let idx = IndexSpec { index_id: 1, col_fields: seq![email_col] };
@@ -3351,10 +3491,34 @@ pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     let store = apply_put_event(s1, ik, pk_to_value(pk1), 2);
     assert(s1.events.drop_last() =~= s0.events);
     assert(store.events.drop_last() =~= s1.events);
+    assert(store_wf(store)) by {
+        assert(store_wf(s0));
+        assert(apply_ops(seq![Op::Put { key: rk1, value: row }], s0, 1).0 == s1) by {
+            reveal_with_fuel(apply_ops, 2);
+            assert(seq![Op::Put { key: rk1, value: row }].subrange(1, 1) =~= Seq::<Op>::empty());
+        }
+        crate::txn::lemma_apply_ops_wf_and_ts(seq![Op::Put { key: rk1, value: row }], s0, 1);
+        assert(s1.events.len() == 1 && s1.events[0].ts == 1);
+        assert(apply_ops(seq![Op::Put { key: ik, value: pk_to_value(pk1) }], s1, 2).0 == store) by {
+            reveal_with_fuel(apply_ops, 2);
+            assert(seq![Op::Put { key: ik, value: pk_to_value(pk1) }].subrange(1, 1) =~= Seq::<Op>::empty());
+        }
+        crate::txn::lemma_apply_ops_wf_and_ts(
+            seq![Op::Put { key: ik, value: pk_to_value(pk1) }],
+            s1,
+            2,
+        );
+    }
 
     // Run PK update `pk1 -> pk2` using `spec07_unique_index_diff` (`idx(r') - idx(r) == ∅`).
-    let (_, r_ops) = row_change_compares_and_ops(0, 1, Some((pk1, row, 1)), Some((pk2, row)));
-    let (_, i_ops_spec07) = spec07_unique_index_diff(0, 1, idx, Some((pk1, row)), Some((pk2, row)));
+    let (r_cmps, r_ops) = row_change_compares_and_ops(0, 1, Some((pk1, row, 1)), Some((pk2, row)));
+    let (i_cmps_spec07, i_ops_spec07) =
+        spec07_unique_index_diff(0, 1, idx, Some((pk1, row)), Some((pk2, row)));
+    let txn = Txn {
+        compares: r_cmps + i_cmps_spec07,
+        success: r_ops + i_ops_spec07,
+        failure: Seq::empty(),
+    };
     let after = apply_ops(r_ops + i_ops_spec07, store, 3).0;
 
     reveal_with_fuel(extract_index_cols, 2);
@@ -3363,6 +3527,7 @@ pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     assert(extract_index_cols(row, idx.col_fields) == Some(iv));
     assert(iv.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
     assert(!tuple_has_null(iv));
+    assert(i_cmps_spec07 =~= Seq::<Compare>::empty());
     assert(i_ops_spec07 =~= Seq::<Op>::empty());
 
     assert(pk1[0] != pk2[0]);
@@ -3370,17 +3535,39 @@ pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk2, pk1, iv, iv);
     assert(rk1 != rk2 && rk1 != ik && rk2 != ik);
 
-    reveal_with_fuel( crate::txn::visible_at, 6);
-    reveal_with_fuel(apply_ops, 3);
+    assert((r_cmps + i_cmps_spec07) =~= r_cmps);
     assert((r_ops + i_ops_spec07) =~= r_ops);
     assert(r_ops.subrange(1, 2) =~= seq![r_ops[1]]);
     assert(r_ops.subrange(1, 2).subrange(1, 1) =~= Seq::<Op>::empty());
 
-    assert(visible_value(store, rk1, 2) == Some(row));
-    assert(visible_value(store, ik, 2) == Some(pk_to_value(pk1)));
+    assert(visible_record(store, rk1, 2).is_some()
+        && visible_record(store, rk1, 2).unwrap().value == row
+        && visible_record(store, rk1, 2).unwrap().mod_ts == 1
+        && visible_record(store, rk1, 3) == visible_record(store, rk1, 2)
+        && visible_record(store, rk2, 3).is_none()
+        && visible_value(store, ik, 2) == Some(pk_to_value(pk1))) by {
+        reveal_with_fuel(crate::txn::visible_at, 4);
+    }
+
+    // Verify `eval_txn(txn, store, 3)` commits with `succeeded == true` and `store == after`.
+    assert(eval_txn(txn, store, 3) == TxnExecResult::Committed {
+        store: after,
+        succeeded: true,
+        responses: apply_ops(txn.success, store, 3).1,
+    }) by {
+        assert(check_unique_branch_writes(txn.success).is_none());
+        assert(check_unique_branch_writes(txn.failure).is_none());
+        reveal_with_fuel(crate::txn::check_atomic_targets, 3);
+        assert(check_atomic_targets(txn.success, store, 3).is_none());
+        reveal_with_fuel(eval_compares, 3);
+        assert(r_cmps.subrange(1, 2) =~= seq![r_cmps[1]]);
+        assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
+        assert(eval_compares(txn.compares, store, 3) == ComparesEval::AllTrue);
+    }
 
     // Verify `unique_index_matches_rows(store, 0, 1, 1, idx, 2)`.
     assert(unique_index_matches_rows(store, 0, 1, 1, idx, 2)) by {
+        reveal_with_fuel(crate::txn::visible_at, 4);
         reveal(unique_index_matches_rows);
         reveal(rows_satisfy_unique_index);
         reveal(unique_index_forward_clause);
@@ -3460,12 +3647,26 @@ pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
             lemma_pk_to_value_injective(pk1, pk2);
         }
     }
-    let r1 = apply_single_op(r_ops[0], store, 3).0;
-    assert(r1.events.drop_last() =~= store.events);
-    assert(after.events.drop_last() =~= r1.events);
-    assert(visible_value(after, rk1, 3).is_none());
-    assert(visible_value(after, rk2, 3) == Some(row));
-    assert(visible_value(after, ik, 3) == Some(pk_to_value(pk1)));
+    assert(visible_value(after, rk1, 3).is_none()
+        && visible_value(after, rk2, 3) == Some(row)
+        && visible_value(after, ik, 3) == Some(pk_to_value(pk1))) by {
+        reveal_with_fuel(apply_ops, 3);
+        reveal_with_fuel(crate::txn::visible_at, 6);
+        let r1 = apply_single_op(r_ops[0], store, 3).0;
+        assert(r1.events.drop_last() =~= store.events);
+        assert(after.events.drop_last() =~= r1.events);
+    }
+    assert(!unique_index_matches_rows(after, 0, 1, 1, idx, 3)) by {
+        if unique_index_matches_rows(after, 0, 1, 1, idx, 3) {
+            reveal(unique_index_matches_rows);
+            reveal(unique_index_forward_clause);
+            assert(tuple_canonical(pk2) && pk2.len() == 1);
+            assert(visible_value(after, row_key(0, 1, pk2), 3) == Some(row));
+            assert(visible_value(after, index_key(0, 1, idx.index_id, iv), 3)
+                == Some(pk_to_value(pk2)));
+        }
+    }
+    assert(spec07_pk_change_corrupts_unique_index(store, idx, pk1, pk2, row, iv));
 }
 
 // ============================================================================
@@ -3503,13 +3704,14 @@ pub open spec fn is_declared_column(columns: Seq<ColumnDesc>, field: Seq<u8>) ->
     }
 }
 
-/// Whether every column rule (`expected_kind` and `not_null`), unknown-column ban and `CHECK` predicate hold on `row`.
+/// Whether every column rule (sorted map keys, `expected_kind` and `not_null`), unknown-column ban and `CHECK` predicate hold on `row`.
 pub open spec fn row_conforms_to_description(row: Value, desc: TableDescription) -> bool {
     match row {
         Value::Map(entries) => {
             // Unknown fields are refused, and SQL NULL is represented by omitting the field (`Value::Null` not stored).
-            (forall|i: int|
-                0 <= i < entries.len() ==> is_declared_column(desc.columns, (#[trigger] entries[i]).0))
+            crate::value::map_keys_sorted(entries)
+                && (forall|i: int|
+                    0 <= i < entries.len() ==> is_declared_column(desc.columns, (#[trigger] entries[i]).0))
                 && (forall|c: int|
                     0 <= c < desc.columns.len() ==> match map_lookup(
                         entries,
@@ -3524,7 +3726,7 @@ pub open spec fn row_conforms_to_description(row: Value, desc: TableDescription)
     }
 }
 
-/// Shared dataset-write path (`origin/docs/description-binds` invariant 6): validates row against `desc` and pins catalog + description versions alongside row/index ops.
+/// Shared dataset-write path (`origin/docs/description-binds` invariant 6): validates row against `desc` and index keyability, and pins catalog + description versions alongside row/index ops.
 pub open spec fn lower_bound_dataset_write(
     desc: TableDescription,
     cat_mod_ts: Timestamp,
@@ -3534,10 +3736,17 @@ pub open spec fn lower_bound_dataset_write(
     new_row: Option<(Seq<KeyValueSpec>, Value)>,
 ) -> Result<Txn, ()> {
     let row_ok = match new_row {
-        Some((_, nrow)) => row_conforms_to_description(nrow, desc),
+        Some((_, nrow)) => {
+            row_conforms_to_description(nrow, desc)
+                && extract_index_cols(nrow, idx.col_fields).is_some()
+        }
         None => true,
     };
-    if !row_ok {
+    let old_ok = match old_row {
+        Some((_, orow, _)) => extract_index_cols(orow, idx.col_fields).is_some(),
+        None => true,
+    };
+    if !row_ok || !old_ok {
         Err(())
     } else {
         let base_txn = lower_write_with_unique_index(
@@ -3571,32 +3780,101 @@ pub open spec fn lower_bound_dataset_write(
     }
 }
 
-/// Invariant 6 theorem (part 1): every dialect write lowered through `lower_bound_dataset_write` either refuses schema violations up front or commits only when the catalog entry and description match their pinned versions and the written row satisfies all column, `NOT NULL`, `CHECK` and unique-index rules.
+/// Helper: splitting two prepended compares out of `eval_compares(...) == AllTrue`.
+proof fn lemma_eval_compares_prepend_two(
+    c0: Compare,
+    c1: Compare,
+    rest: Seq<Compare>,
+    store: Store,
+    ts: Timestamp,
+)
+    requires
+        eval_compares(seq![c0, c1] + rest, store, ts) == ComparesEval::AllTrue,
+    ensures
+        eval_single_compare(c0, store, ts) == ComparesEval::AllTrue,
+        eval_single_compare(c1, store, ts) == ComparesEval::AllTrue,
+        eval_compares(rest, store, ts) == ComparesEval::AllTrue,
+{
+    let all = seq![c0, c1] + rest;
+    let t1 = all.subrange(1, all.len() as int);
+    assert(all[0] == c0);
+    assert(t1[0] == c1);
+    assert(t1.subrange(1, t1.len() as int) =~= rest);
+    reveal_with_fuel(eval_compares, 3);
+}
+
+/// Invariant 6 theorem (part 1): every dialect write lowered through `lower_bound_dataset_write` either refuses schema or keyability violations up front or commits only when the catalog entry and description match their pinned versions, the written row satisfies all column, `NOT NULL` and `CHECK` rules, and `unique_index_matches_rows` is preserved.
 pub proof fn lemma_description_binds_dataset_write(
+    store_s: Store,
+    later: Seq<StoreEvent>,
+    store_tau: Store,
     desc: TableDescription,
+    pk_arity: nat,
     cat_mod_ts: Timestamp,
     desc_mod_ts: Timestamp,
     idx: IndexSpec,
     old_row: Option<(Seq<KeyValueSpec>, Value, Timestamp)>,
     new_row: Option<(Seq<KeyValueSpec>, Value)>,
-    store_tau: Store,
+    snapshot: Timestamp,
     commit_ts: Timestamp,
 )
     requires
+        store_wf(store_s),
+        store_wf(store_tau),
+        store_last_ts(store_s) <= snapshot,
+        store_tau.events == store_s.events + later,
+        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
+        snapshot <= commit_ts,
+        commit_ts > store_last_ts(store_tau),
         cat_mod_ts > 0,
         desc_mod_ts > 0,
+        idx.index_id >= 1,
+        pk_arity >= 1,
+        unique_index_matches_rows(store_tau, desc.tenant, desc.dataset_id, pk_arity, idx, commit_ts),
+        match old_row {
+            Some((opk, orow, omod)) => {
+                tuple_canonical(opk) && opk.len() == pk_arity
+                    && match visible_record(store_s, row_key(desc.tenant, desc.dataset_id, opk), snapshot) {
+                        Some(rec) => rec.value == orow && rec.mod_ts == omod,
+                        None => false,
+                    }
+            }
+            None => true,
+        },
+        match new_row {
+            Some((npk, _)) => tuple_canonical(npk) && npk.len() == pk_arity,
+            None => true,
+        },
     ensures
         match lower_bound_dataset_write(desc, cat_mod_ts, desc_mod_ts, idx, old_row, new_row) {
             Err(()) => match new_row {
-                Some((_, nrow)) => !row_conforms_to_description(nrow, desc),
-                None => false,
+                Some((_, nrow)) => {
+                    !row_conforms_to_description(nrow, desc)
+                        || extract_index_cols(nrow, idx.col_fields).is_none()
+                        || match old_row {
+                            Some((_, orow, _)) => extract_index_cols(orow, idx.col_fields).is_none(),
+                            None => false,
+                        }
+                }
+                None => match old_row {
+                    Some((_, orow, _)) => extract_index_cols(orow, idx.col_fields).is_none(),
+                    None => false,
+                },
             },
             Ok(txn) => match eval_txn(txn, store_tau, commit_ts) {
-                TxnExecResult::Committed { succeeded: true, .. } => {
+                TxnExecResult::Committed { store: after, succeeded: true, .. } => {
                     (match new_row {
                         Some((_, nrow)) => row_conforms_to_description(nrow, desc),
                         None => true,
                     })
+                        && unique_index_matches_rows(
+                            after,
+                            desc.tenant,
+                            desc.dataset_id,
+                            pk_arity,
+                            idx,
+                            commit_ts,
+                        )
                         && match visible_record(
                             store_tau,
                             catalog_key(desc.tenant, desc.database, desc.schema, desc.name),
@@ -3622,7 +3900,7 @@ pub proof fn lemma_description_binds_dataset_write(
     if let Ok(txn) = lower_bound_dataset_write(desc, cat_mod_ts, desc_mod_ts, idx, old_row, new_row)
     {
         lemma_empty_branch_valid(store_tau, commit_ts);
-        if let TxnExecResult::Committed { succeeded: true, .. } =
+        if let TxnExecResult::Committed { store: after, succeeded: true, .. } =
             eval_txn(txn, store_tau, commit_ts)
         {
             let ck = catalog_key(desc.tenant, desc.database, desc.schema, desc.name);
@@ -3642,11 +3920,34 @@ pub proof fn lemma_description_binds_dataset_write(
                 old_row,
                 new_row,
             );
-            assert(txn.compares[0] == c0);
-            assert(txn.compares.subrange(1, txn.compares.len() as int)[0] == c1);
-            reveal_with_fuel(eval_compares, 3);
-            assert(eval_single_compare(c0, store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(c1, store_tau, commit_ts) == ComparesEval::AllTrue);
+            assert(txn.compares == seq![c0, c1] + base_txn.compares);
+            assert(txn.success == base_txn.success);
+            assert(base_txn.failure == Seq::<Op>::empty()) by {
+                reveal(lower_write_with_unique_index);
+            }
+            assert(txn.failure == base_txn.failure);
+            lemma_eval_compares_prepend_two(c0, c1, base_txn.compares, store_tau, commit_ts);
+            assert(check_unique_branch_writes(base_txn.success).is_none());
+            assert(check_unique_branch_writes(base_txn.failure).is_none());
+            assert(check_atomic_targets(base_txn.success, store_tau, commit_ts).is_none());
+            assert(eval_txn(base_txn, store_tau, commit_ts) == TxnExecResult::Committed {
+                store: after,
+                succeeded: true,
+                responses: apply_ops(base_txn.success, store_tau, commit_ts).1,
+            });
+            lemma_unique_index_view_preserved(
+                store_s,
+                later,
+                store_tau,
+                desc.tenant,
+                desc.dataset_id,
+                pk_arity,
+                idx,
+                old_row,
+                new_row,
+                snapshot,
+                commit_ts,
+            );
         }
     }
 }
@@ -3656,13 +3957,14 @@ pub open spec fn protected_prefix_key(tenant: i64, kind: i64) -> RawKey {
     encode_tuple_spec(seq![KeyValueSpec::Int(tenant), KeyValueSpec::Int(kind)])
 }
 
-/// Whether an arbitrary raw key overlaps any tenant's allocator `(tenant, 0)`, catalog `(tenant, 1, ...)` or dataset `(tenant, 2, ...)` prefix.
+/// Whether an arbitrary raw key overlaps any cluster key (`0xFF...`) or any tenant's allocator `(tenant, 0)`, catalog `(tenant, 1, ...)` or dataset `(tenant, 2, ...)` prefix.
 pub open spec fn is_protected_system_or_dataset_key(raw_key: RawKey) -> bool {
-    exists|tenant: i64, kind: i64|
-        0 <= kind <= 2 && #[trigger] bytes_prefix(protected_prefix_key(tenant, kind), raw_key)
+    (raw_key.len() > 0 && raw_key[0] == 0xFFu8)
+        || exists|tenant: i64, kind: i64|
+            0 <= kind <= 2 && #[trigger] bytes_prefix(protected_prefix_key(tenant, kind), raw_key)
 }
 
-/// Whether every write in a raw key-value branch avoids protected catalog and dataset prefixes.
+/// Whether every write in a raw key-value branch avoids protected cluster, catalog and dataset prefixes.
 pub open spec fn raw_kv_ops_disjoint_from_protected(ops: Seq<Op>) -> bool {
     forall|i: int|
         0 <= i < ops.len() ==> match #[trigger] ops[i] {
@@ -3676,7 +3978,7 @@ pub open spec fn raw_kv_ops_disjoint_from_protected(ops: Seq<Op>) -> bool {
         }
 }
 
-/// Invariant 6 theorem (part 2): every catalog entry, dataset description, table row and index entry has a protected key prefix, so any raw KV transaction that passes `raw_kv_ops_disjoint_from_protected` leaves all catalog, description, row and index keys completely unchanged.
+/// Invariant 6 theorem (part 2): every cluster key (`0xFF...`), catalog entry, dataset description, table row and index entry has a protected key prefix, so any raw KV transaction that passes `raw_kv_ops_disjoint_from_protected` leaves all cluster, catalog, description, row and index keys completely unchanged.
 pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
     txn: Txn,
     store: Store,
@@ -3689,6 +3991,7 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
     name: Seq<u8>,
     pk: Seq<KeyValueSpec>,
     idx_suf: Seq<KeyValueSpec>,
+    cluster_rest: Seq<u8>,
 )
     requires
         index_id >= 1,
@@ -3697,6 +4000,7 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
         raw_kv_ops_disjoint_from_protected(txn.success),
         raw_kv_ops_disjoint_from_protected(txn.failure),
     ensures
+        is_protected_system_or_dataset_key(seq![0xFFu8] + cluster_rest),
         is_protected_system_or_dataset_key(catalog_key(tenant, db, schema, name)),
         is_protected_system_or_dataset_key(description_key(tenant, dataset_id)),
         is_protected_system_or_dataset_key(row_key(tenant, dataset_id, pk)),
@@ -3704,8 +4008,10 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
         match eval_txn(txn, store, commit_ts) {
             TxnExecResult::Committed { store: after, .. }
             | TxnExecResult::Refused { store: after, .. } => {
-                visible_record(after, catalog_key(tenant, db, schema, name), commit_ts)
-                    == visible_record(store, catalog_key(tenant, db, schema, name), commit_ts)
+                visible_record(after, seq![0xFFu8] + cluster_rest, commit_ts)
+                    == visible_record(store, seq![0xFFu8] + cluster_rest, commit_ts)
+                    && visible_record(after, catalog_key(tenant, db, schema, name), commit_ts)
+                        == visible_record(store, catalog_key(tenant, db, schema, name), commit_ts)
                     && visible_record(after, description_key(tenant, dataset_id), commit_ts)
                         == visible_record(store, description_key(tenant, dataset_id), commit_ts)
                     && visible_record(after, row_key(tenant, dataset_id, pk), commit_ts)
@@ -3767,10 +4073,15 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
     lemma_encode_tuple_prefix_iff(p_ds, i_tup);
     assert(bytes_prefix(protected_prefix_key(tenant, 2), index_key(tenant, dataset_id, index_id, idx_suf)));
 
+    let cluster_key = seq![0xFFu8] + cluster_rest;
+    assert(cluster_key[0] == 0xFFu8);
+    assert(is_protected_system_or_dataset_key(cluster_key));
+
     if let TxnExecResult::Committed { store: after, succeeded, .. } =
         eval_txn(txn, store, commit_ts)
     {
         let ops = if succeeded { txn.success } else { txn.failure };
+        lemma_unprotected_ops_preserve_protected_key(ops, store, commit_ts, cluster_key);
         lemma_unprotected_ops_preserve_protected_key(
             ops,
             store,

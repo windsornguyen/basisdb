@@ -72,8 +72,9 @@ field-order normalization.
 **Verus witnesses:**
 - `embeddings::lemma_spec18_mongodb_int32_int64_collision`
 - `embeddings::lemma_spec18_mongodb_embedding_injective_unified_int` (proves
-  injectivity across all 14 remaining BSON types once `Int32` and `Int64` are
-  unified and reserved `$`-wrapper shapes are excluded from user documents)
+  injectivity across all 15 remaining BSON types once `Int32` and `Int64` are
+  unified, `-0` `Decimal128` is normalized to unsigned-zero `Decimal` or carries
+  a sign bit, and reserved `$`-wrapper shapes are excluded from user documents)
 
 ## 3. SQL `ENUM` Key Embedding Preserves Injectivity But Not Declaration Order
 
@@ -154,9 +155,9 @@ lines 81-84) and `spec/08-transactions.md` Invariant 4 (lines 44-47):
 
 **Counterexample:** Take store `σ` holding `k_cmp = Value::Str("a")` and a
 transaction `t = (C, S, F)` with `C = [k_cmp < Value::Int(5)]`, `S = []` and
-`F = [Put(k_out, Value::Int(1))]`. Under Compare rule 4, `k_cmp < 5` refuses
+`F = [Put(k_out, Value::Int(99))]`. Under Compare rule 4, `k_cmp < 5` refuses
 with `UnorderedCompare { left: Str, right: Int }` rather than holding, so the
-two-branch formula's "otherwise" clause applies `F` and writes `k_out = 1` into
+two-branch formula's "otherwise" clause applies `F` and writes `k_out = 99` into
 `σ`, contradicting Compare rule 4 and `spec/08` Invariant 4. The same mismatch
 arises when `UnchangedSince` refuses with `Compacted` (`s < watermark`).
 
@@ -164,7 +165,7 @@ arises when `UnchangedSince` refuses with `Compacted` (`s < watermark`).
 - `txn::lemma_spec07_two_way_formula_writes_on_refused_compare`
 - `txn::lemma_refused_txn_leaves_store_unchanged`
 - `txn::lemma_eval_txn_matches_spec07_when_unrefused` (proves `spec/07`'s
-  two-branch equation holds whenever no compare or chosen-branch check refuses)
+  two-branch equation holds whenever no compare and neither branch's validation refuses)
 
 **Resolution:** State `⟦t⟧(σ, τ)` with three outcomes: `(apply(S, σ, τ), Committed(true))`
 when every compare holds, `(apply(F, σ, τ), Committed(false))` when no compare
@@ -175,7 +176,7 @@ compare or chosen-branch validation refuses.
 
 **Contradicted spec text:** `origin/docs/core-sufficiency:spec/07-sql-kv-unification.md`
 ("Derivations" and "Classification", lines 162, 198, 200) combined with
-`spec/01-mvcc.md` (lines 58-60, 89):
+`spec/01-mvcc.md` (lines 58-60, 89-91):
 
 > `lower:      C = [version(k) = v, version(desc) = w]`
 >
@@ -227,13 +228,13 @@ primary-key `UPDATE` schemas.
 
 **Counterexample:** SQL `UPDATE` and
 `origin/docs/description-binds:spec/07-sql-kv-unification.md` (line 117) allow
-changing a row's primary key from `pk₁ = (1)` to `pk₂ = (2)`. Suppose
+changing a row's primary key from `pk₁ = (7)` to `pk₂ = (8)`. Suppose
 `email = "a@x"` is covered by a non-`NULL` unique index and is unchanged by the
-update (`r = {id: 1, email: "a@x"} -> r' = {id: 2, email: "a@x"}`). Because a
+update (`r = {id: 7, email: "a@x"} -> r' = {id: 8, email: "a@x"}`). Because a
 non-`NULL` unique index key omits the primary key, `idx(r) = {e} = idx(r')`, so
 both `idx(r) - idx(r')` and `idx(r') - idx(r)` are empty. Specification 07's
-formula emits no index write, leaving `Index(σ')[e] = (1)` pointing to the
-vacated primary key instead of `(2)`. Moreover, adding `absent(e)` on such an
+formula emits no index write, leaving `Index(σ')[e] = (7)` pointing to the
+vacated primary key instead of `(8)`. Moreover, adding `absent(e)` on such an
 in-place value update would falsely fail because `e` is live before commit.
 
 **Verus witnesses:**
@@ -271,9 +272,10 @@ in-place value update would falsely fail because `e` is live before commit.
 
 1. **`qty = Double(NaN)`:** Under Compare rule 1 (`NaN == NaN > +Infinity`),
    core `field(k, .qty) >= 5` evaluates to `True` and executes the `$inc`
-   branch. Under MongoDB BSON numeric comparison (`spec/18` rank `2` vs rank
-   `4`), `NaN < -Infinity < 5`, so `{qty: {$gte: 5}}` evaluates to `false`
-   (`matched 0`).
+   branch. Under MongoDB query predicates, ordering comparisons (`$lt`, `$lte`,
+   `$gt`, `$gte`) against a non-`NaN` operand always evaluate to `false` on
+   `NaN` (and in BSON sort order `NaN < -Infinity < 5`), so `{qty: {$gte: 5}}`
+   evaluates to `false` (`matched 0`).
 2. **`qty = "a"` (`Str`):** Under Compare rule 4, core `field(k, .qty) >= 5`
    refuses the transaction with `UnorderedCompare { left: Str, right: Int }`.
    Under MongoDB BSON type bracketing, `$gte: 5` compares only within the
