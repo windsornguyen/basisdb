@@ -476,32 +476,39 @@ run copies its bytes unchanged, and two writers of one object still write
 identical bytes.
 
 **Frames.** An immutable file is a sequence of frames, each sealed with
-AES-256-GCM. The nonce is the frame's index, which never repeats within the
-file. The associated data is the file's id, the frame's index and whether the
-frame is the last, so swapping, reordering or truncating frames fails
-authentication. Data, index, filter and range-tombstone frames are
-cut at tenant boundaries, which sorted keys make contiguous, and sealed under
-a data key wrapped by that tenant's key-encryption key. A footer frame sealed
-under the cluster's key records only tenant ids, frame spans and wrapped keys,
-so a shared file keeps every key and value of each tenant under its own key.
-Compaction drops, unread, the frames of a tenant that a replicated command has
-marked erased, and an unwrap failure for any other tenant stays an error. Each
-frame costs a 16-byte tag, and a read decrypts only the frames it needs.
+AES-256-GCM under the file's data key. The nonce is the frame's index, which
+never repeats because a data key seals one file. The associated data is the
+file's id, the frame's index and whether the frame is the last, so swapping,
+reordering or truncating frames fails authentication. Each frame costs a
+16-byte tag, and a read decrypts only the frames it needs.
 
-**Log segments.** A log segment grows one record at a time and has one data
-key. Its records are sealed with a segment-wide counter as the nonce and the
-segment's id and the counter as associated data, so dropping, reordering or
-splicing records fails authentication. A new segment seals its predecessor's id and
-final record count in its first record, and the store header seals the
-oldest retained segment's id, synced before older segments are truncated, so
-recovery checks an unbroken chain from that segment to the newest. Only an unsynced torn write at the end of
-the newest segment may be cut back on recovery, and recovery then opens a new
-segment instead of appending, so a crash cannot reuse a nonce. Any
-authentication failure in a synced record or a closed segment is corruption,
-fatal to that replica ([10-consensus.md](10-consensus.md)). A segment interleaves ranges, so its key
-is wrapped by the cluster's key-encryption key. Destroying a tenant's key
-makes its files unreadable at once, and its log records unreadable once the
-next manifest covers them and their segments are truncated.
+**Ranges and tenants.** Every file a range writes, runs, blobs, columnar
+segments, transaction and session state alike, has its data key wrapped by
+the range's key-encryption key: the tenant's when the range holds one
+tenant, and the cluster's when it holds several. Erasing a tenant first
+splits it into ranges of its own at its tenant boundaries
+([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)), then
+compacts those ranges so every file they name is sealed under the tenant's
+key, waits until their manifests cover the log and the segments holding the
+tenant's records are truncated, and only then destroys the key. Every copy
+of the tenant's data, backups included, becomes unreadable at once, and no
+other tenant's data ever depends on the destroyed key.
+
+**Log segments.** A log segment grows one record at a time and has its own
+data key, generated fresh and never reused. Its records are sealed with a
+segment-wide counter as the nonce and the segment's id and the counter as
+associated data, so dropping, reordering or splicing records fails
+authentication. A new segment seals its predecessor's id and final record
+count in its first record, and the store header seals the oldest retained
+segment's id, synced before older segments are truncated, so recovery checks
+an unbroken chain from that segment to the newest. Recovery never appends to
+an existing segment: it cuts back only an unsynced torn write at the end of
+the newest segment, discards a newest segment whose first record never
+synced, and opens a new segment with a new key, so a crash cannot reuse a
+nonce. Any authentication failure in a synced record or a closed segment is
+corruption, fatal to that replica ([10-consensus.md](10-consensus.md)). A
+segment interleaves ranges, so its key is wrapped by the cluster's
+key-encryption key.
 
 **Quantum computers.** Data is sealed only with AES-256, which a quantum
 computer weakens at most to the strength of a 128-bit key (Grover's
