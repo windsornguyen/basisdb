@@ -54,6 +54,9 @@ jobs:
       - name: License headers
         run: ci/check-headers.sh
         shell: bash
+      - name: Spec properties
+        run: ci/check-properties.sh
+        shell: bash
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
       - name: Driver lint
         run: uvx ruff@0.16.8 check tests/cluster/driver

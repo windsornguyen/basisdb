@@ -113,6 +113,15 @@ Disk corruption, impossible log state, and snapshot checksum failure are fatal
 to that replica. Recovery uses another identical replica or a verified backup,
 not a different storage implementation.
 
+Replication tolerates a minority of replicas that crash, stall, lose their
+disk or, in the rollback durability mode, return to an older disk image. It does not tolerate replicas that lie: every replica
+runs BasisDB's code on hosts the operator controls, and Byzantine tolerance
+would cost `3f + 1` replicas and extra rounds on every write. The faults that
+resemble lying each have their own defense: a checksum on every record for
+corruption, the rollback durability mode for an older disk image
+([14-storage.md](14-storage.md#machines-that-roll-back)), and terms and
+fencing for a leader cut off by a partition.
+
 ## Observability
 
 Each group reports:

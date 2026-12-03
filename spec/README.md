@@ -25,9 +25,11 @@ feel like SQLite. Distributed mode partitions data into Raft-replicated ranges.
 
 ### Multi-level database IR
 
-Source APIs lower through typed intermediate representations (IRs). High-level
-semantics remain visible until a legal lower level can preserve them. Physical
-lowering may select row, key-value, document, object, or columnar execution.
+BasisDB has one core model: typed values under ordered keys, changed by
+transactions of compares and operations. Every API is a dialect that lowers
+into it. A dialect decides what a request means and never how data is stored,
+so every dialect reads every dataset. Physical lowering may select row,
+key-value, document, object, or columnar execution.
 
 See [07-sql-kv-unification.md](07-sql-kv-unification.md).
 
@@ -68,7 +70,7 @@ correctness contract.
 5. [Bounded-time analysis](04-truetime-analysis.md)
 6. [AWS ClockBound backend](05-aws-time-infrastructure.md)
 7. [Sharding and placement](06-sharding-partitioning.md)
-8. [Multi-model intermediate representation](07-sql-kv-unification.md)
+8. [The core model and its dialects](07-sql-kv-unification.md)
 9. [Transaction protocol](08-transactions.md)
 10. [Product rationale](09-market-analysis.md)
 11. [Consensus and replication](10-consensus.md)
@@ -77,6 +79,7 @@ correctness contract.
 14. [Developer console](13-developer-console.md)
 15. [Storage and durability](14-storage.md)
 16. [Range runtime](15-range-runtime.md)
+17. [SQL](16-sql.md)
 
 ## Specification Map
 
@@ -98,6 +101,7 @@ correctness contract.
 | [13-developer-console.md](13-developer-console.md) | Public API client, data workflows, and capability boundaries |
 | [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 | [15-range-runtime.md](15-range-runtime.md) | One Ready loop per range on its own thread, joined to the WAL writer, applier and image writer by channels |
+| [16-sql.md](16-sql.md) | PostgreSQL compatibility levels, types, plans and protocol, measured against reference applications' queries |
 
 ## Performance Claims
 

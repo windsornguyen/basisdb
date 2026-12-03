@@ -192,6 +192,7 @@ export const release = workflow({
         {name: 'Dependencies', run: cargo('deny', 'check')},
         {name: 'Spelling', uses: typosV1, with: {config: 'typos.toml'}},
         {name: 'License headers', run: run('ci/check-headers.sh')},
+        {name: 'Spec properties', run: run('ci/check-properties.sh')},
         {uses: setupUvV10},
         {name: 'Driver lint', run: run('uvx', 'ruff@0.16.8', 'check', 'tests/cluster/driver')},
       ],

@@ -139,7 +139,10 @@ Exit tests:
 
 ## Phase 6: SQL and Key-Value Dialects
 
-Prove the IR with relational and key-value workloads.
+Prove the IR with relational and key-value workloads. The bar for SQL is
+replacing Postgres under real production applications. That takes PostgreSQL semantics and the wire-protocol fidelity that
+ORMs and migration tools rely on, not only a parser and planner. [16-sql.md](16-sql.md)
+sets the levels and their exits.
 
 Deliver:
 

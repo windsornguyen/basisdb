@@ -1,218 +1,246 @@
-# Multi-Model Intermediate Representation
+# The Core Model and Its Dialects
 
-BasisDB is an MLIR for databases. Database APIs are source dialects that lower
-through several typed intermediate representations (IRs).
+BasisDB has one core model: typed values under ordered keys, changed by
+transactions made of compares and operations. Every API is a dialect that
+lowers into that model. A dialect decides what a request means and what its
+values look like. Storage decides how they are encoded on disk
+([14-storage.md](14-storage.md)), and physical projections such as columnar
+segments derive from them.
 
-The common layer is not one universal storage model. It is a conversion system
-for preserving semantics while selecting transactions, placement, and physical
-execution.
+This is the MLIR idea applied to databases. Source semantics stay visible
+until a level can represent them without loss, and every level below the
+dialect is shared.
 
-## Source Dialects
+## Levels
 
-BasisDB targets:
+| Level | What it holds | Where it lives |
+|---|---|---|
+| Surface | A parsed request in the dialect's own terms | SQL syntax tree, KV and document requests |
+| Logical | The dialect's typed plan | `basisdb-sql` `Command` and `Logical` |
+| Transaction | Compares and operations on core values | `basisdb-mvcc` `Txn` ([08-transactions.md](08-transactions.md)) |
+| Placement | Ranges and participants | the range directory ([06-sharding-partitioning.md](06-sharding-partitioning.md)) |
+| Physical | Encoded versions, runs and projections | the storage engines ([14-storage.md](14-storage.md)) |
+| Replication | Deterministic log entries | Raft ([10-consensus.md](10-consensus.md)) |
 
-- SQL dialects for relational queries and transactions;
-- DynamoDB-style key-value and conditional operations;
-- MongoDB-style document queries and updates;
-- S3-style objects, metadata, versions, and byte ranges;
-- ClickHouse-style analytical plans.
+A dialect owns the first two levels. Everything from the transaction level
+down is shared, and no dialect adds a private format below it.
 
-Compatibility includes behavior, not only request syntax. Each frontend owns
-its source types, error model, pagination, consistency options, and mutation
-rules.
+Writes always lower to transactions. Reads lower to key and range scans at
+one snapshot, or to a projection that is fresh at that snapshot, and the
+dialect evaluates its filters and aggregates over what they return.
 
-## Why Several IRs
+## The Core Model
 
-Early lowering to generic key-value operations loses useful information:
-
-- SQL predicates and nullability;
-- key-value conditions and atomic counters;
-- document paths and update operators;
-- object versions, ranges, and multipart state;
-- analytical projections, grouping, and ordering.
-
-BasisDB retains that information until a lower layer can represent it without
-loss. This enables domain-specific optimization without duplicating
-transactions and replication.
-
-## IR Levels
-
-### 1. Surface dialect IR
-
-Each frontend parses requests into a typed semantic IR:
+### Values
 
 ```text
-SqlIR
-KvIR
-DocumentIR
-ObjectIR
-AnalyticalIR
+Value = Null | Bool | Int(i64) | Float(f64) | Str | Bytes | List | Map | Decimal
 ```
 
-These dialects describe source behavior. They are independent of network
-encoding and physical storage.
+`Map` keys are strings, kept sorted. `Bytes` holds byte data and nothing
+else. `Decimal` is an exact, arbitrary-precision decimal that is always
+finite and keeps its scale, so `1.00` stays `1.00` while comparing equal to
+`1`. Each variant has a fixed tag in the wire and storage codecs, and new
+variants only append tags.
 
-### 2. Transaction IR
+`Value` also has a derived order, variant first and then contents. Only
+in-memory structures that need some deterministic order use it. Compares use
+the rules below, and keys use encodings that preserve their dialect's order.
 
-Transaction IR makes shared correctness explicit:
+### Paths
+
+A path selects a field inside a value: a sequence of map keys and list
+indexes. A path either finds a value, which may be `Null`, or finds nothing.
+A missing map key, an index past the end, and a step into a non-container all
+find nothing. Absent is not `Null`.
+
+### Transactions
+
+A transaction is a set of compares, a success branch and a failure branch
+([08-transactions.md](08-transactions.md#transaction-shapes)). Compares are
+preconditions on the whole transaction, never row filters. An operation is a
+put, a range delete, an atomic mutation or a range read. A compare targets a
+key's create version, mod version or version count, its whole value, one
+field of its value by path, or "unchanged since `s`" over a key range, which
+counts deletes ([08-transactions.md](08-transactions.md#transaction-shapes)).
+
+### Compare Semantics
+
+A value compare evaluates `stored <op> target` with these rules:
+
+1. **Numbers compare by value.** `Int`, `Float` and `Decimal`, in any
+   pairing, compare as numbers, exactly. An `i64` above 2^53 is never rounded
+   through `f64`, and `-0.0` equals `+0.0`. Every NaN equals every other NaN
+   and orders above `+Infinity`, as in Postgres.
+2. **Other same variants compare by contents.** Strings and bytes compare
+   bytewise, which for strings is Postgres's `C` collation, and `false` orders
+   below `true`. `Null`, lists and maps support only `Equal` and `NotEqual`,
+   applying these rules to each element.
+3. **Equality across types is defined.** Values of two variants that are not
+   both numeric are unequal. `Null` equals only `Null`.
+4. **Ordering across types is refused.** Any ordering operator between two
+   variants that are not both numeric, or on `Null`, lists or maps, refuses
+   the whole transaction with a typed error naming both types. Every replica
+   evaluates the same refusal at apply, and the transaction writes nothing.
+5. **Absent fails every compare.** A path that finds nothing makes the
+   compare false, whatever the operator.
+
+A dialect whose semantics differ, such as SQL's three-valued logic, keeps
+them in its own logical level and lowers only what these rules express
+exactly.
+
+## The Lowering Contract
+
+Every dialect obeys these invariants. Each has a property that checks it
+([Properties](#properties)).
+
+1. **Dialects store core values.** A dialect writes values the core model can
+   read field by field. It never stores its own byte encoding of a structured
+   value. A row is a `Map`, a document is a `Map` or `List`, and only byte
+   data is `Bytes`.
+2. **One catalog.** A name in the catalog names exactly one dataset, whatever
+   dialect created it, and every dialect resolves names through it.
+3. **Lower exactly or refuse.** A lowering either preserves the source
+   semantics or refuses with a typed error in the dialect's own error model.
+   It never approximates.
+4. **Every dependency is a compare.** Each read that a write depends on
+   appears as a compare in the same transaction, so the transaction commits
+   only if what it read still holds
+   ([08-transactions.md](08-transactions.md#interactive-transactions)).
+5. **Apply is deterministic.** A lowered transaction applies as a pure
+   function of the range's state, the transaction and the branch
+   ([08-transactions.md](08-transactions.md#invariants)).
+
+## The Catalog
+
+The catalog maps a database, a schema and a name to a dataset:
+
+| Key | Holds |
+|---|---|
+| `c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
+| `c/next` | The next dataset id to allocate |
+| `d/<id>/c` | The dataset's description |
+| `d/<id>/r/<primary key>` | One row or document |
+| `d/<id>/i/<index id>/<index key>` | One index entry |
+
+`<database>`, `<schema>` and `<name>` use the text encoding below, so any
+identifier is one segment. `<id>` and `<index id>` are big-endian `u64`s.
+Creating a dataset reads `c/next`, writes the incremented value and the
+catalog entry, and compares that `c/next` and the entry are unchanged. Ids
+are never reused, so dropping a dataset and creating another under its name
+never mixes their histories, and renaming a dataset changes only its catalog
+entry. A dataset's description, rows and indexes share one prefix, so a write
+that checks its description usually stays in one range.
+
+A description is a `Map`:
 
 ```text
-Transaction {
-    identity
-    snapshot
-    reads
-    predicates
-    mutations
-    consistency
-    authorization
+{
+  kind: Str,
+  primary_key: [Str],
+  next_field: Int,
+  next_index: Int,
+  columns: [ { name: Str, field: Str, type: Str, not_null: Bool, dialect: Map? } ],
+  indexes: [ { id: Int, name: Str, columns: [Str], unique: Bool, dialect: Map? } ],
 }
 ```
 
-Operations declare read sets, write sets, ranges, predicates, and effects.
-Transactions also carry retry identity and required consistency.
+`kind` is `table` or `documents`, and other dialects add kinds as they need
+them. A row stores each column under its `field`, a key that never changes
+and is never reused: renaming a column changes only `name`, and dropping one
+retires its field. A row omits a field whose value is SQL `NULL`.
+`primary_key` and an index's `columns` name fields. How a
+column added to existing rows gets its value is decided with the statement
+that adds it.
 
-This IR is the boundary for MVCC, conflict detection, atomic commit, and
-bounded-time timestamp assignment.
+A column's `type` is one of `bool`, `int`, `float`, `decimal`, `text`,
+`bytes`, `timestamp`, `date`, `time`, `interval`, `uuid` or `json`, or
+`list<T>` for one of them. Any dialect reads any dataset through these types.
+`dialect` holds what only the creating dialect needs, such as SQL's exact type
+and its modifiers, and other dialects ignore it.
 
-### 3. Placement IR
+A `documents` dataset holds documents whose shape may change from one to the
+next. Each is stored whole as the row's value, and its `primary_key` names
+its key fields, or is empty for a random row id.
 
-Placement IR maps logical operations to ranges and replicas. It represents:
+Within one tag, a key encodes so that byte order is value order. Across
+tags, keys sort by tag, so `NULL` sorts last. Each component writes a tag
+and then its value, so a composite key is the concatenation of its
+components:
 
-- partition keys and range boundaries;
-- replica constraints;
-- locality and residency policy;
-- leaders and follower-read eligibility;
-- data movement and repartitioning;
-- cross-range transaction participants.
+| Tag | Value | Encoding |
+|---|---|---|
+| `01` | `Int` | Sign bit flipped, big-endian |
+| `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
+| `03` | `Bool` | One byte |
+| `04` | `Bytes` | As `Str` |
+| `05` | `Float` | `-0.0` written as `+0.0` and every NaN as one positive NaN, then the IEEE bits big-endian, with the sign flipped for positives and all bits flipped for negatives, so NaN sorts last |
+| `06` | `Decimal` | Trailing zeros dropped and `-0` written as `0`, then a sign byte, the exponent and the digits, each ordered and self-delimiting |
+| `FF` | `Null` | Nothing, so `NULL` sorts last |
 
-Placement decisions cannot alter source semantics.
+A dataset with no primary key gets a random 128-bit row id. A non-unique
+index key, and a unique index key containing `NULL`, ends with the row's
+primary key. A unique index key without `NULL` holds the primary key as its
+value, so a second row with the same key finds it taken. Lists, maps,
+intervals and `json` values cannot be keys.
 
-### 4. Physical dialect IR
+## Physical Projections
 
-Physical dialects select data structures and operators:
+Several physical projections may serve one logical dataset. A columnar
+projection of a table derives from its core values. The catalog marks the
+authoritative representation and records each derived projection's
+freshness. A projection never holds data the core values lack.
 
-```text
-RowIR
-PointIR
-DocumentPhysicalIR
-ObjectExtentIR
-ColumnarIR
-```
+## Properties
 
-A SQL point lookup may lower to `PointIR`. An analytical scan may lower to
-`ColumnarIR`. An object read may lower to extent and metadata operations.
+Each invariant above has a property with this exact name. The driver, the
+Rust tests and the fault-injection runs report under these names, and
+`ci/check-properties.sh` fails when a property listed here as checked has no
+test that names it.
 
-Several physical projections may represent one logical dataset. The catalog
-marks one representation authoritative and records freshness for derived
-projections.
+| Invariant | Property | Where | Status |
+|---|---|---|---|
+| Compare rule 1 | Numbers compare by value | `basisdb-mvcc` property | pending |
+| Compare rule 4 | Ordering across types is refused and writes nothing | `basisdb-mvcc` tests | checked |
+| Compare rule 5 | An absent field fails every compare | `basisdb-mvcc` tests | checked |
+| Contract 1 | A row written in one dialect reads the same in every dialect | cluster driver | checked |
+| Contract 1 | SQL stores rows as typed maps | `basisdb-sqltest` property | checked |
+| Contract 2 | One name names one dataset | cluster driver | pending |
+| Catalog | A renamed column keeps its values | `basisdb-sqltest` property | pending |
+| Contract 3 | A refused SQL statement writes nothing | cluster driver | checked |
+| Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
+| Contract 4 | A primary key holds at most one row | cluster driver | checked |
+| Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
 
-### 5. Replication IR
+## Rationale and Rejected Alternatives
 
-State-changing physical operations lower to deterministic commands before Raft
-replication. A command includes all data needed for identical application on
-every replica.
+**A private row encoding per dialect.** The first SQL engine stored each row
+as an opaque byte encoding. It passed every differential test, since SQL
+answered correctly. But no other dialect could read the rows, field compares
+could not target a column, and columnar projections could not derive from
+them. Differential tests compare answers, not layout, so this invariant
+needs its own cross-dialect property.
 
-Replicated state machines do not call wall clocks, random generators, or
-external services while applying a command.
+**Keys named after the dialect and the table.** `sql/r/<table>` ties a
+dataset's keys to one dialect and to its current name. A rename then
+rewrites every key, and a dropped table's history mixes with a new table of
+the same name. A numeric dataset id under a neutral catalog avoids both.
 
-## Legal Lowering
-
-Every conversion declares which source operations it can preserve. A lowering
-fails when the target cannot represent a required semantic.
-
-Examples include:
-
-- rejecting a document collation unsupported by the selected index;
-- rejecting an object consistency mode unsupported by the target topology;
-- preserving SQL null semantics through predicate lowering;
-- retaining a key-value condition until conflict validation;
-- retaining analytical ordering until a physical operator guarantees it.
-
-BasisDB does not approximate unsupported behavior.
-
-## Cross-Dialect Data
-
-Dialects may share data through an explicit catalog mapping. The mapping
-defines identity, types, nullability, versioning, and ownership.
-
-One physical representation may serve several dialects when their semantics
-align. Otherwise BasisDB maintains a transactional projection or rejects the
-mapping.
-
-Cross-dialect transactions use Transaction IR. Atomicity is available only
-when every participating lowering supports the requested semantics.
-
-## Example Lowerings
-
-A conditional key-value write lowers as:
-
-```text
-KvIR conditional put
-  -> Transaction IR predicate plus mutation
-  -> PointIR read and versioned write
-  -> deterministic Raft command
-```
-
-An object upload lowers as:
-
-```text
-ObjectIR put
-  -> Transaction IR metadata mutation
-  -> ObjectExtentIR data placement
-  -> replicated version and extent metadata
-```
-
-An analytical query lowers as:
-
-```text
-AnalyticalIR scan, filter, aggregate
-  -> snapshot and placement constraints
-  -> ColumnarIR operators
-  -> vectorized execution
-```
-
-These paths share catalogs, snapshots, and durability. They do not share one
-forced hot path.
-
-## Optimization Passes
-
-Passes may:
-
-- push predicates into compatible physical dialects;
-- prune columns and object byte ranges;
-- select indexes and projections;
-- co-locate transaction participants;
-- route safe reads to followers;
-- fuse compatible physical operators;
-- choose row, point, document, extent, or columnar execution.
-
-Each pass must preserve types, effects, consistency, and authorization. The
-validator rejects an IR that violates a declared invariant.
-
-## Versioning and Observability
-
-Serialized IR includes a version. Rolling upgrades accept only declared
-version pairs.
-
-Traces record the source operation, selected lowerings, placement decision, and
-physical plan. Sensitive values may be redacted, but the decision path remains
-inspectable.
-
-This is the practical value of an MLIR design: operators can see where meaning
-changed and where work was introduced.
+**Variant order for compares.** One order for everything is simpler, but it
+answers `100 > 10.0` with false. The derived order stays for in-memory use,
+and compares use value semantics.
 
 ## Test Contract
 
 Each dialect needs:
 
-- parser and type tests;
-- source compatibility tests;
-- legal and illegal lowering tests;
-- differential tests against a reference system;
-- optimization equivalence tests;
-- deterministic replication tests;
-- cross-dialect transaction tests;
-- physical-engine benchmarks.
+- parser and type tests
+- legal and illegal lowering tests, each refusal with its typed error
+- a differential test against a reference system
+- the cross-dialect property, written through this dialect and read through
+  another
+- the fault-injection properties above, under the names above
+- benchmarks against the reference system on the same hardware.
 
-A performance result is valid only when the optimized and reference plans have
-the same observable semantics.
+A performance result is valid only when the optimized and reference plans
+have the same observable semantics.
