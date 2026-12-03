@@ -93,14 +93,16 @@ only in such a gap. When the checks pass:
    `generation`.
 2. A child range with the new `id` takes `[at, end)` at the same generation.
    Each replica publishes its state at `i` as shared objects
-   ([14-storage.md](14-storage.md#snapshots-are-manifests)), writes the
-   child's first durable manifest from those objects, then writes the
-   parent's durable manifest at `i`, and only then starts the child as its
-   own Raft group on the same replicas. No data is copied, and no private
-   file is shared between two ranges. On restart, a replica boots every range
-   that has a durable manifest and replays the split only when the parent's
-   manifest predates `i`, so a crash at any step neither loses the child nor
-   revives one that later moved away.
+   ([14-storage.md](14-storage.md#snapshots-are-manifests)) and writes the
+   parent's durable manifest at `i`, which names the child and the objects
+   its first manifest holds. That parent manifest is the split's commit point
+   on the replica. The replica then writes the child's first manifest from
+   those objects, if it does not exist yet, and starts the child as its own
+   Raft group on the same replicas. No data is copied, and no private file is
+   shared between two ranges. On restart, a replica that finds a parent
+   manifest at or past `i` without the child's manifest writes it before
+   booting the child, and a replica whose parent manifest predates `i`
+   replays the split, which no child has started from yet.
 3. Each child keeps the parent's closed timestamp, watermark, protected
    timestamps, sessions, decided outcomes and merge decisions.
 
@@ -143,14 +145,14 @@ groups, so the right range votes and the left range decides:
 2. **Fence.** `R` commits `Fence { m, generation }` at index `i`. It applies
    only if `R` is not already fenced, its generation equals `generation`, and
    it holds no pending transaction or deferred entry. Otherwise it is a no-op.
-   After the fence, `R` applies nothing but reads at or below its closed
-   timestamp at `i` and the fence's release. The fence is `R`'s vote. `R`'s
+   After the fence, `R` changes no data, and its closed timestamp stays at its
+   value at `i` whatever it applies. It serves reads at or below that
+   timestamp, and records merge decisions and the fence's release. The fence is `R`'s vote. `R`'s
    leader then writes a snapshot manifest of shared files at `i`.
 3. **Decide.** `L` commits `Merge { m, generation, right, manifest }` at an
-   entry timestamp above `R`'s closed timestamp at `i`. If `L` is itself
-   fenced, the entry is a no-op, so `L`'s frozen state never changes, and `R`
-   learns the outcome once `L`'s own fence resolves. Otherwise applying it
-   records `AbortMerge { m }` instead if `L.end` is not `R.start`, if
+   entry timestamp above `R`'s closed timestamp at `i`. Applying it
+   records `AbortMerge { m }` instead if `L` is itself fenced, which changes
+   no data and leaves `L`'s frozen closed timestamp alone, or if `L.end` is not `R.start`, if
    `generation` is not one more than `L`'s own, if `L` holds a pending
    transaction or deferred entry, or if the two watermarks differ. Otherwise each replica of `L` absorbs `R`'s manifest,
    `L`'s span becomes `[L.start, R.end)`, its generation advances, its closed
@@ -160,14 +162,17 @@ groups, so the right range votes and the left range decides:
    outcomes for one transaction.
 4. **Retire.** `R` asks `L` for the decision, or the range now owning
    `L.start` if `L` has itself merged away, since that range inherited `L`'s
-   decisions. If `Merge { m }` committed, `R` retires, and its files are
-   collected once no manifest names them. If `AbortMerge { m }` committed
+   decisions. If `Merge { m }` committed, `R` retires once every replica
+   of `L` has a durable manifest past the `Merge` entry, and until then `R`'s
+   snapshot manifest stays published, so its shared objects stay named. Its
+   files are collected once no manifest names them. If `AbortMerge { m }` committed
    first, `R` commits a fence release and serves again.
 
 `Merge { m }` and `AbortMerge { m }` share one log, so whichever commits first
-decides, and applying the other is a no-op. A merge decision is kept for as
-long as `R`'s fence for it can exist, which ends when `R` retires or releases
-the fence. A merge is proposed when two neighbors together hold less than
+decides, and applying the other is a no-op. A range keeps every merge decision for
+its lifetime, carried through its own splits and merges, so a delayed
+`Merge { m }` always finds the earlier `AbortMerge { m }`. Decisions are a
+few bytes each, and merges are rare. A merge is proposed when two neighbors together hold less than
 half the split threshold, share a placement policy and have equal watermarks.
 The leader of the range with the lower watermark raises it first, when no
 protected timestamp holds it down.
@@ -179,7 +184,8 @@ between transactions, and new admissions retry for that moment.
 
 ## Range Directory
 
-Range 0 holds the directory: one descriptor per range under `meta/`, keyed by
+Range 0 is the metadata group. It owns no user keys, so user splits never
+move it, and it holds the directory: one descriptor per user range, keyed by
 the range's exclusive end key, with the unbounded last range at the end. Each
 descriptor carries the range's id, its generation and the log index of its
 latest membership change. A range starts its next split, merge or move only

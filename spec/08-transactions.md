@@ -405,8 +405,12 @@ error ([02-timestamps.md](02-timestamps.md#failure-rules)).
 **Splits.** A split applies only when the range holds no pending transaction
 and no deferred entry ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
 Each child inherits `closed`, the watermark, protected timestamps, sessions
-and decided outcomes. A message to the parent returns the children's
-descriptors, and the sender re-sends to the child that owns each key.
+and decided outcomes. A split drains first, so no transaction is pending across it. A
+message addressed to the parent's old generation is refused with both
+children's descriptors. A refused `Admit` resolves through `Status` before a
+new attempt ([Identity and Retries](#identity-and-retries)), and a `Status`
+for a decided transaction is answered by either child, since both keep the
+parent's decided outcomes.
 
 **Merges.** A merge applies only when both ranges hold no pending transaction
 or deferred entry and share one watermark
