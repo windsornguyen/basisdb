@@ -126,18 +126,7 @@ impl Ranges {
         let mut ranges = Vec::with_capacity(spans.len());
         for (id, span) in spans {
             let range_config = config.for_range(id);
-            let state = Arc::new(RwLock::new(KvState::with_feed(config.store.watch_buffer)));
-            let runtime = RaftRuntime::open(
-                range_config,
-                state.clone(),
-                id,
-                transport.clone(),
-                metrics.proposals(id),
-                boot,
-            )
-            .await?;
-            let tables = Arc::new(SegmentCache::new(runtime.config().tables_dir()));
-            ranges.push(Range { id, span, runtime: Arc::new(runtime), state, tables });
+            ranges.push(open_range(range_config, id, span, &transport, &metrics, boot).await?);
         }
         Ok(Self { hosted: ranges, transport, metrics })
     }
@@ -222,6 +211,28 @@ impl Ranges {
         }
         Ok(held.unwrap_or_else(|| self.first()))
     }
+}
+
+async fn open_range(
+    config: NodeConfig,
+    id: RangeId,
+    span: Span,
+    transport: &Arc<PeerTransport>,
+    metrics: &Metrics,
+    boot: crate::incarnation::Boot,
+) -> Result<Range, RuntimeError> {
+    let state = Arc::new(RwLock::new(KvState::with_feed(config.store.watch_buffer)));
+    let runtime = RaftRuntime::open(
+        config,
+        state.clone(),
+        id,
+        transport.clone(),
+        metrics.proposals(id),
+        boot,
+    )
+    .await?;
+    let tables = Arc::new(SegmentCache::new(runtime.config().tables_dir()));
+    Ok(Range { id, span, runtime: Arc::new(runtime), state, tables })
 }
 
 /// Cut the keyspace at `split_keys`, numbering the spans from 1.
