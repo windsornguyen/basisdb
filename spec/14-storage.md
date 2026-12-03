@@ -474,10 +474,18 @@ stays secure while either half holds, so a classical break of the curve or a
 cryptanalytic advance on the lattice problem behind ML-KEM alone exposes
 nothing.
 
-**Cost.** AES-GCM runs at several gigabytes per second per core on processors
-with AES instructions, faster than the disk it protects. Argon2id runs once
-when a passphrase store opens. The hybrid key exchange adds about a kilobyte
-to each connection's handshake.
+**Cost.** No operation waits on cryptography for more than a millisecond
+except opening a passphrase store:
+
+| Operation | Cost |
+|---|---|
+| Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
+| Unwrap a file's data key | under a microsecond, once per file open, then cached |
+| X25519MLKEM768 key exchange | about 100 microseconds of computation and 2.3 KB more handshake, once per connection |
+| Argon2id at passphrase open | about 50 milliseconds with 19 MiB and two passes, once per process |
+
+Argon2id is slow on purpose, so a stolen store resists passphrase guessing,
+and it runs only when the store opens.
 
 **Not covered.** An attacker who replaces the whole store, manifest included,
 with an older copy produces a valid older database. Rolled-back stores are
