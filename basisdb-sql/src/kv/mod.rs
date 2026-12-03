@@ -10,18 +10,42 @@
 pub mod keys;
 mod memory;
 
-use basisdb_mvcc::{SharedPin, Txn};
+use basisdb_mvcc::{KeyRange, KeyValue, Page, SharedPin, Txn, Version};
 
 pub use memory::Memory;
 
 /// The store a SQL statement reads and writes.
 pub trait Kv: Send + Sync + 'static {
     /// A snapshot that sees every write acknowledged before the call.
-    fn snapshot(&self) -> impl Future<Output = Result<SharedPin, KvError>> + Send;
+    fn snapshot(&self) -> impl Future<Output = Result<Box<dyn Snapshot>, KvError>> + Send;
 
     /// Commits `txn` atomically. `Ok(false)` means a compare failed and
     /// nothing was written.
     fn commit(&self, txn: Txn) -> impl Future<Output = Result<bool, KvError>> + Send;
+}
+
+/// A pinned SQL view with bounded point reads and paged scans.
+#[async_trait::async_trait]
+pub trait Snapshot: Send + Sync + 'static {
+    /// Version used to validate the statement's reads.
+    fn version(&self) -> Version;
+    /// Read one key without materializing the table.
+    async fn get(&self, key: &[u8]) -> Result<Option<KeyValue>, KvError>;
+    /// Read a bounded page of the requested key span.
+    async fn scan(&self, keys: &KeyRange, limit: usize) -> Result<Page, KvError>;
+}
+
+#[async_trait::async_trait]
+impl Snapshot for SharedPin {
+    fn version(&self) -> Version {
+        SharedPin::version(self)
+    }
+    async fn get(&self, key: &[u8]) -> Result<Option<KeyValue>, KvError> {
+        Ok(SharedPin::get(self, key))
+    }
+    async fn scan(&self, keys: &KeyRange, limit: usize) -> Result<Page, KvError> {
+        Ok(SharedPin::scan(self, keys, limit))
+    }
 }
 
 /// A store that cannot read or commit.

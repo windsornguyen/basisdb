@@ -9,7 +9,7 @@
 
 use std::ops::Bound;
 
-use basisdb_mvcc::{CompareResult, KeyRange, Op, SharedPin, Target, Txn};
+use basisdb_mvcc::{CompareResult, KeyRange, Op, Target, Txn};
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::{
     Compare as WireCompare, DeleteRangeOp, Op as WireOp, PutOp, TxnRequest, compare,
@@ -20,11 +20,15 @@ use connectrpc::{ConnectError, ErrorCode};
 use crate::service::KvApi;
 
 impl Kv for KvApi {
-    async fn snapshot(&self) -> Result<SharedPin, KvError> {
+    async fn snapshot(&self) -> Result<Box<dyn basisdb_sql::kv::Snapshot>, KvError> {
         let range = self.ranges.for_span(&keys::all()).map_err(|e| internal(&e))?;
         range.runtime.read_index().await.map_err(|e| KvError::Unavailable(e.to_string()))?;
         let state = range.state.read().await;
-        state.store.pin_shared(state.store.applied()).map_err(|e| KvError::Internal(e.to_string()))
+        state
+            .store
+            .pin_shared(state.store.applied())
+            .map(|pin| Box::new(pin) as Box<dyn basisdb_sql::kv::Snapshot>)
+            .map_err(|e| KvError::Internal(e.to_string()))
     }
 
     async fn commit(&self, txn: Txn) -> Result<bool, KvError> {

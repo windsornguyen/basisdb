@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use basisdb_columnar::segment::Segment;
-use basisdb_mvcc::{Compare, CompareResult, Op, SharedPin, Target, Txn, Value};
+use basisdb_mvcc::{Compare, CompareResult, Op, Target, Txn, Value};
 use basisdb_sql::kv::{Kv, KvError, keys};
 use basisdb_sql::serve::{Catalog, CatalogError, ServeError};
 use basisdb_sql::session::{Output, execute};
@@ -146,7 +146,7 @@ impl Catalog for Racing {
 }
 
 impl Kv for Racing {
-    async fn snapshot(&self) -> Result<SharedPin, KvError> {
+    async fn snapshot(&self) -> Result<Box<dyn basisdb_sql::kv::Snapshot>, KvError> {
         let pin = self.api.snapshot().await;
         self.snapshots.wait().await;
         pin

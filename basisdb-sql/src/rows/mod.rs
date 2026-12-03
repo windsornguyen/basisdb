@@ -25,6 +25,8 @@ use crate::logical::Logical;
 /// A statement that fails while it reads or computes rows.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RowError {
+    #[error(transparent)]
+    Storage(#[from] crate::kv::KvError),
     #[error("The value of {0} is out of range for type bigint.")]
     Overflow(String),
     #[error("Division by zero.")]
@@ -53,6 +55,7 @@ impl RowError {
     /// The Postgres error code a client sees.
     pub fn sqlstate(&self) -> &'static str {
         match self {
+            Self::Storage(error) => error.sqlstate(),
             Self::Overflow(_) => "22003",
             Self::DivisionByZero => "22012",
             Self::InvalidInteger(_) => "22P02",
