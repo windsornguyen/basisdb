@@ -138,10 +138,13 @@ fn moved(reply: &str) -> bool {
     reply.contains("leadership changed") || reply.contains("not leader")
 }
 
-/// The host whose node reports itself the leader.
+/// The ready host whose node reports itself the leader.
 async fn wait_for_leader(port: u16, token: &str) -> Result<&'static str> {
     for _ in 0..WAITS {
         for host in HOSTS {
+            if !ready(host, port).unwrap_or(false) {
+                continue;
+            }
             let status = post((host, port), "basisdb.kv.v1.KvService/Status", token, "{}");
             if status.is_ok_and(|status| status.contains(r#""mode":"leader""#)) {
                 return Ok(host);
@@ -149,7 +152,16 @@ async fn wait_for_leader(port: u16, token: &str) -> Result<&'static str> {
         }
         sleep(WAIT).await;
     }
-    Err("no node became the leader".into())
+    Err("no ready node became the leader".into())
+}
+
+fn ready(host: &str, port: u16) -> std::io::Result<bool> {
+    let mut stream = TcpStream::connect((host, port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    write!(stream, "GET /readyz HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n")?;
+    let mut status = [0; b"HTTP/1.1 200 ".len()];
+    stream.read_exact(&mut status)?;
+    Ok(&status == b"HTTP/1.1 200 ")
 }
 
 /// One Connect call over a fresh HTTP/1.1 connection, returning the body of a 200.

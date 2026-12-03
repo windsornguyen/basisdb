@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,7 +53,7 @@ type cluster struct {
 	nodes []*exec.Cmd
 }
 
-// startCluster runs three nodes and waits until both ranges have a leader.
+// startCluster runs three nodes and waits for readiness and both range leaders.
 func startCluster(t *testing.T) *cluster {
 	t.Helper()
 	bin := os.Getenv("BASISDB_BIN")
@@ -103,13 +104,24 @@ func startCluster(t *testing.T) *cluster {
 	return c
 }
 
-// waitForLeaders returns once some node among urls leads each range.
+// waitForLeaders returns once every node in urls is ready and each range has a leader.
 func (c *cluster) waitForLeaders(t *testing.T, urls []string) {
 	t.Helper()
 	ctx := context.Background()
+	probe := &http.Client{Timeout: time.Second}
 	for range 500 {
 		led := map[uint64]bool{}
+		ready := 0
 		for _, url := range urls {
+			response, err := probe.Get(url + "/readyz")
+			if err != nil {
+				continue
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				continue
+			}
+			ready++
 			client, _ := New([]string{url}, "")
 			status, err := client.at(url).Status(ctx, connect.NewRequest(&kvv1.StatusRequest{}))
 			if err != nil {
@@ -121,12 +133,12 @@ func (c *cluster) waitForLeaders(t *testing.T, urls []string) {
 				}
 			}
 		}
-		if led[1] && led[2] {
+		if ready == len(urls) && led[1] && led[2] {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("the ranges never both had a leader")
+	t.Fatal("the nodes and both range leaders never became ready")
 }
 
 func put(key, value string) *kvv1.Op {
