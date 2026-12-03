@@ -97,7 +97,12 @@ export default function RangeTopology({
     type: 'default',
     selectable: false,
     focusable: false,
-    style: { stroke: '#777191', strokeWidth: 1.6, strokeDasharray: '2 5', strokeLinecap: 'round' },
+    style: {
+      stroke: 'var(--basis-blue-light)',
+      strokeWidth: 1.6,
+      strokeDasharray: '2 5',
+      strokeLinecap: 'round',
+    },
   }))
 
   return (
@@ -132,7 +137,7 @@ export default function RangeTopology({
           zoomOnScroll={false}
           preventScrolling={false}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#373645" />
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--line)" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>

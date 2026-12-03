@@ -3,26 +3,6 @@
 /* SPDX-License-Identifier: MIT */
 /*===----------------------------------------------------------------------===*/
 
-/* BasisDB docs theme - the yellow and blue of a linear algebra text, on graphite */
-
-:root {
-  --basis-blue: #1d4f91;
-  --basis-blue-deep: #163c6f;
-  --basis-blue-muted: rgba(29, 79, 145, 0.1);
-  --basis-yellow: #f2c230;
-  --basis-yellow-deep: #d9a90f;
-  --basis-yellow-soft: rgba(242, 194, 48, 0.18);
-  --basis-graphite: #24262b;
-  --basis-graphite-soft: #2f3238;
-  --basis-paper: #faf8f1;
-  --basis-page: #fdfcf8;
-  --basis-ink: #1b1d22;
-  --basis-text: #26282d;
-  --basis-gray: #6b6f76;
-  --basis-code: #f2efe4;
-  --basis-border: #e4e0d2;
-}
-
 [data-md-color-scheme="default"] {
   --md-primary-fg-color: var(--basis-yellow);
   --md-primary-bg-color: var(--basis-graphite);
@@ -43,15 +23,15 @@
   --md-primary-bg-color: var(--basis-yellow);
   --md-accent-fg-color: var(--basis-yellow);
   --md-accent-bg-color: var(--basis-yellow-soft);
-  --md-default-fg-color: #f1f1ee;
+  --md-default-fg-color: var(--basis-dark-text);
   --md-default-fg-color--light: #d9d9d4;
-  --md-default-fg-color--lighter: #a3a6ab;
-  --md-default-bg-color: #17181b;
-  --md-typeset-a-color: #8fb3e8;
-  --md-code-bg-color: #202227;
-  --md-code-fg-color: #f1f1ee;
-  --md-footer-bg-color: #202227;
-  --md-footer-bg-color--dark: #17181b;
+  --md-default-fg-color--lighter: var(--basis-dark-muted);
+  --md-default-bg-color: var(--basis-dark-page);
+  --md-typeset-a-color: var(--basis-blue-light);
+  --md-code-bg-color: var(--basis-dark-surface);
+  --md-code-fg-color: var(--basis-dark-text);
+  --md-footer-bg-color: var(--basis-dark-surface);
+  --md-footer-bg-color--dark: var(--basis-dark-page);
 }
 
 .md-header {
@@ -102,6 +82,10 @@
   border-color: rgba(242, 194, 48, 0.16);
 }
 
+[data-md-color-scheme="slate"] .md-search__input::placeholder {
+  color: var(--basis-dark-muted);
+}
+
 .md-tabs {
   background-color: var(--basis-paper);
   border-bottom: 1px solid var(--basis-border);
@@ -124,7 +108,7 @@
   color: var(--basis-yellow);
 }
 
-.md-typeset code {
+.md-typeset :not(pre) > code {
   background-color: var(--basis-blue-muted);
   border-radius: 4px;
   color: var(--basis-blue);
@@ -162,7 +146,7 @@
   color: var(--basis-page);
 }
 
-[data-md-color-scheme="slate"] .md-typeset code {
+[data-md-color-scheme="slate"] .md-typeset :not(pre) > code {
   background-color: rgba(242, 194, 48, 0.12);
   color: var(--basis-yellow);
 }
@@ -181,6 +165,14 @@
 .md-typeset h1 {
   color: var(--basis-graphite);
   font-weight: 650;
+}
+
+.md-typeset .toclink {
+  color: inherit;
+}
+
+.md-typeset .toclink:hover {
+  color: var(--md-typeset-a-color);
 }
 
 .md-typeset h2 {
@@ -267,7 +259,8 @@
 }
 
 #llms-copy-button button::before {
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237b666d' stroke-width='2'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E") no-repeat center / contain;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E") no-repeat center / contain;
   content: "";
   flex-shrink: 0;
   height: 18px;
@@ -280,28 +273,16 @@
   color: var(--basis-blue) !important;
 }
 
-#llms-copy-button button:hover::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238f3344' stroke-width='2'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E");
-}
-
 [data-md-color-scheme="slate"] #llms-copy-button button {
   background: var(--basis-graphite) !important;
-  border-color: rgba(242, 194, 48, 0.24) !important;
+  border-color: var(--basis-dark-border) !important;
   color: var(--basis-page) !important;
-}
-
-[data-md-color-scheme="slate"] #llms-copy-button button::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fffaf4' stroke-width='2'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E");
 }
 
 [data-md-color-scheme="slate"] #llms-copy-button button:hover {
   background: var(--basis-graphite-soft) !important;
   border-color: var(--basis-yellow) !important;
   color: var(--basis-yellow) !important;
-}
-
-[data-md-color-scheme="slate"] #llms-copy-button button:hover::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e9c56f' stroke-width='2'%3E%3Crect x='9' y='9' width='13' height='13' rx='2'/%3E%3Cpath d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'/%3E%3C/svg%3E");
 }
 
 @media screen and (max-width: 44.984375em) {
