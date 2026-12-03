@@ -432,6 +432,58 @@ diverge.
   compaction and flushes are always admitted, so a full store can recover.
 - A read or change stream below the watermark fails with `Compacted`.
 
+## Encryption at Rest
+
+Encryption is on by default. An attacker who copies a data directory, a
+backup or an object store bucket reads nothing, and one who changes a byte is
+detected when it is read.
+
+**Keys.** Each file gets a fresh 256-bit data key. A key-encryption key wraps
+it with AES-256-GCM, and the wrapped key and the key-encryption key's id sit
+in the file's header. The key-encryption key comes from one of three sources:
+
+| Source | Use | Derivation |
+|---|---|---|
+| Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a random salt from the store header, run once at open |
+| Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys, and its keys never reach the node |
+
+`encryption = "off"` turns encryption off explicitly. A directory written
+under one setting refuses to open under another.
+
+**Frames.** A file is a sequence of frames, each sealed with AES-256-GCM under
+the file's data key. The nonce is the frame's index, which never repeats
+because a data key seals exactly one file. The associated data is the file's
+id, the frame's index and whether the frame is the file's last, so swapping,
+reordering or truncating frames fails authentication. Each frame costs a
+16-byte tag, and a read decrypts only the frames it needs.
+
+**Log records.** Each log record is sealed under its range's current data
+key, so a log segment that one day holds several ranges' records never mixes
+their keys. A range's keys
+are wrapped by its tenant's key-encryption key when it has one, so destroying
+that key makes every file and record of the tenant unreadable.
+
+**Quantum computers.** Data is sealed only with AES-256, which a quantum
+computer weakens at most to the strength of a 128-bit key (Grover's
+algorithm). RSA and elliptic curves fall to Shor's algorithm, so no data or
+data key is ever sealed with them. Asymmetric cryptography appears only where
+a key or a connection crosses machines: node-to-node TLS and a remote key
+service. There BasisDB requires the hybrid key exchange X25519MLKEM768, which
+stays secure while either half holds, so a classical break of the curve or a
+cryptanalytic advance on the lattice problem behind ML-KEM alone exposes
+nothing.
+
+**Cost.** AES-GCM runs at several gigabytes per second per core on processors
+with AES instructions, faster than the disk it protects. Argon2id runs once
+when a passphrase store opens. The hybrid key exchange adds about a kilobyte
+to each connection's handshake.
+
+**Not covered.** An attacker who replaces the whole store, manifest included,
+with an older copy produces a valid older database. Rolled-back stores are
+fenced by incarnation instead ([Machines That Roll Back](#machines-that-roll-back)).
+Keys in process memory, swap and core dumps need the host's protection.
+
 ## Rationale and Rejected Alternatives
 
 **An engine with its own write-ahead log.** Two durability points, two
@@ -469,6 +521,20 @@ timestamp before the key breaks scans. Uninverted timestamps make a point
 read seek past every newer version. Variable-width timestamps break byte
 order. A separate intent keyspace costs a second lookup on every read.
 
+**Encryption off by default.** Most deployments would never turn it on,
+and a store cannot be encrypted in place later.
+
+**Unauthenticated encryption such as AES-CTR.** Hides data but lets a changed
+byte decrypt into a different valid-looking value. A checksum detects
+accidents, not an attacker who recomputes it.
+
+**RSA or elliptic curves for data or data keys.** A quantum computer recovers
+the private key and with it every wrapped data key ever stored.
+
+**A pure post-quantum key exchange.** One new assumption guards every
+connection. The hybrid exchange costs a kilobyte more and needs both
+assumptions to fail.
+
 ## Tests
 
 | Invariant | Model test | Fault injection | History check |
@@ -488,6 +554,18 @@ order. A separate intent keyspace costs a second lookup on every read.
 
 ## References
 
+- NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard",
+  FIPS 203, 2024.
+- NIST, "Transition to Post-Quantum Cryptography Standards", IR 8547, 2024.
+- A. Biryukov, D. Dinu, D. Khovratovich and S. Josefsson, "Argon2 Memory-Hard
+  Function for Password Hashing and Proof-of-Work Applications", RFC 9106,
+  2021.
+- D. McGrew and J. Viega, "The Galois/Counter Mode of Operation (GCM)", 2004.
+- K. Kwiatkowski, B. Westerbaan et al., "Post-quantum hybrid ECDHE-MLKEM key
+  agreement for TLS 1.3", IETF draft-ietf-tls-ecdhe-mlkem.
+- Cloudflare, "Post-quantum cryptography is still safe", 2026,
+  <https://blog.cloudflare.com/pq-is-still-safe/>.
+- Zetetic, "SQLCipher Design", <https://www.zetetic.net/sqlcipher/design/>.
 - P. O'Neil, E. Cheng, D. Gawlick and E. O'Neil, "The Log-Structured
   Merge-Tree (LSM-Tree)", Acta Informatica 33(4), 1996.
 - L. Lu, T. S. Pillai, A. C. Arpaci-Dusseau and R. H. Arpaci-Dusseau,
