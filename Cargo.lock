@@ -469,6 +469,7 @@ dependencies = [
  "arrow-ord",
  "arrow-schema",
  "arrow-select",
+ "basisdb-crypto",
  "bitpacking",
  "clap",
  "flate2",

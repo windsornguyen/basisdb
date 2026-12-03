@@ -173,3 +173,29 @@ fn segment_cache_survives_concurrent_and_cancelled_scans(tc: TestCase) {
         }
     });
 }
+
+#[tokio::test]
+async fn encrypted_table_cache_reopens_sealed_segments() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let key = basisdb_crypto::ClusterKey::from_bytes(&[7; 32])?;
+    let rows = crate::tables::SEAL_ROWS + 1;
+    let state = state_with_table("documents", rows).await;
+    for _ in 0..2 {
+        let cache = SegmentCache::encrypted(dir.path().to_path_buf(), Some(key.clone()));
+        let segments = cache.scan("documents", &state).await?;
+        assert_eq!(
+            segments.iter().map(basisdb_columnar::segment::Segment::rows).sum::<usize>(),
+            rows
+        );
+    }
+    for entry in fs_err::read_dir(dir.path().join("documents"))? {
+        let bytes = fs_err::read(entry?.path())?;
+        assert!(bytes.starts_with(b"BDBCRYPT"));
+    }
+    let no_key = SegmentCache::new(dir.path().to_path_buf());
+    assert!(no_key.scan("documents", &state).await.is_err());
+    let wrong = basisdb_crypto::ClusterKey::from_bytes(&[8; 32])?;
+    let cache = SegmentCache::encrypted(dir.path().to_path_buf(), Some(wrong));
+    assert!(cache.scan("documents", &state).await.is_err());
+    Ok(())
+}
