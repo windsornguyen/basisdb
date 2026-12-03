@@ -7,7 +7,9 @@
 
 //! Encryption at the durable storage boundary.
 
+mod authenticated;
 mod cipher;
+pub use authenticated::{AuthenticatedCipher, TAG_LEN};
 mod directory;
 
 pub use directory::prepare_directory;
