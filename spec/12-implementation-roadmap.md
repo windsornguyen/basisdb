@@ -195,7 +195,8 @@ Exit tests:
 ## Phase 8: Document and Object Dialects
 
 Add document and object semantics without routing them through relational
-compatibility layers.
+compatibility layers. [19-objects.md](19-objects.md) sets the object dialect's
+levels, lowering and exits.
 
 Deliver:
 
