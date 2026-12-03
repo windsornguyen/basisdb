@@ -181,6 +181,7 @@ pub(crate) fn kv_app(api: Arc<KvApi>) -> AxumRouter {
     let auth = Arc::new(api.ranges.first().runtime.config().auth.clone());
     // Routes added after the layer, the health and readiness probes, need no token.
     AxumRouter::new()
+        .route("/v1/tables", get(crate::ingest::list))
         .route("/v1/tables/{name}/ingest", post(crate::ingest::ingest))
         .route("/v1/tables/{name}/count", get(crate::ingest::count))
         .route("/metrics", get(crate::metrics::metrics))

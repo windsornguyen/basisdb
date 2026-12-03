@@ -131,6 +131,14 @@ impl<'a> Plan<'a> {
             .transpose()
     }
 
+    /// Every table description visible in this snapshot.
+    pub(crate) fn describe_all(&mut self) -> Result<Vec<TableDesc>, RowError> {
+        self.scan(keys::descriptors())
+            .iter()
+            .map(|kv| keys::decode_descriptor(&kv.record.value))
+            .collect()
+    }
+
     /// The table `name`, which must exist.
     pub(crate) fn require_table(&mut self, name: &str) -> Result<TableDesc, RowError> {
         self.describe(name)?.ok_or_else(|| RowError::UndefinedTable(name.to_owned()))

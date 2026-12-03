@@ -22,6 +22,7 @@ const CLIENT: &str = "client-token";
 const ADMIN: &str = "admin-token";
 const STATUS: &str = "/basisdb.kv.v1.KvService/Status";
 const MEMBERSHIP: &str = "/basisdb.admin.v1.AdminService/Membership";
+const TABLES: &str = "/v1/tables";
 const COUNT: &str = "/v1/tables/events/count";
 const RANGE: &str = "/basisdb.kv.v1.KvService/Range";
 const WATCH: &str = "/basisdb.kv.v1.KvService/Watch";
@@ -34,7 +35,7 @@ async fn invariant_each_route_accepts_only_its_token() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (http, _sql, tasks) = serve(dir.path()).await?;
 
-    let cases: [(&str, Option<&str>, u16, &str); 11] = [
+    let cases: [(&str, Option<&str>, u16, &str); 14] = [
         (STATUS, None, 401, "\"code\":\"unauthenticated\""),
         (STATUS, Some("wrong"), 403, "\"code\":\"permission_denied\""),
         (STATUS, Some(ADMIN), 403, "\"code\":\"permission_denied\""),
@@ -45,12 +46,15 @@ async fn invariant_each_route_accepts_only_its_token() -> Result<()> {
         (MEMBERSHIP, None, 401, "\"code\":\"unauthenticated\""),
         (MEMBERSHIP, Some(CLIENT), 403, "\"code\":\"permission_denied\""),
         (MEMBERSHIP, Some(ADMIN), 200, "\"voters\""),
+        (TABLES, None, 401, "A bearer token is required."),
+        (TABLES, Some(ADMIN), 403, "The bearer token does not grant this route."),
+        (TABLES, Some(CLIENT), 200, "[]"),
         (COUNT, None, 401, "A bearer token is required."),
         (COUNT, Some(ADMIN), 403, "The bearer token does not grant this route."),
     ];
     for (path, token, status, body) in cases {
         let headers = token.map_or(String::new(), bearer);
-        let method = if path == COUNT { "GET" } else { "POST" };
+        let method = if matches!(path, TABLES | COUNT) { "GET" } else { "POST" };
         let (got, text) = request_with(http, method, path, &headers, "{}")?;
         assert_eq!((status, true), (got, text.contains(body)), "{path} with {token:?}: {text}");
     }
