@@ -11,5 +11,6 @@ pub mod dynamodb;
 pub mod embeddings;
 pub mod indexes;
 pub mod keys;
+pub mod s3;
 pub mod txn;
 pub mod value;
