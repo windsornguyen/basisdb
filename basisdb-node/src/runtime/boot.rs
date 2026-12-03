@@ -152,12 +152,29 @@ fn open_store(
     consensus: &dedalus_raft::ConsensusConfig,
     boot: &Boot,
 ) -> Result<(RaftStore, Option<u32>), RuntimeError> {
-    let Boot::Rejoin { stale, .. } = boot else {
-        return Ok((RaftStore::open(&config.raft_dir(), initial_state(config))?, None));
+    if let Boot::Rejoin { stale, .. } = boot {
+        retire(config, *stale)?;
+        let empty = RaftNode::new(consensus.clone(), &[]);
+        return Ok((
+            RaftStore::open(&config.raft_dir(), empty.persistent().clone())?,
+            Some(*stale),
+        ));
+    }
+
+    // A clean shutdown proves the disk is current. The retired directory
+    // stays until this range has applied its admission as a voter.
+    let pending = if let Boot::Resume(member) = boot
+        && member.incarnation() > 1
+    {
+        let stale = member.incarnation() - 1;
+        let dir = config.stale_dir(stale);
+        dir.try_exists()
+            .map_err(|source| RuntimeError::PendingAdmission { dir, source })?
+            .then_some(stale)
+    } else {
+        None
     };
-    retire(config, *stale)?;
-    let empty = RaftNode::new(consensus.clone(), &[]);
-    Ok((RaftStore::open(&config.raft_dir(), empty.persistent().clone())?, Some(*stale)))
+    Ok((RaftStore::open(&config.raft_dir(), initial_state(config))?, pending))
 }
 
 /// A range's Raft state before its first write. A joining node starts with

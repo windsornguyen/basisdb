@@ -76,6 +76,8 @@ pub(crate) enum RuntimeError {
     Incarnation(#[from] IncarnationError),
     #[error("moving unproven Raft state to {dir} failed")]
     Retire { dir: PathBuf, source: std::io::Error },
+    #[error("checking for pending admission at {dir} failed")]
+    PendingAdmission { dir: PathBuf, source: std::io::Error },
     #[error("snapshot at index {snapshot} is behind the Raft log's snapshot at index {log}")]
     SnapshotBehindLog { snapshot: LogIndex, log: LogIndex },
     #[error("Raft runtime previously failed")]
