@@ -161,7 +161,38 @@ Exit tests:
 - cross-dialect transaction histories;
 - row and point-operation benchmarks.
 
-## Phase 7: Document and Object Dialects
+## Phase 7: Branches
+
+Make a database cheap to copy, so a test, a preview or a migration can run
+against a branch of real data.
+
+A branch is a new database whose ranges start from its parent's snapshot
+manifests at one revision. A snapshot manifest names shared,
+content-addressed files ([14-storage.md](14-storage.md#snapshots-are-manifests)),
+so creating a branch copies no data: it writes one manifest per range. The
+branch's writes go to its own log and runs, and everything it has not changed
+is read from the files it shares with its parent. Compaction rewrites only a
+branch's own runs, and garbage collection keeps a file while any manifest of
+any branch names it.
+
+Deliver:
+
+- creating, listing and dropping a branch at a revision, as catalog operations
+- ranges that start from the parent's snapshot manifests
+- garbage collection across branches
+- storage accounting that charges a branch only for the files it alone holds.
+
+Exit tests:
+
+- creating a branch of a large database writes only manifests, in time
+  proportional to its range count, not its data
+- a branch's writes never appear on its parent, and the parent's writes after
+  the fork never appear on the branch
+- dropping a branch or its parent frees exactly the files no other manifest
+  names
+- a branch passes a fault-injection run while its parent takes writes.
+
+## Phase 8: Document and Object Dialects
 
 Add document and object semantics without routing them through relational
 compatibility layers.
@@ -183,7 +214,7 @@ Exit tests:
 - transactional cross-dialect mappings;
 - document and object workload benchmarks.
 
-## Phase 8: Analytical Dialect
+## Phase 9: Analytical Dialect
 
 Add locality-optimized analytical execution.
 
@@ -204,7 +235,7 @@ Exit tests:
 - optimizer equivalence;
 - named analytical benchmarks with full configuration.
 
-## Phase 9: Planetary Operations
+## Phase 10: Planetary Operations
 
 Make placement and failure domains first-class.
 
