@@ -3,14 +3,9 @@ BasisDB
 
 An experimental database in Rust. Pre-release.
 
-BasisDB shards automatically, and transactions stay serializable across
-ranges. The keyspace splits into ranges as data grows, and ranges move to
-new nodes on their own, so there is no shard key to choose and no
-resharding to plan. Scaling Postgres or MySQL writes past one primary
-means Citus or Vitess instead: a distribution key chosen up front,
-transactions and joins that weaken or need extra setup once they cross
-shards, and resharding as an operation of its own. Automatic splits and
-cross-range transactions are in progress (spec/06, spec/08).
+Shards automatically. Transactions stay serializable across ranges.
+No shard key, no resharding. (Splits and cross-range transactions: in
+progress.)
 
 The goal is SQLite-like local use, Spanner-style distributed transactions,
 and SQL, KV, document, object and analytical interfaces over typed IRs.
