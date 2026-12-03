@@ -6,12 +6,15 @@
 //! Human and machine views of the node's read API.
 
 use std::env;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::time::Duration;
 
-use basisdb_sql::catalog::{self, CatalogTable, TableRows};
+use basisdb_sql::catalog::{self, CatalogTable, DEFAULT_ROW_LIMIT, TableRows};
 use clap::{Args, ValueEnum};
 use comfy_table::{ContentArrangement, Table, presets::ASCII_FULL_CONDENSED};
+use inquire::Select;
 use miette::{Context, IntoDiagnostic, Result, bail, miette};
 use reqwest::{Client, Url, header, redirect};
 use serde::Serialize;
@@ -188,4 +191,73 @@ fn printable(text: &str) -> String {
         }
     }
     out
+}
+
+pub(super) async fn browse(endpoint: Endpoint) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+        bail!("bdb browse requires a terminal; use bdb tables -o json in a pipe");
+    }
+    let api = Api::connect(&endpoint)?;
+    let entries = api.tables().await?;
+    if entries.is_empty() {
+        writeln!(io::stdout().lock(), "No tables.").into_diagnostic()?;
+        return Ok(());
+    }
+    let names: Vec<_> = entries.iter().map(|entry| printable(&entry.name)).collect();
+    let mut selected = 0;
+    while let Some(choice) = Select::new("Table", names.iter().collect())
+        .with_help_message("Type to find a table. Enter to inspect. Esc to quit.")
+        .with_starting_cursor(selected)
+        .raw_prompt_skippable()
+        .into_diagnostic()?
+    {
+        selected = choice.index;
+        let entry = &entries[selected];
+        writeln!(io::stdout().lock(), "{}", columns(entry)).into_diagnostic()?;
+        let action = Select::new("Action", vec!["Preview rows", "Tables"])
+            .with_help_message("Enter to select. Esc for tables.")
+            .without_filtering()
+            .prompt_skippable()
+            .into_diagnostic()?;
+        if action == Some("Preview rows") {
+            let rows = api.rows(&entry.name, DEFAULT_ROW_LIMIT).await?;
+            Output::Table.write(&rows, || values(&rows))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn shell(host: &str, port: u16) -> Result<()> {
+    let mut command = Command::new("psql");
+    command.args([
+        "-X",
+        "-w",
+        "--host",
+        host,
+        "--port",
+        &port.to_string(),
+        "--username",
+        "basisdb",
+        "--dbname",
+        "basisdb",
+        "--pset",
+        "border=2",
+        "--pset",
+        "linestyle=ascii",
+        "--pset",
+        "null=NULL",
+        "--set",
+        "ON_ERROR_STOP=on",
+    ]);
+    command
+        .env_remove("PGHOSTADDR")
+        .env_remove("PGSERVICE")
+        .env_remove("PGPASSWORD")
+        .env("PGPASSFILE", "/dev/null");
+    if let Some(token) = env::var_os("BASISDB_TOKEN") {
+        command.env("PGPASSWORD", token).env_remove("BASISDB_TOKEN");
+    }
+    Err(command.exec())
+        .into_diagnostic()
+        .context("starting psql; install the PostgreSQL client to use bdb shell")
 }

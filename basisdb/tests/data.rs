@@ -97,3 +97,17 @@ async fn rejected_request_exits_unsuccessfully() -> Result<()> {
     assert!(String::from_utf8_lossy(&out.stderr).contains("403 Forbidden"));
     Ok(())
 }
+
+/// Interactive entry points report their missing terminal or executable.
+#[test]
+fn interactive_commands_report_missing_terminal_or_client() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let browse = Command::new(env!("CARGO_BIN_EXE_bdb")).arg("browse").output()?;
+    assert!(!browse.status.success());
+    assert!(String::from_utf8_lossy(&browse.stderr).contains("requires a terminal"));
+    let shell =
+        Command::new(env!("CARGO_BIN_EXE_bdb")).arg("shell").env("PATH", dir.path()).output()?;
+    assert!(!shell.status.success());
+    assert!(String::from_utf8_lossy(&shell.stderr).contains("install the PostgreSQL client"));
+    Ok(())
+}

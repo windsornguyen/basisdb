@@ -61,6 +61,17 @@ enum Command {
         #[command(flatten)]
         read: data::ReadOptions,
     },
+    /// Interactively find a table, inspect its columns and preview its rows.
+    Browse(data::Endpoint),
+    /// Open psql on the node's SQL listener.
+    Shell {
+        /// SQL listener host.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// SQL listener port.
+        #[arg(long, env = "BASISDB_SQL_PORT", default_value_t = 5433)]
+        port: u16,
+    },
     /// Boot the BasisDB node using a configuration file.
     #[command(after_help = "Example:\n  bdb start --config examples/single-node.toml")]
     Start {
@@ -161,6 +172,8 @@ async fn main() -> Result<()> {
         Command::Tables(read) => read.tables().await?,
         Command::Describe { name, read } => read.describe(&name).await?,
         Command::Rows { name, limit, read } => read.rows(&name, limit).await?,
+        Command::Browse(endpoint) => data::browse(endpoint).await?,
+        Command::Shell { host, port } => return data::shell(&host, port),
         Command::Start { config } => {
             let node_config = config::load_node_config(&config)?;
             tracing::info!(path = %config.display(), "booting node");
