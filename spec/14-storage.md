@@ -563,6 +563,7 @@ assumptions to fail.
 - D. McGrew and J. Viega, "The Galois/Counter Mode of Operation (GCM)", 2004.
 - K. Kwiatkowski, B. Westerbaan et al., "Post-quantum hybrid ECDHE-MLKEM key
   agreement for TLS 1.3", IETF draft-ietf-tls-ecdhe-mlkem.
+- NSA, "Immediate Actions to Push Toward Post-Quantum", PP-26-4956, 2026.
 - Cloudflare, "Post-quantum cryptography is still safe", 2026,
   <https://blog.cloudflare.com/pq-is-still-safe/>.
 - Zetetic, "SQLCipher Design", <https://www.zetetic.net/sqlcipher/design/>.
