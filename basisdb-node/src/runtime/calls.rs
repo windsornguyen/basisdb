@@ -6,6 +6,8 @@
 //! Every request async code makes of a range: a send onto the Ready loop, then a wait for its
 //! answer, which becomes a client error when the loop refuses.
 
+use std::net::SocketAddr;
+
 use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
 use connectrpc::{ConnectError, ErrorDetail};
 use dedalus_raft::raft::Message;
@@ -19,7 +21,7 @@ use tokio::time::{Duration, timeout};
 use super::inputs::{Input, Refusal, Reply};
 use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand, KvEntry};
-use crate::incarnation::MemberId;
+use crate::incarnation::{MemberId, Slot};
 use crate::transport::MAX_COMMAND_BYTES;
 
 /// How long a request waits for the loop's answer.
@@ -143,14 +145,19 @@ impl RaftRuntime {
         }
     }
 
+    /// The client API address from configuration or an applied peer change.
+    pub(crate) fn client_address(&self, slot: Slot) -> Option<SocketAddr> {
+        match self.shared.clients.read() {
+            Ok(clients) => clients.get(&slot).copied(),
+            Err(_poisoned) => std::process::abort(),
+        }
+    }
+
     /// Refuse as a follower, naming the leader's slot and client API as a typed detail.
     pub(crate) fn not_leader(&self, leader_hint: Option<NodeId>) -> ConnectError {
         let range = self.shared.range;
         let slot = leader_hint.map(|leader| MemberId::from(leader).slot());
-        let client_addr = match self.shared.clients.read() {
-            Ok(clients) => slot.and_then(|slot| clients.get(&slot).copied()),
-            Err(_poisoned) => std::process::abort(),
-        };
+        let client_addr = slot.and_then(|slot| self.client_address(slot));
         let scheme = if self.config.tls.is_some() { "https" } else { "http" };
         let client_url = client_addr.map(|addr| format!("{scheme}://{addr}"));
         let message = match (slot, &client_url) {

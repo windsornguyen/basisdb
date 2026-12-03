@@ -379,7 +379,9 @@ type RejoinRequest struct {
 	ClientAddr string `protobuf:"bytes,4,opt,name=client_addr,json=clientAddr,proto3" json:"client_addr,omitempty"`
 	// The range to rejoin, or 0 for the first. A rejoining node rejoins every
 	// range it hosts, each through that range's leader.
-	RangeId       uint64 `protobuf:"varint,5,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
+	RangeId uint64 `protobuf:"varint,5,opt,name=range_id,json=rangeId,proto3" json:"range_id,omitempty"`
+	// Internal rejoin of the metadata group.
+	MetaRange     bool `protobuf:"varint,6,opt,name=meta_range,json=metaRange,proto3" json:"meta_range,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -447,6 +449,13 @@ func (x *RejoinRequest) GetRangeId() uint64 {
 		return x.RangeId
 	}
 	return 0
+}
+
+func (x *RejoinRequest) GetMetaRange() bool {
+	if x != nil {
+		return x.MetaRange
+	}
+	return false
 }
 
 type RejoinResponse struct {
@@ -731,14 +740,16 @@ const file_basisdb_admin_v1_admin_proto_rawDesc = "" +
 	"\anode_id\x18\x01 \x01(\x04R\x06nodeId\x12\x19\n" +
 	"\brange_id\x18\x02 \x01(\x04R\arangeId\"4\n" +
 	"\x1aTransferLeadershipResponse\x12\x16\n" +
-	"\x06leader\x18\x01 \x01(\x04R\x06leader\"\x99\x01\n" +
+	"\x06leader\x18\x01 \x01(\x04R\x06leader\"\xb8\x01\n" +
 	"\rRejoinRequest\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\x04R\x04slot\x12\x1b\n" +
 	"\tmember_id\x18\x02 \x01(\x04R\bmemberId\x12\x1b\n" +
 	"\traft_addr\x18\x03 \x01(\tR\braftAddr\x12\x1f\n" +
 	"\vclient_addr\x18\x04 \x01(\tR\n" +
 	"clientAddr\x12\x19\n" +
-	"\brange_id\x18\x05 \x01(\x04R\arangeId\"&\n" +
+	"\brange_id\x18\x05 \x01(\x04R\arangeId\x12\x1d\n" +
+	"\n" +
+	"meta_range\x18\x06 \x01(\bR\tmetaRange\"&\n" +
 	"\x0eRejoinResponse\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\x04R\x05index\".\n" +
 	"\x11MembershipRequest\x12\x19\n" +
