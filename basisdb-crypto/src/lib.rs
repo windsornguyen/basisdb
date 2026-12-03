@@ -9,6 +9,9 @@
 
 mod cipher;
 mod framed;
+mod log;
+
+pub use log::LogFile;
 mod reader;
 mod writer;
 

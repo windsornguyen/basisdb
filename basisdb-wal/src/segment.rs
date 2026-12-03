@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-use std::os::unix::fs::FileExt;
+use basisdb_crypto::LogFile;
 use std::path::{Path, PathBuf};
 
 use fs_err::{self as fs, File, OpenOptions};
@@ -90,15 +90,15 @@ pub(crate) struct SegmentReader {
     segment_size: u64,
     physical_len: u64,
     offset: u64,
-    file: File,
+    file: LogFile,
 }
 
 impl SegmentReader {
     pub(crate) fn open(dir: &Path, segment_id: u64, segment_size: u64) -> Result<Self> {
         let path = segment_path(dir, segment_id);
-        let file = File::open(&path).map_err(|source| WalError::io(path.clone(), source))?;
-        let physical_len =
-            file.metadata().map_err(|source| WalError::io(path.clone(), source))?.len();
+        let file =
+            LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+        let physical_len = file.len().map_err(|source| WalError::io(path.clone(), source))?;
         Ok(Self { path, segment_id, segment_size, physical_len, offset: 0, file })
     }
 
@@ -147,15 +147,14 @@ pub(crate) fn segment_path(dir: &Path, segment_id: u64) -> PathBuf {
     dir.join(format!("{segment_id:020}.wal"))
 }
 
-pub(crate) fn open_segment(dir: &Path, segment_id: u64) -> Result<File> {
+pub(crate) fn open_segment(dir: &Path, segment_id: u64) -> Result<LogFile> {
     let path = segment_path(dir, segment_id);
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|source| WalError::io(path, source))
+    let file = if path.try_exists().map_err(|source| WalError::io(path.clone(), source))? {
+        LogFile::open(&path, None)
+    } else {
+        LogFile::create(&path, None)
+    };
+    file.map_err(|source| WalError::io(path, source))
 }
 
 pub(crate) fn create_dir_all(path: &Path) -> Result<()> {
@@ -202,8 +201,9 @@ enum Scan {
 
 fn scan(dir: &Path, segment_id: u64, segment_size: u64) -> Result<(Scan, u64)> {
     let path = segment_path(dir, segment_id);
-    let mut file = File::open(&path).map_err(|source| WalError::io(path.clone(), source))?;
-    let physical_len = file.metadata().map_err(|source| WalError::io(path.clone(), source))?.len();
+    let mut file =
+        LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+    let physical_len = file.len().map_err(|source| WalError::io(path.clone(), source))?;
     let mut offset = 0;
     loop {
         let lsn = Lsn { segment_id, offset };
@@ -239,8 +239,8 @@ fn is_torn(dir: &Path, segment_id: u64, offset: u64, physical_len: u64) -> Resul
 
 fn read_at(dir: &Path, segment_id: u64, offset: u64, buf: &mut [u8]) -> Result<()> {
     let path = segment_path(dir, segment_id);
-    let file = File::open(&path).map_err(|source| WalError::io(path.clone(), source))?;
-    file.file().read_exact_at(buf, offset).map_err(|source| WalError::io(path, source))
+    let file = LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
+    file.read_exact_at(buf, offset).map_err(|source| WalError::io(path, source))
 }
 
 fn segment_id(path: &Path) -> Result<u64> {
@@ -265,10 +265,7 @@ pub(crate) fn total_len(dir: &Path) -> Result<u64> {
 
 fn truncate_segment(dir: &Path, segment_id: u64, len: u64) -> Result<()> {
     let path = segment_path(dir, segment_id);
-    let file = OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .map_err(|source| WalError::io(path.clone(), source))?;
+    let file = LogFile::open(&path, None).map_err(|source| WalError::io(path.clone(), source))?;
     file.set_len(len).map_err(|source| WalError::io(path.clone(), source))?;
     file.sync_all().map_err(|source| WalError::io(path, source))
 }

@@ -6,8 +6,8 @@
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use basisdb_crypto::LogFile;
 use fs_err::File;
-use std::os::unix::fs::FileExt;
 
 use crate::error::{Result, WalError};
 use crate::format;
@@ -54,7 +54,7 @@ pub struct Wal {
     allocated: u64,
     /// Bytes of every segment on disk, preallocated zeros included, as recovery counts them.
     total_len: u64,
-    active: File,
+    active: LogFile,
     poisoned: bool,
 }
 
@@ -265,7 +265,7 @@ impl Wal {
         let zeros = usize::try_from(target - self.allocated)
             .map_err(|_| WalError::RecordTooLarge { len: target, segment_size })?;
         let zeros = vec![0; zeros];
-        self.active.file().write_all_at(&zeros, self.allocated).map_err(|source| {
+        self.active.allocate(self.allocated, &zeros).map_err(|source| {
             WalError::io(segment::segment_path(&self.dir, self.active_id), source)
         })?;
         self.total_len += target - self.allocated;
