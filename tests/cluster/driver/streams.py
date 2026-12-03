@@ -39,6 +39,7 @@ from kv import (
     span,
     tls_context,
 )
+from versioned import watch_directory_refusal
 
 HEAD = base64.b64encode(b"s/head").decode()
 RECORDS = base64.b64encode(b"s/r/").decode()
@@ -218,6 +219,9 @@ class Streams:
             "ended": ended,
             "replica": replica.node_id,
         }
+        if not revisions and watch_directory_refusal(ended):
+            properties.reachable("A watch is refused before the directory is ready", details)
+            return
         if ended is not None:
             expected = ended.get("code") in EXPECTED_ENDS
             properties.always(expected, "A watch ends only for expected reasons", details)
@@ -285,6 +289,9 @@ class Streams:
             "revisions": revisions,
             "ended": ended,
         }
+        if not revisions and watch_directory_refusal(ended):
+            properties.reachable("A watch is refused before the directory is ready", details)
+            return
         properties.always(
             ended is None or ended.get("code") in EXPECTED_ENDS,
             "A watch on a quiet range is never ended by other ranges' writes",

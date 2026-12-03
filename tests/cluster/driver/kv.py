@@ -60,10 +60,11 @@ class MissingKey(Exception):
 class Refused(Exception):
     """The replica refused the request with an error the caller expects."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, details: list[dict[str, str]]) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        self.details = details
 
 
 @cache
@@ -83,10 +84,11 @@ def rpc(
     service: str = SERVICE,
     transient: set[str] = TRANSIENT_CODES,
     refused: tuple[str, ...] = (),
+    headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
     target = f"{url}/{service}/{method}"
     body = json.dumps(request).encode()
-    return call(target, method, body, transient, refused, TOKENS[service])
+    return call(target, method, body, transient, refused, TOKENS[service], headers)
 
 
 def call(
@@ -96,6 +98,7 @@ def call(
     transient: set[str] = TRANSIENT_CODES,
     refused: tuple[str, ...] = (),
     token: str = CLIENT_TOKEN,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """POST data to target, or GET it when data is None, with token as the
     bearer credential, and classify a refusal by its Connect error code."""
@@ -106,6 +109,7 @@ def call(
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Connect-Protocol-Version": "1",
+            **(headers or {}),
         },
     )
     try:
@@ -130,7 +134,7 @@ def call(
             raise MissingKey(str(details)) from error
         message = details.get("message", "")
         if any(text in message for text in refused):
-            raise Refused(code, message) from error
+            raise Refused(code, message, details.get("details", [])) from error
         properties.unreachable(
             "KV API returns only expected error codes",
             {"target": target, "method": method, "details": details},
