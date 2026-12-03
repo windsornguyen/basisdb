@@ -20,17 +20,18 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 readonly REPO_ROOT
 
-# Location of the TLC jar and optional digest check.
-readonly TLA2TOOLS_JAR="${TLA2TOOLS_JAR:-$HOME/.local/share/tla/tla2tools.jar}"
+# Raw location of the TLC jar and optional digest check.
+readonly RAW_TLA2TOOLS_JAR="${TLA2TOOLS_JAR:-$HOME/.local/share/tla/tla2tools.jar}"
 readonly TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-}"
 
 # Parallelism for TLC model checking.
 readonly TLC_WORKERS="${TLC_WORKERS:-auto}"
 
-# Shared TLC flags used for every model check.
-readonly -a TLC_FLAGS=(-workers "$TLC_WORKERS" -deadlock -cleanup)
+# Shared TLC flags used for every model check. Deadlock checking stays enabled
+# unless a model's .cfg sets CHECK_DEADLOCK FALSE.
+readonly -a TLC_FLAGS=(-workers "$TLC_WORKERS" -cleanup)
 
-# Temporary directory for TLC state files, removed on exit.
+# Temporary directory for TLC state files and logs, removed on exit.
 METADIR=$(mktemp -d "${TMPDIR:-/tmp}/basisdb-tlc.XXXXXX")
 readonly METADIR
 
@@ -43,17 +44,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Print the canonical absolute path of the readable file in $1.
+abs_path() {
+  local path=$1 dir base
+  dir=$(cd "$(dirname "$path")" && pwd)
+  base=$(basename "$path")
+  printf '%s/%s\n' "$dir" "$base"
+}
+
 # Print the lowercase SHA-256 hex digest of the file in $1.
 sha256_of() {
   local path=$1
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -- "$path" | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 -- "$path" | awk '{print $1}'
-  else
-    printf 'error: install sha256sum or shasum to verify TLA2TOOLS_JAR\n' >&2
+  if ! command -v shasum >/dev/null 2>&1; then
+    printf 'error: install shasum to verify TLA2TOOLS_JAR\n' >&2
     exit 127
   fi
+  shasum -a 256 -- "$path" | awk '{print $1}'
 }
 
 # Verify that file $1 matches expected SHA-256 digest $2.
@@ -67,9 +73,12 @@ verify_digest() {
   fi
 }
 
-# Check one TLA+ model file $1 against its paired .cfg file.
+# Check one TLA+ model file $1 against its paired .cfg file, failing if TLC
+# reports any error or explores a vacuous state space.
 check_model() {
-  local model=$1 model_dir model_file model_name cfg_path run_metadir
+  local model=$1 jar=$2 rel_path model_dir model_file model_name cfg_path
+  local run_key run_metadir log_path
+  rel_path=${model#"$REPO_ROOT"/}
   model_dir=$(dirname "$model")
   model_file=$(basename "$model")
   model_name=${model_file%.tla}
@@ -80,38 +89,55 @@ check_model() {
     exit 1
   fi
 
-  run_metadir="$METADIR/$model_name"
+  run_key=${rel_path%.tla}
+  run_key=${run_key//\//_}
+  run_metadir="$METADIR/$run_key"
+  log_path="$run_metadir/tlc.log"
   mkdir -p "$run_metadir"
-  printf 'Checking %s...\n' "${model#"$REPO_ROOT"/}"
+  printf 'Checking %s...\n' "$rel_path"
   (
     cd "$model_dir"
-    java -XX:+UseParallelGC -cp "$TLA2TOOLS_JAR" tlc2.TLC \
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
       "${TLC_FLAGS[@]}" \
       -metadir "$run_metadir" \
       -config "$model_name.cfg" \
-      "$model_file"
+      "$model_file" 2>&1 | tee "$log_path"
   )
+  if ! grep -Eq '^Model checking completed\. No error has been found\.$' "$log_path" \
+    || ! grep -Eq '^Finished computing initial states: [1-9][0-9]* distinct state' "$log_path" \
+    || grep -Eq '^The depth of the complete state graph search is [01]\.$' "$log_path"; then
+    printf 'error: TLC did not complete a non-vacuous check for %s\n' "$rel_path" >&2
+    exit 1
+  fi
 }
 
-# Verify that Java and tla2tools.jar are present before running any model.
-if ! command -v java >/dev/null 2>&1; then
+# Verify that a working Java runtime and tla2tools.jar exist before running TLC.
+if ! java -version >/dev/null 2>&1; then
   printf 'error: install Java 21 to run TLC\n' >&2
   exit 127
 fi
-if [[ ! -r "$TLA2TOOLS_JAR" ]]; then
-  printf 'error: tla2tools.jar not found at %s (set TLA2TOOLS_JAR)\n' "$TLA2TOOLS_JAR" >&2
+if [[ ! -r "$RAW_TLA2TOOLS_JAR" ]]; then
+  printf 'error: tla2tools.jar not found at %s (set TLA2TOOLS_JAR)\n' "$RAW_TLA2TOOLS_JAR" >&2
   exit 127
 fi
 
+# Canonicalize the jar path before check_model changes into each model directory.
+TLA2TOOLS_JAR_ABS=$(abs_path "$RAW_TLA2TOOLS_JAR")
+readonly TLA2TOOLS_JAR_ABS
+
 # Verify the jar digest when the caller pinned one.
 if [[ -n "$TLA2TOOLS_SHA256" ]]; then
-  verify_digest "$TLA2TOOLS_JAR" "$TLA2TOOLS_SHA256"
+  verify_digest "$TLA2TOOLS_JAR_ABS" "$TLA2TOOLS_SHA256"
 fi
 
 # Discover every TLA+ model under */tla/*.tla in deterministic order.
 while IFS= read -r model; do
   MODELS+=("$model")
-done < <(find "$REPO_ROOT" -maxdepth 3 -path '*/tla/*.tla' -type f | sort)
+done < <(
+  find "$REPO_ROOT" \
+    \( -name .git -o -name target -o -name node_modules \) -prune -o \
+    -path '*/tla/*.tla' -type f -print | sort
+)
 
 if (( ${#MODELS[@]} == 0 )); then
   printf 'error: no TLA+ models found under %s\n' "$REPO_ROOT" >&2
@@ -120,5 +146,5 @@ fi
 
 # Run TLC on every discovered model so any invariant violation fails the build.
 for model in "${MODELS[@]}"; do
-  check_model "$model"
+  check_model "$model" "$TLA2TOOLS_JAR_ABS"
 done

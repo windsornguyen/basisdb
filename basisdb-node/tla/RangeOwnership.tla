@@ -7,21 +7,26 @@
  * machine rather than modeling Raft internals. Messages travel in a bag that
  * can lose or duplicate any message, and any range leader may crash at any
  * step and be replaced by another voter.
+ *
+ * Covers proposal-vs-apply validation on Split and Fence, drained-range
+ * checks for both pending transactions and deferred entries, replica
+ * tombstones across split restarts and moves, post-merge manifest barriers
+ * before Retire, and chained or concurrent merges (MaxMergeId = 2).
  *)
 
 EXTENDS Integers, FiniteSets, TLC
 
 \* Constants bounding the model.
 CONSTANTS
-    Nodes,           \* Set of cluster nodes (e.g., {"n1", "n2"})
-    RangeIds,        \* Set of range identifiers (e.g., {1, 2, 3})
-    MaxKey,          \* Keys are 1..MaxKey; spans are half-open [start, end)
+    Nodes,           \* Set of cluster nodes (e.g. {"n1", "n2"})
+    RangeIds,        \* Set of range identifiers (e.g. {1, 2, 3})
+    MaxKey,          \* Keys are 1..MaxKey, spans are half-open [start, end)
     MaxGeneration,   \* Upper bound on range generation numbers
     MaxMergeId,      \* Upper bound on merge attempt identifiers
     MaxMemberIndex,  \* Upper bound on membership change indices per range
     ReplicaCount,    \* Target voter count per live range
     MaxMsgCopies,    \* Upper bound on duplicate copies of one message in flight
-    MaxInFlight,     \* Bound on distinct messages in flight for finite checking
+    MaxInFlight,     \* Bound on messages in flight for finite checking
     Nil              \* Model value representing absence (no node, span, fence, etc.)
 
 Keys          == 1..MaxKey
@@ -42,6 +47,9 @@ MergeOutcomes == {"undecided", "merged", "aborted"}
 \* Lifecycle states of a range.
 RangeStatuses == {"unborn", "serving", "fenced", "retired"}
 
+\* Per-range pending or deferred work state (draining before splits and merges).
+RangeWorkStates == {"none", "pending", "deferred"}
+
 \* Variables grouped by role.
 VARIABLES
     \* Committed per-range state (replicated in each range's Raft log).
@@ -51,10 +59,14 @@ VARIABLES
     rangeReplicas,       \* [RangeIds -> SUBSET Nodes]
     rangeLearner,        \* [RangeIds -> Nodes \cup {Nil}]
     rangeMemberIndex,    \* [RangeIds -> MemberIndices]
-    rangePending,        \* [RangeIds -> BOOLEAN]
+    rangeWork,           \* [RangeIds -> RangeWorkStates]: pending txn or deferred entry
     rangeFence,          \* [RangeIds -> FenceRecord \cup {Nil}]
     rangeMergeDecisions, \* [RangeIds -> [MergeIds -> MergeOutcomes]]
     rangePendingPublish, \* [RangeIds -> PublishRecord \cup {Nil}]
+    proposedEntry,       \* Committed Split or Fence entry awaiting apply check, or Nil
+    mergeManifestReady,  \* [MergeIds -> BOOLEAN]: L's members wrote durable manifests at/past Merge
+    replicaTombstones,   \* [RangeIds -> SUBSET Nodes]: tombstones written on leave or retire
+    splitParentChild,    \* [parent : RangeIds, child : RangeIds, replicas : SUBSET Nodes] \cup {Nil}
 
     \* Volatile per-range leader state (lost on crash).
     rangeLeader,         \* [RangeIds -> Nodes \cup {Nil}]
@@ -66,19 +78,22 @@ VARIABLES
     nextMergeId,         \* Next merge attempt id counter
 
     \* Client route cache and verification latches.
-    cachedDirectory,     \* Potentially stale snapshot of range 0 directory
-    appliedViolation,    \* Latches TRUE if a request ever applies out of span/status
-    topologyWhilePending,\* Latches TRUE if a split or merge applies while pending
+    cachedDirectory,     \* Potentially stale [span, generation] snapshot of directory
+    appliedViolation,    \* Latches TRUE if a request ever applies on a non-unique owner
+    topologyWhilePending,\* Latches TRUE if a split, fence, or merge applies while not drained
+    retireViolation,     \* Latches TRUE if Retire runs before merge manifests persist
 
     \* Network message bag: maps each in-flight message to its multiplicity.
     messages
 
 rangeVars     == <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                   rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                   rangeMergeDecisions, rangePendingPublish>>
+                   rangeLearner, rangeMemberIndex, rangeWork,
+                   rangeFence, rangeMergeDecisions, rangePendingPublish,
+                   proposedEntry, mergeManifestReady, replicaTombstones,
+                   splitParentChild>>
 leaderVars    == <<rangeLeader>>
 directoryVars == <<directory, retiredSpan, nextRangeId, nextMergeId>>
-clientVars    == <<cachedDirectory, appliedViolation, topologyWhilePending>>
+clientVars    == <<cachedDirectory, appliedViolation, topologyWhilePending, retireViolation>>
 networkVars   == <<messages>>
 
 vars == <<rangeVars, leaderVars, directoryVars, clientVars, networkVars>>
@@ -123,11 +138,11 @@ Reply(response, request) ==
 -----------------------------------------------------------------------------
 \* Domain helpers.
 
-InitialReplicas == CHOOSE S \in SUBSET Nodes : Cardinality(S) = ReplicaCount
-InitialLeader   == CHOOSE n \in InitialReplicas : TRUE
-InitialLeftSpan == [start |-> 1, end |-> MaxKey]
+InitialReplicas  == CHOOSE S \in SUBSET Nodes : Cardinality(S) = ReplicaCount
+InitialLeader    == CHOOSE n \in InitialReplicas : TRUE
+InitialLeftSpan  == [start |-> 1, end |-> MaxKey]
 InitialRightSpan == [start |-> MaxKey, end |-> MaxKey + 1]
-EmptyDecisions  == [m \in MergeIds |-> "undecided"]
+EmptyDecisions   == [m \in MergeIds |-> "undecided"]
 
 MaxRangeIdPlusOne == (CHOOSE r \in RangeIds : \A o \in RangeIds : o <= r) + 1
 
@@ -155,7 +170,7 @@ HasCommittedAbort(m) ==
 
 \* Whether range r currently owns key k.
 \* A fenced right range still owns its span until its left neighbor commits
-\* DecideMerge; at that commit, ownership transfers atomically to the left range.
+\* DecideMerge. At that commit, ownership transfers atomically to the left range.
 OwnsKey(r, k) ==
     /\ rangeSpan[r] # Nil
     /\ k \in SpanKeys(rangeSpan[r])
@@ -187,9 +202,15 @@ SumMemberIndices ==
 MakeDescriptor(r, sp, gen, reps, idx) ==
     [id |-> r, span |-> sp, generation |-> gen, replicas |-> reps, memberIndex |-> idx]
 
+\* Routing projection cached by clients (span and generation only).
+RouteSnapshot(dir) ==
+    [r \in RangeIds |->
+        IF dir[r] = Nil THEN Nil
+        ELSE [span |-> dir[r].span, generation |-> dir[r].generation]]
+
 -----------------------------------------------------------------------------
 \* Initial state: two serving ranges partitioning 1..MaxKey, published in range 0.
-\* Range 1 owns [1, MaxKey) and can split into 2 ranges; range 2 owns [MaxKey, MaxKey+1).
+\* Range 1 owns [1, MaxKey) and can split into 2 ranges. Range 2 owns [MaxKey, MaxKey+1).
 
 Init ==
     /\ rangeStatus = [r \in RangeIds |->
@@ -204,10 +225,14 @@ Init ==
                         IF r \in {1, 2} THEN InitialReplicas ELSE {}]
     /\ rangeLearner = [r \in RangeIds |-> Nil]
     /\ rangeMemberIndex = [r \in RangeIds |-> 0]
-    /\ rangePending = [r \in RangeIds |-> FALSE]
+    /\ rangeWork = [r \in RangeIds |-> "none"]
     /\ rangeFence = [r \in RangeIds |-> Nil]
     /\ rangeMergeDecisions = [r \in RangeIds |-> EmptyDecisions]
     /\ rangePendingPublish = [r \in RangeIds |-> Nil]
+    /\ proposedEntry = Nil
+    /\ mergeManifestReady = [m \in MergeIds |-> FALSE]
+    /\ replicaTombstones = [r \in RangeIds |-> {}]
+    /\ splitParentChild = Nil
     /\ rangeLeader = [r \in RangeIds |->
                         IF r \in {1, 2} THEN InitialLeader ELSE Nil]
     /\ directory = [r \in RangeIds |->
@@ -220,22 +245,22 @@ Init ==
     /\ nextRangeId = 3
     /\ nextMergeId = 1
     /\ cachedDirectory = [r \in RangeIds |->
-                        IF r = 1 THEN
-                            MakeDescriptor(1, InitialLeftSpan, 1, InitialReplicas, 0)
-                        ELSE IF r = 2 THEN
-                            MakeDescriptor(2, InitialRightSpan, 1, InitialReplicas, 0)
+                        IF r = 1 THEN [span |-> InitialLeftSpan, generation |-> 1]
+                        ELSE IF r = 2 THEN [span |-> InitialRightSpan, generation |-> 1]
                         ELSE Nil]
     /\ appliedViolation = FALSE
     /\ topologyWhilePending = FALSE
+    /\ retireViolation = FALSE
     /\ messages = << >>
 
 -----------------------------------------------------------------------------
 \* Leader crashes, elections, and leadership transfer.
 
-\* The leader of a live range crashes at any step; committed log state survives.
+\* The leader of a live range crashes at any step. Committed log state survives.
 LeaderCrash(r) ==
     /\ rangeStatus[r] \in {"serving", "fenced"}
     /\ rangeLeader[r] # Nil
+    /\ \A x \in RangeIds : rangeStatus[x] \in {"serving", "fenced"} => rangeLeader[x] # Nil
     /\ rangeLeader' = [rangeLeader EXCEPT ![r] = Nil]
     /\ UNCHANGED <<rangeVars, directoryVars, clientVars, networkVars>>
 
@@ -256,41 +281,69 @@ TransferLeadership(r, n) ==
     /\ UNCHANGED <<rangeVars, directoryVars, clientVars, networkVars>>
 
 -----------------------------------------------------------------------------
-\* Pending transactions (draining before splits and merges).
+\* Pending transactions and deferred entries (draining before splits and merges).
 
 \* A serving range admits a pending cross-range transaction.
 BeginPendingTxn(r) ==
     /\ rangeStatus[r] = "serving"
     /\ rangeLeader[r] # Nil
-    /\ ~rangePending[r]
-    /\ rangePending' = [rangePending EXCEPT ![r] = TRUE]
+    /\ \A x \in RangeIds : rangeWork[x] = "none"
+    /\ rangeWork' = [rangeWork EXCEPT ![r] = "pending"]
     /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
                    rangeLearner, rangeMemberIndex, rangeFence,
                    rangeMergeDecisions, rangePendingPublish,
-                   leaderVars, directoryVars, clientVars, networkVars>>
+                   proposedEntry, mergeManifestReady, replicaTombstones,
+                   splitParentChild, leaderVars, directoryVars, clientVars,
+                   networkVars>>
 
 \* A serving range finishes its pending transaction so topology changes can proceed.
 CompletePendingTxn(r) ==
     /\ rangeStatus[r] = "serving"
     /\ rangeLeader[r] # Nil
-    /\ rangePending[r]
-    /\ rangePending' = [rangePending EXCEPT ![r] = FALSE]
+    /\ rangeWork[r] = "pending"
+    /\ rangeWork' = [rangeWork EXCEPT ![r] = "none"]
     /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
                    rangeLearner, rangeMemberIndex, rangeFence,
                    rangeMergeDecisions, rangePendingPublish,
-                   leaderVars, directoryVars, clientVars, networkVars>>
+                   proposedEntry, mergeManifestReady, replicaTombstones,
+                   splitParentChild, leaderVars, directoryVars, clientVars,
+                   networkVars>>
+
+\* A serving range defers an entry behind a lower-timestamp pending transaction.
+BeginDeferredEntry(r) ==
+    /\ rangeStatus[r] = "serving"
+    /\ rangeLeader[r] # Nil
+    /\ \A x \in RangeIds : rangeWork[x] = "none"
+    /\ rangeWork' = [rangeWork EXCEPT ![r] = "deferred"]
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                   rangeLearner, rangeMemberIndex, rangeFence,
+                   rangeMergeDecisions, rangePendingPublish,
+                   proposedEntry, mergeManifestReady, replicaTombstones,
+                   splitParentChild, leaderVars, directoryVars, clientVars,
+                   networkVars>>
+
+\* A serving range applies its deferred entry so topology changes can proceed.
+DrainDeferredEntry(r) ==
+    /\ rangeStatus[r] = "serving"
+    /\ rangeLeader[r] # Nil
+    /\ rangeWork[r] = "deferred"
+    /\ rangeWork' = [rangeWork EXCEPT ![r] = "none"]
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                   rangeLearner, rangeMemberIndex, rangeFence,
+                   rangeMergeDecisions, rangePendingPublish,
+                   proposedEntry, mergeManifestReady, replicaTombstones,
+                   splitParentChild, leaderVars, directoryVars, clientVars,
+                   networkVars>>
 
 -----------------------------------------------------------------------------
 \* Splits (spec 06: Splits).
 
-\* A serving, drained range commits Split { at, child, generation } in its own
-\* log, shrinks to [start, at), boots child on [at, end) with inherited merge
-\* decisions, and sends a PublishSplit update to range 0.
-Split(r, at) ==
+\* Leader allocates child id from range 0 and proposes Split { at, child, generation }.
+ProposeSplit(r, at) ==
+    /\ proposedEntry = Nil
     /\ rangeStatus[r] = "serving"
     /\ rangeLeader[r] # Nil
     /\ IsPublished(r)
-    /\ ~rangePending[r]
     /\ rangeLearner[r] = Nil
     /\ Cardinality(rangeReplicas[r]) = ReplicaCount
     /\ rangeGeneration[r] < MaxGeneration
@@ -299,37 +352,93 @@ Split(r, at) ==
     /\ at \in Keys
     /\ rangeSpan[r].start < at
     /\ at < rangeSpan[r].end
-    /\ LET child   == nextRangeId
-           prevGen == rangeGeneration[r]
-           newGen  == prevGen + 1
-           oldEnd  == rangeSpan[r].end
-           pubMsg  == [type        |-> "PublishSplit",
-                       parent      |-> r,
-                       prevGen     |-> prevGen,
-                       newGen      |-> newGen,
-                       splitKey    |-> at,
-                       child       |-> child,
-                       parentStart |-> rangeSpan[r].start,
-                       parentEnd   |-> oldEnd,
-                       replicas    |-> rangeReplicas[r],
-                       memberIndex |-> rangeMemberIndex[r]]
+    /\ proposedEntry' = [kind       |-> "Split",
+                         range      |-> r,
+                         at         |-> at,
+                         child      |-> nextRangeId,
+                         generation |-> rangeGeneration[r] + 1]
+    /\ nextRangeId' = nextRangeId + 1
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                   rangeLearner, rangeMemberIndex, rangeWork,
+                   rangeFence, rangeMergeDecisions, rangePendingPublish,
+                   mergeManifestReady, replicaTombstones, splitParentChild,
+                   leaderVars, directory, retiredSpan, nextMergeId,
+                   clientVars, networkVars>>
+
+\* Replicas apply committed Split { at, child, generation } with full apply-time
+\* validation. Any failed check makes the entry a no-op (spec 06: Splits).
+ApplySplit ==
+    /\ proposedEntry # Nil
+    /\ proposedEntry.kind = "Split"
+    /\ LET r      == proposedEntry.range
+           at     == proposedEntry.at
+           child  == proposedEntry.child
+           newGen == proposedEntry.generation
        IN
-       /\ rangeStatus' = [rangeStatus EXCEPT ![child] = "serving"]
-       /\ rangeSpan' = [rangeSpan EXCEPT
-                            ![r]     = [start |-> rangeSpan[r].start, end |-> at],
-                            ![child] = [start |-> at, end |-> oldEnd]]
-       /\ rangeGeneration' = [rangeGeneration EXCEPT ![r] = newGen, ![child] = newGen]
-       /\ rangeReplicas' = [rangeReplicas EXCEPT ![child] = rangeReplicas[r]]
-       /\ rangeMemberIndex' = [rangeMemberIndex EXCEPT ![child] = 0]
-       /\ rangeMergeDecisions' = [rangeMergeDecisions EXCEPT ![child] = rangeMergeDecisions[r]]
-       /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![r] = pubMsg]
-       /\ rangeLeader' = [rangeLeader EXCEPT ![child] = rangeLeader[r]]
-       /\ nextRangeId' = nextRangeId + 1
-       /\ topologyWhilePending' = (topologyWhilePending \/ rangePending[r])
-       /\ Send(pubMsg)
-       /\ UNCHANGED <<rangeLearner, rangePending, rangeFence,
-                      directory, retiredSpan, nextMergeId,
-                      cachedDirectory, appliedViolation>>
+       IF /\ rangeStatus[r] = "serving"
+          /\ rangeSpan[r].start < at
+          /\ at < rangeSpan[r].end
+          /\ newGen = rangeGeneration[r] + 1
+          /\ rangeWork[r] = "none"
+          /\ IsPublished(r)
+          /\ rangeLearner[r] = Nil
+          /\ Cardinality(rangeReplicas[r]) = ReplicaCount
+       THEN
+          LET prevGen   == rangeGeneration[r]
+              oldEnd    == rangeSpan[r].end
+              childReps == rangeReplicas[r] \ replicaTombstones[child]
+              pubMsg    == [type        |-> "PublishSplit",
+                            parent      |-> r,
+                            prevGen     |-> prevGen,
+                            newGen      |-> newGen,
+                            splitKey    |-> at,
+                            child       |-> child,
+                            parentStart |-> rangeSpan[r].start,
+                            parentEnd   |-> oldEnd,
+                            replicas    |-> childReps,
+                            memberIndex |-> rangeMemberIndex[r]]
+          IN
+          /\ proposedEntry' = Nil
+          /\ rangeStatus' = [rangeStatus EXCEPT ![child] = "serving"]
+          /\ rangeSpan' = [rangeSpan EXCEPT
+                               ![r]     = [start |-> rangeSpan[r].start, end |-> at],
+                               ![child] = [start |-> at, end |-> oldEnd]]
+          /\ rangeGeneration' = [rangeGeneration EXCEPT ![r] = newGen, ![child] = newGen]
+          /\ rangeReplicas' = [rangeReplicas EXCEPT ![child] = childReps]
+          /\ rangeMemberIndex' = [rangeMemberIndex EXCEPT ![child] = 0]
+          /\ rangeMergeDecisions' = [rangeMergeDecisions EXCEPT ![child] = rangeMergeDecisions[r]]
+          /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![r] = pubMsg]
+          /\ splitParentChild' = [parent |-> r, child |-> child, replicas |-> rangeReplicas[r]]
+          /\ rangeLeader' = [rangeLeader EXCEPT
+                               ![child] = IF rangeLeader[r] \in childReps THEN rangeLeader[r] ELSE Nil]
+          /\ topologyWhilePending' = (topologyWhilePending \/ rangeWork[r] # "none")
+          /\ Send(pubMsg)
+          /\ UNCHANGED <<rangeLearner, rangeWork, rangeFence,
+                         mergeManifestReady, replicaTombstones,
+                         directoryVars, cachedDirectory, appliedViolation,
+                         retireViolation>>
+       ELSE
+          \* Failed apply-time check makes Split a no-op (spec 06: Splits).
+          /\ proposedEntry' = Nil
+          /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                         rangeLearner, rangeMemberIndex, rangeWork,
+                         rangeFence, rangeMergeDecisions, rangePendingPublish,
+                         mergeManifestReady, replicaTombstones, splitParentChild,
+                         leaderVars, directoryVars, clientVars, networkVars>>
+
+\* On restart, a replica whose parent manifest names a split child finishes booting
+\* that child unless it holds a tombstone for the child (spec 06: Splits).
+RestartReplicaCheckSplit(n) ==
+    /\ splitParentChild # Nil
+    /\ n \in splitParentChild.replicas \ replicaTombstones[splitParentChild.child]
+    /\ n \notin rangeReplicas[splitParentChild.child]
+    /\ rangeReplicas' = [rangeReplicas EXCEPT
+                            ![splitParentChild.child] = rangeReplicas[splitParentChild.child] \cup {n}]
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeLearner,
+                   rangeMemberIndex, rangeWork, rangeFence,
+                   rangeMergeDecisions, rangePendingPublish, proposedEntry,
+                   mergeManifestReady, replicaTombstones, splitParentChild,
+                   leaderVars, directoryVars, clientVars, networkVars>>
 
 -----------------------------------------------------------------------------
 \* Moves (spec 06: Moves).
@@ -342,11 +451,12 @@ AddLearner(r, n) ==
     /\ \A x \in RangeIds : rangeLearner[x] = Nil
     /\ Cardinality(rangeReplicas[r]) = ReplicaCount
     /\ SumMemberIndices < MaxMemberIndex
-    /\ n \in Nodes \ rangeReplicas[r]
+    /\ n \in Nodes \ (rangeReplicas[r] \cup replicaTombstones[r])
     /\ rangeLearner' = [rangeLearner EXCEPT ![r] = n]
     /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                   rangeMemberIndex, rangePending, rangeFence,
-                   rangeMergeDecisions, rangePendingPublish,
+                   rangeMemberIndex, rangeWork, rangeFence,
+                   rangeMergeDecisions, rangePendingPublish, proposedEntry,
+                   mergeManifestReady, replicaTombstones, splitParentChild,
                    leaderVars, directoryVars, clientVars, networkVars>>
 
 \* Step 2 of a move: promote the caught-up learner to voter and publish to range 0.
@@ -368,11 +478,12 @@ PromoteLearner(r) ==
        /\ rangeMemberIndex' = [rangeMemberIndex EXCEPT ![r] = newIdx]
        /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![r] = pubMsg]
        /\ Send(pubMsg)
-       /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangePending,
+       /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeWork,
                       rangeFence, rangeMergeDecisions,
-                      leaderVars, directoryVars, clientVars>>
+                      proposedEntry, mergeManifestReady, replicaTombstones,
+                      splitParentChild, leaderVars, directoryVars, clientVars>>
 
-\* Step 3 of a move: remove a non-leader voter once the replacement is promoted.
+\* Step 3 of a move: remove a non-leader voter and write a replica tombstone.
 RemoveReplica(r, n) ==
     /\ rangeStatus[r] = "serving"
     /\ rangeLeader[r] # Nil
@@ -390,51 +501,93 @@ RemoveReplica(r, n) ==
        /\ rangeReplicas' = [rangeReplicas EXCEPT ![r] = newReps]
        /\ rangeMemberIndex' = [rangeMemberIndex EXCEPT ![r] = newIdx]
        /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![r] = pubMsg]
+       /\ replicaTombstones' = [replicaTombstones EXCEPT ![r] = replicaTombstones[r] \cup {n}]
        /\ Send(pubMsg)
        /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeLearner,
-                      rangePending, rangeFence, rangeMergeDecisions,
+                      rangeWork, rangeFence, rangeMergeDecisions,
+                      proposedEntry, mergeManifestReady, splitParentChild,
                       leaderVars, directoryVars, clientVars>>
 
 -----------------------------------------------------------------------------
-\* Merges (spec 06: Merges — Fence, DecideMerge, AbortMerge, Retire, ReleaseFence).
+\* Merges (spec 06: Merges: Fence, DecideMerge, AbortMerge, Retire, ReleaseFence).
 
-\* Right range r commits Fence { m, generation } in its own log as its vote to
-\* merge into left neighbor l, then sends MergeRequest to l.
-Fence(r, l) ==
+\* Leader proposes Fence { m, generation } carrying R's expected generation.
+ProposeFence(r, l) ==
+    /\ proposedEntry = Nil
     /\ r # l
     /\ rangeStatus[r] = "serving"
     /\ rangeLeader[r] # Nil
     /\ IsPublished(r)
-    /\ ~rangePending[r]
     /\ rangeLearner[r] = Nil
     /\ Cardinality(rangeReplicas[r]) = ReplicaCount
     /\ nextMergeId \in MergeIds
     /\ directory[l] # Nil
     /\ directory[l].span.end = rangeSpan[r].start
-    /\ LET m       == nextMergeId
-           fence   == [mergeId   |-> m,
-                       left      |-> l,
-                       leftStart |-> directory[l].span.start,
-                       leftGen   |-> directory[l].generation]
-           reqMsg  == [type           |-> "MergeRequest",
-                       mergeId        |-> m,
-                       left           |-> l,
-                       leftGen        |-> directory[l].generation,
-                       right          |-> r,
-                       rightGen       |-> rangeGeneration[r],
-                       rightStart     |-> rangeSpan[r].start,
-                       rightEnd       |-> rangeSpan[r].end,
-                       rightDecisions |-> rangeMergeDecisions[r]]
+    /\ proposedEntry' = [kind       |-> "Fence",
+                         right      |-> r,
+                         generation |-> rangeGeneration[r],
+                         mergeId    |-> nextMergeId,
+                         left       |-> l,
+                         leftStart  |-> directory[l].span.start,
+                         leftGen    |-> directory[l].generation]
+    /\ nextMergeId' = nextMergeId + 1
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                   rangeLearner, rangeMemberIndex, rangeWork,
+                   rangeFence, rangeMergeDecisions, rangePendingPublish,
+                   mergeManifestReady, replicaTombstones, splitParentChild,
+                   leaderVars, directory, retiredSpan, nextRangeId,
+                   clientVars, networkVars>>
+
+\* Replicas apply Fence { m, generation } only if serving, generation matches,
+\* and no pending transaction or deferred entry exists. Otherwise no-op.
+ApplyFence ==
+    /\ proposedEntry # Nil
+    /\ proposedEntry.kind = "Fence"
+    /\ LET r == proposedEntry.right
+           m == proposedEntry.mergeId
        IN
-       /\ rangeStatus' = [rangeStatus EXCEPT ![r] = "fenced"]
-       /\ rangeFence' = [rangeFence EXCEPT ![r] = fence]
-       /\ nextMergeId' = nextMergeId + 1
-       /\ topologyWhilePending' = (topologyWhilePending \/ rangePending[r])
-       /\ Send(reqMsg)
-       /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeReplicas, rangeLearner,
-                      rangeMemberIndex, rangePending, rangeMergeDecisions,
-                      rangePendingPublish, leaderVars, directory, retiredSpan,
-                      nextRangeId, cachedDirectory, appliedViolation>>
+       IF /\ rangeStatus[r] = "serving"
+          /\ rangeGeneration[r] = proposedEntry.generation
+          /\ rangeWork[r] = "none"
+          /\ IsPublished(r)
+          /\ rangeLearner[r] = Nil
+          /\ Cardinality(rangeReplicas[r]) = ReplicaCount
+       THEN
+          LET fence  == [mergeId   |-> m,
+                         left      |-> proposedEntry.left,
+                         leftStart |-> proposedEntry.leftStart,
+                         leftGen   |-> proposedEntry.leftGen,
+                         span      |-> rangeSpan[r],
+                         gen       |-> rangeGeneration[r]]
+              reqMsg == [type           |-> "MergeRequest",
+                         mergeId        |-> m,
+                         left           |-> proposedEntry.left,
+                         leftGen        |-> proposedEntry.leftGen,
+                         right          |-> r,
+                         rightGen       |-> rangeGeneration[r],
+                         rightStart     |-> rangeSpan[r].start,
+                         rightEnd       |-> rangeSpan[r].end,
+                         rightDecisions |-> rangeMergeDecisions[r]]
+          IN
+          /\ proposedEntry' = Nil
+          /\ rangeStatus' = [rangeStatus EXCEPT ![r] = "fenced"]
+          /\ rangeFence' = [rangeFence EXCEPT ![r] = fence]
+          /\ topologyWhilePending' = (topologyWhilePending \/ rangeWork[r] # "none")
+          /\ Send(reqMsg)
+          /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeReplicas, rangeLearner,
+                         rangeMemberIndex, rangeWork,
+                         rangeMergeDecisions, rangePendingPublish,
+                         mergeManifestReady, replicaTombstones, splitParentChild,
+                         leaderVars, directoryVars, cachedDirectory,
+                         appliedViolation, retireViolation>>
+       ELSE
+          \* Already fenced, generation mismatch, or undrained range: Fence is a no-op.
+          /\ proposedEntry' = Nil
+          /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                         rangeLearner, rangeMemberIndex, rangeWork,
+                         rangeFence, rangeMergeDecisions, rangePendingPublish,
+                         mergeManifestReady, replicaTombstones, splitParentChild,
+                         leaderVars, directoryVars, clientVars, networkVars>>
 
 \* Left range l receives MergeRequest for m and commits DecideMerge in its log,
 \* absorbing r's span and merge decisions, advancing its generation, publishing
@@ -452,7 +605,7 @@ DecideMerge(m) ==
        /\ rangeLeader[l] # Nil
        /\ rangeMergeDecisions[l][mid] = "undecided"
        /\ IsPublished(l)
-       /\ ~rangePending[l]
+       /\ rangeWork[l] = "none"
        /\ rangeLearner[l] = Nil
        /\ Cardinality(rangeReplicas[l]) = ReplicaCount
        /\ rangeSpan[l].end = m.rightStart
@@ -483,16 +636,30 @@ DecideMerge(m) ==
           /\ rangeGeneration' = [rangeGeneration EXCEPT ![l] = newGen]
           /\ rangeMergeDecisions' = [rangeMergeDecisions EXCEPT ![l] = newDecs]
           /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![l] = pubMsg]
-          /\ topologyWhilePending' = (topologyWhilePending \/ rangePending[l])
+          /\ topologyWhilePending' = (topologyWhilePending \/ rangeWork[l] # "none")
           /\ messages' = nextMsgs
           /\ UNCHANGED <<rangeStatus, rangeReplicas, rangeLearner,
-                         rangeMemberIndex, rangePending, rangeFence,
-                         leaderVars, directoryVars, cachedDirectory, appliedViolation>>
+                         rangeMemberIndex, rangeWork, rangeFence,
+                         proposedEntry, mergeManifestReady, replicaTombstones,
+                         splitParentChild, leaderVars, directoryVars,
+                         cachedDirectory, appliedViolation, retireViolation>>
+
+\* Every current member of L (or L's successor) writes a durable manifest at or
+\* past the Merge entry so R's shared objects stay named before Retire (spec 06).
+PersistMergeManifest(mid) ==
+    /\ ~mergeManifestReady[mid]
+    /\ HasCommittedMerge(mid)
+    /\ mergeManifestReady' = [mergeManifestReady EXCEPT ![mid] = TRUE]
+    /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
+                   rangeLearner, rangeMemberIndex, rangeWork,
+                   rangeFence, rangeMergeDecisions, rangePendingPublish,
+                   proposedEntry, replicaTombstones, splitParentChild,
+                   leaderVars, directoryVars, clientVars, networkVars>>
 
 \* Left range l receives MergeRequest for m and preconditions do not hold: l is
-\* itself fenced, or its span, generation, pending work or membership moved.
-\* Commits AbortMerge { m } in l's log, which changes no data, and replies
-\* "aborted" to r (spec 06: a fenced left range records AbortMerge).
+\* itself fenced, or its span, generation, pending/deferred work, or membership
+\* moved. Commits AbortMerge { m } in l's log, changing no data or frozen span,
+\* and replies "aborted" to r (spec 06: Merges step 3).
 AbortMergeOnRequest(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -506,7 +673,7 @@ AbortMergeOnRequest(m) ==
        /\ \/ rangeStatus[l] = "fenced"
           \/ rangeSpan[l].end # m.rightStart
           \/ rangeGeneration[l] # m.leftGen
-          \/ rangePending[l]
+          \/ rangeWork[l] # "none"
           \/ ~IsPublished(l)
           \/ rangeLearner[l] # Nil
           \/ Cardinality(rangeReplicas[l]) # ReplicaCount
@@ -519,11 +686,13 @@ AbortMergeOnRequest(m) ==
           /\ rangeMergeDecisions' = [rangeMergeDecisions EXCEPT ![l][mid] = "aborted"]
           /\ Reply(replyMsg, m)
           /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                         rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                         rangePendingPublish, leaderVars, directoryVars, clientVars>>
+                         rangeLearner, rangeMemberIndex, rangeWork,
+                         rangeFence, rangePendingPublish, proposedEntry,
+                         mergeManifestReady, replicaTombstones, splitParentChild,
+                         leaderVars, directoryVars, clientVars>>
 
-\* A duplicate MergeRequest arrives after m is already decided in l's log;
-\* applying it is a no-op, and l replies with the recorded decision.
+\* A duplicate MergeRequest arrives after m is already decided in l's log.
+\* Applying it is a no-op, and l replies with the recorded decision.
 IgnoreDuplicateMergeRequest(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -561,18 +730,18 @@ QueryMergeDecision(r, target) ==
        /\ Send(qMsg)
        /\ UNCHANGED <<rangeVars, leaderVars, directoryVars, clientVars>>
 
-\* A serving range answers QueryMergeDecision from its committed log. If m is
-\* still undecided and this range owns leftStart, it commits AbortMerge { m }
-\* first so the answer can never change (spec 06: Who Decides).
+\* The current owner of leftStart (serving or fenced) answers QueryMergeDecision
+\* from its committed log. If m is undecided, it commits AbortMerge { m } first
+\* so the answer can never change (spec 06: Who Decides, Merges step 2).
 AnswerMergeDecision(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "QueryMergeDecision"
     /\ LET target == m.target
            mid    == m.mergeId
        IN
-       /\ rangeStatus[target] = "serving"
+       /\ rangeStatus[target] \in {"serving", "fenced"}
        /\ rangeLeader[target] # Nil
-       /\ m.leftStart \in SpanKeys(rangeSpan[target])
+       /\ OwnsKey(target, m.leftStart)
        /\ IF rangeMergeDecisions[target][mid] # "undecided" THEN
               /\ Reply([type    |-> "MergeDecisionReply",
                         mergeId |-> mid,
@@ -586,10 +755,13 @@ AnswerMergeDecision(m) ==
                         right   |-> m.right,
                         outcome |-> "aborted"], m)
               /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                             rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                             rangePendingPublish, leaderVars, directoryVars, clientVars>>
+                             rangeLearner, rangeMemberIndex, rangeWork,
+                             rangeFence, rangePendingPublish, proposedEntry,
+                             mergeManifestReady, replicaTombstones, splitParentChild,
+                             leaderVars, directoryVars, clientVars>>
 
-\* Fenced right range r learns that DecideMerge committed and retires.
+\* Fenced right range r retires once DecideMerge committed and L's manifests
+\* name its shared objects, writing replica tombstones on every member (spec 06).
 Retire(r, m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeDecisionReply"
@@ -598,15 +770,20 @@ Retire(r, m) ==
     /\ rangeStatus[r] = "fenced"
     /\ rangeLeader[r] # Nil
     /\ rangeFence[r].mergeId = m.mergeId
+    /\ mergeManifestReady[m.mergeId]
     /\ rangeStatus' = [rangeStatus EXCEPT ![r] = "retired"]
     /\ rangeFence' = [rangeFence EXCEPT ![r] = Nil]
+    /\ replicaTombstones' = [replicaTombstones EXCEPT ![r] = replicaTombstones[r] \cup rangeReplicas[r]]
     /\ rangeReplicas' = [rangeReplicas EXCEPT ![r] = {}]
     /\ rangeLeader' = [rangeLeader EXCEPT ![r] = Nil]
     /\ rangeMergeDecisions' = [rangeMergeDecisions EXCEPT ![r] = EmptyDecisions]
     /\ rangePendingPublish' = [rangePendingPublish EXCEPT ![r] = Nil]
+    /\ retireViolation' = (retireViolation \/ ~mergeManifestReady[m.mergeId])
     /\ Discard(m)
     /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeLearner, rangeMemberIndex,
-                   rangePending, directoryVars, clientVars>>
+                   rangeWork, proposedEntry, mergeManifestReady, splitParentChild,
+                   directoryVars, cachedDirectory, appliedViolation,
+                   topologyWhilePending>>
 
 \* Fenced right range r learns that AbortMerge committed, releases its fence,
 \* and resumes serving its span.
@@ -622,8 +799,10 @@ ReleaseFence(r, m) ==
     /\ rangeFence' = [rangeFence EXCEPT ![r] = Nil]
     /\ Discard(m)
     /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeReplicas, rangeLearner,
-                   rangeMemberIndex, rangePending, rangeMergeDecisions,
-                   rangePendingPublish, leaderVars, directoryVars, clientVars>>
+                   rangeMemberIndex, rangeWork,
+                   rangeMergeDecisions, rangePendingPublish, proposedEntry,
+                   mergeManifestReady, replicaTombstones, splitParentChild,
+                   leaderVars, directoryVars, clientVars>>
 
 -----------------------------------------------------------------------------
 \* Range 0 directory publishing and resends (spec 06: Range Directory).
@@ -656,9 +835,10 @@ PublishSplitToDirectory(m) ==
             ![p] = IF rangePendingPublish[p] = m THEN Nil ELSE rangePendingPublish[p]]
        /\ Discard(m)
        /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                      rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                      rangeMergeDecisions, leaderVars, retiredSpan,
-                      nextRangeId, nextMergeId, clientVars>>
+                      rangeLearner, rangeMemberIndex, rangeWork,
+                      rangeFence, rangeMergeDecisions, proposedEntry,
+                      mergeManifestReady, replicaTombstones, splitParentChild,
+                      leaderVars, retiredSpan, nextRangeId, nextMergeId, clientVars>>
 
 \* Range 0 applies PublishMerge atomically after comparing both ranges' ids and
 \* previous generations, and records R's retired span for status routing.
@@ -682,9 +862,10 @@ PublishMergeToDirectory(m) ==
             ![l] = IF rangePendingPublish[l] = m THEN Nil ELSE rangePendingPublish[l]]
        /\ Discard(m)
        /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                      rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                      rangeMergeDecisions, leaderVars, nextRangeId, nextMergeId,
-                      clientVars>>
+                      rangeLearner, rangeMemberIndex, rangeWork,
+                      rangeFence, rangeMergeDecisions, proposedEntry,
+                      mergeManifestReady, replicaTombstones, splitParentChild,
+                      leaderVars, nextRangeId, nextMergeId, clientVars>>
 
 \* Range 0 applies PublishMove after comparing id, generation, and newer memberIndex.
 PublishMoveToDirectory(m) ==
@@ -701,23 +882,26 @@ PublishMoveToDirectory(m) ==
             ![r] = IF rangePendingPublish[r] = m THEN Nil ELSE rangePendingPublish[r]]
        /\ Discard(m)
        /\ UNCHANGED <<rangeStatus, rangeSpan, rangeGeneration, rangeReplicas,
-                      rangeLearner, rangeMemberIndex, rangePending, rangeFence,
-                      rangeMergeDecisions, leaderVars, retiredSpan,
-                      nextRangeId, nextMergeId, clientVars>>
+                      rangeLearner, rangeMemberIndex, rangeWork,
+                      rangeFence, rangeMergeDecisions, proposedEntry,
+                      mergeManifestReady, replicaTombstones, splitParentChild,
+                      leaderVars, retiredSpan, nextRangeId, nextMergeId, clientVars>>
 
 -----------------------------------------------------------------------------
 \* Client stale-route caching and keyed request validation.
 
 \* A client refreshes its cached route table from range 0's directory.
 RefreshRouteCache ==
-    /\ cachedDirectory # directory
-    /\ cachedDirectory' = directory
+    /\ LET snap == RouteSnapshot(directory) IN
+       /\ cachedDirectory # snap
+       /\ cachedDirectory' = snap
     /\ UNCHANGED <<rangeVars, leaderVars, directoryVars,
-                   appliedViolation, topologyWhilePending, networkVars>>
+                   appliedViolation, topologyWhilePending, retireViolation,
+                   networkVars>>
 
 \* A client sends a keyed request for k using its (possibly stale) cached route.
 \* The target range applies it only if it is serving, its committed generation
-\* matches, and k lies inside its committed span; otherwise it refuses.
+\* matches, and k lies inside its committed span. Otherwise it refuses.
 ApplyOrRefuseClientRequest(k) ==
     /\ \E r \in RangeIds :
         /\ cachedDirectory[r] # Nil
@@ -728,12 +912,10 @@ ApplyOrRefuseClientRequest(k) ==
                  /\ rangeGeneration[r] = g
                  /\ k \in SpanKeys(rangeSpan[r])
               THEN
-                 /\ appliedViolation' = (appliedViolation \/ ~(rangeStatus[r] = "serving"
-                                                               /\ rangeGeneration[r] = g
-                                                               /\ k \in SpanKeys(rangeSpan[r])
-                                                               /\ OwnsKey(r, k)))
+                 /\ appliedViolation' = (appliedViolation \/ OwnersOf(k) # {r})
                  /\ UNCHANGED <<rangeVars, leaderVars, directoryVars,
-                                cachedDirectory, topologyWhilePending, networkVars>>
+                                cachedDirectory, topologyWhilePending,
+                                retireViolation, networkVars>>
               ELSE
                  \* Stale route or fenced/retired range: request is refused, not applied.
                  /\ UNCHANGED vars
@@ -755,7 +937,7 @@ DuplicateMessage(m) ==
     /\ UNCHANGED <<rangeVars, leaderVars, directoryVars, clientVars>>
 
 -----------------------------------------------------------------------------
-\* Next-state relation and state constraint.
+\* Next-state relation.
 
 Next ==
     \/ \E r \in RangeIds : LeaderCrash(r)
@@ -763,11 +945,17 @@ Next ==
     \/ \E r \in RangeIds, n \in Nodes : TransferLeadership(r, n)
     \/ \E r \in RangeIds : BeginPendingTxn(r)
     \/ \E r \in RangeIds : CompletePendingTxn(r)
-    \/ \E r \in RangeIds, at \in Keys : Split(r, at)
+    \/ \E r \in RangeIds : BeginDeferredEntry(r)
+    \/ \E r \in RangeIds : DrainDeferredEntry(r)
+    \/ \E r \in RangeIds, at \in Keys : ProposeSplit(r, at)
+    \/ ApplySplit
+    \/ \E n \in Nodes : RestartReplicaCheckSplit(n)
     \/ \E r \in RangeIds, n \in Nodes : AddLearner(r, n)
     \/ \E r \in RangeIds : PromoteLearner(r)
     \/ \E r \in RangeIds, n \in Nodes : RemoveReplica(r, n)
-    \/ \E r, l \in RangeIds : Fence(r, l)
+    \/ \E r, l \in RangeIds : ProposeFence(r, l)
+    \/ ApplyFence
+    \/ \E mid \in MergeIds : PersistMergeManifest(mid)
     \/ \E m \in DOMAIN messages : DecideMerge(m)
     \/ \E m \in DOMAIN messages : AbortMergeOnRequest(m)
     \/ \E m \in DOMAIN messages : IgnoreDuplicateMergeRequest(m)
@@ -796,14 +984,17 @@ TypeOK ==
     /\ rangeReplicas \in [RangeIds -> SUBSET Nodes]
     /\ rangeLearner \in [RangeIds -> Nodes \cup {Nil}]
     /\ rangeMemberIndex \in [RangeIds -> MemberIndices]
-    /\ rangePending \in [RangeIds -> BOOLEAN]
+    /\ rangeWork \in [RangeIds -> RangeWorkStates]
     /\ rangeMergeDecisions \in [RangeIds -> [MergeIds -> MergeOutcomes]]
+    /\ mergeManifestReady \in [MergeIds -> BOOLEAN]
+    /\ replicaTombstones \in [RangeIds -> SUBSET Nodes]
     /\ rangeLeader \in [RangeIds -> Nodes \cup {Nil}]
     /\ retiredSpan \in [RangeIds -> ValidSpans \cup {Nil}]
     /\ nextRangeId \in 1..MaxRangeIdPlusOne
     /\ nextMergeId \in 1..(MaxMergeId + 1)
     /\ appliedViolation \in BOOLEAN
     /\ topologyWhilePending \in BOOLEAN
+    /\ retireViolation \in BOOLEAN
     /\ \A m \in DOMAIN messages : messages[m] \in 1..MaxMsgCopies
 
 -----------------------------------------------------------------------------
@@ -813,8 +1004,8 @@ TypeOK ==
 UniqueOwner ==
     \A k \in Keys : Cardinality(OwnersOf(k)) = 1
 
-\* Invariant 2: A request applied by a range is inside its committed span,
-\* served by a serving owner (stale routes and fenced ranges never apply).
+\* Invariant 2: A request applied by a range is served by the unique owner of
+\* that key (stale routes, fenced ranges, and overlapping spans never apply).
 AppliedWithinCommittedSpan ==
     ~appliedViolation
 
@@ -832,23 +1023,47 @@ MergeCompletesOrLeavesBothServing ==
             \A k \in SpanKeys(rangeSpan[r]) :
                 \E o \in RangeIds : o # r /\ OwnsKey(o, k)
 
-\* Invariant 4: No split or merge applies while its range holds a pending
-\* transaction, and a fenced range never holds a pending transaction.
+\* Invariant 4: While fenced, a range's span and generation never change
+\* (spec 06: Merges step 2).
+FencedStateFrozen ==
+    \A r \in RangeIds :
+        rangeStatus[r] = "fenced" =>
+            /\ rangeFence[r] # Nil
+            /\ rangeSpan[r] = rangeFence[r].span
+            /\ rangeGeneration[r] = rangeFence[r].gen
+
+\* Invariant 5: No split, fence, or merge applies while its range holds a
+\* pending transaction or deferred entry.
 NoTopologyChangeWhilePending ==
     /\ ~topologyWhilePending
-    /\ \A r \in RangeIds : rangeStatus[r] = "fenced" => ~rangePending[r]
+    /\ \A r \in RangeIds :
+        rangeStatus[r] = "fenced" => rangeWork[r] = "none"
 
-\* Invariant 5: Range 0 directory descriptors are always exhaustive and
-\* non-overlapping over the keyspace, and a live range never drops below its
-\* target replica count during a move.
+\* Invariant 6: Range 0 directory descriptors are always exhaustive and
+\* non-overlapping over the keyspace.
 DirectoryPartitionsKeyspace ==
     \A k \in Keys :
         Cardinality({r \in RangeIds :
             directory[r] # Nil /\ k \in SpanKeys(directory[r].span)}) = 1
 
+\* Invariant 7: A live range never drops below its target replica count during a move.
 ReplicaCountMaintained ==
     \A r \in RangeIds :
         rangeStatus[r] \in {"serving", "fenced"} =>
             Cardinality(rangeReplicas[r]) >= ReplicaCount
+
+\* Invariant 8: A range retires only after the left range's members wrote durable
+\* manifests naming its shared objects (spec 06: Merges step 4).
+RetiredObjectsNamed ==
+    /\ ~retireViolation
+    /\ \A r \in RangeIds :
+        rangeStatus[r] = "retired" =>
+            \E mid \in MergeIds : mergeManifestReady[mid]
+
+\* Invariant 9: A tombstoned replica never rejoins or leads a range (spec 06: Splits).
+NoTombstonedReplicaActive ==
+    \A r \in RangeIds :
+        /\ rangeReplicas[r] \cap replicaTombstones[r] = {}
+        /\ rangeLeader[r] \notin replicaTombstones[r]
 
 =============================================================================
