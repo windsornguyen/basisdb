@@ -121,9 +121,12 @@ impl LogFile {
 
 impl Read for LogFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = self.len()?.saturating_sub(self.position).min(buf.len() as u64);
-        let len = usize::try_from(len).map_err(io::Error::other)?;
-        self.read_exact_at(&mut buf[..len], self.position)?;
+        let len = self.file.file().read_at(buf, self.physical(self.position)?)?;
+        if let Some(cipher) = &self.cipher
+            && buf[..len].iter().any(|&byte| byte != 0)
+        {
+            cipher.apply(self.position, &mut buf[..len]).map_err(io::Error::other)?;
+        }
         self.position += len as u64;
         Ok(len)
     }
@@ -131,15 +134,19 @@ impl Read for LogFile {
 
 impl Write for LogFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut bytes = buf.to_vec();
-        if let Some(cipher) = &self.cipher {
-            cipher.apply(self.position, &mut bytes).map_err(io::Error::other)?;
-        }
+        let mut encrypted;
+        let bytes = if let Some(cipher) = &self.cipher {
+            encrypted = buf.to_vec();
+            cipher.apply(self.position, &mut encrypted).map_err(io::Error::other)?;
+            encrypted.as_slice()
+        } else {
+            buf
+        };
         let next = self
             .position
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| io::Error::other(Error::Offset))?;
-        self.file.file().write_all_at(&bytes, self.physical(self.position)?)?;
+        self.file.file().write_all_at(bytes, self.physical(self.position)?)?;
         self.position = next;
         Ok(bytes.len())
     }

@@ -62,7 +62,10 @@ impl Reader {
 
     /// Read at a logical offset without changing the sequential position.
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let len = self.len.saturating_sub(offset).min(buf.len() as u64);
+        let mut len = self.len.saturating_sub(offset).min(buf.len() as u64);
+        if self.encrypted.is_some() {
+            len = len.min(1 << 20);
+        }
         let len = usize::try_from(len).map_err(io::Error::other)?;
         if len == 0 {
             return Ok(0);
@@ -83,11 +86,18 @@ impl Reader {
 
     /// Read a complete extent, rejecting reads past the logical end.
     pub fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        if self.read_at(buf, offset)? != buf.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "encrypted file extent is truncated",
-            ));
+        let mut read = 0;
+        while read < buf.len() {
+            let at =
+                offset.checked_add(read as u64).ok_or_else(|| io::Error::other(Error::Offset))?;
+            let len = self.read_at(&mut buf[read..], at)?;
+            if len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "encrypted file extent is truncated",
+                ));
+            }
+            read += len;
         }
         Ok(())
     }
@@ -96,6 +106,21 @@ impl Reader {
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let len = self.read_at(buf, self.position)?;
+        self.position += len as u64;
+        Ok(len)
+    }
+
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+        let len =
+            usize::try_from(self.len.saturating_sub(self.position)).map_err(io::Error::other)?;
+        let start = buf.len();
+        let end = start.checked_add(len).ok_or_else(|| io::Error::other(Error::Offset))?;
+        buf.try_reserve(len).map_err(io::Error::other)?;
+        buf.resize(end, 0);
+        if let Err(error) = self.read_exact_at(&mut buf[start..], self.position) {
+            buf.truncate(start);
+            return Err(error);
+        }
         self.position += len as u64;
         Ok(len)
     }
@@ -125,7 +150,7 @@ mod tests {
         let path = dir.path().join("file");
         let key = ClusterKey::from_bytes(&[3; 32]).unwrap();
         let (cipher, header) = FileCipher::create(&key).unwrap();
-        let plain = vec![31; 12_345];
+        let plain = vec![31; 2_000_017];
         let mut encoder = Encoder::new(cipher);
         let mut raw = header.to_vec();
         raw.extend(encoder.push(&plain).unwrap());
@@ -143,6 +168,10 @@ mod tests {
         let mut bytes = [0; 4099];
         reader.read_exact_at(&mut bytes, 4095).unwrap();
         assert_eq!(bytes.as_slice(), &plain[4095..8194]);
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut all = vec![1, 2, 3];
+        assert_eq!(reader.read_to_end(&mut all).unwrap(), plain.len());
+        assert_eq!(all[3..], plain);
         fs_err::write(&path, &plain).unwrap();
         assert!(Reader::open(&path, Some(&key)).is_err());
         assert_eq!(Reader::open(&path, None).unwrap().len(), plain.len() as u64);
