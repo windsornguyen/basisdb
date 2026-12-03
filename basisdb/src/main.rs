@@ -7,6 +7,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod config;
+mod data;
 
 use std::path::PathBuf;
 
@@ -17,7 +18,13 @@ use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Debug, Parser)]
-#[command(name = "bdb", author, version, about = "BasisDB database node", propagate_version = true)]
+#[command(
+    name = "bdb",
+    author,
+    version,
+    about = "Run, inspect and query BasisDB",
+    propagate_version = true
+)]
 struct Cli {
     /// Increase logging verbosity (`-vv` enables trace-level logs).
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -34,6 +41,26 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List SQL tables and document tables on the node.
+    Tables(data::ReadOptions),
+    /// Show a table's SQL columns and types.
+    Describe {
+        /// Exact table name.
+        name: String,
+        #[command(flatten)]
+        read: data::ReadOptions,
+    },
+    /// Read a bounded set of rows from a table.
+    Rows {
+        /// Exact table name.
+        name: String,
+        /// Maximum rows to read.
+        #[arg(long, default_value_t = basisdb_sql::catalog::DEFAULT_ROW_LIMIT,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(basisdb_sql::catalog::MAX_ROW_LIMIT)))]
+        limit: u32,
+        #[command(flatten)]
+        read: data::ReadOptions,
+    },
     /// Boot the BasisDB node using a configuration file.
     #[command(after_help = "Example:\n  bdb start --config examples/single-node.toml")]
     Start {
@@ -131,6 +158,9 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
+        Command::Tables(read) => read.tables().await?,
+        Command::Describe { name, read } => read.describe(&name).await?,
+        Command::Rows { name, limit, read } => read.rows(&name, limit).await?,
         Command::Start { config } => {
             let node_config = config::load_node_config(&config)?;
             tracing::info!(path = %config.display(), "booting node");
@@ -247,6 +277,7 @@ fn init_tracing(verbosity: u8, color_enabled: bool) -> Result<()> {
     };
 
     let fmt_layer = fmt::layer()
+        .with_writer(std::io::stderr)
         .with_target(verbosity > 0)
         .with_ansi(color_enabled)
         .with_timer(fmt::time::UtcTime::rfc_3339());
