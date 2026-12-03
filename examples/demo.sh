@@ -11,7 +11,7 @@
 # mid-stream, and ask the new leader the same queries. The script fails unless
 # both answers are identical and the second table holds every event the
 # client sent exactly once. Run it by hand from any directory on Linux. It
-# needs curl, jq, psql, awk and GNU split.
+# needs cURL, jq, psql, awk and GNU split.
 #
 #   BDB                 A bdb binary to run. Without it the script builds one
 #                       from this checkout with cargo.
@@ -274,7 +274,7 @@ ingest_second() {
 }
 
 # Fail early when a tool the demo needs is missing.
-require curl "install curl"
+require curl "install cURL"
 require jq "install jq"
 require psql "install the PostgreSQL client"
 require awk "install awk"

@@ -70,7 +70,7 @@ stored bytes, compaction watermarks and snapshots. In token mode, set
 
 ## Repeat a read outside the console
 
-Expand **API request** on a table, record, or cluster. **Copy as curl** copies
+Expand **API request** on a table, record, or cluster. **Copy as cURL** copies
 the command. **Copy for agent** adds what the request reads and how to check
 the response. In the SQL editor, **Copy for agent** includes a `psql` command
 for the current draft when SQL is enabled. Review the SQL before running it.
