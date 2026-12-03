@@ -1,0 +1,7 @@
+[build]
+# One cache home for every checkout, and the path hash keeps concurrent worktrees from sharing mutable state.
+build-dir = "{cargo-cache-home}/build/basisdb/{workspace-path-hash}"
+
+[cache]
+# Prune Cargo's registry and Git caches on every eligible command so they do not grow without bound.
+auto-clean-frequency = "always"

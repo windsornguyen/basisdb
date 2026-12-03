@@ -30,7 +30,7 @@ pub trait Source {
 
 impl<R: rand::Rng> Source for R {
     fn below(&mut self, n: usize) -> usize {
-        self.gen_range(0..n)
+        rand::RngExt::random_range(self, 0..n)
     }
 }
 

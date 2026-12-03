@@ -28,7 +28,7 @@ basisdb-sql = { workspace = true }
 connectrpc = { workspace = true, features = ["axum", "client-tls"] }
 fs-err = { workspace = true }
 futures-util = { workspace = true }
-getrandom = { version = "0.3.4", features = ["std"] }
+getrandom = { version = "0.4", features = ["std"] }
 hmac = { workspace = true }
 http-body-util = { workspace = true }
 object_store = { workspace = true, features = ["aws"] }
