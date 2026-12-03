@@ -439,3 +439,39 @@ The Go client accepts a configured `http.Client` through `NewWithHTTPClient`.
 Set its transport's `tls.Config.RootCAs` and `tls.Config.Certificates` to verify
 node certificates and present the client identity. The constructor preserves
 HTTP client settings and adds bearer authentication to RPCs and watches.
+
+## Encryption at rest
+
+Before starting a new cluster, generate one raw 32-byte key and make it
+available to every node through a mounted secret or a restricted key file:
+
+```sh
+openssl rand -out cluster.key 32
+chmod 600 cluster.key
+```
+
+```toml
+[encryption]
+key_file = "cluster.key"
+```
+
+The key path resolves relative to the configuration file. Keep the key outside
+both `storage.data_dir` and `storage.run_store_dir`, on storage separate from
+the database volumes. Keep the key available when restoring encrypted backups.
+
+This setting encrypts WAL segments, snapshots, sorted runs, manifests,
+columnar segments, catalogs, snapshot collection roots, and rollback-mode
+incarnation objects. Each file receives a fresh data key wrapped by the cluster
+key. File contents use AES-256-CTR; reads decrypt only the requested frames.
+Checksums detect accidental corruption. Filenames and file sizes remain visible.
+
+Enable encryption before writing any data. Existing plaintext directories
+require migration to new encrypted directories. Encrypted directories reject
+missing or incorrect keys before boot. Keys load at startup; live key rotation,
+plaintext migration, and external KMS providers are not implemented.
+
+The threat model assumes attackers can copy persisted data but cannot modify
+raw files or startup configuration, read process memory, or obtain encryption
+keys. It does not promise authentication against deliberate storage tampering
+or malicious rollback. The key source, swap, core dumps, and diagnostic logs
+need separate protection under the same assumptions.
