@@ -13,7 +13,7 @@
 use std::fmt;
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as SyncRwLock};
 
 use basisdb_mvcc::KeyRange;
 use basisdb_proto::generated::basisdb::kv::v1::CrossRange;
@@ -25,6 +25,7 @@ use tracing::info;
 
 use crate::command::KvState;
 use crate::config::{NodeConfig, RAFT_DIR, RANGES_DIR};
+use crate::directory::{Descriptor, Directory, DirectoryError, RouteHint};
 use crate::incarnation::digest;
 use crate::metrics::Metrics;
 use crate::runtime::{RaftRuntime, RuntimeError};
@@ -39,6 +40,8 @@ const CROSS_RANGE_TYPE: &str = "basisdb.kv.v1.CrossRange";
 #[serde(transparent)]
 pub(crate) struct RangeId(pub(crate) u64);
 
+pub(crate) const META_RANGE: RangeId = RangeId(0);
+
 impl fmt::Display for RangeId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
@@ -46,7 +49,7 @@ impl fmt::Display for RangeId {
 }
 
 /// The keys `[start, end)` one range holds. The last range has no end.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Span {
     pub(crate) start: Vec<u8>,
     pub(crate) end: Option<Vec<u8>>,
@@ -81,6 +84,8 @@ pub(crate) enum RangeError {
     LegacyLayout { data_dir: std::path::PathBuf },
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
+    #[error(transparent)]
+    Directory(#[from] DirectoryError),
 }
 
 /// One range's runtime and the state it applies to.
@@ -96,6 +101,9 @@ pub(crate) struct Range {
 pub(crate) struct Ranges {
     /// In key order, the first starting at the empty key.
     hosted: Vec<Range>,
+    bootstrap: Directory,
+    directory: SyncRwLock<Option<Directory>>,
+    meta: Option<Range>,
     transport: Arc<PeerTransport>,
     metrics: Arc<Metrics>,
 }
@@ -105,7 +113,16 @@ impl Ranges {
     /// member that one boot decision names from all their stored states.
     /// Nothing votes or acks before this returns.
     pub(crate) async fn open(config: &NodeConfig) -> Result<Self, RangeError> {
+        Self::open_ranges(config, false).await
+    }
+
+    async fn open_ranges(config: &NodeConfig, with_meta: bool) -> Result<Self, RangeError> {
         let spans = spans(&config.split_keys)?;
+        let bootstrap = Directory::new(spans.iter().map(|(id, span)| Descriptor {
+            id: *id,
+            generation: 1,
+            span: span.clone(),
+        }))?;
         let data_dir = Path::new(config.storage.data_dir.as_str());
         if data_dir.join(RAFT_DIR).exists() {
             return Err(RangeError::LegacyLayout { data_dir: data_dir.to_path_buf() });
@@ -117,10 +134,17 @@ impl Ranges {
             config.tls.as_ref().map(|tls| tls.node_client.clone()),
         ));
         let metrics = Arc::new(Metrics::new());
-        let states = spans
+        let mut states = spans
             .iter()
             .map(|(id, _)| RaftRuntime::stored_state(&config.for_range(*id)))
             .collect::<Result<Vec<_>, _>>()?;
+        let meta_config = with_meta.then(|| config.for_range(META_RANGE));
+        // A disk predating the metadata group vouched for just its data ranges.
+        if let Some(meta) = &meta_config
+            && meta.raft_dir().exists()
+        {
+            states.push(RaftRuntime::stored_state(meta)?);
+        }
         let boot =
             config.durability.boot(config.slot, &states).await.map_err(RuntimeError::from)?;
         let mut ranges = Vec::with_capacity(spans.len());
@@ -128,14 +152,58 @@ impl Ranges {
             let range_config = config.for_range(id);
             ranges.push(open_range(range_config, id, span, &transport, &metrics, boot).await?);
         }
-        Ok(Self { hosted: ranges, transport, metrics })
+        let meta = match meta_config {
+            Some(config) => Some(
+                open_range(
+                    config,
+                    META_RANGE,
+                    Span { start: Vec::new(), end: None },
+                    &transport,
+                    &metrics,
+                    boot,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        let directory = SyncRwLock::new(meta.is_none().then(|| bootstrap.clone()));
+        Ok(Self { hosted: ranges, bootstrap, directory, meta, transport, metrics })
+    }
+
+    pub(crate) fn meta(&self) -> Option<&Range> {
+        self.meta.as_ref()
+    }
+
+    pub(crate) fn bootstrap(&self) -> &Directory {
+        &self.bootstrap
+    }
+
+    pub(crate) fn install_directory(&self, directory: Directory) -> Result<(), ConnectError> {
+        if !directory
+            .descriptors()
+            .map(|d| (d.id, &d.span))
+            .eq(self.hosted.iter().map(|range| (range.id, &range.span)))
+        {
+            return Err(ConnectError::failed_precondition(
+                "local data ranges differ from the committed range directory",
+            ));
+        }
+        *self
+            .directory
+            .write()
+            .map_err(|_| ConnectError::internal("range directory lock failed"))? = Some(directory);
+        Ok(())
+    }
+
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Range> {
+        self.iter().chain(self.meta.iter())
     }
 
     /// Persist every range's Raft state and vouch for all of it at once in the
     /// incarnation counter, so the next boot resumes every range or none.
     pub(crate) async fn shutdown(&self, config: &NodeConfig) -> Result<(), RuntimeError> {
         let mut states = Vec::with_capacity(self.hosted.len());
-        for range in &self.hosted {
+        for range in self.all() {
             states.push(range.runtime.flush().await?);
         }
         let member = self.first().runtime.member();
@@ -162,7 +230,7 @@ impl Ranges {
     }
 
     pub(crate) fn get(&self, id: RangeId) -> Option<&Range> {
-        self.hosted.iter().find(|range| range.id == id)
+        self.all().find(|range| range.id == id)
     }
 
     /// The range a call names by id, where 0, protobuf's default, is the first.
@@ -174,10 +242,43 @@ impl Ranges {
             .ok_or_else(|| ConnectError::not_found(format!("this node hosts no range {id}")))
     }
 
-    pub(crate) fn for_key(&self, key: &[u8]) -> &Range {
-        let holder = self.hosted.iter().rposition(|range| range.span.start.as_slice() <= key);
-        // The first range starts at the empty key, which every key follows.
-        &self.hosted[holder.unwrap_or(0)]
+    pub(crate) fn for_key(&self, key: &[u8]) -> Result<&Range, ConnectError> {
+        let id = self.with_descriptor(key, |descriptor| Ok(descriptor.id))?;
+        self.get(id)
+            .ok_or_else(|| ConnectError::unavailable("this node does not host the owning range"))
+    }
+
+    fn with_descriptor<T>(
+        &self,
+        key: &[u8],
+        use_descriptor: impl FnOnce(&Descriptor) -> Result<T, ConnectError>,
+    ) -> Result<T, ConnectError> {
+        let directory = self
+            .directory
+            .read()
+            .map_err(|_| ConnectError::internal("range directory lock failed"))?;
+        let directory = directory
+            .as_ref()
+            .ok_or_else(|| ConnectError::unavailable("range directory is not ready"))?;
+        let descriptor = directory
+            .lookup(key)
+            .ok_or_else(|| ConnectError::internal("no descriptor covers the key"))?;
+        use_descriptor(descriptor)
+    }
+
+    pub(crate) fn check_route(
+        &self,
+        range: &Range,
+        hint: Option<RouteHint>,
+    ) -> Result<(), ConnectError> {
+        match hint {
+            Some(hint) => self.with_descriptor(&range.span.start, |current| hint.check(current)),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn generation(&self, range: &Range) -> u64 {
+        self.with_descriptor(&range.span.start, |d| Ok(d.generation)).unwrap_or(0)
     }
 
     /// The one range holding every key of `range`, or a typed refusal naming the ranges it spans.
@@ -186,7 +287,7 @@ impl Ranges {
             Bound::Included(key) | Bound::Excluded(key) => key,
             Bound::Unbounded => &[],
         };
-        let holder = self.for_key(start);
+        let holder = self.for_key(start)?;
         if holder.span.covers(range) {
             return Ok(holder);
         }
@@ -284,7 +385,7 @@ impl Ranges {
     pub(crate) async fn open_first(
         config: &NodeConfig,
     ) -> Result<(Arc<Self>, Arc<RaftRuntime>, Arc<RwLock<KvState>>), RangeError> {
-        let ranges = Arc::new(Self::open(config).await?);
+        let ranges = Arc::new(Self::open_ranges(config, false).await?);
         let first = ranges.first();
         let (runtime, state) = (first.runtime.clone(), first.state.clone());
         Ok((ranges, runtime, state))
