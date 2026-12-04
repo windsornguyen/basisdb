@@ -59,8 +59,9 @@ ones before it.
 `Set` appends a tag to core `Value`
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#values)), supporting
 `Equal` and `NotEqual` and refusing ordering compares like `List` and `Map`.
-Empty sets return `ValidationException`, and a `DELETE` update removing the
-last element deletes the attribute. Empty `S` and `B` values are allowed in
+Empty sets or input sets with duplicate elements (after `N` normalization)
+return `ValidationException`, and a `DELETE` update removing the last element
+deletes the attribute. Empty `S` and `B` values are allowed in
 non-key attributes and refused in primary and index key attributes with
 `ValidationException`. Out-of-range numbers, `NaN`, infinities and malformed
 input return `ValidationException`.
@@ -73,7 +74,7 @@ input return `ValidationException`.
   skips sparse `kv` and TTL indexes. SQL adds one `JSONB` column, `data`,
   holding the non-key attributes, and refuses binding with SQLSTATE `0A000` if
   a primary key column is named `data`. Inside `data`, `SS` and `NS` read as
-  sorted JSON arrays, and projecting `data` on an item with a `B` or `BS`
+  sorted JSON arrays, and reading `data` on an item with a `B` or `BS`
   value anywhere inside `data` (including nested inside `L` or `M`) returns
   SQLSTATE `0A000`. Document and analytical dialects read `kv` items through
   the same core values.
@@ -88,7 +89,7 @@ input return `ValidationException`.
   `02`, `bytes` and `uuid` tag `04`), hitting SQL's exact row keys. Any other
   `table` key shape, a `documents` dataset without fixed `S`/`N`/`B` keys or
   holding a top-level `List`, non-finite or out-of-range `Float` or
-  out-of-range `Decimal` returns `ValidationException`.
+  over-precision or out-of-range `Decimal` returns `ValidationException`.
 - **Shared dataset-write path.** Every insert, update or delete lowers through
   the shared dataset-write path
   ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
@@ -97,9 +98,15 @@ input return `ValidationException`.
   adds the unique-index absence, referenced-parent version and
   referencing-child range compares of [16-sql.md](16-sql.md#transactions), and
   maintains its indexes, refusing violations with `ValidationException`.
-  Writing to a `kv` dataset from any dialect enforces its primary and index key
-  scalar types, non-empty `S`/`B` keys and 400 KiB item limit, and maintains
-  its sparse LSI, GSI and TTL index entries. `DeleteTable`, `UpdateTable` and
+  Writing to a `kv` dataset from any dialect requires a top-level item `Map`
+  (in SQL, a non-null `JSONB` object `data` without primary-key column names,
+  merged with non-null primary-key columns) and normalizes every `Int`, finite
+  `Float` and `Decimal` value in the item to canonical DynamoDB `Decimal`
+  within `N`'s precision and range, refusing non-finite, over-precision or
+  out-of-range numbers and empty or duplicate `Set`s. It enforces the dataset's
+  required primary key and present index key scalar types, non-empty `S`/`B`
+  keys, 1,280-byte encoded key cap and 400 KiB item limit, and maintains its
+  sparse LSI, GSI and TTL index entries. `DeleteTable`, `UpdateTable` and
   `UpdateTimeToLive` refuse datasets whose `kind` is not `"kv"` with
   `ValidationException`. A raw key-value write overlapping the catalog or any
   dataset prefix is refused.
@@ -140,8 +147,8 @@ evaluates `UpdateExpression` in its logical level, so no operation uses
 | Operation | Class | Compares, besides the catalog entry and description | Writes |
 |---|---|---|---|
 | `CreateTable` | `Read-dependent write` | Schema entry exists at the version read, catalog entry does not exist and `t/<tenant>/next` is unchanged | Incremented `t/<tenant>/next`, catalog entry and description |
-| `DeleteTable` | `Delete` | Dataset `kind` is `"kv"` | Deletes catalog entry and range-deletes rows and indexes (deletes description when no stream is active, or retains the stream descriptor in `DISABLED` status for 24 hours) |
-| `UpdateTable` | `Read-dependent write` | Dataset `kind` is `"kv"`, description unchanged at each lifecycle step, and during GSI backfill each scanned base row at the version read | Updated description across lifecycle steps, backfilled GSI entries on create, and range-delete of `t/<tenant>/d/<id>/i/<index_id>/` on GSI delete |
+| `DeleteTable` | `Read-dependent write` | Dataset `kind` is `"kv"` and no table transition is active | Deletes catalog entry and range-deletes rows and non-marker indexes (deletes description and any marker index when no `ENABLED` or unexpired `DISABLED` stream remains, or transitions any active stream to `DISABLED` and retains the description and TTL-marker index until every `DISABLED` stream descriptor expires 24 hours after disable) |
+| `UpdateTable` | `Read-dependent write` | Dataset `kind` is `"kv"`, description unchanged at each lifecycle step, and during GSI backfill each scanned base row at the version read | Updated description across lifecycle steps (including opening a new stream or closing an active stream to `DISABLED` for 24 hours), backfilled GSI entries on create, and range-delete of `t/<tenant>/d/<id>/i/<index_id>/` on GSI delete |
 | `UpdateTimeToLive` | `Read-dependent write` | Dataset `kind` is `"kv"`, description unchanged at each lifecycle step, and on enable each scanned base row at the version read | Updated description across lifecycle steps and backfilled TTL entries on enable, or updated description and range-delete of `t/<tenant>/d/<id>/i/<ttl_index_id>/` on disable |
 | `DescribeTable`, `DescribeTimeToLive`, `GetShardIterator` | `Point read` | None | None |
 | `ListTables`, `ListStreams`, `DescribeStream` | `Range read` | None | None |
@@ -154,17 +161,23 @@ evaluates `UpdateExpression` in its logical level, so no operation uses
 | `BatchWriteItem` (`PutRequest`) | `Replace` | Per item as unconditional `PutItem`, after up-front validation of all tables and items | Per item as unconditional `PutItem` |
 | `BatchWriteItem` (`DeleteRequest`) | `Delete` | Per item as unconditional `DeleteItem`, after up-front validation of all tables and items | Per item as unconditional `DeleteItem` |
 | `TransactWriteItems` | `Read-dependent write` | Every touched table's catalog entry and description, every `ConditionCheck`, `Put`, `Update` and `Delete` row key at the version read (absent included), foreign-dataset unique-index and parent/child foreign-key compares, and `ClientRequestToken` when supplied | Every changed `Put` and `Update` row, every present `Delete` row's delete, added, updated and vacated index entries, and the leased `ClientRequestToken` record |
-| TTL sweeper delete | `Delete` | Expired row key at the version read | Deletes row and its index and TTL entries, and writes a TTL-delete marker when a stream is active |
+| TTL sweeper delete | `Read-dependent write` | Expired row key at the version read | Deletes row and its index and TTL entries, and writes a TTL-delete marker when a stream is active |
 
 A write whose `ConditionExpression` fails at its snapshot writes nothing and
 returns `ConditionalCheckFailedException` (or `TransactionCanceledException`),
 carrying the item read when `ReturnValuesOnConditionCheckFailure: ALL_OLD` is
-set. Secondary indexes are sparse: an item missing an index key attribute
-writes no entry for that index, and a wrong scalar type for a declared index
-key attribute returns `ValidationException`. Online GSI creation in
-`UpdateTable` and TTL index creation in `UpdateTimeToLive` follow
-[11-indexes-schema.md](11-indexes-schema.md#online-backfill). They fence
-foreground writers by rewriting the description at each lifecycle step
+set. Secondary indexes are sparse: an item projects into an index only when
+every key attribute of that index is present with its declared scalar type,
+non-empty `S`/`B` bytes and an encoded index tuple of at most 1,280 bytes.
+Foreground writes reject a resulting item that violates any declared index's
+key type, non-emptiness or 1,280-byte tuple cap (`ValidationException`, or
+`TransactionCanceledException` `ValidationError` in `TransactWriteItems`).
+Deletes and overwrites treat pre-existing violating items as having no prior
+entry in that index. Online GSI creation in `UpdateTable` and TTL index
+creation in `UpdateTimeToLive` follow
+[11-indexes-schema.md](11-indexes-schema.md#online-backfill), skipping
+pre-existing items that do not qualify for the index. They fence foreground
+writers by rewriting the description at each lifecycle step
 ([16-sql.md](16-sql.md#statements)) and compare each scanned base row at the
 version read when writing backfill entries, so concurrent updates or deletes
 with elided index tombstones
@@ -173,13 +186,13 @@ with elided index tombstones
 | Outcome | DynamoDB error | HTTP |
 |---|---|---|
 | Single-item `ConditionExpression` fails | `ConditionalCheckFailedException` | 400 |
-| `TransactWriteItems` fails a condition or loses retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
+| `TransactWriteItems` fails a condition, an action's item-level validation against the stored item (path or type mismatch, update over 400 KiB or index-key violation) or retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
 | Single-item write loses serialization retries at deadline | `TransactionConflictException` | 400 |
 | Concurrent request with the same `ClientRequestToken` is in flight | `TransactionInProgressException` | 400 |
 | Repeated `ClientRequestToken` carries different parameters | `IdempotentParameterMismatchException` | 400 |
 | Table or stream does not exist, or `UpdateTable` deletes a missing GSI | `ResourceNotFoundException` | 400 |
 | `CreateTable` names a taken table, or a table transition is active | `ResourceInUseException` | 400 |
-| Invalid expression, type, key, missing `IndexName` on `Query` or `Scan`, duplicate batch/transaction key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
+| Invalid expression, type, key, unknown `IndexName` on `Query` or `Scan`, duplicate batch or `TransactWriteItems` key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
 | Operation outside the core | `UnknownOperationException` | 400 |
 | Transaction exceeds one log entry before intents land | `LimitExceededException` | 400 |
 | Stream position fell below retention | `TrimmedDataAccessException` | 400 |
@@ -215,38 +228,56 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   primary key plus the index key on an index scan.
 - **TTL.** Enabling TTL in `UpdateTimeToLive` creates and backfills
   `t/<tenant>/d/<id>/i/<ttl_index_id>/<ttl_seconds>/<base_pk>[/<base_sk>]`
-  (with `<ttl_seconds>` encoded as `Int` epoch seconds, tag `01`) through the
-  fenced online backfill lifecycle of
-  [11-indexes-schema.md](11-indexes-schema.md#online-backfill), indexing
-  pre-existing and newly written items that carry a valid `N` TTL attribute in
-  DynamoDB's expiration window. Disabling TTL removes the TTL index from the
-  description and range-deletes `t/<tenant>/d/<id>/i/<ttl_index_id>/`. Enabling
-  when already enabled or disabling when already disabled returns
-  `ValidationException`. Once the TTL index is `Readable`, a sweeper scans
-  entries with `ttl_seconds <= floor(now().earliest / 1_000_000)` and deletes
-  each item in a transaction comparing the catalog entry, table description and
-  row key at the versions read, so concurrent updates or TTL disables cancel
-  the sweep and bounded time
-  ([02-timestamps.md](02-timestamps.md#provider-contract)) never deletes an
-  item early. Reads see expired items until the sweeper commits their delete.
-- **Streams.** Enabling a stream attaches a BasisDB change feed
-  ([01-mvcc.md](01-mvcc.md#change-streams)) to `t/<tenant>/d/<id>/r/` with a
-  rolling 24-hour protected-timestamp window
-  ([01-mvcc.md](01-mvcc.md#garbage-collection)). Each range covering the prefix
-  is one shard. A split closes the parent shard and opens two child shards
-  naming `ParentShardId`, and ranges covering an active stream prefix do not
-  merge so every child shard has at most one parent. Sequence numbers encode
-  `(revision, key_ordinal)` in fixed-width decimal. `INSERT`, `MODIFY` and
-  `REMOVE` records read the version at `revision` and the prior visible version
-  below `revision` per `StreamViewType`, omitting no-op versions, tombstones
-  with no prior visible item and `DeleteTable` range-delete events. When a
-  stream is active, each TTL sweeper delete writes a marker key in the same
-  transaction (under a reserved dataset index id, pruned past 24 hours) so the
-  stream reader attaches the TTL service `userIdentity` only to sweeper
-  deletes. `DeleteTable` on a table with an active stream retains the stream
-  descriptor in `DISABLED` status for 24 hours before deleting it,
-  range-deletes rows and indexes, and emits a `delete-range` event that closes
-  every open shard at that revision without emitting `REMOVE` records.
+  (with `<ttl_seconds>` set to `ceil(ttl)` as `Int` epoch seconds, tag `01`)
+  through the fenced online backfill lifecycle of
+  [11-indexes-schema.md](11-indexes-schema.md#online-backfill). The TTL index
+  indexes pre-existing and newly written items whose TTL attribute is a
+  `Decimal` `N` with `0 <= ttl` and `ceil(ttl) <= i64::MAX` (larger future `N`
+  values never expire before `Revision`'s 2112 ceiling and omit the index
+  entry). Disabling TTL removes the TTL index from the description and
+  range-deletes `t/<tenant>/d/<id>/i/<ttl_index_id>/`. Enabling when already
+  enabled or disabling when already disabled returns `ValidationException`.
+  Once the TTL index is `Readable`, a sweeper scans entries above the 5-year
+  past cutoff with `ttl_seconds <= floor((now().earliest - 1) / 1_000_000)` and
+  deletes each item still within 5 years of `now()` in a transaction comparing
+  the catalog entry, table description and row key at the versions read.
+  Concurrent updates or TTL disables therefore cancel the sweep, and bounded
+  time ([02-timestamps.md](02-timestamps.md#provider-contract)) never deletes
+  an item early. Reads see expired items until the sweeper commits their delete.
+- **Streams.** Enabling a stream in `CreateTable` or `UpdateTable` creates a
+  stream descriptor bounded below by its enable revision and attaches a BasisDB
+  change feed ([01-mvcc.md](01-mvcc.md#change-streams)) to
+  `t/<tenant>/d/<id>/r/`. Enabling when a stream is already enabled or
+  disabling when no stream is enabled returns `ValidationException`. A rolling
+  24-hour protected-timestamp window
+  ([01-mvcc.md](01-mvcc.md#garbage-collection)) covers both
+  `t/<tenant>/d/<id>/r/` and the reserved TTL-marker index prefix while any
+  stream on the dataset is `ENABLED` or within its 24-hour `DISABLED` window.
+  Each range covering `t/<tenant>/d/<id>/r/` is one shard. A split closes the
+  parent shard and opens two child shards naming `ParentShardId`, and ranges
+  covering `t/<tenant>/d/<id>/r/` do not merge while any `ENABLED` or unexpired
+  `DISABLED` stream exists so every child shard has at most one parent.
+  Sequence numbers encode `(revision, key_ordinal)` in fixed-width decimal (21
+  to 40 digits). `INSERT`, `MODIFY` and `REMOVE` records read the version at
+  `revision` and the prior visible version below `revision` per
+  `StreamViewType` within the stream descriptor's `[start_revision,
+  end_revision]` bounds, omitting no-op versions, tombstones with no prior
+  visible item and `DeleteTable` range-delete events. When a stream is active,
+  each TTL sweeper delete writes a marker key `<base_pk>[/<base_sk>]` under the
+  reserved TTL-marker index id in the same transaction (pruned past 24 hours).
+  The stream reader checks whether that marker's `mod_version` at `revision`
+  equals `revision`, so the TTL service `userIdentity` attaches only to sweeper
+  deletes for the full 24-hour window. Disabling a stream in `UpdateTable` sets
+  its `end_revision`, closes its open shards and retains its descriptor in
+  `DISABLED` status for 24 hours without blocking a later `UpdateTable` from
+  enabling a new stream descriptor at a higher `start_revision`. `DeleteTable`
+  transitions any active stream to `DISABLED` at the delete revision,
+  range-deletes rows and non-marker indexes, and emits a `delete-range` event
+  on `t/<tenant>/d/<id>/r/` that closes its open shards at that revision without
+  emitting `REMOVE` records. When any `ENABLED` or unexpired `DISABLED` stream
+  exists, `DeleteTable` retains the description and the TTL-marker index until
+  every `DISABLED` stream descriptor expires 24 hours after it was disabled,
+  then deletes both.
 
 ## Transactions
 
