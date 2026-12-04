@@ -90,12 +90,13 @@ default database, each bucket owns three datasets in the one catalog:
   `metadata`, `tags`, optional `checksum_algorithm`, `checksum_value` and
   `checksum_type` (present on live object versions, omitted on delete markers),
   `part_numbers` and `part_sizes`. Unique indexes sit on `(latest_key)` (index
-  1, tuple `(tenant, 2, objects_id, 1, latest_key)`), `(key, version_id)` (index
-  2, tuple `(tenant, 2, objects_id, 2, key, version_id)`) and `(upload_id)`
-  (index 3, tuple `(tenant, 2, objects_id, 3, upload_id)` when present, or
-  `(tenant, 2, objects_id, 3, Null, key, seq)` when omitted). Its `dialect` map
-  holds `versioning` (`"disabled"`, `"enabled"` or `"suspended"`), `parts_id`
-  and `uploads_id`.
+  1, tuple `(tenant, 2, objects_id, 1, latest_key)` when present, or
+  `(tenant, 2, objects_id, 1, Null, key, seq)` when omitted), `(key, version_id)`
+  (index 2, tuple `(tenant, 2, objects_id, 2, key, version_id)`) and
+  `(upload_id)` (index 3, tuple `(tenant, 2, objects_id, 3, upload_id)` when
+  present, or `(tenant, 2, objects_id, 3, Null, key, seq)` when omitted). Its
+  `dialect` map holds `versioning` (`"disabled"`, `"enabled"` or `"suspended"`),
+  `parts_id` and `uploads_id`.
 - **`t/<tenant>/c/<database>/objects_parts/<bucket>`** (`kind: "object_parts"`).
   Row tuple `(tenant, 2, parts_id, 0, object_id, part_number)`. Columns:
   `object_id`, `part_number`, `key`, optional `upload_id` (present for
@@ -111,10 +112,11 @@ default database, each bucket owns three datasets in the one catalog:
   `initiated`, HTTP metadata columns, `metadata`, `tags`, `checksum_algorithm`
   and `checksum_type`.
 
-An object key whose `Str` key encoding exceeds 1,221 bytes is rejected up front
-with `KeyTooLongError`, so every tuple across all three datasets, any `i64`
-tenant, dataset ID or `seq`, and any 32-byte server ID stays within the
-1,280-byte core key limit ([14-storage.md](14-storage.md#keys)).
+An object key whose `Str` key encoding (including its `02` tag and `00 01`
+terminator) exceeds 1,221 bytes is rejected up front with `KeyTooLongError`, so
+every tuple across all three datasets, any `i64` tenant, dataset ID or `seq`,
+and any 32-byte server ID stays within the 1,280-byte core key limit
+([14-storage.md](14-storage.md#keys)).
 
 Every other dialect reads these datasets through their standard catalog types:
 SQL reads `objects.<bucket>` as object versions, `objects_parts.<bucket>` as
@@ -182,10 +184,10 @@ also return `SignatureDoesNotMatch`, `AccessDenied`, `RequestTimeTooSkewed`,
 | `DeleteObject` (unversioned bucket) | `Delete` | `(key, 0)` at the version read, absent included. With `If-Match`, matched live `(key, 0)` unchanged at the version read | If `(key, 0)` existed, deletes `(key, 0)`, removes all three of its index entries via the shared dataset-write path, and range-deletes `[(old_object_id, 1), (old_object_id, 10001))` | `NoSuchBucket`, `NoSuchKey`, `PreconditionFailed`, `ConditionalRequestConflict` |
 | `DeleteObject` (versioned or suspended bucket, or by `versionId`) | `Read-dependent write` | Without `versionId`: key version range (and `(key, "null")` index and any matched `"null"` row `(key, null_seq)` at the versions read, absent included, on `suspended`) unchanged, plus matched live row unchanged when `If-Match` is set. With `versionId`: `(key, versionId)` index and any matched `(key, seq)` at versions read, absent included (enforcing `If-Match` if set), plus `[(key, seq), (key, next_seq + 1))` unchanged since the snapshot if `(key, seq)` exists with `is_latest` and a prior version exists | Without `versionId`: inserts delete marker `(key, new_seq)`, demotes prior latest when it is not the overwritten `"null"` row, deletes any overwritten `"null"` row and range-deletes its parts on `suspended`, and updates all three dataset indexes via the shared dataset-write path. With `versionId`: if `(key, seq)` existed, deletes `(key, seq)`, range-deletes its parts if live, promotes `(key, next_seq)` if `is_latest` and a prior version exists, and updates all three dataset indexes via the shared dataset-write path (writing nothing and returning `204 No Content` when absent without `If-Match`) | `NoSuchBucket`, `NoSuchKey`, `InvalidArgument`, `PreconditionFailed`, `ConditionalRequestConflict` |
 | `DeleteObjects` | `Read-dependent write` | Runs each `(key, versionId?, ETag?)` entry in request order as one `DeleteObject` transaction | Per-entry writes as `DeleteObject` | `NoSuchBucket`, `MalformedXML`, `BadDigest`, plus per-entry `NoSuchKey`, `InvalidArgument`, `PreconditionFailed`, `ConditionalRequestConflict` in XML `<Error>` |
-| `CopyObject` | `Read-dependent write` | Source row (and version index) unchanged at the version read after evaluating `x-amz-copy-source-if-*`, source parts range `[(src_object_id, 1), (src_object_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | New extent rows `(dst_object_id, p)` reusing source `Bytes` blobs, plus destination version row (`upload_id` omitted, single-part MD5 `etag` and `FULL_OBJECT` checksum), all three dataset indexes, metadata, tags and cleanup as `PutObject` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `KeyTooLongError`, `InvalidRequest`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
+| `CopyObject` | `Read-dependent write` | Source row (and version index) unchanged at the version read after evaluating `x-amz-copy-source-if-*`, source parts range `[(src_object_id, 1), (src_object_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | New extent rows `(dst_object_id, p)` reusing source `Bytes` blobs when the destination `objects_parts` range shares the blob's key-encryption key (re-sealing under the destination range's key-encryption key otherwise), plus destination version row (`upload_id` omitted, single-part MD5 `etag` and `FULL_OBJECT` checksum), all three dataset indexes, metadata, tags and cleanup as `PutObject` | `NoSuchBucket`, `NoSuchKey`, `NoSuchVersion`, `KeyTooLongError`, `InvalidRequest`, `EntityTooLarge`, `MetadataTooLarge`, `InvalidTag`, `PreconditionFailed`, `ConditionalRequestConflict`, `NotImplemented` |
 | `CreateMultipartUpload` | `Create` | Upload row `(tenant, 2, uploads_id, 0, key, upload_id)` is absent | Upload row `(key, upload_id)` with metadata, `tags` and checksum configuration | `NoSuchBucket`, `KeyTooLongError`, `MetadataTooLarge`, `InvalidTag`, `InvalidRequest` |
 | `UploadPart` | `Read-dependent write` | Upload row `(key, upload_id)` exists and is unchanged, and part row `(upload_id, part_number)` at the version read, absent included | Part row `(upload_id, part_number)` in `objects_parts.<bucket>` with `key`, `upload_id`, size, new `etag`, checksum and blob pointer | `NoSuchBucket`, `NoSuchUpload`, `InvalidArgument`, `InvalidRequest`, `EntityTooLarge`, `BadDigest` |
-| `UploadPartCopy` | `Read-dependent write` | Upload row `(key, upload_id)` unchanged, part row `(upload_id, part_number)` at the version read, absent included, source row (and version index) unchanged after evaluating `x-amz-copy-source-if-*`, and source parts range covering `x-amz-copy-source-range` unchanged since snapshot | Part row `(upload_id, part_number)` in `objects_parts.<bucket>` reusing the source blob for a whole single-extent copy or storing a new blob for a sliced or multi-extent range | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `NoSuchVersion`, `InvalidArgument`, `InvalidRange`, `EntityTooLarge`, `PreconditionFailed`, `InvalidRequest` |
+| `UploadPartCopy` | `Read-dependent write` | Upload row `(key, upload_id)` unchanged, part row `(upload_id, part_number)` at the version read, absent included, source row (and version index) unchanged after evaluating `x-amz-copy-source-if-*`, and source parts range covering `x-amz-copy-source-range` unchanged since snapshot | Part row `(upload_id, part_number)` in `objects_parts.<bucket>` reusing the source blob for a whole single-extent copy when the destination `objects_parts` range shares its key-encryption key, or storing a newly sealed blob otherwise | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `NoSuchVersion`, `InvalidArgument`, `InvalidRange`, `EntityTooLarge`, `PreconditionFailed`, `InvalidRequest` |
 | `CompleteMultipartUpload` | `Read-dependent write` | Upload row unchanged, staged parts range `[(upload_id, 1), (upload_id, 10001))` unchanged since snapshot, plus destination compares as `PutObject` (including `If-Match` or `If-None-Match: *`) | Version row `(key, new_seq)` with `object_id = upload_id`, `upload_id = upload_id`, `part_numbers`, `part_sizes`, `tags` and checksum, all three dataset indexes, prior-version demotion and overwritten row and parts cleanup as `PutObject`, plus deletes upload row and any omitted staged parts | `NoSuchBucket`, `NoSuchUpload`, `NoSuchKey`, `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`, `EntityTooLarge`, `BadDigest`, `MalformedXML`, `PreconditionFailed`, `ConditionalRequestConflict`, `InvalidRequest`, `NotImplemented` |
 | `AbortMultipartUpload` | `Delete` | Upload row `(key, upload_id)` exists and is unchanged | Deletes upload row and range-deletes `[(upload_id, 1), (upload_id, 10001))` in `objects_parts.<bucket>` | `NoSuchBucket`, `NoSuchUpload` |
 | `ListParts` | `Range read` | None (verifies upload row `(key, upload_id)` exists at snapshot and scans parts) | None | `NoSuchBucket`, `NoSuchUpload`, `InvalidArgument` |
@@ -389,12 +391,18 @@ Reads run at one snapshot without acquiring locks:
 - **Zero-copy copies and zero-rewrite multipart assembly.** `CopyObject`
   produces a single-part object (`upload_id` omitted, single-part MD5 `ETag`
   and `FULL_OBJECT` checksum) while reusing source part `Bytes` values as extent
-  rows so content-addressed blobs write zero new payload bytes. When the source
-  was multipart, it linearizes CRC part checksums and streams source blobs only
-  to compute the single-part MD5 `ETag` and any `SHA1` or `SHA256` `FULL_OBJECT`
+  rows whenever the destination `objects_parts` range shares the source blob's
+  key-encryption key, so same-key copies write zero new payload bytes. When the
+  destination range uses a different key-encryption key, it re-seals the copied
+  blobs under the destination range's key-encryption key
+  ([14-storage.md](14-storage.md#encryption-at-rest)). When the source was
+  multipart, it linearizes CRC part checksums and streams source blobs only to
+  compute the single-part MD5 `ETag` and any `SHA1` or `SHA256` `FULL_OBJECT`
   checksum. `UploadPartCopy` reuses the source blob when copying a whole single
-  extent and writes a newly framed content-addressed blob when slicing a byte
-  range or concatenating multiple source extents. `CompleteMultipartUpload`
+  extent onto a range with the same key-encryption key, and writes a newly
+  framed content-addressed blob under the destination range's key-encryption key
+  when slicing a byte range, concatenating multiple source extents or crossing
+  key-encryption keys. `CompleteMultipartUpload`
   keeps part rows under `object_id = upload_id`, records `upload_id`, `part_numbers`
   and `part_sizes` on the version row, and validates all staged parts with one
   range compare. `AbortMultipartUpload` and version deletes reclaim parts with
