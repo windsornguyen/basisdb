@@ -13,7 +13,7 @@ use basisdb_mvcc::Value;
 use basisdb_sql::kv::Memory;
 use basisdb_sql::session::{Output, execute};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 const ACCOUNTS: i64 = 10;
 const BALANCE: i64 = 100;
@@ -47,8 +47,11 @@ async fn transfers_keep_the_total() {
         writers.push(tokio::spawn(async move {
             let mut rng = StdRng::seed_from_u64(seed);
             for _ in 0..TRANSFERS {
-                let (a, b, k) =
-                    (rng.gen_range(0..ACCOUNTS), rng.gen_range(0..ACCOUNTS), rng.gen_range(1..5));
+                let (a, b, k) = (
+                    rng.random_range(0..ACCOUNTS),
+                    rng.random_range(0..ACCOUNTS),
+                    rng.random_range(1..5),
+                );
                 if a == b {
                     continue;
                 }
