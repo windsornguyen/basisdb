@@ -190,8 +190,9 @@ fn config_change_error(error: &ConfigChangeError) -> ConnectError {
     }
 }
 
+/// A stopped runtime, as after a disk error, cannot tell whether the write committed elsewhere.
 pub(super) fn runtime_error(error: &RuntimeError) -> ConnectError {
-    ConnectError::internal(format!("Raft runtime failed: {error}"))
+    ConnectError::unavailable(format!("Raft runtime failed: {error}"))
 }
 
 /// Encode a command as the log entry the leader stamps with its wall-clock time. Session
