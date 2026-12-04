@@ -93,14 +93,21 @@ Ranges record admissions and outcomes by identity, so a repeated `Admit` or
 `Decide` returns the recorded answer and writes nothing twice.
 
 The node that receives a request owns its retries, until the request's
-deadline, so a client never sees them. After a leader moves it resends the
-same attempt, which the identity deduplicates. After an admission refusal other than `Compacted`, which returns to the
-caller at once, it resolves the attempt through the status query and starts a
-new attempt, with a new identity and timestamp, only once the old one is known
-not to commit, so a request never applies twice. A client session deduplicates retries of
-one logical request across attempts. A failed compare is an answer, never a
-retry: it chooses the failure branch. Each dialect decides what reaches its client, as
-SQL does in [16-sql.md](16-sql.md#transactions).
+deadline, so a client never sees them. After a leader moves, or after a
+retryable refusal from a fenced or draining range, it resends the same attempt,
+which the identity deduplicates, or resolves a cross-range attempt through the
+status query once the fence or drain ends. After a generation mismatch on a
+write or an admission, or a durable admission refusal other than `Compacted`,
+which returns to the caller at once, it resolves the attempt through the status
+query when the refusal is not already durable. If `Status` reports a committed
+outcome, it waits until `now().earliest` passes the commit timestamp and
+returns the outcome. If `Status` answers `Compacted`, it returns an ambiguous
+result without retrying. Only once the old attempt has a final refusal does it
+start a new attempt, with a new identity and timestamp, so a request never
+applies twice. A client session deduplicates retries of one logical request
+across attempts. A failed compare is an answer, never a retry: it chooses the
+failure branch. Each dialect decides what reaches its client, as SQL does in
+[16-sql.md](16-sql.md#transactions).
 
 A client that loses its connection after submitting gets an ambiguous result
 carrying the attempt's identity. It resolves the identity through the status
@@ -109,14 +116,19 @@ the old one is resolved.
 
 ## Single-Range Transactions
 
-1. The client's request reaches the leader of the range.
+1. The receiving node records `now().earliest`, to bound the attempt's
+   timestamp if a later generation mismatch requires a status query, and sends
+   the request to the leader of the range.
 2. The leader checks the limits in [14-storage.md](14-storage.md#limits) and
    refuses a request past them.
 3. The leader assigns the entry timestamp `ts`
    ([02-timestamps.md](02-timestamps.md#assigning-timestamps-in-a-range)) and
    proposes the entry.
-4. Each replica applies the committed entry in log order. If it overlaps a
-   pending transaction at a lower timestamp, it waits
+4. Each replica applies the committed entry in log order. If the range is
+   fenced for a merge, or the request's span or generation mismatches, the
+   entry is a no-op that refuses with a retryable error. If `decided` already
+   holds the identity, it returns the recorded outcome without writing again.
+   If the entry overlaps a pending transaction at a lower timestamp, it waits
    ([Apply Order Inside a Range](#apply-order-inside-a-range)). It evaluates
    the compares against the state below `ts` and applies the chosen branch at
    `ts`, or nothing when a compare refuses. It records the outcome by
@@ -171,12 +183,26 @@ leader changes and snapshot installs.
    participant leader in parallel. `part` holds the compares and both
    branches' operations for that range.
 4. **Decide admission.** Each leader proposes an admission entry, and every
-   replica decides it at apply ([Admission](#admission)). The leader replies
-   `Admitted`, `Late { closed }`, `Duplicate`, `Future` or `Compacted`.
-5. **Abort on a refusal.** If any participant refused, the attempt aborted.
-   The coordinator sends `Decide { id, aborted }` to the participants that
-   admitted it and, unless a participant answered `Compacted`, retries as a
-   new attempt ([Admission Lead](#admission-lead)).
+   replica decides it at apply ([Admission](#admission)), or refuses with a
+   retryable refusal when draining, fenced or mismatched in span or generation.
+   A decided admission replies `Admitted`, or a durable refusal:
+   `Late { closed }`, `Duplicate`, `Future` or `Compacted`.
+5. **Abort on a durable refusal.** If any participant returned a durable
+   refusal, the attempt aborted. The coordinator sends `Decide { id, aborted }`
+   to the participants that admitted it and, unless a participant answered
+   `Compacted`, retries as a new attempt ([Admission Lead](#admission-lead)). A
+   retryable refusal records nothing and does not abort the attempt, so the
+   coordinator never sends `Decide { id, aborted }` or starts a new attempt on
+   one alone. After a retryable refusal from a fenced or draining range, it
+   either resends the same `Admit` once the fence or drain clears or resolves
+   the attempt through `Status` ([Coordinator crash](#failure-cases)). After a
+   span or generation mismatch, it resolves the attempt through `Status` at the
+   participant's current range, split child or merged successor. If `Status`
+   establishes that the attempt committed or that every participant admitted
+   it, the coordinator finishes from step 6 or step 9. If `Status` answers `Compacted`, it returns
+   an ambiguous result without retrying. Only once `Status` establishes a final
+   refusal does it send `Decide { id, aborted }` to the admitting participants
+   and retry as a new attempt.
 6. **Evaluate at `t`.** Each participant, once it has closed `t` and no other
    pending transaction or deferred entry below `t` writes the keys its
    compares and reads cover, evaluates its compares against the state below
@@ -217,6 +243,7 @@ answer:
 
 | Condition, in order | Answer |
 |---|---|
+| the range is fenced for a merge, or the request's span or generation mismatches | Retryable refusal, with no answer recorded and `pending` unchanged |
 | `id` already has an answer | The recorded answer, unchanged |
 | `t <= closed` before this entry | `Late { closed }` |
 | `t` names an admitted transaction | `Duplicate { closed }` |
@@ -224,8 +251,10 @@ answer:
 | `snapshot` lies below `watermark` | `Compacted { closed }` |
 | otherwise | `Admitted`, and the transaction joins `pending` |
 
-The entry then closes its own timestamp as every entry does. The answer
-depends only on the log prefix, so every replica records the same one.
+The entry then closes its own timestamp as every entry does, except when the
+range is fenced for a merge
+([02-timestamps.md](02-timestamps.md#closed-timestamps)). The answer depends
+only on the log prefix, so every replica records the same one.
 
 A leader whose committed closed timestamp is already at or above `t` may reply
 `Late` without proposing, since that refusal is already durable. It never
@@ -234,9 +263,10 @@ replies `Late` from a closed timestamp that is proposed but not committed.
 `Future` keeps a coordinator with a bad clock from pinning a range far ahead.
 
 `Duplicate`, `Future` and `Compacted` are recorded by identity, so the range
-never admits that attempt, and by the commit rule the attempt aborts. `Late` needs no
-record, since `closed` already implies it. Every refusal carries the range's
-closed timestamp.
+never admits that attempt, and by the commit rule the attempt aborts. `Late`
+needs no record, since `closed` already implies it. Every durable refusal
+carries the range's closed timestamp. A retryable refusal records nothing and
+does not abort the attempt.
 
 ### Admission Lead
 
@@ -279,8 +309,8 @@ clocks to reach `t` before applying, commit-wait holds the acknowledgment
 until `now().earliest > t`, and writers of the transaction's spans wait as
 long behind it.
 
-**Retry.** Every refusal carries the participant's closed timestamp `c`. The
-retry is a new attempt at:
+**Retry.** Every durable refusal and `NotAdmitted` answer carries the
+participant's closed timestamp `c`. The retry is a new attempt at:
 
 ```text
 t' = max(c over every refusal, now().latest) + lead
@@ -368,11 +398,13 @@ outcome after a configured recovery delay:
 3. `NotAdmitted` with `closed >= t` is a final refusal, by the commit rule.
    `Compacted` is also a final refusal to a resolver that still holds `T` in
    `pending`, since no participant can have forgotten `T` yet, and remains
-   ambiguous to a client.
-   `NotAdmitted` with `closed < t` is not yet an answer. That participant
-   closes `t`, appending an empty entry when its clock has passed `t`, and
-   answers again. If the admission reaches its log first, it answers
-   `Admitted` instead.
+   ambiguous to a coordinator or client.
+   `NotAdmitted` with `closed < t` is not yet an answer. An unfenced
+   participant closes `t`, appending an empty entry when its clock has passed
+   `t`, and answers again. If the admission reaches its log first, it answers
+   `Admitted` instead. A participant fenced for a merge refuses with a
+   retryable error until its fence ends, when either its merged successor
+   answers for its retired generation or the released range closes `t`.
 4. With every answer final, the resolver computes the outcome and sends
    `Decide` to every participant.
 
@@ -402,14 +434,30 @@ uncertainty enters only the admission lead and commit-wait. An unhealthy
 provider makes coordinators and leaders fail with the typed time-source
 error ([02-timestamps.md](02-timestamps.md#failure-rules)).
 
-**Splits.** A split is an entry. Each child inherits `closed`, the watermark,
-and the records whose keys it owns, so a transaction pending across the split
-key is pending in both with one answer. A message to the parent returns the
-children's descriptors, the sender re-sends to each child, and their common
-answer is the parent's.
+**Splits.** A split applies only when the range holds no pending transaction
+and no deferred entry ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
+Each child inherits `closed`, the watermark, protected timestamps, sessions
+and decided outcomes. A split drains first, so no transaction is pending across
+it. A message addressed to the parent's old generation is refused with both
+children's descriptors. A single-range write or `Admit` refused on a generation
+mismatch resolves its attempt through `Status` at either child before a new
+attempt ([Identity and Retries](#identity-and-retries)). For any attempt
+targeting an older generation of the range, a pre-split generation of its
+parent, or any generation of a retired range it succeeded, a range, split child
+or merged successor answers from `decided`, `Compacted` when the attempt's `t`
+(or the coordinator's pre-send `now().earliest` for a single-range attempt)
+lies below `watermark`, or a final `NotAdmitted`, since that generation drained
+and no later entry for it can apply.
 
-**Merges.** The merged range takes the greater closed timestamp, the greater
-watermark, and the union of both ranges' records.
+**Merges.** A merge applies only when both ranges hold no pending transaction
+or deferred entry and share one watermark
+([06-sharding-partitioning.md](06-sharding-partitioning.md#merges)). The
+merged range advances `closed` to the merge entry's timestamp, above the
+right range's closed timestamp at its fence, takes the union of both ranges'
+protected timestamps and decided outcomes, and for each session keeps the
+higher sequence and its reply. A range owning any part of the retired right
+range's span answers `Status` for any of its generations by the same rule as a
+split child.
 
 **Client disconnect.** The client receives an ambiguous result with the
 identity and resolves it through `Status` at any participant.
@@ -525,7 +573,7 @@ participant chooses the branch.
 | Acknowledgment | Boundary tests on `earliest == t`. A mutant that acknowledges on admission alone must fail the history check. | Clock skew within the uncertainty bound. `always("ack only after earliest > t")`. | Elle with real-time edges finds no strict-serializability anomaly. |
 | Waits point down | Random workloads under a model that records every wait edge. The wait graph stays acyclic. | Contend on one key from many ranges. `always("no wait points up")`. | None. |
 | Interactive validation | Writes into read keys and read ranges in `(s, t]`, including inserts, fail the commit. A mutant that validates keys but not ranges must admit a phantom. | Delay commits past the retention. `sometimes("Compacted at commit")`. | Elle list-append with interactive transactions finds no G2 cycle. |
-| Splits | A split while transactions are pending across the split key keeps every outcome. | Split and merge under load. `always("a split keeps every pending transaction")`. | Elle across splits finds no anomaly. |
+| Splits | Splits and merges apply only on drained ranges and keep every decided outcome. | Split and merge under load. `always("no split or merge applies while a transaction is pending")`. | Elle across splits and merges finds no anomaly. |
 
 ## References
 

@@ -22,7 +22,7 @@ object storage. Apart from the Raft log, local disk and RAM hold only caches.
 6. **Reachable files stay.** A file or blob is deleted only when no live
    manifest, snapshot, backup or unapplied log entry can name it.
 7. **Fencing by path.** A replica writes only under a path that names its
-   incarnation.
+   incarnation and replica id.
 8. **Key order.** Stored keys sort by user key ascending, then timestamp
    descending, then kind.
 9. **Provable currency.** A node never acts on Raft state it cannot prove is
@@ -243,6 +243,7 @@ struct Manifest {
     span: KeySpan,
     slot: Slot,
     incarnation: Incarnation,
+    replica: ReplicaId,
     /// One more than the manifest it replaced.
     sequence: u64,
     applied_index: LogIndex,
@@ -250,7 +251,9 @@ struct Manifest {
     /// A running checksum of every applied entry.
     log_checksum: [u8; 32],
     membership: Configuration,
-    /// The timestamp of the last applied entry.
+    /// The timestamp of the last applied entry, for deriving `last`.
+    last_applied_timestamp: Revision,
+    /// The range's closed timestamp, frozen at the fence timestamp while fenced.
     closed: Revision,
     watermark: Revision,
     protected: Vec<Protection>,
@@ -283,8 +286,8 @@ create-if-absent write, then deletes every older manifest so the listing stays
 small. A crash before the create leaves the old manifest current, and a crash
 between the create and the prune leaves the new manifest current and the older
 ones for the next commit to delete. A create that finds the sequence already
-present means another writer holds this incarnation's path, and the replica
-stops with a fencing error.
+present means another writer holds this replica's path, and the replica stops
+with a fencing error.
 
 **Narrow key spans.** A file reference may cover fewer keys than the file
 holds. A split gives each child references to the parent's files with the
@@ -296,12 +299,15 @@ A snapshot at index `i` is a manifest at applied index `i` whose files are all
 shared objects.
 
 1. The leader publishes its private runs as shared objects by content and
-   writes a snapshot manifest under the range's `snapshots/` path.
+   writes a snapshot manifest under the range's `snapshots/` path with a
+   create-if-absent write, reusing the existing snapshot manifest at that
+   index and term if an earlier leader already wrote one.
 2. `InstallSnapshot` carries the snapshot manifest's location and SHA-256,
    never file bytes.
-3. The receiver checks the checksum, writes a manifest for its own slot and
-   incarnation naming the same shared objects, and replays the log from
-   `i + 1`. No peer streams data to it, and nothing on the serving path pauses.
+3. The receiver checks the checksum, writes a manifest for its own slot,
+   incarnation and replica id naming the same shared objects, and replays the
+   log from `i + 1`. No peer streams data to it, and nothing on the serving
+   path pauses.
 
 It also serves new replicas, moves and backups, and a backup pins it.
 
@@ -332,14 +338,14 @@ matters.
 <root>/<cluster>/incarnations/<slot>
 <root>/<cluster>/objects/<sha256>
 <root>/<cluster>/ranges/<range>/snapshots/<index>-<term>
-<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/manifests/<sequence>
-<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>/runs/<first>-<last>
+<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>-<replica>/manifests/<sequence>
+<root>/<cluster>/ranges/<range>/replicas/<slot>-<incarnation>-<replica>/runs/<first>-<last>
 ```
 
 Shared objects live once per cluster, so splits, moves and snapshots share
 them. A replica that rejoins writes a new path, a stale writer of an old
-incarnation writes only where no live member reads, and two writers of one
-shared object write identical bytes.
+incarnation or removed replica writes only where no live member reads, and two
+writers of one shared object write identical bytes.
 
 ## Caches
 
