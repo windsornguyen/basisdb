@@ -45,8 +45,12 @@ Interval time starts only with a healthy, approved bounded-time provider. The
 first production backend is AWS ClockBound on supported Linux EC2 hardware.
 BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
-Local mode has no bounded-time hardware requirement. It does not claim
-hardware-backed interval time or cross-machine external consistency.
+Local mode runs one process under an exclusive directory lock on a disk that
+does not roll back. It orders every read and write through a process-wide
+monotonic revision floor recovered from its range manifests and logs, so it is
+externally consistent on one machine without clock hardware. A cluster claims
+external consistency across machines only while a bounded-time provider is
+healthy.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and

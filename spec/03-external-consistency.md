@@ -1,7 +1,9 @@
 # External Consistency
 
-BasisDB provides external consistency only when a valid bounded-time provider
-is active.
+BasisDB provides external consistency across machines only when a valid
+bounded-time provider is active. One local-mode process provides single-machine
+external consistency through its process-wide revision floor
+([02-timestamps.md](02-timestamps.md#local-mode)).
 
 External consistency means transaction order respects real time. If transaction
 `T1` completes before transaction `T2` begins, `T1` must appear before `T2` in
@@ -13,30 +15,41 @@ The protocol depends on four invariants:
 
 1. Every committed transaction has one global commit timestamp.
 2. Conflict resolution follows commit timestamp order.
-3. The bounded-time interval contains real UTC.
-4. A commit is not acknowledged until its timestamp is certainly in the past.
+3. Under interval time, the bounded-time interval contains real UTC. In local
+   mode, one exclusively locked process orders all ranges through a monotonic
+   revision floor `R` on a disk that does not roll back.
+4. A commit is not reported until its timestamp precedes every later operation.
+   Under interval time, `now().earliest` passes the commit timestamp. In local
+   mode, `R` is raised to at least the commit timestamp.
 
 Raft alone does not establish these invariants across independent ranges.
 Multi-version concurrency control (MVCC), distributed transaction
-coordination, and bounded time complete the protocol.
+coordination, and bounded time (or the local revision floor `R` on one
+machine) complete the protocol.
 
 ## Write Protocol
 
 For a single-range transaction:
 
 1. Evaluate reads and preconditions at a stable MVCC snapshot.
-2. Read `[earliest, latest]` from the bounded-time provider.
-3. Choose a commit timestamp at or after `latest`.
-4. Replicate the deterministic commit command through Raft.
-5. Apply the committed versions at that timestamp.
-6. Wait until a new `earliest` is greater than the commit timestamp.
-7. Return success.
+2. Under interval time, read `[earliest, latest]` from the bounded-time
+   provider and choose a commit timestamp at or after `latest`. In local mode,
+   assign a commit timestamp at or above
+   `max(last + 1, R + 1, revision(local_utc))` and raise `R` to at least that
+   timestamp ([02-timestamps.md](02-timestamps.md#local-mode)).
+3. Replicate the deterministic commit command through Raft.
+4. Apply the committed versions at that timestamp.
+5. Under interval time, wait until a new `earliest` is greater than the commit
+   timestamp. In local mode, skip wall-clock commit-wait.
+6. Return success.
 
 For a cross-range transaction, the coordinator picks one timestamp ahead of
-its clock, and every participant durably admits the transaction at it or
+its clock under interval time, or above `max(R, revision(local_utc))` in local
+mode. Every participant durably admits the transaction at that timestamp or
 refuses it as late. The transaction commits exactly when every participant
-admitted it, and every participant applies it at that timestamp. The
-coordinator performs commit-wait before returning success. The protocol is in
+admitted it, and every participant applies it at that timestamp. Before
+reporting a commit, BasisDB completes commit-wait under interval time or raises
+`R` to at least the commit timestamp in local mode. The protocol is in
 [08-transactions.md](08-transactions.md#cross-range-transactions).
 
 Retries use the same transaction identity. A retry cannot create a second
@@ -60,17 +73,20 @@ conflicts before commit.
 
 A read-only transaction reads every range at one timestamp, once each range
 has resolved it: closed it, with no pending transaction below it on the keys
-read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). A current read takes
-`now().latest` as its timestamp and returns only after `now().earliest`
-passes it.
+read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). Under interval time, a
+current read takes `now().latest` as its timestamp and returns only after
+`now().earliest` passes it. In local mode, it takes
+`s = max(R, revision(local_utc))`, raises `R` to at least `s`, and skips
+wall-clock commit-wait ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 Any replica that has resolved the timestamp may serve the read. Replica
 proximity alone is insufficient.
 
 ## Provider Failure
 
-If bounded time is unavailable or outside policy, operations that promise
-external consistency fail with a typed time-source error.
+Under interval time, if bounded time is unavailable or outside policy,
+operations that promise cross-machine external consistency fail with a typed
+time-source error.
 
 BasisDB does not:
 
@@ -84,12 +100,14 @@ re-established its clock contract.
 
 ## Local Mode
 
-A single local process can provide serializable transactions through one
-scheduler and MVCC. That property does not depend on bounded-time hardware.
+One local-mode process provides external consistency on a single machine
+without bounded-time hardware. It holds an exclusive lock on a store whose
+disk does not roll back and orders every read and write through its monotonic
+revision floor ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 Local mode does not claim cross-machine external consistency. Moving a
-database into distributed interval time requires an explicit configuration and
-capability check.
+database into distributed interval time requires an explicit configuration,
+capability check, and bounded-time catch-up past every local revision.
 
 ## Verification
 

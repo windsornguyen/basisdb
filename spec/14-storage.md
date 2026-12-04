@@ -414,6 +414,11 @@ one term.
   --force-new-cluster` on one stopped node keeps its most advanced state by
   last log term and index, names only that node at a new incarnation, and
   warns that later acknowledged writes may be lost. The others rejoin.
+- Standalone local mode runs one replica with no external incarnation counter,
+  so it cannot detect or survive a disk rollback. Its durability and external
+  consistency assume a disk that does not roll back. With the rollback
+  durability mode enabled, a rolled-back local replica restarts without proof
+  and refuses service until explicitly recovered.
 
 Manifests in object storage shrink that loss: a member without proof still
 finds its last flushed state.
