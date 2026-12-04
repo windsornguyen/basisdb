@@ -404,6 +404,113 @@ pub proof fn lemma_bytes_lt_prepend(p: Seq<u8>, a: Seq<u8>, b: Seq<u8>)
     }
 }
 
+/// Two strictly diverging byte sequences cannot both match prefixes of `bytes` starting at `pos`.
+pub proof fn lemma_strictly_diverge_disjoint_at(
+    bytes: Seq<u8>,
+    pos: int,
+    ea: Seq<u8>,
+    eb: Seq<u8>,
+)
+    requires
+        0 <= pos,
+        pos + ea.len() <= bytes.len(),
+        pos + eb.len() <= bytes.len(),
+        bytes.subrange(pos, pos + ea.len() as int) == ea,
+        bytes.subrange(pos, pos + eb.len() as int) == eb,
+        bytes_strictly_diverge_lt(ea, eb) || bytes_strictly_diverge_lt(eb, ea),
+    ensures
+        false,
+{
+    if bytes_strictly_diverge_lt(ea, eb) {
+        let i = choose|i: int|
+            0 <= i < ea.len() && i < eb.len() && ea.subrange(0, i) == eb.subrange(0, i)
+                && ea[i] < eb[i];
+        assert(ea[i] == bytes[pos + i]);
+        assert(eb[i] == bytes[pos + i]);
+    } else {
+        let i = choose|i: int|
+            0 <= i < eb.len() && i < ea.len() && eb.subrange(0, i) == ea.subrange(0, i)
+                && eb[i] < ea[i];
+        assert(eb[i] == bytes[pos + i]);
+        assert(ea[i] == bytes[pos + i]);
+    }
+}
+
+/// Concatenating two self-delimiting parts preserves strict byte divergence.
+pub proof fn lemma_pair_strictly_diverge_lt(
+    p1: Seq<u8>,
+    q1: Seq<u8>,
+    p2: Seq<u8>,
+    q2: Seq<u8>,
+)
+    requires
+        bytes_strictly_diverge_lt(p1, p2) || (p1 == p2 && bytes_strictly_diverge_lt(q1, q2)),
+    ensures
+        bytes_strictly_diverge_lt(p1 + q1, p2 + q2),
+{
+    if bytes_strictly_diverge_lt(p1, p2) {
+        lemma_strictly_diverge_concat(p1, p2, q1, q2);
+    } else {
+        lemma_strictly_diverge_prepend(p1, q1, q2);
+    }
+}
+
+/// Equal-length byte prefixes compare and cancel lexicographically when concatenated with suffixes.
+pub proof fn lemma_bytes_equal_len_concat_iff(
+    p1: Seq<u8>,
+    q1: Seq<u8>,
+    p2: Seq<u8>,
+    q2: Seq<u8>,
+)
+    requires
+        p1.len() == p2.len(),
+    ensures
+        bytes_lt(p1 + q1, p2 + q2) <==> (bytes_lt(p1, p2) || (p1 == p2 && bytes_lt(q1, q2))),
+        ((p1 + q1) == (p2 + q2)) <==> (p1 == p2 && q1 == q2),
+        bytes_lt(p1, p2) <==> bytes_strictly_diverge_lt(p1, p2),
+    decreases p1.len(),
+{
+    if p1.len() == 0 {
+        assert(p1 =~= p2);
+        assert(p1 + q1 =~= q1);
+        assert(p2 + q2 =~= q2);
+    } else {
+        let p1t = p1.subrange(1, p1.len() as int);
+        let p2t = p2.subrange(1, p2.len() as int);
+        assert((p1 + q1).subrange(1, (p1 + q1).len() as int) =~= p1t + q1);
+        assert((p2 + q2).subrange(1, (p2 + q2).len() as int) =~= p2t + q2);
+        lemma_bytes_equal_len_concat_iff(p1t, q1, p2t, q2);
+        if p1[0] == p2[0] && p1t == p2t {
+            assert forall|i: int| 0 <= i < p1.len() implies p1[i] == p2[i] by {
+                if i > 0 {
+                    assert(p1[i] == p1t[i - 1] && p2[i] == p2t[i - 1]);
+                }
+            }
+            assert(p1 =~= p2);
+        }
+        if (p1 + q1) == (p2 + q2) {
+            assert((p1 + q1)[0] == (p2 + q2)[0]);
+            assert((p1 + q1).subrange(1, (p1 + q1).len() as int) == (p2 + q2).subrange(
+                1,
+                (p2 + q2).len() as int,
+            ));
+        }
+        if bytes_lt(p1, p2) {
+            if p1[0] < p2[0] {
+                assert(p1.subrange(0, 0) =~= p2.subrange(0, 0));
+                assert(bytes_strictly_diverge_lt(p1, p2));
+            } else {
+                assert(p1 =~= seq![p1[0]] + p1t);
+                assert(p2 =~= seq![p2[0]] + p2t);
+                lemma_strictly_diverge_prepend(seq![p1[0]], p1t, p2t);
+            }
+        }
+        if bytes_strictly_diverge_lt(p1, p2) {
+            lemma_strictly_diverge_implies_bytes_lt(p1, p2);
+        }
+    }
+}
+
 /// Appending a non-empty suffix produces a strictly greater byte sequence.
 pub proof fn lemma_bytes_lt_proper_prefix(p: Seq<u8>, s: Seq<u8>)
     requires
@@ -654,18 +761,15 @@ pub proof fn lemma_varint_strictly_diverge_lt(a: i64, b: i64)
 {
     let ha = varint_header(a);
     let hb = varint_header(b);
-    let ea = encode_varint_spec(a);
-    let eb = encode_varint_spec(b);
-    assert(ea[0] == ha);
-    assert(eb[0] == hb);
+    let pa = be_low_bytes(a as u64, varint_payload_len(a));
+    let pb = be_low_bytes(b as u64, varint_payload_len(b));
     if ha < hb {
-        assert(ea.subrange(0, 0) =~= eb.subrange(0, 0));
-        assert(bytes_strictly_diverge_lt(ea, eb));
+        assert(seq![ha].subrange(0, 0) =~= seq![hb].subrange(0, 0));
+        assert(bytes_strictly_diverge_lt(seq![ha], seq![hb]));
     } else {
         assert(ha == hb);
         let k = varint_payload_len(a);
-        assert(k == varint_payload_len(b));
-        assert(1 <= k <= 8);
+        assert(k == varint_payload_len(b) && 1 <= k <= 8);
         let ua = a as u64;
         let ub = b as u64;
         assert(ua < ub) by (bit_vector)
@@ -685,8 +789,8 @@ pub proof fn lemma_varint_strictly_diverge_lt(a: i64, b: i64)
             }
         }
         lemma_be_low_bytes_monotone(ua, ub, k);
-        lemma_strictly_diverge_prepend(seq![ha], be_low_bytes(ua, k), be_low_bytes(ub, k));
     }
+    lemma_pair_strictly_diverge_lt(seq![ha], pa, seq![hb], pb);
 }
 
 /// Executable computation of the minimal big-endian payload byte count for an i64.
@@ -1533,22 +1637,10 @@ proof fn lemma_escaped_unique_match(bytes: Seq<u8>, pos: int, out: Seq<u8>)
         lemma_bytes_lt_trichotomy(s, out);
         if bytes_lt(s, out) {
             lemma_escaped_strictly_diverge_lt(s, out);
-            let i = choose|i: int|
-                0 <= i < encode_escaped_spec(s).len() && i < encode_escaped_spec(out).len()
-                    && encode_escaped_spec(s).subrange(0, i)
-                    == encode_escaped_spec(out).subrange(0, i)
-                    && encode_escaped_spec(s)[i] < encode_escaped_spec(out)[i];
-            assert(encode_escaped_spec(s)[i] == bytes[pos + i]);
-            assert(encode_escaped_spec(out)[i] == bytes[pos + i]);
+            lemma_strictly_diverge_disjoint_at(bytes, pos, encode_escaped_spec(s), encode_escaped_spec(out));
         } else if bytes_lt(out, s) {
             lemma_escaped_strictly_diverge_lt(out, s);
-            let i = choose|i: int|
-                0 <= i < encode_escaped_spec(out).len() && i < encode_escaped_spec(s).len()
-                    && encode_escaped_spec(out).subrange(0, i)
-                    == encode_escaped_spec(s).subrange(0, i)
-                    && encode_escaped_spec(out)[i] < encode_escaped_spec(s)[i];
-            assert(encode_escaped_spec(out)[i] == bytes[pos + i]);
-            assert(encode_escaped_spec(s)[i] == bytes[pos + i]);
+            lemma_strictly_diverge_disjoint_at(bytes, pos, encode_escaped_spec(out), encode_escaped_spec(s));
         }
     }
 }
@@ -2276,6 +2368,96 @@ pub open spec fn encode_decimal_spec(d: KeyDecimalSpec) -> Seq<u8> {
     }
 }
 
+/// Sign byte and exact rational sign facts for a canonical decimal, plus rational negation for negative decimals.
+proof fn lemma_decimal_sign_facts(d: KeyDecimalSpec)
+    requires
+        decimal_is_canonical(d),
+    ensures
+        decimal_to_rational(key_decimal_to_decimal(d)).den > 0,
+        encode_decimal_spec(d)[0] == match d {
+            KeyDecimalSpec::Zero => DEC_ZERO,
+            KeyDecimalSpec::NonZero { neg, .. } => if neg { DEC_NEG } else { DEC_POS },
+        },
+        encode_decimal_spec(d)[0] == DEC_NEG ==> decimal_to_rational(key_decimal_to_decimal(d)).num < 0,
+        encode_decimal_spec(d)[0] == DEC_ZERO ==> decimal_to_rational(key_decimal_to_decimal(d)).num == 0,
+        encode_decimal_spec(d)[0] == DEC_POS ==> decimal_to_rational(key_decimal_to_decimal(d)).num > 0,
+        match d {
+            KeyDecimalSpec::NonZero { neg: true, exp, digits } => {
+                let pos = KeyDecimalSpec::NonZero { neg: false, exp, digits };
+                decimal_to_rational(key_decimal_to_decimal(d)).num
+                    == -decimal_to_rational(key_decimal_to_decimal(pos)).num
+                    && decimal_to_rational(key_decimal_to_decimal(d)).den
+                    == decimal_to_rational(key_decimal_to_decimal(pos)).den
+            }
+            _ => true,
+        },
+{
+    let r = decimal_to_rational(key_decimal_to_decimal(d));
+    let dec = key_decimal_to_decimal(d);
+    if dec.exp < 0 {
+        lemma_pow10_positive((-dec.exp) as nat);
+    } else {
+        lemma_pow10_positive(dec.exp as nat);
+    }
+    match d {
+        KeyDecimalSpec::Zero => {
+            assert(pow10(0) == 1int);
+            assert(dec == Decimal { coeff: 0, exp: 0 });
+            assert(0int * 1int == 0int);
+            assert(r.num == 0int);
+        }
+        KeyDecimalSpec::NonZero { neg, exp, digits } => {
+            lemma_digits_to_nat_bounds(digits);
+            assert(if neg { r.num < 0 } else { r.num > 0 }) by (nonlinear_arith)
+                requires
+                    digits_to_nat(digits) >= 1,
+                    dec.coeff == (if neg { -digits_to_nat(digits) } else { digits_to_nat(digits) }),
+                    r.num == (if dec.exp >= 0 { dec.coeff * pow10(dec.exp as nat) } else { dec.coeff }),
+                    dec.exp >= 0 ==> pow10(dec.exp as nat) > 0,
+            ;
+            if neg {
+                let pos = KeyDecimalSpec::NonZero { neg: false, exp, digits };
+                let dec_p = key_decimal_to_decimal(pos);
+                if dec_p.exp >= 0 {
+                    assert((-dec_p.coeff) * pow10(dec_p.exp as nat) == -(dec_p.coeff * pow10(
+                        dec_p.exp as nat,
+                    ))) by (nonlinear_arith);
+                }
+            }
+        }
+    }
+}
+
+/// Positive decimal body (`varint(exp) + pos_digits(digits)`) strictly diverges on `(exp, digits)` order.
+proof fn lemma_pos_decimal_body_strictly_diverge_lt(
+    e1: i64,
+    d1: Seq<u8>,
+    e2: i64,
+    d2: Seq<u8>,
+)
+    requires
+        decimal_is_canonical(KeyDecimalSpec::NonZero { neg: false, exp: e1, digits: d1 }),
+        decimal_is_canonical(KeyDecimalSpec::NonZero { neg: false, exp: e2, digits: d2 }),
+        e1 < e2 || (e1 == e2 && bytes_lt(d1, d2)),
+    ensures
+        bytes_strictly_diverge_lt(
+            encode_varint_spec(e1) + encode_pos_digits_spec(d1),
+            encode_varint_spec(e2) + encode_pos_digits_spec(d2),
+        ),
+{
+    if e1 < e2 {
+        lemma_varint_strictly_diverge_lt(e1, e2);
+    } else {
+        lemma_pos_digits_strictly_diverge_lt(d1, d2);
+    }
+    lemma_pair_strictly_diverge_lt(
+        encode_varint_spec(e1),
+        encode_pos_digits_spec(d1),
+        encode_varint_spec(e2),
+        encode_pos_digits_spec(d2),
+    );
+}
+
 /// Canonical decimal encoding is strictly monotone and prefix-free with respect to exact rational order.
 pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalSpec)
     requires
@@ -2292,6 +2474,8 @@ pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalS
     let eb = encode_decimal_spec(b);
     let ra = decimal_to_rational(key_decimal_to_decimal(a));
     let rb = decimal_to_rational(key_decimal_to_decimal(b));
+    lemma_decimal_sign_facts(a);
+    lemma_decimal_sign_facts(b);
     match (a, b) {
         (
             KeyDecimalSpec::NonZero { neg: false, exp: e1, digits: d1 },
@@ -2303,22 +2487,7 @@ pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalS
             } else if e1 == e2 && d1 == d2 {
                 assert(ra == rb);
             } else {
-                if e1 < e2 {
-                    lemma_varint_strictly_diverge_lt(e1, e2);
-                    lemma_strictly_diverge_concat(
-                        encode_varint_spec(e1),
-                        encode_varint_spec(e2),
-                        encode_pos_digits_spec(d1),
-                        encode_pos_digits_spec(d2),
-                    );
-                } else {
-                    lemma_pos_digits_strictly_diverge_lt(d1, d2);
-                    lemma_strictly_diverge_prepend(
-                        encode_varint_spec(e1),
-                        encode_pos_digits_spec(d1),
-                        encode_pos_digits_spec(d2),
-                    );
-                }
+                lemma_pos_decimal_body_strictly_diverge_lt(e1, d1, e2, d2);
                 lemma_strictly_diverge_prepend(
                     seq![DEC_POS],
                     encode_varint_spec(e1) + encode_pos_digits_spec(d1),
@@ -2331,27 +2500,10 @@ pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalS
             KeyDecimalSpec::NonZero { neg: true, exp: e2, digits: d2 },
         ) => {
             lemma_bytes_lt_trichotomy(d1, d2);
-            // For negative numbers, a < b iff |b| < |a|.
             let pa = KeyDecimalSpec::NonZero { neg: false, exp: e1, digits: d1 };
             let pb = KeyDecimalSpec::NonZero { neg: false, exp: e2, digits: d2 };
             let rpa = decimal_to_rational(key_decimal_to_decimal(pa));
             let rpb = decimal_to_rational(key_decimal_to_decimal(pb));
-            let dec_pa = key_decimal_to_decimal(pa);
-            let dec_pb = key_decimal_to_decimal(pb);
-            assert(ra.num == -rpa.num && ra.den == rpa.den) by {
-                if dec_pa.exp >= 0 {
-                    assert((-dec_pa.coeff) * pow10(dec_pa.exp as nat) == -(dec_pa.coeff * pow10(
-                        dec_pa.exp as nat,
-                    ))) by (nonlinear_arith);
-                }
-            }
-            assert(rb.num == -rpb.num && rb.den == rpb.den) by {
-                if dec_pb.exp >= 0 {
-                    assert((-dec_pb.coeff) * pow10(dec_pb.exp as nat) == -(dec_pb.coeff * pow10(
-                        dec_pb.exp as nat,
-                    ))) by (nonlinear_arith);
-                }
-            }
             assert(rpb.num * rpa.den < rpa.num * rpb.den) by (nonlinear_arith)
                 requires
                     ra.num * rb.den < rb.num * ra.den,
@@ -2365,97 +2517,21 @@ pub proof fn lemma_decimal_strictly_diverge_lt(a: KeyDecimalSpec, b: KeyDecimalS
             } else if e1 == e2 && d1 == d2 {
                 assert(ra == rb);
             } else {
-                let body1 = encode_varint_spec(e1) + encode_pos_digits_spec(d1);
-                let body2 = encode_varint_spec(e2) + encode_pos_digits_spec(d2);
-                if e2 < e1 {
-                    lemma_varint_strictly_diverge_lt(e2, e1);
-                    lemma_strictly_diverge_concat(
-                        encode_varint_spec(e2),
-                        encode_varint_spec(e1),
-                        encode_pos_digits_spec(d2),
-                        encode_pos_digits_spec(d1),
-                    );
-                } else {
-                    lemma_pos_digits_strictly_diverge_lt(d2, d1);
-                    lemma_strictly_diverge_prepend(
-                        encode_varint_spec(e2),
-                        encode_pos_digits_spec(d2),
-                        encode_pos_digits_spec(d1),
-                    );
-                }
-                lemma_invert_reverses_strictly_diverge(body2, body1);
-                lemma_strictly_diverge_prepend(seq![DEC_NEG], invert_bytes(body1), invert_bytes(body2));
+                lemma_pos_decimal_body_strictly_diverge_lt(e2, d2, e1, d1);
+                lemma_invert_reverses_strictly_diverge(
+                    encode_varint_spec(e2) + encode_pos_digits_spec(d2),
+                    encode_varint_spec(e1) + encode_pos_digits_spec(d1),
+                );
+                lemma_strictly_diverge_prepend(
+                    seq![DEC_NEG],
+                    invert_bytes(encode_varint_spec(e1) + encode_pos_digits_spec(d1)),
+                    invert_bytes(encode_varint_spec(e2) + encode_pos_digits_spec(d2)),
+                );
             }
         }
         _ => {
-            // Opposite sign or zero: sign bytes already satisfy ea[0] < eb[0].
-            if let KeyDecimalSpec::NonZero { neg, exp, digits } = a {
-                lemma_digits_to_nat_bounds(digits);
-                let dec_a = key_decimal_to_decimal(a);
-                if dec_a.exp >= 0 {
-                    lemma_pow10_positive(dec_a.exp as nat);
-                } else {
-                    lemma_pow10_positive((-dec_a.exp) as nat);
-                }
-                assert(if neg { ra.num < 0 } else { ra.num > 0 }) by (nonlinear_arith)
-                    requires
-                        digits_to_nat(digits) >= 1,
-                        dec_a.coeff == (if neg { -digits_to_nat(digits) } else { digits_to_nat(digits) }),
-                        ra.num == (if dec_a.exp >= 0 { dec_a.coeff * pow10(dec_a.exp as nat) } else { dec_a.coeff }),
-                        dec_a.exp >= 0 ==> pow10(dec_a.exp as nat) > 0,
-                ;
-            }
-            if let KeyDecimalSpec::NonZero { neg, exp, digits } = b {
-                lemma_digits_to_nat_bounds(digits);
-                let dec_b = key_decimal_to_decimal(b);
-                if dec_b.exp >= 0 {
-                    lemma_pow10_positive(dec_b.exp as nat);
-                } else {
-                    lemma_pow10_positive((-dec_b.exp) as nat);
-                }
-                assert(if neg { rb.num < 0 } else { rb.num > 0 }) by (nonlinear_arith)
-                    requires
-                        digits_to_nat(digits) >= 1,
-                        dec_b.coeff == (if neg { -digits_to_nat(digits) } else { digits_to_nat(digits) }),
-                        rb.num == (if dec_b.exp >= 0 { dec_b.coeff * pow10(dec_b.exp as nat) } else { dec_b.coeff }),
-                        dec_b.exp >= 0 ==> pow10(dec_b.exp as nat) > 0,
-                ;
-            }
-            assert(ra.den > 0) by {
-                let dec_a = key_decimal_to_decimal(a);
-                if dec_a.exp < 0 {
-                    lemma_pow10_positive((-dec_a.exp) as nat);
-                }
-            }
-            assert(rb.den > 0) by {
-                let dec_b = key_decimal_to_decimal(b);
-                if dec_b.exp < 0 {
-                    lemma_pow10_positive((-dec_b.exp) as nat);
-                }
-            }
             let sa: int = ea[0] as int;
             let sb: int = eb[0] as int;
-            assert(sa == match a {
-                KeyDecimalSpec::Zero => 1int,
-                KeyDecimalSpec::NonZero { neg, .. } => if neg { 0int } else { 2int },
-            });
-            assert(sb == match b {
-                KeyDecimalSpec::Zero => 1int,
-                KeyDecimalSpec::NonZero { neg, .. } => if neg { 0int } else { 2int },
-            });
-            if a == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(a) == Decimal { coeff: 0, exp: 0 });
-                assert(ra.num == 0int * pow10(0));
-                assert(ra.num == 0int);
-            }
-            if b == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
-                assert(rb.num == 0int * pow10(0));
-                assert(0int * 1int == 0int);
-                assert(rb.num == 0int);
-            }
             assert(sa != sb);
             assert(sa < sb) by (nonlinear_arith)
                 requires
@@ -2492,6 +2568,8 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
 {
     let ra = decimal_to_rational(key_decimal_to_decimal(a));
     let rb = decimal_to_rational(key_decimal_to_decimal(b));
+    lemma_decimal_sign_facts(a);
+    lemma_decimal_sign_facts(b);
     match (a, b) {
         (
             KeyDecimalSpec::NonZero { neg: false, exp: e1, digits: d1 },
@@ -2513,39 +2591,10 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
             let pb = KeyDecimalSpec::NonZero { neg: false, exp: e2, digits: d2 };
             let rpa = decimal_to_rational(key_decimal_to_decimal(pa));
             let rpb = decimal_to_rational(key_decimal_to_decimal(pb));
-            let dec_pa = key_decimal_to_decimal(pa);
-            let dec_pb = key_decimal_to_decimal(pb);
-            assert(ra.num == -rpa.num && ra.den == rpa.den) by {
-                if dec_pa.exp >= 0 {
-                    assert((-dec_pa.coeff) * pow10(dec_pa.exp as nat) == -(dec_pa.coeff * pow10(
-                        dec_pa.exp as nat,
-                    ))) by (nonlinear_arith);
-                }
-            }
-            assert(rb.num == -rpb.num && rb.den == rpb.den) by {
-                if dec_pb.exp >= 0 {
-                    assert((-dec_pb.coeff) * pow10(dec_pb.exp as nat) == -(dec_pb.coeff * pow10(
-                        dec_pb.exp as nat,
-                    ))) by (nonlinear_arith);
-                }
-            }
             if e1 < e2 || (e1 == e2 && bytes_lt(d1, d2)) {
                 lemma_pos_decimal_order_matches_rational(e1, d1, e2, d2);
             } else {
                 lemma_pos_decimal_order_matches_rational(e2, d2, e1, d1);
-            }
-            if a == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(a) == Decimal { coeff: 0, exp: 0 });
-                assert(ra.num == 0int * pow10(0));
-                assert(ra.num == 0int);
-            }
-            if b == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
-                assert(rb.num == 0int * pow10(0));
-                assert(0int * 1int == 0int);
-                assert(rb.num == 0int);
             }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
                 requires
@@ -2557,63 +2606,6 @@ pub proof fn lemma_canonical_decimal_unique_rational(a: KeyDecimalSpec, b: KeyDe
             ;
         }
         _ => {
-            if let KeyDecimalSpec::NonZero { neg, exp: _, digits } = a {
-                lemma_digits_to_nat_bounds(digits);
-                let dec_a = key_decimal_to_decimal(a);
-                if dec_a.exp >= 0 {
-                    lemma_pow10_positive(dec_a.exp as nat);
-                } else {
-                    lemma_pow10_positive((-dec_a.exp) as nat);
-                }
-                assert(if neg { ra.num < 0 } else { ra.num > 0 }) by (nonlinear_arith)
-                    requires
-                        digits_to_nat(digits) >= 1,
-                        dec_a.coeff == (if neg { -digits_to_nat(digits) } else { digits_to_nat(digits) }),
-                        ra.num == (if dec_a.exp >= 0 { dec_a.coeff * pow10(dec_a.exp as nat) } else { dec_a.coeff }),
-                        dec_a.exp >= 0 ==> pow10(dec_a.exp as nat) > 0,
-                ;
-            }
-            if let KeyDecimalSpec::NonZero { neg, exp: _, digits } = b {
-                lemma_digits_to_nat_bounds(digits);
-                let dec_b = key_decimal_to_decimal(b);
-                if dec_b.exp >= 0 {
-                    lemma_pow10_positive(dec_b.exp as nat);
-                } else {
-                    lemma_pow10_positive((-dec_b.exp) as nat);
-                }
-                assert(if neg { rb.num < 0 } else { rb.num > 0 }) by (nonlinear_arith)
-                    requires
-                        digits_to_nat(digits) >= 1,
-                        dec_b.coeff == (if neg { -digits_to_nat(digits) } else { digits_to_nat(digits) }),
-                        rb.num == (if dec_b.exp >= 0 { dec_b.coeff * pow10(dec_b.exp as nat) } else { dec_b.coeff }),
-                        dec_b.exp >= 0 ==> pow10(dec_b.exp as nat) > 0,
-                ;
-            }
-            assert(ra.den > 0) by {
-                let dec_a = key_decimal_to_decimal(a);
-                if dec_a.exp < 0 {
-                    lemma_pow10_positive((-dec_a.exp) as nat);
-                }
-            }
-            assert(rb.den > 0) by {
-                let dec_b = key_decimal_to_decimal(b);
-                if dec_b.exp < 0 {
-                    lemma_pow10_positive((-dec_b.exp) as nat);
-                }
-            }
-            if a == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(a) == Decimal { coeff: 0, exp: 0 });
-                assert(ra.num == 0int * pow10(0));
-                assert(ra.num == 0int);
-            }
-            if b == KeyDecimalSpec::Zero {
-                assert(pow10(0) == 1int);
-                assert(key_decimal_to_decimal(b) == Decimal { coeff: 0, exp: 0 });
-                assert(rb.num == 0int * pow10(0));
-                assert(0int * 1int == 0int);
-                assert(rb.num == 0int);
-            }
             assert(ra.num * rb.den != rb.num * ra.den) by (nonlinear_arith)
                 requires
                     ra.den > 0,
@@ -2829,24 +2821,20 @@ fn decode_decimal_body(body: &[u8], pos: usize) -> (res: Result<(i64, Vec<u8>, u
                     );
                     if e0 < exp {
                         lemma_varint_strictly_diverge_lt(e0, exp);
-                        let k = choose|k: int|
-                            0 <= k < encode_varint_spec(e0).len()
-                                && k < encode_varint_spec(exp).len()
-                                && encode_varint_spec(e0).subrange(0, k)
-                                == encode_varint_spec(exp).subrange(0, k)
-                                && encode_varint_spec(e0)[k] < encode_varint_spec(exp)[k];
-                        assert(encode_varint_spec(e0)[k] == body@[pos + k]);
-                        assert(encode_varint_spec(exp)[k] == body@[pos + k]);
+                        lemma_strictly_diverge_disjoint_at(
+                            body@,
+                            pos as int,
+                            encode_varint_spec(e0),
+                            encode_varint_spec(exp),
+                        );
                     } else if exp < e0 {
                         lemma_varint_strictly_diverge_lt(exp, e0);
-                        let k = choose|k: int|
-                            0 <= k < encode_varint_spec(exp).len()
-                                && k < encode_varint_spec(e0).len()
-                                && encode_varint_spec(exp).subrange(0, k)
-                                == encode_varint_spec(e0).subrange(0, k)
-                                && encode_varint_spec(exp)[k] < encode_varint_spec(e0)[k];
-                        assert(encode_varint_spec(exp)[k] == body@[pos + k]);
-                        assert(encode_varint_spec(e0)[k] == body@[pos + k]);
+                        lemma_strictly_diverge_disjoint_at(
+                            body@,
+                            pos as int,
+                            encode_varint_spec(exp),
+                            encode_varint_spec(e0),
+                        );
                     }
                     assert(e0 == exp && digit_start == pos + encode_varint_spec(e0).len());
                     assert(body@.subrange(
@@ -2856,26 +2844,20 @@ fn decode_decimal_body(body: &[u8], pos: usize) -> (res: Result<(i64, Vec<u8>, u
                     lemma_bytes_lt_trichotomy(ds, digits@);
                     if bytes_lt(ds, digits@) {
                         lemma_pos_digits_strictly_diverge_lt(ds, digits@);
-                        let k = choose|k: int|
-                            0 <= k < encode_pos_digits_spec(ds).len()
-                                && k < encode_pos_digits_spec(digits@).len()
-                                && encode_pos_digits_spec(ds).subrange(0, k)
-                                == encode_pos_digits_spec(digits@).subrange(0, k)
-                                && encode_pos_digits_spec(ds)[k]
-                                < encode_pos_digits_spec(digits@)[k];
-                        assert(encode_pos_digits_spec(ds)[k] == body@[digit_start + k]);
-                        assert(encode_pos_digits_spec(digits@)[k] == body@[digit_start + k]);
+                        lemma_strictly_diverge_disjoint_at(
+                            body@,
+                            digit_start as int,
+                            encode_pos_digits_spec(ds),
+                            encode_pos_digits_spec(digits@),
+                        );
                     } else if bytes_lt(digits@, ds) {
                         lemma_pos_digits_strictly_diverge_lt(digits@, ds);
-                        let k = choose|k: int|
-                            0 <= k < encode_pos_digits_spec(digits@).len()
-                                && k < encode_pos_digits_spec(ds).len()
-                                && encode_pos_digits_spec(digits@).subrange(0, k)
-                                == encode_pos_digits_spec(ds).subrange(0, k)
-                                && encode_pos_digits_spec(digits@)[k]
-                                < encode_pos_digits_spec(ds)[k];
-                        assert(encode_pos_digits_spec(digits@)[k] == body@[digit_start + k]);
-                        assert(encode_pos_digits_spec(ds)[k] == body@[digit_start + k]);
+                        lemma_strictly_diverge_disjoint_at(
+                            body@,
+                            digit_start as int,
+                            encode_pos_digits_spec(digits@),
+                            encode_pos_digits_spec(ds),
+                        );
                     }
                 }
             }
@@ -2946,22 +2928,20 @@ proof fn lemma_decimal_body_reject(
             );
             if e0 < exp {
                 lemma_varint_strictly_diverge_lt(e0, exp);
-                let k = choose|k: int|
-                    0 <= k < encode_varint_spec(e0).len() && k < encode_varint_spec(exp).len()
-                        && encode_varint_spec(e0).subrange(0, k)
-                        == encode_varint_spec(exp).subrange(0, k)
-                        && encode_varint_spec(e0)[k] < encode_varint_spec(exp)[k];
-                assert(encode_varint_spec(e0)[k] == body[pos + k]);
-                assert(encode_varint_spec(exp)[k] == body[pos + k]);
+                lemma_strictly_diverge_disjoint_at(
+                    body,
+                    pos,
+                    encode_varint_spec(e0),
+                    encode_varint_spec(exp),
+                );
             } else if exp < e0 {
                 lemma_varint_strictly_diverge_lt(exp, e0);
-                let k = choose|k: int|
-                    0 <= k < encode_varint_spec(exp).len() && k < encode_varint_spec(e0).len()
-                        && encode_varint_spec(exp).subrange(0, k)
-                        == encode_varint_spec(e0).subrange(0, k)
-                        && encode_varint_spec(exp)[k] < encode_varint_spec(e0)[k];
-                assert(encode_varint_spec(exp)[k] == body[pos + k]);
-                assert(encode_varint_spec(e0)[k] == body[pos + k]);
+                lemma_strictly_diverge_disjoint_at(
+                    body,
+                    pos,
+                    encode_varint_spec(exp),
+                    encode_varint_spec(e0),
+                );
             }
             assert(e0 == exp && digit_start == pos + encode_varint_spec(e0).len());
             let dslice = body.subrange(digit_start, digit_start + encode_pos_digits_spec(ds).len() as int);
@@ -3307,6 +3287,19 @@ pub proof fn lemma_key_value_trichotomy(a: KeyValueSpec, b: KeyValueSpec)
     }
 }
 
+/// Payload bytes following the leading tag byte in `encode_component_spec(k)`.
+pub open spec fn component_payload_spec(k: KeyValueSpec) -> Seq<u8> {
+    match k {
+        KeyValueSpec::Int(n) => encode_varint_spec(n),
+        KeyValueSpec::Str(s) => encode_escaped_spec(s),
+        KeyValueSpec::Bool(b) => seq![if b { 1u8 } else { 0u8 }],
+        KeyValueSpec::Bytes(b) => encode_escaped_spec(b),
+        KeyValueSpec::Float(bits) => encode_float_spec(bits),
+        KeyValueSpec::Decimal(d) => encode_decimal_spec(d),
+        KeyValueSpec::Null => Seq::empty(),
+    }
+}
+
 /// Component encoding is strictly monotone and prefix-free across all seven keyable value kinds.
 pub proof fn lemma_component_strictly_diverge_lt(a: KeyValueSpec, b: KeyValueSpec)
     requires
@@ -3316,62 +3309,413 @@ pub proof fn lemma_component_strictly_diverge_lt(a: KeyValueSpec, b: KeyValueSpe
     ensures
         bytes_strictly_diverge_lt(encode_component_spec(a), encode_component_spec(b)),
 {
-    let ea = encode_component_spec(a);
-    let eb = encode_component_spec(b);
-    lemma_encode_component_nonempty(a);
-    lemma_encode_component_nonempty(b);
+    let ta = seq![key_tag(a)];
+    let tb = seq![key_tag(b)];
+    let pa = component_payload_spec(a);
+    let pb = component_payload_spec(b);
+    assert(encode_component_spec(a) =~= ta + pa);
+    assert(encode_component_spec(b) =~= tb + pb);
     if key_tag(a) != key_tag(b) {
-        assert(ea[0] < eb[0]);
-        assert(ea.subrange(0, 0) =~= eb.subrange(0, 0));
-        assert(bytes_strictly_diverge_lt(ea, eb));
+        assert(ta.subrange(0, 0) =~= tb.subrange(0, 0));
+        assert(bytes_strictly_diverge_lt(ta, tb));
     } else {
         match (a, b) {
-            (KeyValueSpec::Int(x), KeyValueSpec::Int(y)) => {
-                lemma_varint_strictly_diverge_lt(x, y);
-                lemma_strictly_diverge_prepend(
-                    seq![TAG_INT],
-                    encode_varint_spec(x),
-                    encode_varint_spec(y),
-                );
-            }
-            (KeyValueSpec::Str(x), KeyValueSpec::Str(y)) => {
-                lemma_escaped_strictly_diverge_lt(x, y);
-                lemma_strictly_diverge_prepend(
-                    seq![TAG_STR],
-                    encode_escaped_spec(x),
-                    encode_escaped_spec(y),
-                );
-            }
-            (KeyValueSpec::Bool(x), KeyValueSpec::Bool(y)) => {
-                assert(ea[0] == eb[0] && ea[1] == 0u8 && eb[1] == 1u8);
-                assert(ea.subrange(0, 1) =~= eb.subrange(0, 1));
-                assert(bytes_strictly_diverge_lt(ea, eb));
+            (KeyValueSpec::Int(x), KeyValueSpec::Int(y)) => lemma_varint_strictly_diverge_lt(x, y),
+            (KeyValueSpec::Str(x), KeyValueSpec::Str(y)) => lemma_escaped_strictly_diverge_lt(x, y),
+            (KeyValueSpec::Bool(_), KeyValueSpec::Bool(_)) => {
+                assert(pa.subrange(0, 0) =~= pb.subrange(0, 0) && pa[0] < pb[0]);
             }
             (KeyValueSpec::Bytes(x), KeyValueSpec::Bytes(y)) => {
-                lemma_escaped_strictly_diverge_lt(x, y);
-                lemma_strictly_diverge_prepend(
-                    seq![TAG_BYTES],
-                    encode_escaped_spec(x),
-                    encode_escaped_spec(y),
-                );
+                lemma_escaped_strictly_diverge_lt(x, y)
             }
             (KeyValueSpec::Float(x), KeyValueSpec::Float(y)) => {
-                lemma_float_strictly_diverge_lt(x, y);
-                lemma_strictly_diverge_prepend(
-                    seq![TAG_FLOAT],
-                    encode_float_spec(x),
-                    encode_float_spec(y),
-                );
+                lemma_float_strictly_diverge_lt(x, y)
             }
             (KeyValueSpec::Decimal(x), KeyValueSpec::Decimal(y)) => {
-                lemma_decimal_strictly_diverge_lt(x, y);
-                lemma_strictly_diverge_prepend(
-                    seq![TAG_DECIMAL],
-                    encode_decimal_spec(x),
-                    encode_decimal_spec(y),
-                );
+                lemma_decimal_strictly_diverge_lt(x, y)
             }
             _ => {}
+        }
+    }
+    lemma_pair_strictly_diverge_lt(ta, pa, tb, pb);
+}
+
+/// Single-component encoding is strictly order-preserving and injective up to component value equivalence.
+pub proof fn lemma_encode_component_strictly_monotone(a: KeyValueSpec, b: KeyValueSpec)
+    requires
+        key_value_valid(a),
+        key_value_valid(b),
+    ensures
+        key_value_lt(a, b) <==> bytes_lt(encode_component_spec(a), encode_component_spec(b)),
+        (encode_component_spec(a) == encode_component_spec(b)) <==> key_value_equiv(a, b),
+{
+    lemma_key_value_trichotomy(a, b);
+    if key_value_lt(a, b) {
+        lemma_component_strictly_diverge_lt(a, b);
+        lemma_strictly_diverge_implies_bytes_lt(encode_component_spec(a), encode_component_spec(b));
+        lemma_bytes_lt_irreflexive(encode_component_spec(a));
+    } else if key_value_equiv(a, b) {
+        lemma_component_equiv_same_encoding(a, b);
+        lemma_bytes_lt_irreflexive(encode_component_spec(a));
+    } else {
+        lemma_component_strictly_diverge_lt(b, a);
+        lemma_strictly_diverge_implies_bytes_lt(encode_component_spec(b), encode_component_spec(a));
+        lemma_bytes_lt_asymmetric(encode_component_spec(b), encode_component_spec(a));
+        lemma_bytes_lt_irreflexive(encode_component_spec(b));
+    }
+}
+
+/// Predicate stating that `encode` is a non-empty, self-delimiting, order-preserving component codec on `valid` values.
+#[verifier::opaque]
+pub open spec fn self_delimiting_ord_codec<T>(
+    valid: spec_fn(T) -> bool,
+    equiv: spec_fn(T, T) -> bool,
+    lt: spec_fn(T, T) -> bool,
+    encode: spec_fn(T) -> Seq<u8>,
+) -> bool {
+    (forall|x: T| #[trigger] valid(x) ==> encode(x).len() >= 1)
+        && (forall|x: T, y: T|
+            #![trigger valid(x), valid(y)]
+            valid(x) && valid(y) ==> (
+                (lt(x, y) || equiv(x, y) || lt(y, x))
+                && !(lt(x, y) && lt(y, x))
+                && !(lt(x, y) && equiv(x, y))
+            ))
+        && (forall|x: T, y: T|
+            valid(x) && valid(y) && #[trigger] equiv(x, y) ==> encode(x) == encode(y))
+        && (forall|x: T, y: T|
+            valid(x) && valid(y) && #[trigger] lt(x, y)
+                ==> bytes_strictly_diverge_lt(encode(x), encode(y)))
+}
+
+/// Whether every element of `s` satisfies component validity predicate `valid`.
+pub open spec fn seq_all_valid<T>(s: Seq<T>, valid: spec_fn(T) -> bool) -> bool {
+    forall|i: int| 0 <= i < s.len() ==> #[trigger] valid(s[i])
+}
+
+/// Componentwise equivalence of two sequences under `equiv`.
+pub open spec fn seq_component_equiv<T>(
+    a: Seq<T>,
+    b: Seq<T>,
+    equiv: spec_fn(T, T) -> bool,
+) -> bool {
+    a.len() == b.len() && forall|i: int| 0 <= i < a.len() ==> #[trigger] equiv(a[i], b[i])
+}
+
+/// Whether `p` is a componentwise-equivalent prefix of `t` under `equiv`.
+pub open spec fn seq_component_prefix<T>(
+    p: Seq<T>,
+    t: Seq<T>,
+    equiv: spec_fn(T, T) -> bool,
+) -> bool {
+    p.len() <= t.len() && forall|i: int| 0 <= i < p.len() ==> #[trigger] equiv(p[i], t[i])
+}
+
+/// Lexicographical strict order on sequences induced by component equivalence `equiv` and strict order `lt`.
+pub open spec fn seq_lex_lt<T>(
+    a: Seq<T>,
+    b: Seq<T>,
+    equiv: spec_fn(T, T) -> bool,
+    lt: spec_fn(T, T) -> bool,
+) -> bool
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        b.len() > 0
+    } else if b.len() == 0 {
+        false
+    } else if !equiv(a[0], b[0]) {
+        lt(a[0], b[0])
+    } else {
+        seq_lex_lt(a.subrange(1, a.len() as int), b.subrange(1, b.len() as int), equiv, lt)
+    }
+}
+
+/// Concatenation of component codes across sequence `s`.
+pub open spec fn encode_seq_with<T>(s: Seq<T>, encode: spec_fn(T) -> Seq<u8>) -> Seq<u8>
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        Seq::empty()
+    } else {
+        encode(s[0]) + encode_seq_with(s.subrange(1, s.len() as int), encode)
+    }
+}
+
+/// Prepending an identical byte prefix preserves and reflects `bytes_prefix`.
+proof fn lemma_bytes_prefix_prepend_iff(c: Seq<u8>, a: Seq<u8>, b: Seq<u8>)
+    ensures
+        bytes_prefix(c + a, c + b) <==> bytes_prefix(a, b),
+{
+    let ca = c + a;
+    let cb = c + b;
+    if bytes_prefix(ca, cb) {
+        assert(cb.subrange(0, ca.len() as int) == ca);
+        lemma_subrange_split(cb, 0, c, a);
+        assert forall|i: int| 0 <= i < a.len() implies b.subrange(0, a.len() as int)[i] == a[i] by {
+            assert(cb.subrange(c.len() as int, (c.len() + a.len()) as int)[i] == a[i]);
+            assert(cb[c.len() + i] == b[i]);
+        }
+        assert(b.subrange(0, a.len() as int) =~= a);
+    }
+    if bytes_prefix(a, b) {
+        assert forall|i: int| 0 <= i < ca.len() implies cb.subrange(0, ca.len() as int)[i] == ca[i] by {
+            if i >= c.len() {
+                assert(cb[i] == b.subrange(0, a.len() as int)[i - c.len()]);
+            }
+        }
+        assert(cb.subrange(0, ca.len() as int) =~= ca);
+    }
+}
+
+/// General tuple-codec theorem: concatenating any self-delimiting, order-preserving component codec yields a trichotomous, strictly monotone, injective, prefix-preserving tuple codec.
+pub proof fn lemma_self_delimiting_tuple_codec<T>(
+    valid: spec_fn(T) -> bool,
+    equiv: spec_fn(T, T) -> bool,
+    lt: spec_fn(T, T) -> bool,
+    encode: spec_fn(T) -> Seq<u8>,
+    a: Seq<T>,
+    b: Seq<T>,
+)
+    requires
+        self_delimiting_ord_codec(valid, equiv, lt, encode),
+        seq_all_valid(a, valid),
+        seq_all_valid(b, valid),
+    ensures
+        seq_lex_lt(a, b, equiv, lt) || seq_component_equiv(a, b, equiv)
+            || seq_lex_lt(b, a, equiv, lt),
+        seq_component_equiv(a, b, equiv) <==> (encode_seq_with(a, encode)
+            == encode_seq_with(b, encode)),
+        seq_lex_lt(a, b, equiv, lt) <==> bytes_lt(
+            encode_seq_with(a, encode),
+            encode_seq_with(b, encode),
+        ),
+        seq_lex_lt(b, a, equiv, lt) <==> bytes_lt(
+            encode_seq_with(b, encode),
+            encode_seq_with(a, encode),
+        ),
+        (a.len() == b.len() && seq_lex_lt(a, b, equiv, lt)) ==> bytes_strictly_diverge_lt(
+            encode_seq_with(a, encode),
+            encode_seq_with(b, encode),
+        ),
+        bytes_prefix(encode_seq_with(a, encode), encode_seq_with(b, encode))
+            <==> seq_component_prefix(a, b, equiv),
+    decreases a.len(),
+{
+    reveal(self_delimiting_ord_codec);
+    let ea = encode_seq_with(a, encode);
+    let eb = encode_seq_with(b, encode);
+    if a.len() == 0 {
+        assert(ea =~= Seq::<u8>::empty());
+        assert(eb.subrange(0, 0) =~= Seq::<u8>::empty());
+        if b.len() > 0 {
+            assert(valid(b[0]));
+            assert(encode(b[0]).len() >= 1);
+            assert(eb.len() >= 1);
+        } else {
+            assert(eb =~= Seq::<u8>::empty());
+        }
+    } else if b.len() == 0 {
+        assert(valid(a[0]));
+        assert(encode(a[0]).len() >= 1);
+        assert(ea.len() >= 1);
+        assert(eb =~= Seq::<u8>::empty());
+    } else {
+        let a0 = a[0];
+        let b0 = b[0];
+        assert(valid(a0) && valid(b0));
+        let at = a.subrange(1, a.len() as int);
+        let bt = b.subrange(1, b.len() as int);
+        assert forall|i: int| 0 <= i < at.len() implies #[trigger] valid(at[i]) by {
+            assert(at[i] == a[i + 1]);
+        }
+        assert forall|i: int| 0 <= i < bt.len() implies #[trigger] valid(bt[i]) by {
+            assert(bt[i] == b[i + 1]);
+        }
+        if equiv(a0, b0) {
+            let c = encode(a0);
+            assert(encode(b0) == c);
+            if lt(b0, a0) {
+                lemma_strictly_diverge_implies_bytes_lt(encode(b0), encode(a0));
+                lemma_bytes_lt_irreflexive(c);
+            }
+            assert(equiv(b0, a0));
+            lemma_self_delimiting_tuple_codec(valid, equiv, lt, encode, at, bt);
+            let eat = encode_seq_with(at, encode);
+            let ebt = encode_seq_with(bt, encode);
+            assert(ea == c + eat);
+            assert(eb == c + ebt);
+            lemma_bytes_equal_len_concat_iff(c, eat, c, ebt);
+            lemma_bytes_equal_len_concat_iff(c, ebt, c, eat);
+            lemma_bytes_lt_irreflexive(c);
+            lemma_bytes_prefix_prepend_iff(c, eat, ebt);
+            if a.len() == b.len() && seq_lex_lt(a, b, equiv, lt) {
+                lemma_strictly_diverge_prepend(c, eat, ebt);
+            }
+            if seq_component_equiv(at, bt, equiv) {
+                assert forall|i: int| 0 <= i < a.len() implies #[trigger] equiv(a[i], b[i]) by {
+                    if i > 0 {
+                        assert(a[i] == at[i - 1] && b[i] == bt[i - 1]);
+                        assert(equiv(at[i - 1], bt[i - 1]));
+                    }
+                }
+            }
+            if seq_component_equiv(a, b, equiv) {
+                assert forall|i: int| 0 <= i < at.len() implies #[trigger] equiv(at[i], bt[i]) by {
+                    assert(at[i] == a[i + 1] && bt[i] == b[i + 1]);
+                    assert(equiv(a[i + 1], b[i + 1]));
+                }
+            }
+            if seq_component_prefix(at, bt, equiv) {
+                assert forall|i: int| 0 <= i < a.len() implies #[trigger] equiv(a[i], b[i]) by {
+                    if i > 0 {
+                        assert(a[i] == at[i - 1] && b[i] == bt[i - 1]);
+                        assert(equiv(at[i - 1], bt[i - 1]));
+                    }
+                }
+            }
+            if seq_component_prefix(a, b, equiv) {
+                assert forall|i: int| 0 <= i < at.len() implies #[trigger] equiv(at[i], bt[i]) by {
+                    assert(at[i] == a[i + 1] && bt[i] == b[i + 1]);
+                    assert(equiv(a[i + 1], b[i + 1]));
+                }
+            }
+        } else {
+            if equiv(b0, a0) {
+                let c = encode(b0);
+                assert(encode(a0) == c);
+                if lt(a0, b0) {
+                    lemma_strictly_diverge_implies_bytes_lt(encode(a0), encode(b0));
+                    lemma_bytes_lt_irreflexive(c);
+                }
+            }
+            assert(!equiv(b0, a0));
+            let eat = encode_seq_with(at, encode);
+            let ebt = encode_seq_with(bt, encode);
+            if lt(a0, b0) {
+                lemma_strictly_diverge_concat(encode(a0), encode(b0), eat, ebt);
+                lemma_bytes_lt_irreflexive(ea);
+                lemma_bytes_lt_asymmetric(ea, eb);
+                if bytes_prefix(ea, eb) {
+                    assert(eb.subrange(0, eb.len() as int) =~= eb);
+                    lemma_strictly_diverge_disjoint_at(eb, 0, ea, eb);
+                }
+            } else {
+                assert(lt(b0, a0));
+                lemma_strictly_diverge_concat(encode(b0), encode(a0), ebt, eat);
+                lemma_bytes_lt_irreflexive(eb);
+                lemma_bytes_lt_asymmetric(eb, ea);
+                if bytes_prefix(ea, eb) {
+                    assert(eb.subrange(0, eb.len() as int) =~= eb);
+                    lemma_strictly_diverge_disjoint_at(eb, 0, ea, eb);
+                }
+            }
+        }
+    }
+}
+
+/// Bridge proving `KeyValueSpec`'s component codec satisfies `self_delimiting_ord_codec` and agrees with `encode_tuple_spec` and `tuple_lt`.
+proof fn lemma_key_value_tuple_codec_bridge(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>)
+    ensures
+        self_delimiting_ord_codec(
+            |k: KeyValueSpec| key_value_valid(k),
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+            |k: KeyValueSpec| encode_component_spec(k),
+        ),
+        tuple_valid(a) == seq_all_valid(a, |k: KeyValueSpec| key_value_valid(k)),
+        tuple_equiv(a, b) == seq_component_equiv(
+            a,
+            b,
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        ),
+        tuple_prefix_equiv(a, b) == seq_component_prefix(
+            a,
+            b,
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        ),
+        encode_tuple_spec(a) == encode_seq_with(a, |k: KeyValueSpec| encode_component_spec(k)),
+        encode_tuple_spec(b) == encode_seq_with(b, |k: KeyValueSpec| encode_component_spec(k)),
+        tuple_lt(a, b) == seq_lex_lt(
+            a,
+            b,
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+            |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        ),
+    decreases a.len() + b.len(),
+{
+    reveal(self_delimiting_ord_codec);
+    let valid = |k: KeyValueSpec| key_value_valid(k);
+    let equiv = |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y);
+    let lt = |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y);
+    let encode = |k: KeyValueSpec| encode_component_spec(k);
+    assert forall|x: KeyValueSpec| #[trigger] valid(x) implies encode(x).len() >= 1 by {
+        lemma_encode_component_nonempty(x);
+    }
+    assert forall|x: KeyValueSpec, y: KeyValueSpec|
+        #![trigger valid(x), valid(y)]
+        valid(x) && valid(y) implies (
+        (lt(x, y) || equiv(x, y) || lt(y, x))
+        && !(lt(x, y) && lt(y, x))
+        && !(lt(x, y) && equiv(x, y))
+    ) by {
+        lemma_key_value_trichotomy(x, y);
+    }
+    assert forall|x: KeyValueSpec, y: KeyValueSpec|
+        valid(x) && valid(y) && #[trigger] equiv(x, y) implies encode(x) == encode(y) by {
+        lemma_component_equiv_same_encoding(x, y);
+    }
+    assert forall|x: KeyValueSpec, y: KeyValueSpec|
+        valid(x) && valid(y) && #[trigger] lt(x, y) implies bytes_strictly_diverge_lt(
+        encode(x),
+        encode(y),
+    ) by {
+        lemma_component_strictly_diverge_lt(x, y);
+    }
+    if a.len() > 0 && b.len() > 0 {
+        lemma_key_value_tuple_codec_bridge(
+            a.subrange(1, a.len() as int),
+            b.subrange(1, b.len() as int),
+        );
+    } else if a.len() > 0 {
+        lemma_key_value_tuple_codec_bridge(a.subrange(1, a.len() as int), b);
+    } else if b.len() > 0 {
+        lemma_key_value_tuple_codec_bridge(a, b.subrange(1, b.len() as int));
+    }
+    assert(tuple_valid(a) <==> seq_all_valid(a, valid)) by {
+        if tuple_valid(a) {
+            assert forall|i: int| 0 <= i < a.len() implies #[trigger] valid(a[i]) by {
+                assert(key_value_valid(a[i]));
+            }
+        }
+        if seq_all_valid(a, valid) {
+            assert forall|i: int| 0 <= i < a.len() implies #[trigger] key_value_valid(a[i]) by {
+                assert(valid(a[i]));
+            }
+        }
+    }
+    assert(tuple_equiv(a, b) <==> seq_component_equiv(a, b, equiv)) by {
+        if tuple_equiv(a, b) {
+            assert forall|i: int| 0 <= i < a.len() implies #[trigger] equiv(a[i], b[i]) by {
+                assert(key_value_equiv(a[i], b[i]));
+            }
+        }
+        if seq_component_equiv(a, b, equiv) {
+            assert forall|i: int| 0 <= i < a.len() implies key_value_equiv(a[i], b[i]) by {
+                assert(equiv(a[i], b[i]));
+            }
+        }
+    }
+    assert(tuple_prefix_equiv(a, b) <==> seq_component_prefix(a, b, equiv)) by {
+        if tuple_prefix_equiv(a, b) {
+            assert forall|i: int| 0 <= i < a.len() implies #[trigger] equiv(a[i], b[i]) by {
+                assert(key_value_equiv(a[i], b[i]));
+            }
+        }
+        if seq_component_prefix(a, b, equiv) {
+            assert forall|i: int| 0 <= i < a.len() implies key_value_equiv(a[i], b[i]) by {
+                assert(equiv(a[i], b[i]));
+            }
         }
     }
 }
@@ -3392,6 +3736,18 @@ pub proof fn lemma_encode_tuple_concat(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec
         lemma_encode_tuple_concat(a_tail, b);
         assert(encode_tuple_spec(a + b) =~= encode_tuple_spec(a) + encode_tuple_spec(b));
     }
+}
+
+/// Appending one component to a tuple appends its component encoding.
+pub proof fn lemma_encode_tuple_push(t: Seq<KeyValueSpec>, k: KeyValueSpec)
+    ensures
+        encode_tuple_spec(seq![k]) == encode_component_spec(k),
+        encode_tuple_spec(t + seq![k]) == encode_tuple_spec(t) + encode_component_spec(k),
+{
+    reveal_with_fuel(encode_tuple_spec, 2);
+    assert(seq![k].subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    assert(encode_tuple_spec(seq![k]) =~= encode_component_spec(k));
+    lemma_encode_tuple_concat(t, seq![k]);
 }
 
 /// Value-equivalent tuples produce identical byte encodings.
@@ -3419,32 +3775,16 @@ pub proof fn lemma_encode_tuple_monotone_fwd(a: Seq<KeyValueSpec>, b: Seq<KeyVal
         tuple_lt(a, b),
     ensures
         bytes_lt(encode_tuple_spec(a), encode_tuple_spec(b)),
-    decreases a.len(),
 {
-    if a.len() == 0 {
-        assert(b.len() > 0);
-        lemma_encode_component_nonempty(b[0]);
-        assert(encode_tuple_spec(b).len() >= 1);
-    } else if !key_value_equiv(a[0], b[0]) {
-        lemma_component_strictly_diverge_lt(a[0], b[0]);
-        lemma_strictly_diverge_concat(
-            encode_component_spec(a[0]),
-            encode_component_spec(b[0]),
-            encode_tuple_spec(a.subrange(1, a.len() as int)),
-            encode_tuple_spec(b.subrange(1, b.len() as int)),
-        );
-    } else {
-        lemma_component_equiv_same_encoding(a[0], b[0]);
-        lemma_encode_tuple_monotone_fwd(
-            a.subrange(1, a.len() as int),
-            b.subrange(1, b.len() as int),
-        );
-        lemma_bytes_lt_prepend(
-            encode_component_spec(a[0]),
-            encode_tuple_spec(a.subrange(1, a.len() as int)),
-            encode_tuple_spec(b.subrange(1, b.len() as int)),
-        );
-    }
+    lemma_key_value_tuple_codec_bridge(a, b);
+    lemma_self_delimiting_tuple_codec(
+        |k: KeyValueSpec| key_value_valid(k),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        |k: KeyValueSpec| encode_component_spec(k),
+        a,
+        b,
+    );
 }
 
 /// Tuple order is trichotomous on valid tuples of mixed kinds.
@@ -3454,24 +3794,17 @@ pub proof fn lemma_tuple_trichotomy(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>)
         tuple_valid(b),
     ensures
         tuple_lt(a, b) || tuple_equiv(a, b) || tuple_lt(b, a),
-    decreases a.len(),
 {
-    if a.len() == 0 && b.len() == 0 {
-    } else if a.len() > 0 && b.len() > 0 {
-        lemma_key_value_trichotomy(a[0], b[0]);
-        if key_value_equiv(a[0], b[0]) {
-            let at = a.subrange(1, a.len() as int);
-            let bt = b.subrange(1, b.len() as int);
-            lemma_tuple_trichotomy(at, bt);
-            if tuple_equiv(at, bt) {
-                assert forall|i: int| 0 <= i < a.len() implies key_value_equiv(a[i], b[i]) by {
-                    if i > 0 {
-                        assert(a[i] == at[i - 1] && b[i] == bt[i - 1]);
-                    }
-                }
-            }
-        }
-    }
+    lemma_key_value_tuple_codec_bridge(a, b);
+    lemma_key_value_tuple_codec_bridge(b, a);
+    lemma_self_delimiting_tuple_codec(
+        |k: KeyValueSpec| key_value_valid(k),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        |k: KeyValueSpec| encode_component_spec(k),
+        a,
+        b,
+    );
 }
 
 /// Tuple encoding is strictly monotone in both directions for all valid tuples of mixed kinds.
@@ -3482,18 +3815,15 @@ pub proof fn lemma_encode_tuple_strictly_monotone(a: Seq<KeyValueSpec>, b: Seq<K
     ensures
         tuple_lt(a, b) <==> bytes_lt(encode_tuple_spec(a), encode_tuple_spec(b)),
 {
-    if tuple_lt(a, b) {
-        lemma_encode_tuple_monotone_fwd(a, b);
-    } else {
-        lemma_tuple_trichotomy(a, b);
-        if tuple_equiv(a, b) {
-            lemma_tuple_equiv_same_encoding(a, b);
-            lemma_bytes_lt_irreflexive(encode_tuple_spec(a));
-        } else {
-            lemma_encode_tuple_monotone_fwd(b, a);
-            lemma_bytes_lt_asymmetric(encode_tuple_spec(b), encode_tuple_spec(a));
-        }
-    }
+    lemma_key_value_tuple_codec_bridge(a, b);
+    lemma_self_delimiting_tuple_codec(
+        |k: KeyValueSpec| key_value_valid(k),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        |k: KeyValueSpec| encode_component_spec(k),
+        a,
+        b,
+    );
 }
 
 /// Tuple encoding is injective up to component value equivalence, and literally injective on canonical tuples.
@@ -3506,24 +3836,19 @@ pub proof fn lemma_encode_tuple_injective(a: Seq<KeyValueSpec>, b: Seq<KeyValueS
         (tuple_canonical(a) && tuple_canonical(b)) ==> (encode_tuple_spec(a) == encode_tuple_spec(b)
             <==> a == b),
 {
-    if tuple_equiv(a, b) {
-        lemma_tuple_equiv_same_encoding(a, b);
-    } else {
-        lemma_tuple_trichotomy(a, b);
-        if tuple_lt(a, b) {
-            lemma_encode_tuple_monotone_fwd(a, b);
-            lemma_bytes_lt_irreflexive(encode_tuple_spec(a));
-        } else {
-            lemma_encode_tuple_monotone_fwd(b, a);
-            lemma_bytes_lt_irreflexive(encode_tuple_spec(b));
-        }
-    }
+    lemma_key_value_tuple_codec_bridge(a, b);
+    lemma_self_delimiting_tuple_codec(
+        |k: KeyValueSpec| key_value_valid(k),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        |k: KeyValueSpec| encode_component_spec(k),
+        a,
+        b,
+    );
     if tuple_canonical(a) && tuple_canonical(b) && tuple_equiv(a, b) {
         assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
             assert(key_value_canonical(a[i]));
             assert(key_value_canonical(b[i]));
-            assert(canonicalize_key_value(a[i]) == a[i]);
-            assert(canonicalize_key_value(b[i]) == b[i]);
         }
         assert(a =~= b);
     }
@@ -3536,84 +3861,191 @@ pub proof fn lemma_encode_tuple_prefix_iff(p: Seq<KeyValueSpec>, t: Seq<KeyValue
         tuple_valid(t),
     ensures
         bytes_prefix(encode_tuple_spec(p), encode_tuple_spec(t)) <==> tuple_prefix_equiv(p, t),
-    decreases p.len(),
 {
-    if p.len() == 0 {
-        assert(encode_tuple_spec(t).subrange(0, 0) =~= Seq::<u8>::empty());
-    } else if t.len() == 0 {
-        lemma_encode_component_nonempty(p[0]);
+    lemma_key_value_tuple_codec_bridge(p, t);
+    lemma_self_delimiting_tuple_codec(
+        |k: KeyValueSpec| key_value_valid(k),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
+        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
+        |k: KeyValueSpec| encode_component_spec(k),
+        p,
+        t,
+    );
+}
+
+/// Tuple validity and canonicality distribute over concatenation.
+pub proof fn lemma_tuple_valid_concat(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>)
+    ensures
+        tuple_valid(a + b) <==> (tuple_valid(a) && tuple_valid(b)),
+        tuple_canonical(a + b) <==> (tuple_canonical(a) && tuple_canonical(b)),
+{
+    if tuple_valid(a + b) {
+        assert forall|i: int| 0 <= i < a.len() implies #[trigger] key_value_valid(a[i]) by {
+            assert(key_value_valid((a + b)[i]));
+        }
+        assert forall|i: int| 0 <= i < b.len() implies #[trigger] key_value_valid(b[i]) by {
+            assert(key_value_valid((a + b)[a.len() + i]));
+        }
+    }
+    if tuple_canonical(a + b) {
+        assert forall|i: int| 0 <= i < a.len() implies #[trigger] key_value_canonical(a[i]) by {
+            assert(key_value_canonical((a + b)[i]));
+        }
+        assert forall|i: int| 0 <= i < b.len() implies #[trigger] key_value_canonical(b[i]) by {
+            assert(key_value_canonical((a + b)[a.len() + i]));
+        }
+    }
+}
+
+/// Equal-length tuple prefixes compare and cancel lexicographically when concatenated with suffixes.
+pub proof fn lemma_tuple_lt_concat(
+    p1: Seq<KeyValueSpec>,
+    a: Seq<KeyValueSpec>,
+    p2: Seq<KeyValueSpec>,
+    b: Seq<KeyValueSpec>,
+)
+    requires
+        p1.len() == p2.len(),
+    ensures
+        tuple_lt(p1 + a, p2 + b) <==> (tuple_lt(p1, p2) || (tuple_equiv(p1, p2) && tuple_lt(a, b))),
+        tuple_equiv(p1 + a, p2 + b) <==> (tuple_equiv(p1, p2) && tuple_equiv(a, b)),
+    decreases p1.len(),
+{
+    if p1.len() == 0 {
+        assert(p1 =~= p2);
+        assert(p1 + a =~= a);
+        assert(p2 + b =~= b);
     } else {
-        lemma_key_value_trichotomy(p[0], t[0]);
-        if !key_value_equiv(p[0], t[0]) {
-            if key_value_lt(p[0], t[0]) {
-                lemma_component_strictly_diverge_lt(p[0], t[0]);
-                lemma_strictly_diverge_concat(
-                    encode_component_spec(p[0]),
-                    encode_component_spec(t[0]),
-                    encode_tuple_spec(p.subrange(1, p.len() as int)),
-                    encode_tuple_spec(t.subrange(1, t.len() as int)),
-                );
-            } else {
-                lemma_component_strictly_diverge_lt(t[0], p[0]);
-                lemma_strictly_diverge_concat(
-                    encode_component_spec(t[0]),
-                    encode_component_spec(p[0]),
-                    encode_tuple_spec(t.subrange(1, t.len() as int)),
-                    encode_tuple_spec(p.subrange(1, p.len() as int)),
-                );
-            }
-            if bytes_prefix(encode_tuple_spec(p), encode_tuple_spec(t)) {
-                let ep = encode_tuple_spec(p);
-                let et = encode_tuple_spec(t);
-                if bytes_strictly_diverge_lt(ep, et) {
-                    let i = choose|i: int|
-                        0 <= i < ep.len() && i < et.len() && ep.subrange(0, i) == et.subrange(0, i)
-                            && ep[i] < et[i];
-                    assert(et.subrange(0, ep.len() as int)[i] == ep[i]);
-                } else {
-                    let i = choose|i: int|
-                        0 <= i < et.len() && i < ep.len() && et.subrange(0, i) == ep.subrange(0, i)
-                            && et[i] < ep[i];
-                    assert(et.subrange(0, ep.len() as int)[i] == ep[i]);
+        let p1t = p1.subrange(1, p1.len() as int);
+        let p2t = p2.subrange(1, p2.len() as int);
+        assert((p1 + a).subrange(1, (p1 + a).len() as int) =~= p1t + a);
+        assert((p2 + b).subrange(1, (p2 + b).len() as int) =~= p2t + b);
+        lemma_tuple_lt_concat(p1t, a, p2t, b);
+        if key_value_equiv(p1[0], p2[0]) && tuple_equiv(p1t, p2t) {
+            assert forall|i: int| 0 <= i < p1.len() implies key_value_equiv(p1[i], p2[i]) by {
+                if i > 0 {
+                    assert(p1[i] == p1t[i - 1] && p2[i] == p2t[i - 1]);
                 }
             }
-        } else {
-            lemma_component_equiv_same_encoding(p[0], t[0]);
-            let c = encode_component_spec(p[0]);
-            let pt = p.subrange(1, p.len() as int);
-            let tt = t.subrange(1, t.len() as int);
-            lemma_encode_tuple_prefix_iff(pt, tt);
-            let ep = encode_tuple_spec(p);
-            let et = encode_tuple_spec(t);
-            let ept = encode_tuple_spec(pt);
-            let ett = encode_tuple_spec(tt);
-            if bytes_prefix(ep, et) {
-                assert(ett.subrange(0, ept.len() as int) =~= ept) by {
-                    assert forall|i: int| 0 <= i < ept.len() implies ett[i] == ept[i] by {
-                        assert(et.subrange(0, ep.len() as int)[c.len() + i] == ep[c.len() + i]);
-                    }
-                }
-                assert forall|i: int| 0 <= i < p.len() implies key_value_equiv(p[i], t[i]) by {
-                    if i > 0 {
-                        assert(p[i] == pt[i - 1] && t[i] == tt[i - 1]);
-                    }
-                }
+        }
+        if tuple_equiv(p1 + a, p2 + b) {
+            assert forall|i: int| 0 <= i < p1.len() implies key_value_equiv(p1[i], p2[i]) by {
+                assert((p1 + a)[i] == p1[i] && (p2 + b)[i] == p2[i]);
             }
-            if tuple_prefix_equiv(p, t) {
-                assert forall|i: int| 0 <= i < pt.len() implies key_value_equiv(pt[i], tt[i]) by {
-                    assert(pt[i] == p[i + 1] && tt[i] == t[i + 1]);
-                }
-                assert(et.subrange(0, ep.len() as int) =~= ep) by {
-                    assert forall|i: int| 0 <= i < ep.len() implies et[i] == ep[i] by {
-                        if i >= c.len() {
-                            assert(ett.subrange(0, ept.len() as int)[i - c.len()]
-                                == ept[i - c.len()]);
-                        }
-                    }
+            assert forall|i: int| 0 <= i < a.len() implies key_value_equiv(a[i], b[i]) by {
+                assert((p1 + a)[p1.len() + i] == a[i] && (p2 + b)[p2.len() + i] == b[i]);
+            }
+        }
+        if tuple_equiv(p1, p2) && tuple_equiv(a, b) {
+            assert forall|i: int| 0 <= i < (p1 + a).len() implies key_value_equiv(
+                (p1 + a)[i],
+                (p2 + b)[i],
+            ) by {
+                if i >= p1.len() {
+                    assert((p1 + a)[i] == a[i - p1.len()] && (p2 + b)[i] == b[i - p2.len()]);
                 }
             }
         }
     }
+}
+
+/// Prepending an identical tuple prefix preserves and reflects `tuple_lt`, and any proper extension sorts after `p`.
+pub proof fn lemma_tuple_lt_prepend(
+    p: Seq<KeyValueSpec>,
+    a: Seq<KeyValueSpec>,
+    b: Seq<KeyValueSpec>,
+)
+    ensures
+        tuple_lt(p + a, p + b) <==> tuple_lt(a, b),
+        (a.len() > 0) ==> tuple_lt(p, p + a),
+    decreases p.len(),
+{
+    if p.len() == 0 {
+        assert(p + a =~= a);
+        assert(p + b =~= b);
+    } else {
+        let pt = p.subrange(1, p.len() as int);
+        assert((p + a).subrange(1, (p + a).len() as int) =~= pt + a);
+        assert((p + b).subrange(1, (p + b).len() as int) =~= pt + b);
+        assert(key_value_equiv(p[0], p[0]));
+        lemma_tuple_lt_prepend(pt, a, b);
+    }
+}
+
+/// Closed-form `tuple_lt` characterizations for 1-, 2-, 3- and 4-component tuples without subrange unfolding.
+pub proof fn lemma_tuple_lt_1(a0: KeyValueSpec, b0: KeyValueSpec)
+    ensures
+        tuple_lt(seq![a0], seq![b0]) <==> (!key_value_equiv(a0, b0) && key_value_lt(a0, b0)),
+{
+    reveal_with_fuel(tuple_lt, 2);
+    assert(seq![a0].subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    assert(seq![b0].subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+}
+
+/// Closed-form `tuple_lt` characterization for 2-component tuples.
+pub proof fn lemma_tuple_lt_2(
+    a0: KeyValueSpec,
+    a1: KeyValueSpec,
+    b0: KeyValueSpec,
+    b1: KeyValueSpec,
+)
+    ensures
+        tuple_lt(seq![a0, a1], seq![b0, b1]) <==> (
+            (!key_value_equiv(a0, b0) && key_value_lt(a0, b0))
+            || (key_value_equiv(a0, b0) && !key_value_equiv(a1, b1) && key_value_lt(a1, b1))
+        ),
+{
+    assert(seq![a0, a1] =~= seq![a0] + seq![a1]);
+    assert(seq![b0, b1] =~= seq![b0] + seq![b1]);
+    lemma_tuple_lt_1(a0, b0);
+    lemma_tuple_lt_1(a1, b1);
+    lemma_tuple_lt_concat(seq![a0], seq![a1], seq![b0], seq![b1]);
+}
+
+/// Closed-form `tuple_lt` characterization for 3-component tuples.
+pub proof fn lemma_tuple_lt_3(
+    a0: KeyValueSpec,
+    a1: KeyValueSpec,
+    a2: KeyValueSpec,
+    b0: KeyValueSpec,
+    b1: KeyValueSpec,
+    b2: KeyValueSpec,
+)
+    ensures
+        tuple_lt(seq![a0, a1, a2], seq![b0, b1, b2]) <==> (
+            (!key_value_equiv(a0, b0) && key_value_lt(a0, b0))
+            || (key_value_equiv(a0, b0) && tuple_lt(seq![a1, a2], seq![b1, b2]))
+        ),
+{
+    assert(seq![a0, a1, a2] =~= seq![a0] + seq![a1, a2]);
+    assert(seq![b0, b1, b2] =~= seq![b0] + seq![b1, b2]);
+    lemma_tuple_lt_1(a0, b0);
+    lemma_tuple_lt_2(a1, a2, b1, b2);
+    lemma_tuple_lt_concat(seq![a0], seq![a1, a2], seq![b0], seq![b1, b2]);
+}
+
+/// Closed-form `tuple_lt` characterization for 4-component tuples.
+pub proof fn lemma_tuple_lt_4(
+    a0: KeyValueSpec,
+    a1: KeyValueSpec,
+    a2: KeyValueSpec,
+    a3: KeyValueSpec,
+    b0: KeyValueSpec,
+    b1: KeyValueSpec,
+    b2: KeyValueSpec,
+    b3: KeyValueSpec,
+)
+    ensures
+        tuple_lt(seq![a0, a1, a2, a3], seq![b0, b1, b2, b3]) <==> (
+            (!key_value_equiv(a0, b0) && key_value_lt(a0, b0))
+            || (key_value_equiv(a0, b0) && tuple_lt(seq![a1, a2, a3], seq![b1, b2, b3]))
+        ),
+{
+    assert(seq![a0, a1, a2, a3] =~= seq![a0] + seq![a1, a2, a3]);
+    assert(seq![b0, b1, b2, b3] =~= seq![b0] + seq![b1, b2, b3]);
+    lemma_tuple_lt_1(a0, b0);
+    lemma_tuple_lt_3(a1, a2, a3, b1, b2, b3);
+    lemma_tuple_lt_concat(seq![a0], seq![a1, a2, a3], seq![b0], seq![b1, b2, b3]);
 }
 
 /// Every tenant key sorts strictly before every cluster key starting with `0xFF`.
@@ -3744,28 +4176,42 @@ proof fn lemma_component_match_unique(
         lemma_key_value_trichotomy(val, k);
         if key_value_lt(val, k) {
             lemma_component_strictly_diverge_lt(val, k);
-            let i = choose|i: int|
-                0 <= i < encode_component_spec(val).len() && i < encode_component_spec(k).len()
-                    && encode_component_spec(val).subrange(0, i)
-                    == encode_component_spec(k).subrange(0, i)
-                    && encode_component_spec(val)[i] < encode_component_spec(k)[i];
-            assert(encode_component_spec(val)[i] == bytes[pos + i]);
-            assert(encode_component_spec(k)[i] == bytes[pos + i]);
+            lemma_strictly_diverge_disjoint_at(
+                bytes,
+                pos,
+                encode_component_spec(val),
+                encode_component_spec(k),
+            );
         } else if key_value_lt(k, val) {
             lemma_component_strictly_diverge_lt(k, val);
-            let i = choose|i: int|
-                0 <= i < encode_component_spec(k).len() && i < encode_component_spec(val).len()
-                    && encode_component_spec(k).subrange(0, i)
-                    == encode_component_spec(val).subrange(0, i)
-                    && encode_component_spec(k)[i] < encode_component_spec(val)[i];
-            assert(encode_component_spec(k)[i] == bytes[pos + i]);
-            assert(encode_component_spec(val)[i] == bytes[pos + i]);
+            lemma_strictly_diverge_disjoint_at(
+                bytes,
+                pos,
+                encode_component_spec(k),
+                encode_component_spec(val),
+            );
         } else {
-            assert(key_value_equiv(val, k));
-            assert(canonicalize_key_value(val) == val);
             lemma_component_equiv_same_encoding(val, k);
         }
     }
+}
+
+/// Extracts the tag equality and payload slice at `pos + 1` whenever `encode_component_spec(k)` matches `bytes` at `pos`.
+proof fn lemma_component_payload_at(bytes: Seq<u8>, pos: int, k: KeyValueSpec)
+    requires
+        0 <= pos < bytes.len(),
+        pos + encode_component_spec(k).len() <= bytes.len(),
+        bytes.subrange(pos, pos + encode_component_spec(k).len() as int) == encode_component_spec(k),
+    ensures
+        key_tag(k) == bytes[pos],
+        pos + 1 + component_payload_spec(k).len() <= bytes.len(),
+        bytes.subrange(pos + 1, pos + 1 + component_payload_spec(k).len() as int)
+            == component_payload_spec(k),
+{
+    let payload = component_payload_spec(k);
+    assert(encode_component_spec(k) =~= seq![key_tag(k)] + payload);
+    lemma_subrange_split(bytes, pos, seq![key_tag(k)], payload);
+    assert(bytes.subrange(pos, pos + 1)[0] == seq![key_tag(k)][0]);
 }
 
 /// Executable single-component decoder helper for Float, Decimal, Null and invalid tags.
@@ -3818,15 +4264,7 @@ fn decode_component_rest(bytes: &[u8], pos: usize, tag: u8) -> (res: Result<
                             && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                             == encode_component_spec(k)
                         {
-                            assert(encode_component_spec(k)[0] == TAG_FLOAT);
-                            if let KeyValueSpec::Float(f0) = k {
-                                lemma_subrange_split(
-                                    bytes@,
-                                    pos as int,
-                                    seq![TAG_FLOAT],
-                                    encode_float_spec(f0),
-                                );
-                            }
+                            lemma_component_payload_at(bytes@, pos as int, k);
                         }
                     }
                 }
@@ -3854,15 +4292,7 @@ fn decode_component_rest(bytes: &[u8], pos: usize, tag: u8) -> (res: Result<
                             && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                             == encode_component_spec(k)
                         {
-                            assert(encode_component_spec(k)[0] == TAG_DECIMAL);
-                            if let KeyValueSpec::Decimal(d0) = k {
-                                lemma_subrange_split(
-                                    bytes@,
-                                    pos as int,
-                                    seq![TAG_DECIMAL],
-                                    encode_decimal_spec(d0),
-                                );
-                            }
+                            lemma_component_payload_at(bytes@, pos as int, k);
                         }
                     }
                 }
@@ -3887,7 +4317,7 @@ fn decode_component_rest(bytes: &[u8], pos: usize, tag: u8) -> (res: Result<
                     && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                     == encode_component_spec(k)
                 {
-                    assert(encode_component_spec(k)[0] == tag);
+                    lemma_component_payload_at(bytes@, pos as int, k);
                 }
             }
         }
@@ -3936,7 +4366,7 @@ fn decode_component_bool_bytes(bytes: &[u8], pos: usize, tag: u8) -> (res: Resul
                         && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                         == encode_component_spec(k)
                     {
-                        assert(encode_component_spec(k)[0] == TAG_BOOL);
+                        lemma_component_payload_at(bytes@, pos as int, k);
                     }
                 }
             }
@@ -3989,15 +4419,7 @@ fn decode_component_bool_bytes(bytes: &[u8], pos: usize, tag: u8) -> (res: Resul
                             && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                             == encode_component_spec(k)
                         {
-                            assert(encode_component_spec(k)[0] == TAG_BYTES);
-                            if let KeyValueSpec::Bytes(b0) = k {
-                                lemma_subrange_split(
-                                    bytes@,
-                                    pos as int,
-                                    seq![TAG_BYTES],
-                                    encode_escaped_spec(b0),
-                                );
-                            }
+                            lemma_component_payload_at(bytes@, pos as int, k);
                         }
                     }
                 }
@@ -4056,15 +4478,7 @@ pub fn decode_component(bytes: &[u8], pos: usize) -> (res: Result<(KeyValue, usi
                             && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                             == encode_component_spec(k)
                         {
-                            assert(encode_component_spec(k)[0] == TAG_INT);
-                            if let KeyValueSpec::Int(n0) = k {
-                                lemma_subrange_split(
-                                    bytes@,
-                                    pos as int,
-                                    seq![TAG_INT],
-                                    encode_varint_spec(n0),
-                                );
-                            }
+                            lemma_component_payload_at(bytes@, pos as int, k);
                         }
                     }
                 }
@@ -4092,15 +4506,7 @@ pub fn decode_component(bytes: &[u8], pos: usize) -> (res: Result<(KeyValue, usi
                             && bytes@.subrange(pos as int, pos + encode_component_spec(k).len())
                             == encode_component_spec(k)
                         {
-                            assert(encode_component_spec(k)[0] == TAG_STR);
-                            if let KeyValueSpec::Str(s0) = k {
-                                lemma_subrange_split(
-                                    bytes@,
-                                    pos as int,
-                                    seq![TAG_STR],
-                                    encode_escaped_spec(s0),
-                                );
-                            }
+                            lemma_component_payload_at(bytes@, pos as int, k);
                         }
                     }
                 }
@@ -4136,12 +4542,8 @@ pub fn encode_tuple(tuple: &[KeyValue]) -> (out: Vec<u8>)
         assert(key_value_valid(elem));
         encode_component(&tuple[i], &mut out);
         proof {
-            reveal_with_fuel(encode_tuple_spec, 2);
             assert(tuple_view(tuple@).subrange(0, (i + 1) as int) =~= prev + seq![elem]);
-            lemma_encode_tuple_concat(prev, seq![elem]);
-            assert(seq![elem].subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-            assert(encode_tuple_spec(seq![elem]) =~= encode_component_spec(elem));
-            assert(out@ =~= encode_tuple_spec(tuple_view(tuple@).subrange(0, (i + 1) as int)));
+            lemma_encode_tuple_push(prev, elem);
         }
         i += 1;
     }
@@ -4186,14 +4588,10 @@ pub fn decode_tuple(bytes: &[u8]) -> (res: Result<Vec<KeyValue>, DecodeError>)
                 let ghost val_v = val@;
                 out.push(val);
                 proof {
-                    reveal_with_fuel(encode_tuple_spec, 2);
                     assert(tuple_view(out@) =~= prev_tv + seq![val_v]);
-                    lemma_encode_tuple_concat(prev_tv, seq![val_v]);
-                    assert(seq![val_v].subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-                    assert(encode_tuple_spec(seq![val_v]) =~= encode_component_spec(val_v));
+                    lemma_encode_tuple_push(prev_tv, val_v);
                     assert(bytes@.subrange(0, next as int) =~= bytes@.subrange(0, pos as int)
                         + bytes@.subrange(pos as int, next as int));
-                    assert(encode_tuple_spec(tuple_view(out@)) =~= bytes@.subrange(0, next as int));
                 }
                 pos = next;
             }
@@ -4232,8 +4630,6 @@ pub fn decode_tuple(bytes: &[u8]) -> (res: Result<Vec<KeyValue>, DecodeError>)
                                     encode_tuple_spec(rem),
                                 );
                                 let k0 = rem[0];
-                                assert(encode_tuple_spec(rem) == encode_component_spec(k0)
-                                    + encode_tuple_spec(rem.subrange(1, rem.len() as int)));
                                 lemma_subrange_split(
                                     bytes@,
                                     pos as int,

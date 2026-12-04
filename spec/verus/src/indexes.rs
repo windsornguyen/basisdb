@@ -6,18 +6,26 @@
 //! Derived secondary indexes, unique-index duplicate refusal, commutation with
 //! apply and dataset description-binding (invariant 6) from specification 07.
 
-use crate::completeness::{lemma_empty_branch_valid, lemma_pinned_mod_version_preserves_record};
+use crate::completeness::{
+    identity_txn, lemma_class_create, lemma_class_delete, lemma_class_read_dependent_write,
+    lemma_class_replace, lemma_empty_branch_valid, lemma_functor_identity,
+    lemma_guarded_txn_refines, lemma_pinned_mod_version_preserves_record, schema_create,
+    schema_delete, schema_read_dependent_write, schema_replace, ReadVal, StoreOp,
+};
 use crate::keys::{
     bytes_prefix, encode_tuple_spec, key_value_canonical, key_value_to_value, key_value_valid,
-    lemma_encode_tuple_injective, lemma_encode_tuple_prefix_iff, tuple_canonical, tuple_prefix_equiv,
-    tuple_valid, KeyValueSpec,
+    lemma_encode_tuple_injective, lemma_encode_tuple_prefix_iff, lemma_tuple_valid_concat,
+    tuple_canonical, tuple_prefix_equiv, tuple_valid, KeyValueSpec,
 };
 use crate::txn::{
     apply_ops, apply_put_event, apply_single_op, check_atomic_targets, check_unique_branch_writes,
     empty_store, eval_compares, eval_single_compare, eval_txn, key_in_range,
+    lemma_apply_ops_concat, lemma_apply_ops_single, lemma_eval_compares_all_true_iff,
+    lemma_eval_compares_concat, lemma_metadata_compare_never_refuses,
+    lemma_ops_disjoint_from_key_preserve_record, lemma_put_delete_ops_valid,
     lemma_visible_record_wf, op_point_write_key, store_last_ts, store_wf, visible_record,
-    visible_value, Compare, CompareTarget, ComparesEval, LiveRecord, Op, RawKey, Store, StoreEvent,
-    Timestamp, Txn, TxnExecResult,
+    visible_value, Compare, CompareTarget, ComparesEval, Op, RawKey, Store, StoreEvent, Timestamp,
+    Txn, TxnExecResult,
 };
 use crate::value::{canonical_float_bits, float_is_canonical, map_lookup, CompareOp, Value};
 use vstd::prelude::*;
@@ -1003,35 +1011,6 @@ pub open spec fn lower_write_with_unique_index(
     Txn { compares: r_cmps + i_cmps, success: r_ops + i_ops, failure: Seq::empty() }
 }
 
-/// Helper proving `Put`/`DeleteKey`-only sequences never refuse `check_atomic_targets`.
-proof fn lemma_put_delete_ops_no_atomic_targets(
-    ops: Seq<Op>,
-    store: Store,
-    commit_ts: Timestamp,
-)
-    requires
-        forall|i: int|
-            0 <= i < ops.len() ==> match #[trigger] ops[i] {
-                Op::Put { .. } | Op::DeleteKey { .. } => true,
-                _ => false,
-            },
-    ensures
-        check_atomic_targets(ops, store, commit_ts).is_none(),
-    decreases ops.len(),
-{
-    if ops.len() > 0 {
-        assert(match ops[0] { Op::Put { .. } | Op::DeleteKey { .. } => true, _ => false });
-        let rest = ops.subrange(1, ops.len() as int);
-        assert forall|i: int| 0 <= i < rest.len() implies match #[trigger] rest[i] {
-            Op::Put { .. } | Op::DeleteKey { .. } => true,
-            _ => false,
-        } by {
-            assert(rest[i] == ops[i + 1]);
-        }
-        lemma_put_delete_ops_no_atomic_targets(rest, store, commit_ts);
-    }
-}
-
 /// Helper proving `point_ops_lookup` depends on `store` only through `visible_value(store, probe, commit_ts)`.
 proof fn lemma_point_ops_lookup_congruent(
     ops: Seq<Op>,
@@ -1075,20 +1054,8 @@ proof fn lemma_apply_point_ops_effect(
             == point_ops_lookup(ops, store, commit_ts, probe),
     decreases ops.len(),
 {
-    lemma_put_delete_ops_no_atomic_targets(ops, store, commit_ts);
-    assert forall|i: int, j: int|
-        0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
-        implies !match #[trigger] ops[j] {
-            Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
-            _ => false,
-        } by {
-        assert(match ops[j] {
-            Op::Put { .. } | Op::DeleteKey { .. } => true,
-            _ => false,
-        });
-    }
-    if ops.len() == 0 {
-    } else {
+    lemma_put_delete_ops_valid(ops, store, commit_ts);
+    if ops.len() > 0 {
         let head = ops[0];
         let rest = ops.subrange(1, ops.len() as int);
         assert(match head { Op::Put { .. } | Op::DeleteKey { .. } => true, _ => false });
@@ -1191,6 +1158,131 @@ proof fn lemma_point_ops_untouched(
     }
 }
 
+/// Skipping a `Put`/`DeleteKey` prefix `a` that never targets `probe` reduces `point_ops_lookup(a + b)` to `point_ops_lookup(b)`.
+proof fn lemma_point_ops_skip_prefix(
+    a: Seq<Op>,
+    b: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+    probe: RawKey,
+)
+    requires
+        forall|i: int|
+            0 <= i < a.len() ==> match #[trigger] a[i] {
+                Op::Put { .. } | Op::DeleteKey { .. } => true,
+                _ => false,
+            },
+        forall|i: int| 0 <= i < a.len() ==> op_point_write_key(#[trigger] a[i]) != Some(probe),
+    ensures
+        point_ops_lookup(a + b, store, commit_ts, probe)
+            == point_ops_lookup(b, store, commit_ts, probe),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+    } else {
+        assert(match a[0] { Op::Put { .. } | Op::DeleteKey { .. } => true, _ => false });
+        assert(op_point_write_key(a[0]) != Some(probe));
+        let a_tail = a.subrange(1, a.len() as int);
+        assert((a + b)[0] == a[0]);
+        assert((a + b).subrange(1, (a + b).len() as int) =~= a_tail + b);
+        assert forall|i: int| 0 <= i < a_tail.len() implies match #[trigger] a_tail[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        } by {
+            assert(a_tail[i] == a[i + 1]);
+        }
+        assert forall|i: int| 0 <= i < a_tail.len() implies op_point_write_key(#[trigger] a_tail[i])
+            != Some(probe) by {
+            assert(a_tail[i] == a[i + 1]);
+        }
+        lemma_point_ops_skip_prefix(a_tail, b, store, commit_ts, probe);
+    }
+}
+
+/// Dropping a `Put`/`DeleteKey` suffix `b` that never targets `probe` reduces `point_ops_lookup(a + b)` to `point_ops_lookup(a)`.
+proof fn lemma_point_ops_skip_suffix(
+    a: Seq<Op>,
+    b: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+    probe: RawKey,
+)
+    requires
+        forall|i: int|
+            0 <= i < a.len() ==> match #[trigger] a[i] {
+                Op::Put { .. } | Op::DeleteKey { .. } => true,
+                _ => false,
+            },
+        forall|i: int|
+            0 <= i < b.len() ==> match #[trigger] b[i] {
+                Op::Put { .. } | Op::DeleteKey { .. } => true,
+                _ => false,
+            },
+        forall|i: int| 0 <= i < b.len() ==> op_point_write_key(#[trigger] b[i]) != Some(probe),
+    ensures
+        point_ops_lookup(a + b, store, commit_ts, probe)
+            == point_ops_lookup(a, store, commit_ts, probe),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+        lemma_point_ops_untouched(b, store, commit_ts, probe);
+    } else {
+        assert(match a[0] { Op::Put { .. } | Op::DeleteKey { .. } => true, _ => false });
+        let a_tail = a.subrange(1, a.len() as int);
+        assert((a + b)[0] == a[0]);
+        assert((a + b).subrange(1, (a + b).len() as int) =~= a_tail + b);
+        assert forall|i: int| 0 <= i < a_tail.len() implies match #[trigger] a_tail[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        } by {
+            assert(a_tail[i] == a[i + 1]);
+        }
+        lemma_point_ops_skip_suffix(a_tail, b, store, commit_ts, probe);
+    }
+}
+
+/// Closed-form `point_ops_lookup` formulas on 0-, 1-, and 2-element `Put`/`DeleteKey` sequences without fuel unfolding in callers.
+proof fn lemma_point_ops_lookup_small(
+    store: Store,
+    commit_ts: Timestamp,
+    probe: RawKey,
+    k1: RawKey,
+    k2: RawKey,
+    v: Value,
+)
+    ensures
+        point_ops_lookup(Seq::empty(), store, commit_ts, probe)
+            == visible_value(store, probe, commit_ts),
+        point_ops_lookup(seq![Op::Put { key: k2, value: v }], store, commit_ts, probe)
+            == if k2 == probe { Some(v) } else { visible_value(store, probe, commit_ts) },
+        point_ops_lookup(seq![Op::DeleteKey { key: k1 }], store, commit_ts, probe)
+            == if k1 == probe { None } else { visible_value(store, probe, commit_ts) },
+        point_ops_lookup(
+            seq![Op::DeleteKey { key: k1 }, Op::Put { key: k2, value: v }],
+            store,
+            commit_ts,
+            probe,
+        ) == if k1 == probe {
+            None
+        } else if k2 == probe {
+            Some(v)
+        } else {
+            visible_value(store, probe, commit_ts)
+        },
+{
+    let empty_ops = Seq::<Op>::empty();
+    assert(point_ops_lookup(empty_ops, store, commit_ts, probe)
+        == visible_value(store, probe, commit_ts));
+    let put_one = seq![Op::Put { key: k2, value: v }];
+    let del_one = seq![Op::DeleteKey { key: k1 }];
+    let del_put = seq![Op::DeleteKey { key: k1 }, Op::Put { key: k2, value: v }];
+    assert(put_one.subrange(1, 1) =~= empty_ops);
+    assert(del_one.subrange(1, 1) =~= empty_ops);
+    assert(del_put.subrange(1, 2) =~= put_one);
+}
+
 /// Equal-prefix split on concatenated tuples: if `a1.len() == a2.len()` and `a1 + b1 == a2 + b2`, then `a1 == a2` and `b1 == b2`.
 proof fn lemma_seq_split_equal_prefix(
     a1: Seq<KeyValueSpec>,
@@ -1212,55 +1304,57 @@ proof fn lemma_seq_split_equal_prefix(
     assert((a2 + b2).subrange(n, (a2 + b2).len() as int) =~= b2);
 }
 
-/// Evaluating `eval_compares(a + b, store, ts)` equals `AllTrue` iff both `a` and `b` evaluate to `AllTrue`.
-proof fn lemma_eval_compares_concat_all_true(
-    a: Seq<Compare>,
-    b: Seq<Compare>,
-    store: Store,
-    ts: Timestamp,
-)
-    requires
-        !(eval_compares(a, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_compares(b, store, ts) matches ComparesEval::Refused(_)),
-    ensures
-        !(eval_compares(a + b, store, ts) matches ComparesEval::Refused(_)),
-        (eval_compares(a + b, store, ts) == ComparesEval::AllTrue) <==> (
-            eval_compares(a, store, ts) == ComparesEval::AllTrue
-                && eval_compares(b, store, ts) == ComparesEval::AllTrue
-        ),
-    decreases a.len(),
-{
-    if a.len() == 0 {
-        assert(a + b =~= b);
-    } else {
-        let a_tail = a.subrange(1, a.len() as int);
-        assert((a + b)[0] == a[0]);
-        assert((a + b).subrange(1, (a + b).len() as int) =~= a_tail + b);
-        lemma_eval_compares_concat_all_true(a_tail, b, store, ts);
-    }
+/// Opaque Class 7 `StoreOp<()>` wrapper for pre-computed row + index point writes guarded by metadata compares.
+#[verifier::opaque]
+spec fn index_write_store_op(ops: Seq<Op>) -> StoreOp<()> {
+    StoreOp { reads: Seq::empty(), compute: |_vals: Seq<ReadVal>| (ops, ()) }
 }
 
-/// Isolated helper characterizing `eval_txn` when `txn.failure` is empty and `txn.success` passes branch checks.
-proof fn lemma_eval_index_txn(txn: Txn, store_tau: Store, commit_ts: Timestamp)
+/// Unfold `index_write_store_op` into an unguarded `Txn` over `ops`.
+proof fn lemma_index_write_store_op_unfold(ops: Seq<Op>, store: Store, ts: Timestamp)
+    ensures
+        schema_read_dependent_write(index_write_store_op(ops), store, ts).0
+            == (Txn { compares: Seq::empty(), success: ops, failure: Seq::empty() }),
+{
+    reveal(index_write_store_op);
+}
+
+/// Execute a metadata-guarded row + index write transaction via `lemma_guarded_txn_refines` over `schema_read_dependent_write(index_write_store_op(ops), ...)`.
+proof fn lemma_eval_index_write_txn(
+    guards: Seq<Compare>,
+    ops: Seq<Op>,
+    txn: Txn,
+    store_tau: Store,
+    commit_ts: Timestamp,
+)
     requires
-        txn.failure == Seq::<Op>::empty(),
-        !(eval_compares(txn.compares, store_tau, commit_ts) matches ComparesEval::Refused(_)),
-        check_unique_branch_writes(txn.success).is_none(),
-        check_atomic_targets(txn.success, store_tau, commit_ts).is_none(),
+        txn == (Txn { compares: guards, success: ops, failure: Seq::empty() }),
+        forall|i: int|
+            0 <= i < guards.len()
+                ==> !(eval_single_compare(#[trigger] guards[i], store_tau, commit_ts)
+                    matches ComparesEval::Refused(_)),
+        check_unique_branch_writes(ops).is_none(),
+        check_atomic_targets(ops, store_tau, commit_ts).is_none(),
     ensures
         match eval_txn(txn, store_tau, commit_ts) {
             TxnExecResult::Committed { store: after, succeeded: true, .. } => {
-                eval_compares(txn.compares, store_tau, commit_ts) == ComparesEval::AllTrue
-                    && after == apply_ops(txn.success, store_tau, commit_ts).0
+                eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue
+                    && after == apply_ops(ops, store_tau, commit_ts).0
             }
             TxnExecResult::Committed { store: after, succeeded: false, .. } => {
-                eval_compares(txn.compares, store_tau, commit_ts) == ComparesEval::SomeFalse
+                eval_compares(guards, store_tau, commit_ts) != ComparesEval::AllTrue
                     && after == store_tau
             }
             TxnExecResult::Refused { .. } => false,
         },
 {
+    let op = index_write_store_op(ops);
+    lemma_index_write_store_op_unfold(ops, store_tau, commit_ts);
+    let (base, _) = schema_read_dependent_write(op, store_tau, commit_ts);
+    assert(txn.compares =~= guards + base.compares);
     lemma_empty_branch_valid(store_tau, commit_ts);
+    assert(eval_compares(base.compares, store_tau, commit_ts) == ComparesEval::AllTrue);
+    lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
 }
 
 /// Non-unique index preservation theorem: any committed table insert, delete or update (including PK change) keeps `non_unique_index_matches_rows` true.
@@ -1329,72 +1423,48 @@ pub proof fn lemma_non_unique_index_view_preserved(
     let i_ops = non_unique_index_ops(tenant, dataset_id, idx, old_pair, new_row);
     let all_ops = r_ops + i_ops;
 
-    lemma_row_and_non_unique_ops_disjoint(tenant, dataset_id, idx, old_row, new_row, all_ops);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row,
+        non_unique_suf_val_opt(idx, old_pair), non_unique_suf_val_opt(idx, new_row),
+        r_ops, i_ops, all_ops,
+    );
     lemma_apply_point_ops_effect(all_ops, store_tau, commit_ts, Seq::empty());
 
-    assert(!(eval_compares(r_cmps, store_tau, commit_ts) matches ComparesEval::Refused(_))) by {
-        reveal_with_fuel(eval_compares, 3);
-        if r_cmps.len() == 1 {
-            assert(r_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-        } else if r_cmps.len() == 2 {
-            assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        }
+    assert forall|i: int| 0 <= i < r_cmps.len() implies !(eval_single_compare(
+        #[trigger] r_cmps[i],
+        store_tau,
+        commit_ts,
+    ) matches ComparesEval::Refused(_)) by {
+        lemma_metadata_compare_never_refuses(r_cmps[i], store_tau, commit_ts);
     }
-    lemma_eval_index_txn(txn, store_tau, commit_ts);
+    lemma_eval_index_write_txn(r_cmps, all_ops, txn, store_tau, commit_ts);
+    assert(store_tau.events =~= store_tau.events + Seq::<StoreEvent>::empty());
+    lemma_class_read_dependent_write(
+        index_write_store_op(all_ops),
+        store_tau,
+        Seq::empty(),
+        store_tau,
+        commit_ts,
+        commit_ts,
+    );
 
     if let TxnExecResult::Committed { store: after, succeeded: true, .. } =
         eval_txn(txn, store_tau, commit_ts)
     {
-        reveal_with_fuel(eval_compares, 3);
-        if let Some((opk, orow, _omod)) = old_row {
-            let ok = row_key(tenant, dataset_id, opk);
-            assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(
-                store_s,
-                later,
-                store_tau,
-                ok,
-                snapshot,
-                commit_ts,
-            );
-            assert(visible_value(store_tau, ok, commit_ts) == Some(orow));
-        }
-        if let (None, Some((npk, _))) = (old_row, new_row) {
-            let nk = row_key(tenant, dataset_id, npk);
-            assert(r_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-            assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            if let Some(rec) = visible_record(store_tau, nk, commit_ts) {
-                lemma_visible_record_wf(store_tau.events, nk, commit_ts);
-                assert(rec.create_ts > 0);
-            }
-            assert(visible_value(store_tau, nk, commit_ts).is_none());
-        }
-        if let (Some((opk, _, _)), Some((npk, _))) = (old_row, new_row) {
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                npk,
-                Seq::empty(),
-                Seq::empty(),
-            );
-            let ok = row_key(tenant, dataset_id, opk);
-            let nk = row_key(tenant, dataset_id, npk);
-            if ok != nk {
-                assert(r_cmps.subrange(1, 2)[0] == r_cmps[1]);
-                assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-                assert(eval_single_compare(r_cmps[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-                if let Some(rec) = visible_record(store_tau, nk, commit_ts) {
-                    lemma_visible_record_wf(store_tau.events, nk, commit_ts);
-                    assert(rec.create_ts > 0);
-                }
-                assert(visible_value(store_tau, nk, commit_ts).is_none());
-            }
-        }
+        lemma_row_compares_establish_prestate(
+            store_s,
+            later,
+            store_tau,
+            tenant,
+            dataset_id,
+            pk_arity,
+            old_row,
+            new_row,
+            snapshot,
+            commit_ts,
+        );
 
         assert(non_unique_index_matches_rows(after, tenant, dataset_id, pk_arity, idx, commit_ts)) by {
             reveal(non_unique_index_matches_rows);
@@ -1434,38 +1504,73 @@ pub proof fn lemma_non_unique_index_view_preserved(
     }
 }
 
-/// Helper proving `r_ops + i_ops` has pairwise distinct `Put`/`DeleteKey` keys for non-unique index writes.
-proof fn lemma_row_and_non_unique_ops_disjoint(
+/// Canonical `(suffix, value)` index-entry representation shared by non-unique and unique index diffs.
+spec fn index_entry_diff_ops(
+    old_kv: Option<(RawKey, Value)>,
+    new_kv: Option<(RawKey, Value)>,
+) -> Seq<Op> {
+    match (old_kv, new_kv) {
+        (None, None) => Seq::empty(),
+        (Some((ok, _)), None) => seq![Op::DeleteKey { key: ok }],
+        (None, Some((nk, nv))) => seq![Op::Put { key: nk, value: nv }],
+        (Some((ok, ov)), Some((nk, nv))) => {
+            if ok == nk {
+                if ov == nv {
+                    Seq::empty()
+                } else {
+                    seq![Op::Put { key: nk, value: nv }]
+                }
+            } else {
+                seq![Op::DeleteKey { key: ok }, Op::Put { key: nk, value: nv }]
+            }
+        }
+    }
+}
+
+/// Shared key-disjointness proof for `r_ops + i_ops` across both non-unique and unique index maintenance.
+proof fn lemma_row_and_index_ops_disjoint(
     tenant: i64,
     dataset_id: i64,
-    idx: IndexSpec,
+    index_id: i64,
     old_row: Option<(Seq<KeyValueSpec>, Value, Timestamp)>,
     new_row: Option<(Seq<KeyValueSpec>, Value)>,
+    old_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    new_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    r_ops: Seq<Op>,
+    i_ops: Seq<Op>,
     ops: Seq<Op>,
 )
     requires
-        idx.index_id >= 1,
+        index_id >= 1,
         match old_row {
-            Some((opk, orow, _)) => {
-                tuple_canonical(opk) && extract_index_cols(orow, idx.col_fields).is_some()
-            }
+            Some((opk, _, _)) => tuple_canonical(opk),
             None => true,
         },
         match new_row {
-            Some((npk, nrow)) => {
-                tuple_canonical(npk) && extract_index_cols(nrow, idx.col_fields).is_some()
-            }
+            Some((npk, _)) => tuple_canonical(npk),
             None => true,
         },
-        ({
-            let (_, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
-            let old_pair = match old_row {
-                Some((pk, r, _)) => Some((pk, r)),
-                None => None,
-            };
-            let i_ops = non_unique_index_ops(tenant, dataset_id, idx, old_pair, new_row);
-            ops == r_ops + i_ops
-        }),
+        match old_suf_val {
+            Some((osuf, _)) => tuple_canonical(osuf),
+            None => true,
+        },
+        match new_suf_val {
+            Some((nsuf, _)) => tuple_canonical(nsuf),
+            None => true,
+        },
+        r_ops == row_change_compares_and_ops(tenant, dataset_id, old_row, new_row).1,
+        i_ops
+            == index_entry_diff_ops(
+                match old_suf_val {
+                    Some((osuf, ov)) => Some((index_key(tenant, dataset_id, index_id, osuf), ov)),
+                    None => None,
+                },
+                match new_suf_val {
+                    Some((nsuf, nv)) => Some((index_key(tenant, dataset_id, index_id, nsuf), nv)),
+                    None => None,
+                },
+            ),
+        ops == r_ops + i_ops,
     ensures
         forall|i: int|
             0 <= i < ops.len() ==> match #[trigger] ops[i] {
@@ -1476,100 +1581,34 @@ proof fn lemma_row_and_non_unique_ops_disjoint(
             0 <= i < j < ops.len() ==> op_point_write_key(#[trigger] ops[i])
                 != op_point_write_key(#[trigger] ops[j]),
 {
-    let (_, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
-    let old_pair = match old_row {
-        Some((pk, r, _)) => Some((pk, r)),
-        None => None,
+    let pk_a = match old_row {
+        Some((opk, _, _)) => opk,
+        None => Seq::empty(),
     };
-    let i_ops = non_unique_index_ops(tenant, dataset_id, idx, old_pair, new_row);
-
-    if let Some((opk, orow, _)) = old_row {
-        lemma_extract_index_cols_canonical(orow, idx.col_fields);
-        let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        lemma_concat_canonical(oiv, opk);
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            opk,
-            opk,
-            oiv + opk,
-            oiv + opk,
-        );
-        if let Some((npk, nrow)) = new_row {
-            lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-            let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-            lemma_concat_canonical(niv, npk);
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                npk,
-                oiv + opk,
-                niv + npk,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                npk,
-                opk,
-                oiv + opk,
-                niv + npk,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                npk,
-                niv + npk,
-                oiv + opk,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                npk,
-                opk,
-                niv + npk,
-                oiv + opk,
-            );
-        }
-    } else if let Some((npk, nrow)) = new_row {
-        lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-        let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        lemma_concat_canonical(niv, npk);
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            npk,
-            npk,
-            niv + npk,
-            niv + npk,
-        );
-    }
-
+    let pk_b = match new_row {
+        Some((npk, _)) => npk,
+        None => Seq::empty(),
+    };
+    let suf_a = match old_suf_val {
+        Some((osuf, _)) => osuf,
+        None => Seq::empty(),
+    };
+    let suf_b = match new_suf_val {
+        Some((nsuf, _)) => nsuf,
+        None => Seq::empty(),
+    };
+    lemma_dataset_key_disjointness(
+        tenant,
+        dataset_id,
+        index_id,
+        Seq::empty(),
+        Seq::empty(),
+        Seq::empty(),
+        pk_a,
+        pk_b,
+        suf_a,
+        suf_b,
+    );
     assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
         Op::Put { .. } | Op::DeleteKey { .. } => true,
         _ => false,
@@ -1590,6 +1629,312 @@ proof fn lemma_row_and_non_unique_ops_disjoint(
         } else {
             assert(ops[i] == r_ops[i] && ops[j] == i_ops[j - r_ops.len()]);
         }
+    }
+}
+
+/// Closed-form value of `point_ops_lookup(r_ops + i_ops, ...)` at any canonical `row_key(tenant, dataset_id, pk)`.
+proof fn lemma_row_probe_lookup(
+    store_tau: Store,
+    tenant: i64,
+    dataset_id: i64,
+    index_id: i64,
+    old_row: Option<(Seq<KeyValueSpec>, Value, Timestamp)>,
+    new_row: Option<(Seq<KeyValueSpec>, Value)>,
+    old_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    new_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    r_ops: Seq<Op>,
+    i_ops: Seq<Op>,
+    commit_ts: Timestamp,
+    pk: Seq<KeyValueSpec>,
+)
+    requires
+        index_id >= 1,
+        tuple_canonical(pk),
+        match old_row {
+            Some((opk, _, _)) => tuple_canonical(opk),
+            None => true,
+        },
+        match new_row {
+            Some((npk, _)) => tuple_canonical(npk),
+            None => true,
+        },
+        match old_suf_val {
+            Some((osuf, _)) => tuple_canonical(osuf),
+            None => true,
+        },
+        match new_suf_val {
+            Some((nsuf, _)) => tuple_canonical(nsuf),
+            None => true,
+        },
+        r_ops == row_change_compares_and_ops(tenant, dataset_id, old_row, new_row).1,
+        i_ops
+            == index_entry_diff_ops(
+                match old_suf_val {
+                    Some((osuf, ov)) => Some((index_key(tenant, dataset_id, index_id, osuf), ov)),
+                    None => None,
+                },
+                match new_suf_val {
+                    Some((nsuf, nv)) => Some((index_key(tenant, dataset_id, index_id, nsuf), nv)),
+                    None => None,
+                },
+            ),
+    ensures
+        point_ops_lookup(
+            r_ops + i_ops,
+            store_tau,
+            commit_ts,
+            row_key(tenant, dataset_id, pk),
+        ) == if match new_row {
+            Some((npk, _)) => pk == npk,
+            None => false,
+        } {
+            Some(new_row.unwrap().1)
+        } else if match old_row {
+            Some((opk, _, _)) => pk == opk,
+            None => false,
+        } {
+            None
+        } else {
+            visible_value(store_tau, row_key(tenant, dataset_id, pk), commit_ts)
+        },
+{
+    let rk = row_key(tenant, dataset_id, pk);
+    let pk_a = match old_row {
+        Some((opk, _, _)) => opk,
+        None => Seq::empty(),
+    };
+    let pk_b = match new_row {
+        Some((npk, _)) => npk,
+        None => Seq::empty(),
+    };
+    let suf_a = match old_suf_val {
+        Some((osuf, _)) => osuf,
+        None => Seq::empty(),
+    };
+    let suf_b = match new_suf_val {
+        Some((nsuf, _)) => nsuf,
+        None => Seq::empty(),
+    };
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, pk, suf_a,
+        suf_b,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk, suf_a,
+        suf_b,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_b, pk, suf_a,
+        suf_b,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk_b, suf_a,
+        suf_b,
+    );
+    assert forall|k: int| 0 <= k < r_ops.len() implies match #[trigger] r_ops[k] {
+        Op::Put { .. } | Op::DeleteKey { .. } => true,
+        _ => false,
+    } by {}
+    assert forall|k: int| 0 <= k < i_ops.len() implies match #[trigger] i_ops[k] {
+        Op::Put { .. } | Op::DeleteKey { .. } => true,
+        _ => false,
+    } by {}
+    assert forall|k: int| 0 <= k < i_ops.len() implies op_point_write_key(#[trigger] i_ops[k])
+        != Some(rk) by {}
+    lemma_point_ops_skip_suffix(r_ops, i_ops, store_tau, commit_ts, rk);
+    let ok = row_key(tenant, dataset_id, pk_a);
+    let nk = row_key(tenant, dataset_id, pk_b);
+    let nv = match new_row {
+        Some((_, nr)) => nr,
+        None => Value::Null,
+    };
+    lemma_point_ops_lookup_small(store_tau, commit_ts, rk, ok, nk, nv);
+}
+
+/// Closed-form value of `point_ops_lookup(r_ops + i_ops, ...)` at any canonical `index_key(tenant, dataset_id, index_id, probe_suf)`.
+proof fn lemma_index_probe_lookup(
+    store_tau: Store,
+    tenant: i64,
+    dataset_id: i64,
+    index_id: i64,
+    old_row: Option<(Seq<KeyValueSpec>, Value, Timestamp)>,
+    new_row: Option<(Seq<KeyValueSpec>, Value)>,
+    old_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    new_suf_val: Option<(Seq<KeyValueSpec>, Value)>,
+    r_ops: Seq<Op>,
+    i_ops: Seq<Op>,
+    commit_ts: Timestamp,
+    probe_suf: Seq<KeyValueSpec>,
+)
+    requires
+        index_id >= 1,
+        tuple_canonical(probe_suf),
+        match old_row {
+            Some((opk, _, _)) => tuple_canonical(opk),
+            None => true,
+        },
+        match new_row {
+            Some((npk, _)) => tuple_canonical(npk),
+            None => true,
+        },
+        match old_suf_val {
+            Some((osuf, _)) => tuple_canonical(osuf),
+            None => true,
+        },
+        match new_suf_val {
+            Some((nsuf, _)) => tuple_canonical(nsuf),
+            None => true,
+        },
+        r_ops == row_change_compares_and_ops(tenant, dataset_id, old_row, new_row).1,
+        i_ops
+            == index_entry_diff_ops(
+                match old_suf_val {
+                    Some((osuf, ov)) => Some((index_key(tenant, dataset_id, index_id, osuf), ov)),
+                    None => None,
+                },
+                match new_suf_val {
+                    Some((nsuf, nv)) => Some((index_key(tenant, dataset_id, index_id, nsuf), nv)),
+                    None => None,
+                },
+            ),
+    ensures
+        point_ops_lookup(
+            r_ops + i_ops,
+            store_tau,
+            commit_ts,
+            index_key(tenant, dataset_id, index_id, probe_suf),
+        ) == match (old_suf_val, new_suf_val) {
+            (None, None) => {
+                visible_value(store_tau, index_key(tenant, dataset_id, index_id, probe_suf), commit_ts)
+            }
+            (Some((osuf, _)), None) => if probe_suf == osuf {
+                None
+            } else {
+                visible_value(store_tau, index_key(tenant, dataset_id, index_id, probe_suf), commit_ts)
+            },
+            (None, Some((nsuf, nv))) => if probe_suf == nsuf {
+                Some(nv)
+            } else {
+                visible_value(store_tau, index_key(tenant, dataset_id, index_id, probe_suf), commit_ts)
+            },
+            (Some((osuf, ov)), Some((nsuf, nv))) => if osuf == nsuf && ov == nv {
+                visible_value(store_tau, index_key(tenant, dataset_id, index_id, probe_suf), commit_ts)
+            } else if probe_suf == nsuf {
+                Some(nv)
+            } else if probe_suf == osuf {
+                None
+            } else {
+                visible_value(store_tau, index_key(tenant, dataset_id, index_id, probe_suf), commit_ts)
+            },
+        },
+{
+    let ik = index_key(tenant, dataset_id, index_id, probe_suf);
+    let pk_a = match old_row {
+        Some((opk, _, _)) => opk,
+        None => Seq::empty(),
+    };
+    let pk_b = match new_row {
+        Some((npk, _)) => npk,
+        None => Seq::empty(),
+    };
+    let suf_a = match old_suf_val {
+        Some((osuf, _)) => osuf,
+        None => Seq::empty(),
+    };
+    let suf_b = match new_suf_val {
+        Some((nsuf, _)) => nsuf,
+        None => Seq::empty(),
+    };
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk_b,
+        probe_suf, probe_suf,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk_b, suf_a,
+        probe_suf,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk_b, suf_b,
+        probe_suf,
+    );
+    lemma_dataset_key_disjointness(
+        tenant, dataset_id, index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk_a, pk_b, suf_a,
+        suf_b,
+    );
+    assert forall|k: int| 0 <= k < r_ops.len() implies match #[trigger] r_ops[k] {
+        Op::Put { .. } | Op::DeleteKey { .. } => true,
+        _ => false,
+    } by {}
+    assert forall|k: int| 0 <= k < r_ops.len() implies op_point_write_key(#[trigger] r_ops[k])
+        != Some(ik) by {}
+    lemma_point_ops_skip_prefix(r_ops, i_ops, store_tau, commit_ts, ik);
+    let ok = index_key(tenant, dataset_id, index_id, suf_a);
+    let nk = index_key(tenant, dataset_id, index_id, suf_b);
+    let nv = match new_suf_val {
+        Some((_, v)) => v,
+        None => Value::Null,
+    };
+    lemma_point_ops_lookup_small(store_tau, commit_ts, ik, ok, nk, nv);
+}
+
+/// Non-unique `(suffix, value)` option for a `(pk, row)` pair.
+spec fn non_unique_suf_val_opt(
+    idx: IndexSpec,
+    row_opt: Option<(Seq<KeyValueSpec>, Value)>,
+) -> Option<(Seq<KeyValueSpec>, Value)> {
+    match row_opt {
+        Some((pk, r)) => match extract_index_cols(r, idx.col_fields) {
+            Some(iv) => Some((iv + pk, Value::Map(Seq::empty()))),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// Unique `(suffix, value)` option for a `(pk, row)` pair.
+spec fn unique_suf_val_opt(
+    idx: IndexSpec,
+    row_opt: Option<(Seq<KeyValueSpec>, Value)>,
+) -> Option<(Seq<KeyValueSpec>, Value)> {
+    match row_opt {
+        Some((pk, r)) => match extract_index_cols(r, idx.col_fields) {
+            Some(iv) => {
+                if tuple_has_null(iv) {
+                    Some((iv + pk, Value::Map(Seq::empty())))
+                } else {
+                    Some((iv, pk_to_value(pk)))
+                }
+            }
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// Canonicality of `non_unique_suf_val_opt` and `unique_suf_val_opt`.
+proof fn lemma_index_suf_val_canonical(
+    idx: IndexSpec,
+    row_opt: Option<(Seq<KeyValueSpec>, Value)>,
+)
+    requires
+        match row_opt {
+            Some((pk, r)) => tuple_canonical(pk) && extract_index_cols(r, idx.col_fields).is_some(),
+            None => true,
+        },
+    ensures
+        match non_unique_suf_val_opt(idx, row_opt) {
+            Some((suf, _)) => tuple_canonical(suf),
+            None => true,
+        },
+        match unique_suf_val_opt(idx, row_opt) {
+            Some((suf, _)) => tuple_canonical(suf),
+            None => true,
+        },
+{
+    if let Some((pk, r)) = row_opt {
+        lemma_extract_index_cols_canonical(r, idx.col_fields);
+        let iv = extract_index_cols(r, idx.col_fields).unwrap();
+        lemma_concat_canonical(iv, pk);
     }
 }
 
@@ -1656,127 +2001,51 @@ proof fn lemma_non_unique_post_key_equivalence(
         None => None,
     };
     let i_ops = non_unique_index_ops(tenant, dataset_id, idx, old_pair, new_row);
-    let ops = r_ops + i_ops;
     let ik = index_key(tenant, dataset_id, idx.index_id, idx_vals + pk);
     let rk = row_key(tenant, dataset_id, pk);
 
     lemma_concat_canonical(idx_vals, pk);
-    reveal(non_unique_index_matches_rows);
-    reveal_with_fuel(point_ops_lookup, 5);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    let old_sv = non_unique_suf_val_opt(idx, old_pair);
+    let new_sv = non_unique_suf_val_opt(idx, new_row);
+    lemma_row_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, pk,
+    );
+    lemma_index_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, idx_vals + pk,
+    );
 
-    // Trigger pre-state invariant on `(idx_vals, pk)`.
+    reveal(non_unique_index_matches_rows);
     assert(visible_value(store_tau, ik, commit_ts).is_some()
         <==> match visible_value(store_tau, rk, commit_ts) {
             Some(r) => extract_index_cols(r, idx.col_fields) == Some(idx_vals),
             None => false,
         });
 
-    lemma_dataset_key_disjointness(
-        tenant,
-        dataset_id,
-        idx.index_id,
-        Seq::empty(),
-        Seq::empty(),
-        Seq::empty(),
-        pk,
-        pk,
-        idx_vals + pk,
-        idx_vals + pk,
-    );
-
     if let Some((opk, orow, _)) = old_row {
         lemma_extract_index_cols_canonical(orow, idx.col_fields);
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        lemma_concat_canonical(oiv, opk);
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            opk,
-            pk,
-            oiv + opk,
-            idx_vals + pk,
-        );
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            pk,
-            opk,
-            oiv + opk,
-            idx_vals + pk,
-        );
-        if index_key(tenant, dataset_id, idx.index_id, oiv + opk) == ik {
-            assert(oiv + opk == idx_vals + pk);
+        if oiv + opk == idx_vals + pk {
             lemma_seq_split_equal_prefix(oiv, opk, idx_vals, pk);
         }
     }
     if let Some((npk, nrow)) = new_row {
         lemma_extract_index_cols_canonical(nrow, idx.col_fields);
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        lemma_concat_canonical(niv, npk);
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            npk,
-            pk,
-            niv + npk,
-            idx_vals + pk,
-        );
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            pk,
-            npk,
-            niv + npk,
-            idx_vals + pk,
-        );
-        if index_key(tenant, dataset_id, idx.index_id, niv + npk) == ik {
-            assert(niv + npk == idx_vals + pk);
+        if niv + npk == idx_vals + pk {
             lemma_seq_split_equal_prefix(niv, npk, idx_vals, pk);
         }
     }
     if let (Some((opk, orow, _)), Some((npk, nrow))) = (old_row, new_row) {
-        lemma_extract_index_cols_canonical(orow, idx.col_fields);
-        lemma_extract_index_cols_canonical(nrow, idx.col_fields);
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        lemma_concat_canonical(oiv, opk);
-        lemma_concat_canonical(niv, npk);
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            opk,
-            npk,
-            oiv + opk,
-            niv + npk,
-        );
-        if index_key(tenant, dataset_id, idx.index_id, oiv + opk)
-            == index_key(tenant, dataset_id, idx.index_id, niv + npk)
-        {
+        if oiv + opk == niv + npk {
             lemma_seq_split_equal_prefix(oiv, opk, niv, npk);
         }
     }
-
-    lemma_expose_ops_shape(r_ops, i_ops);
 }
 
 /// Unique-index duplicate refusal theorem: if another live row `other_pk != npk` already owns the non-null unique index tuple of `nrow`, `lower_write_with_unique_index` fails its compare (`succeeded == false`) and leaves the store completely unchanged.
@@ -1835,17 +2104,14 @@ pub proof fn lemma_unique_index_refuses_duplicate(
         }),
 {
     let new_row = Some((npk, nrow));
-    let txn = lower_write_with_unique_index(tenant, dataset_id, idx, old_row, new_row);
-    let (r_cmps, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
     let old_pair = match old_row {
         Some((pk, r, _)) => Some((pk, r)),
         None => None,
     };
-    let (i_cmps, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
+    let (i_cmps, _) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
     let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
     lemma_extract_index_cols_canonical(nrow, idx.col_fields);
 
-    // By unique_index_matches_rows, other_pk owns `index_key(..., niv)` in `store_tau`.
     let nk = index_key(tenant, dataset_id, idx.index_id, niv);
     assert(visible_value(store_tau, nk, commit_ts) == Some(pk_to_value(other_pk))) by {
         reveal(unique_index_matches_rows);
@@ -1855,7 +2121,6 @@ pub proof fn lemma_unique_index_refuses_duplicate(
     lemma_visible_record_wf(store_tau.events, nk, commit_ts);
     assert(nrec.create_ts > 0);
 
-    // If old_row is Some((opk, orow, _)), since `rows_satisfy_unique_index` holds and `other_pk != opk`, `orow` cannot have `oiv == niv`.
     if let Some((opk, orow, _)) = old_row {
         lemma_extract_index_cols_canonical(orow, idx.col_fields);
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
@@ -1863,60 +2128,29 @@ pub proof fn lemma_unique_index_refuses_duplicate(
             reveal(unique_index_matches_rows);
             reveal(rows_satisfy_unique_index);
         }
+        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
         if tuple_has_null(oiv) {
             lemma_concat_canonical(oiv, opk);
-            if index_key(tenant, dataset_id, idx.index_id, oiv + opk) == nk {
-                lemma_dataset_key_disjointness(
-                    tenant,
-                    dataset_id,
-                    idx.index_id,
-                    Seq::empty(),
-                    Seq::empty(),
-                    Seq::empty(),
-                    opk,
-                    opk,
-                    oiv + opk,
-                    niv,
-                );
-                assert((oiv + opk).len() == niv.len());
-            }
-        } else {
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                opk,
-                oiv,
-                niv,
-            );
+            assert(osuf.len() != niv.len());
         }
+        lemma_dataset_key_disjointness(
+            tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, opk,
+            osuf, niv,
+        );
     }
 
     assert(i_cmps =~= seq![Compare::Point {
         key: nk,
         target: CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
     }]);
-    assert(eval_compares(i_cmps, store_tau, commit_ts) == ComparesEval::SomeFalse) by {
-        reveal_with_fuel(eval_compares, 2);
-        assert(i_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-    }
+    lemma_eval_compares_all_true_iff(i_cmps, store_tau, commit_ts);
+    assert(eval_single_compare(i_cmps[0], store_tau, commit_ts) != ComparesEval::AllTrue);
     lemma_lower_write_with_unique_index_exec(
-        tenant,
-        dataset_id,
-        pk_arity,
-        idx,
-        old_row,
-        new_row,
-        store_tau,
-        commit_ts,
+        tenant, dataset_id, pk_arity, idx, old_row, new_row, store_tau, commit_ts,
     );
 }
 
-/// Execution characterization of `lower_write_with_unique_index` isolated from store-history and index-view invariants.
+/// Execution characterization of `lower_write_with_unique_index` via `lemma_eval_index_write_txn` (`lemma_guarded_txn_refines` + `lemma_class_read_dependent_write`).
 proof fn lemma_lower_write_with_unique_index_exec(
     tenant: i64,
     dataset_id: i64,
@@ -1976,196 +2210,32 @@ proof fn lemma_lower_write_with_unique_index_exec(
         None => None,
     };
     let (i_cmps, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
+    let all_cmps = r_cmps + i_cmps;
     let all_ops = r_ops + i_ops;
 
-    lemma_row_and_unique_ops_disjoint(tenant, dataset_id, pk_arity, idx, old_row, new_row, all_ops);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row,
+        unique_suf_val_opt(idx, old_pair), unique_suf_val_opt(idx, new_row),
+        r_ops, i_ops, all_ops,
+    );
     lemma_apply_point_ops_effect(all_ops, store_tau, commit_ts, Seq::empty());
-    assert(!(eval_compares(r_cmps, store_tau, commit_ts) matches ComparesEval::Refused(_))
-        && !(eval_compares(i_cmps, store_tau, commit_ts) matches ComparesEval::Refused(_))) by {
-        reveal_with_fuel(eval_compares, 3);
-        if r_cmps.len() == 1 {
-            assert(r_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-        } else if r_cmps.len() == 2 {
-            assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        }
-        if i_cmps.len() == 1 {
-            assert(i_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-        }
-    }
-    lemma_eval_compares_concat_all_true(r_cmps, i_cmps, store_tau, commit_ts);
-    lemma_eval_index_txn(txn, store_tau, commit_ts);
-}
-
-/// Helper proving `r_ops + i_ops` has pairwise distinct `Put`/`DeleteKey` keys for `general_unique_index_diff`.
-proof fn lemma_row_and_unique_ops_disjoint(
-    tenant: i64,
-    dataset_id: i64,
-    pk_arity: nat,
-    idx: IndexSpec,
-    old_row: Option<(Seq<KeyValueSpec>, Value, Timestamp)>,
-    new_row: Option<(Seq<KeyValueSpec>, Value)>,
-    ops: Seq<Op>,
-)
-    requires
-        idx.index_id >= 1,
-        pk_arity >= 1,
-        match old_row {
-            Some((opk, orow, _)) => {
-                tuple_canonical(opk) && opk.len() == pk_arity
-                    && extract_index_cols(orow, idx.col_fields).is_some()
-            }
-            None => true,
-        },
-        match new_row {
-            Some((npk, nrow)) => {
-                tuple_canonical(npk) && npk.len() == pk_arity
-                    && extract_index_cols(nrow, idx.col_fields).is_some()
-            }
-            None => true,
-        },
-        ({
-            let (_, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
-            let old_pair = match old_row {
-                Some((pk, r, _)) => Some((pk, r)),
-                None => None,
-            };
-            let (_, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
-            ops == r_ops + i_ops
-        }),
-    ensures
-        forall|i: int|
-            0 <= i < ops.len() ==> match #[trigger] ops[i] {
-                Op::Put { .. } | Op::DeleteKey { .. } => true,
-                _ => false,
-            },
-        forall|i: int, j: int|
-            0 <= i < j < ops.len() ==> op_point_write_key(#[trigger] ops[i])
-                != op_point_write_key(#[trigger] ops[j]),
-{
-    let (_, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
-    let old_pair = match old_row {
-        Some((pk, r, _)) => Some((pk, r)),
-        None => None,
-    };
-    let (_, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
-
-    if let Some((opk, orow, _)) = old_row {
-        lemma_extract_index_cols_canonical(orow, idx.col_fields);
-        let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        if tuple_has_null(oiv) {
-            lemma_concat_canonical(oiv, opk);
-        }
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            opk,
-            opk,
-            osuf,
-            osuf,
-        );
-        if let Some((npk, nrow)) = new_row {
-            lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-            let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-            let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-            if tuple_has_null(niv) {
-                lemma_concat_canonical(niv, npk);
-            }
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                npk,
-                osuf,
-                nsuf,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                npk,
-                opk,
-                osuf,
-                nsuf,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                opk,
-                npk,
-                nsuf,
-                osuf,
-            );
-            lemma_dataset_key_disjointness(
-                tenant,
-                dataset_id,
-                idx.index_id,
-                Seq::empty(),
-                Seq::empty(),
-                Seq::empty(),
-                npk,
-                opk,
-                nsuf,
-                osuf,
-            );
-        }
-    } else if let Some((npk, nrow)) = new_row {
-        lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-        let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        if tuple_has_null(niv) {
-            lemma_concat_canonical(niv, npk);
-        }
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            idx.index_id,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            npk,
-            npk,
-            nsuf,
-            nsuf,
-        );
-    }
-
-    assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
-        Op::Put { .. } | Op::DeleteKey { .. } => true,
-        _ => false,
-    } by {
-        if i < r_ops.len() {
-            assert(ops[i] == r_ops[i]);
+    assert forall|k: int| 0 <= k < all_cmps.len() implies !(eval_single_compare(
+        #[trigger] all_cmps[k],
+        store_tau,
+        commit_ts,
+    ) matches ComparesEval::Refused(_)) by {
+        if k < r_cmps.len() {
+            assert(all_cmps[k] == r_cmps[k]);
+            lemma_metadata_compare_never_refuses(r_cmps[k], store_tau, commit_ts);
         } else {
-            assert(ops[i] == i_ops[i - r_ops.len()]);
+            assert(all_cmps[k] == i_cmps[k - r_cmps.len()]);
+            lemma_metadata_compare_never_refuses(i_cmps[k - r_cmps.len()], store_tau, commit_ts);
         }
     }
-    assert forall|i: int, j: int|
-        0 <= i < j < ops.len() implies op_point_write_key(#[trigger] ops[i])
-        != op_point_write_key(#[trigger] ops[j]) by {
-        if i < r_ops.len() && j < r_ops.len() {
-            assert(ops[i] == r_ops[i] && ops[j] == r_ops[j]);
-        } else if i >= r_ops.len() && j >= r_ops.len() {
-            assert(ops[i] == i_ops[i - r_ops.len()] && ops[j] == i_ops[j - r_ops.len()]);
-        } else {
-            assert(ops[i] == r_ops[i] && ops[j] == i_ops[j - r_ops.len()]);
-        }
-    }
+    lemma_eval_compares_concat(r_cmps, i_cmps, store_tau, commit_ts);
+    lemma_eval_index_write_txn(all_cmps, all_ops, txn, store_tau, commit_ts);
 }
 
 /// Helper proving `general_unique_index_diff` equals `spec07_unique_index_diff` whenever `opk == npk`.
@@ -2332,6 +2402,17 @@ pub proof fn lemma_unique_index_view_preserved(
     );
 
     let txn = lower_write_with_unique_index(tenant, dataset_id, idx, old_row, new_row);
+    let (_, r_ops) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
+    let (_, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
+    assert(store_tau.events =~= store_tau.events + Seq::<StoreEvent>::empty());
+    lemma_class_read_dependent_write(
+        index_write_store_op(r_ops + i_ops),
+        store_tau,
+        Seq::empty(),
+        store_tau,
+        commit_ts,
+        commit_ts,
+    );
     lemma_lower_write_with_unique_index_exec(
         tenant,
         dataset_id,
@@ -2363,7 +2444,7 @@ pub proof fn lemma_unique_index_view_preserved(
     }
 }
 
-/// Extract the `store_tau` row pre-state facts established by `eval_compares(r_cmps)`.
+/// Extract the `store_tau` row pre-state facts established by `eval_compares(r_cmps)` via `lemma_functor_identity`, `lemma_class_create`, `lemma_class_delete`, `lemma_class_replace`, and `lemma_guarded_txn_refines`.
 proof fn lemma_row_compares_establish_prestate(
     store_s: Store,
     later: Seq<StoreEvent>,
@@ -2419,60 +2500,100 @@ proof fn lemma_row_compares_establish_prestate(
         },
 {
     let (r_cmps, _) = row_change_compares_and_ops(tenant, dataset_id, old_row, new_row);
-    reveal_with_fuel(eval_compares, 3);
+    lemma_empty_branch_valid(store_tau, commit_ts);
 
-    if let Some((opk, orow, _)) = old_row {
-        let ok = row_key(tenant, dataset_id, opk);
-        assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-        lemma_pinned_mod_version_preserves_record(
-            store_s,
-            later,
-            store_tau,
-            ok,
-            snapshot,
-            commit_ts,
-        );
-        assert(visible_value(store_tau, ok, commit_ts) == Some(orow));
-    }
-    if let (None, Some((npk, _))) = (old_row, new_row) {
-        let nk = row_key(tenant, dataset_id, npk);
-        assert(r_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-        if let Some(rec) = visible_record(store_tau, nk, commit_ts) {
-            lemma_visible_record_wf(store_tau.events, nk, commit_ts);
-            assert(rec.create_ts > 0);
-        }
-        assert(visible_value(store_tau, nk, commit_ts).is_none());
-    }
-    if let (Some((opk, _, _)), Some((npk, _))) = (old_row, new_row) {
-        lemma_dataset_key_disjointness(
-            tenant,
-            dataset_id,
-            1,
-            Seq::empty(),
-            Seq::empty(),
-            Seq::empty(),
-            opk,
-            npk,
-            Seq::empty(),
-            Seq::empty(),
-        );
-        let ok = row_key(tenant, dataset_id, opk);
-        let nk = row_key(tenant, dataset_id, npk);
-        if ok != nk {
-            assert(r_cmps.subrange(1, 2)[0] == r_cmps[1]);
-            assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-            assert(eval_single_compare(r_cmps[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            if let Some(rec) = visible_record(store_tau, nk, commit_ts) {
-                lemma_visible_record_wf(store_tau.events, nk, commit_ts);
-                assert(rec.create_ts > 0);
+    if commit_ts > store_last_ts(store_tau) {
+        match (old_row, new_row) {
+            (None, None) => {
+                let _ = identity_txn();
+                lemma_functor_identity(store_tau, commit_ts);
             }
-            assert(visible_value(store_tau, nk, commit_ts).is_none());
+            (None, Some((npk, nr))) => {
+                let nk = row_key(tenant, dataset_id, npk);
+                let base = schema_create(nk, nr);
+                lemma_put_delete_ops_valid(base.success, store_tau, commit_ts);
+                lemma_class_create(store_tau, nk, nr, commit_ts, nk);
+            }
+            (Some((opk, _, omod)), None) => {
+                let ok = row_key(tenant, dataset_id, opk);
+                let base = schema_delete(ok, omod);
+                lemma_put_delete_ops_valid(base.success, store_tau, commit_ts);
+                lemma_class_delete(store_tau, ok, omod, commit_ts, ok);
+                lemma_pinned_mod_version_preserves_record(
+                    store_s, later, store_tau, ok, snapshot, commit_ts,
+                );
+            }
+            (Some((opk, _, omod)), Some((npk, nr))) => {
+                lemma_dataset_key_disjointness(
+                    tenant, dataset_id, 1, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk,
+                    Seq::empty(), Seq::empty(),
+                );
+                let ok = row_key(tenant, dataset_id, opk);
+                let nk = row_key(tenant, dataset_id, npk);
+                if ok == nk {
+                    let base = schema_replace(ok, omod, nr);
+                    lemma_put_delete_ops_valid(base.success, store_tau, commit_ts);
+                    lemma_class_replace(store_tau, ok, omod, nr, commit_ts, ok);
+                    lemma_pinned_mod_version_preserves_record(
+                        store_s, later, store_tau, ok, snapshot, commit_ts,
+                    );
+                } else {
+                    let base = schema_create(nk, nr);
+                    let guards = seq![r_cmps[0]];
+                    let guarded = Txn {
+                        compares: guards + base.compares,
+                        success: base.success,
+                        failure: Seq::empty(),
+                    };
+                    assert(r_cmps =~= guards + base.compares);
+                    lemma_metadata_compare_never_refuses(r_cmps[0], store_tau, commit_ts);
+                    lemma_put_delete_ops_valid(base.success, store_tau, commit_ts);
+                    lemma_guarded_txn_refines(guards, base, guarded, store_tau, commit_ts);
+                    lemma_class_create(store_tau, nk, nr, commit_ts, nk);
+                    assert(eval_single_compare(guards[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+                    lemma_pinned_mod_version_preserves_record(
+                        store_s, later, store_tau, ok, snapshot, commit_ts,
+                    );
+                }
+            }
+        }
+    } else {
+        lemma_eval_compares_all_true_iff(r_cmps, store_tau, commit_ts);
+        match (old_row, new_row) {
+            (None, None) => {}
+            (None, Some((npk, _))) => {
+                let nk = row_key(tenant, dataset_id, npk);
+                assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+                lemma_visible_record_wf(store_tau.events, nk, commit_ts);
+            }
+            (Some((opk, _, _)), None) => {
+                let ok = row_key(tenant, dataset_id, opk);
+                assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+                lemma_pinned_mod_version_preserves_record(
+                    store_s, later, store_tau, ok, snapshot, commit_ts,
+                );
+            }
+            (Some((opk, _, _)), Some((npk, _))) => {
+                lemma_dataset_key_disjointness(
+                    tenant, dataset_id, 1, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk,
+                    Seq::empty(), Seq::empty(),
+                );
+                let ok = row_key(tenant, dataset_id, opk);
+                let nk = row_key(tenant, dataset_id, npk);
+                assert(eval_single_compare(r_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+                lemma_pinned_mod_version_preserves_record(
+                    store_s, later, store_tau, ok, snapshot, commit_ts,
+                );
+                if ok != nk {
+                    assert(eval_single_compare(r_cmps[1], store_tau, commit_ts) == ComparesEval::AllTrue);
+                    lemma_visible_record_wf(store_tau.events, nk, commit_ts);
+                }
+            }
         }
     }
 }
 
-/// Extract the `store_tau` index-key absence fact established by `eval_compares(i_cmps)`.
+/// Extract the `store_tau` index-key absence fact established by `eval_compares(i_cmps)` via `lemma_class_create`.
 proof fn lemma_unique_index_cmps_establish_absent(
     store_tau: Store,
     tenant: i64,
@@ -2536,9 +2657,8 @@ proof fn lemma_unique_index_cmps_establish_absent(
 {
     let old_pair = match old_row { Some((pk, r, _)) => Some((pk, r)), None => None };
     let (i_cmps, _) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
-    reveal_with_fuel(eval_compares, 2);
 
-    if let Some((_npk, nrow)) = new_row {
+    if let Some((npk, nrow)) = new_row {
         lemma_extract_index_cols_canonical(nrow, idx.col_fields);
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
         if !tuple_has_null(niv) {
@@ -2554,44 +2674,27 @@ proof fn lemma_unique_index_cmps_establish_absent(
                 if let Some((opk, orow, _)) = old_row {
                     lemma_extract_index_cols_canonical(orow, idx.col_fields);
                     let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
+                    let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
                     if tuple_has_null(oiv) {
                         lemma_concat_canonical(oiv, opk);
-                        assert((oiv + opk).len() != niv.len());
-                        lemma_dataset_key_disjointness(
-                            tenant,
-                            dataset_id,
-                            idx.index_id,
-                            Seq::empty(),
-                            Seq::empty(),
-                            Seq::empty(),
-                            opk,
-                            opk,
-                            oiv + opk,
-                            niv,
-                        );
-                    } else {
-                        lemma_dataset_key_disjointness(
-                            tenant,
-                            dataset_id,
-                            idx.index_id,
-                            Seq::empty(),
-                            Seq::empty(),
-                            Seq::empty(),
-                            opk,
-                            opk,
-                            oiv,
-                            niv,
-                        );
+                        assert(osuf.len() != niv.len());
                     }
+                    lemma_dataset_key_disjointness(
+                        tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(),
+                        opk, opk, osuf, niv,
+                    );
                 }
-                assert(i_cmps.len() == 1);
-                assert(i_cmps.subrange(1, 1) =~= Seq::<Compare>::empty());
-                assert(eval_single_compare(i_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-                if let Some(rec) = visible_record(store_tau, nk_idx, commit_ts) {
+                if commit_ts > store_last_ts(store_tau) {
+                    let base = schema_create(nk_idx, pk_to_value(npk));
+                    assert(i_cmps == base.compares);
+                    lemma_put_delete_ops_valid(base.success, store_tau, commit_ts);
+                    lemma_empty_branch_valid(store_tau, commit_ts);
+                    lemma_class_create(store_tau, nk_idx, pk_to_value(npk), commit_ts, nk_idx);
+                } else {
+                    lemma_eval_compares_all_true_iff(i_cmps, store_tau, commit_ts);
+                    assert(eval_single_compare(i_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
                     lemma_visible_record_wf(store_tau.events, nk_idx, commit_ts);
-                    assert(rec.create_ts > 0);
                 }
-                assert(visible_value(store_tau, nk_idx, commit_ts).is_none());
             }
         }
     }
@@ -2823,54 +2926,6 @@ proof fn lemma_unique_index_post_state(
     reveal(unique_index_matches_rows);
 }
 
-/// Expose `ops` subranges of `r_ops + i_ops` for `point_ops_lookup` unfolding.
-proof fn lemma_expose_ops_shape(r_ops: Seq<Op>, i_ops: Seq<Op>)
-    requires
-        r_ops.len() <= 2,
-        i_ops.len() <= 2,
-    ensures
-        ({
-            let ops = r_ops + i_ops;
-            (r_ops.len() == 0 && i_ops.len() == 0 ==> ops == Seq::<Op>::empty())
-                && (ops.len() == 1 ==> ops.subrange(1, 1) == Seq::<Op>::empty())
-                && (ops.len() == 2 ==> (
-                    ops.subrange(1, 2) == seq![ops[1]]
-                        && ops.subrange(1, 2).subrange(1, 1) == Seq::<Op>::empty()
-                ))
-                && (ops.len() == 3 ==> (
-                    ops.subrange(1, 3) == seq![ops[1], ops[2]]
-                        && ops.subrange(1, 3).subrange(1, 2) == seq![ops[2]]
-                        && ops.subrange(1, 3).subrange(1, 2).subrange(1, 1) == Seq::<Op>::empty()
-                ))
-                && (ops.len() == 4 ==> (
-                    ops.subrange(1, 4) == seq![ops[1], ops[2], ops[3]]
-                        && ops.subrange(1, 4).subrange(1, 3) == seq![ops[2], ops[3]]
-                        && ops.subrange(1, 4).subrange(1, 3).subrange(1, 2) == seq![ops[3]]
-                        && ops.subrange(1, 4).subrange(1, 3).subrange(1, 2).subrange(1, 1)
-                            == Seq::<Op>::empty()
-                ))
-        }),
-{
-    let ops = r_ops + i_ops;
-    if ops.len() == 0 {
-        assert(ops =~= Seq::<Op>::empty());
-    } else if ops.len() == 1 {
-        assert(ops.subrange(1, 1) =~= Seq::<Op>::empty());
-    } else if ops.len() == 2 {
-        assert(ops.subrange(1, 2) =~= seq![ops[1]]);
-        assert(ops.subrange(1, 2).subrange(1, 1) =~= Seq::<Op>::empty());
-    } else if ops.len() == 3 {
-        assert(ops.subrange(1, 3) =~= seq![ops[1], ops[2]]);
-        assert(ops.subrange(1, 3).subrange(1, 2) =~= seq![ops[2]]);
-        assert(ops.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<Op>::empty());
-    } else if ops.len() == 4 {
-        assert(ops.subrange(1, 4) =~= seq![ops[1], ops[2], ops[3]]);
-        assert(ops.subrange(1, 4).subrange(1, 3) =~= seq![ops[2], ops[3]]);
-        assert(ops.subrange(1, 4).subrange(1, 3).subrange(1, 2) =~= seq![ops[3]]);
-        assert(ops.subrange(1, 4).subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<Op>::empty());
-    }
-}
-
 /// Clause 1 helper: `rows_satisfy_unique_index` for a specific pair `(pk1, pk2)` on `after`.
 proof fn lemma_unique_row_pair_check(
     store_tau: Store,
@@ -2947,36 +3002,26 @@ proof fn lemma_unique_row_pair_check(
     reveal(unique_index_matches_rows);
     reveal(rows_satisfy_unique_index);
     reveal(unique_index_forward_clause);
-    lemma_row_and_unique_ops_disjoint(tenant, dataset_id, pk_arity, idx, old_row, new_row, ops);
-    lemma_expose_ops_shape(r_ops, i_ops);
-    reveal_with_fuel(point_ops_lookup, 5);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    let old_sv = unique_suf_val_opt(idx, old_pair);
+    let new_sv = unique_suf_val_opt(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops, i_ops, ops,
+    );
 
     let rk1 = row_key(tenant, dataset_id, pk1);
     let rk2 = row_key(tenant, dataset_id, pk2);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, rk1);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, rk2);
-
-    // Row keys are disjoint from index keys, so `i_ops` never affects `rk1` or `rk2`.
-    if let Some((opk, orow, _)) = old_row {
-        lemma_extract_index_cols_canonical(orow, idx.col_fields);
-        let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        if tuple_has_null(oiv) { lemma_concat_canonical(oiv, opk); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, pk1, osuf, osuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, pk2, osuf, osuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk1, opk, osuf, osuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk2, opk, osuf, osuf);
-    }
-    if let Some((npk, nrow)) = new_row {
-        lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-        let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        if tuple_has_null(niv) { lemma_concat_canonical(niv, npk); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, pk1, nsuf, nsuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, pk2, nsuf, nsuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk1, npk, nsuf, nsuf);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk2, npk, nsuf, nsuf);
-    }
+    lemma_row_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, pk1,
+    );
+    lemma_row_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, pk2,
+    );
 
     if let (Some(r1), Some(r2)) = (
         visible_value(after, rk1, commit_ts),
@@ -2987,12 +3032,19 @@ proof fn lemma_unique_row_pair_check(
             extract_index_cols(r2, idx.col_fields),
         ) {
             if !tuple_has_null(iv1) && iv1 == iv2 {
-                // Trigger pre-state forward index view on any surviving row in `store_tau`.
                 if visible_value(store_tau, rk1, commit_ts) == Some(r1) {
-                    assert(visible_value(store_tau, index_key(tenant, dataset_id, idx.index_id, iv1), commit_ts) == Some(pk_to_value(pk1)));
+                    assert(visible_value(
+                        store_tau,
+                        index_key(tenant, dataset_id, idx.index_id, iv1),
+                        commit_ts,
+                    ) == Some(pk_to_value(pk1)));
                 }
                 if visible_value(store_tau, rk2, commit_ts) == Some(r2) {
-                    assert(visible_value(store_tau, index_key(tenant, dataset_id, idx.index_id, iv2), commit_ts) == Some(pk_to_value(pk2)));
+                    assert(visible_value(
+                        store_tau,
+                        index_key(tenant, dataset_id, idx.index_id, iv2),
+                        commit_ts,
+                    ) == Some(pk_to_value(pk2)));
                 }
             }
         }
@@ -3073,27 +3125,20 @@ proof fn lemma_unique_forward_check(
     reveal(unique_index_matches_rows);
     reveal(rows_satisfy_unique_index);
     reveal(unique_index_forward_clause);
-    lemma_row_and_unique_ops_disjoint(tenant, dataset_id, pk_arity, idx, old_row, new_row, ops);
-    lemma_expose_ops_shape(r_ops, i_ops);
-    reveal_with_fuel(point_ops_lookup, 5);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    let old_sv = unique_suf_val_opt(idx, old_pair);
+    let new_sv = unique_suf_val_opt(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops, i_ops, ops,
+    );
 
     let rk = row_key(tenant, dataset_id, pk);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, rk);
-
-    if let Some((opk, orow, _)) = old_row {
-        lemma_extract_index_cols_canonical(orow, idx.col_fields);
-        let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        if tuple_has_null(oiv) { lemma_concat_canonical(oiv, opk); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, opk, osuf, osuf);
-    }
-    if let Some((npk, nrow)) = new_row {
-        lemma_extract_index_cols_canonical(nrow, idx.col_fields);
-        let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        if tuple_has_null(niv) { lemma_concat_canonical(niv, npk); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, npk, nsuf, nsuf);
-    }
+    lemma_row_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, pk,
+    );
 
     if let Some(r) = visible_value(after, rk, commit_ts) {
         lemma_extract_index_cols_canonical(r, idx.col_fields);
@@ -3101,45 +3146,29 @@ proof fn lemma_unique_forward_check(
             if !tuple_has_null(iv) {
                 let ik = index_key(tenant, dataset_id, idx.index_id, iv);
                 lemma_apply_point_ops_effect(ops, store_tau, commit_ts, ik);
-                lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, pk, iv, iv);
+                lemma_index_probe_lookup(
+                    store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv,
+                    r_ops, i_ops, commit_ts, iv,
+                );
                 if visible_value(store_tau, rk, commit_ts) == Some(r) {
                     assert(visible_value(store_tau, ik, commit_ts) == Some(pk_to_value(pk)));
                 }
                 if let Some((opk, orow, _)) = old_row {
                     lemma_extract_index_cols_canonical(orow, idx.col_fields);
                     let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-                    let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
                     if tuple_has_null(oiv) {
-                        lemma_concat_canonical(oiv, opk);
-                        assert(osuf.len() != iv.len());
-                    }
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, pk, osuf, iv);
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, opk, osuf, iv);
-                    if visible_value(store_tau, rk, commit_ts) == Some(r) && !tuple_has_null(oiv) && oiv == iv {
-                        // Trigger rows_satisfy_unique_index on (pk, opk) in store_tau.
-                        assert(visible_value(store_tau, row_key(tenant, dataset_id, opk), commit_ts) == Some(orow));
+                        assert((oiv + opk).len() != iv.len());
+                    } else if visible_value(store_tau, rk, commit_ts) == Some(r) && oiv == iv {
+                        assert(visible_value(store_tau, row_key(tenant, dataset_id, opk), commit_ts)
+                            == Some(orow));
                         assert(pk == opk);
                     }
                 }
                 if let Some((npk, nrow)) = new_row {
                     lemma_extract_index_cols_canonical(nrow, idx.col_fields);
                     let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-                    let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
                     if tuple_has_null(niv) {
-                        lemma_concat_canonical(niv, npk);
-                        assert(nsuf.len() != iv.len());
-                    }
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, pk, nsuf, iv);
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, npk, nsuf, iv);
-                }
-                if let (Some((opk, orow, _)), Some((npk, nrow))) = (old_row, new_row) {
-                    let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-                    let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-                    let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-                    let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk, osuf, nsuf);
-                    if tuple_has_null(oiv) != tuple_has_null(niv) {
-                        assert(osuf.len() != nsuf.len());
+                        assert((niv + npk).len() != iv.len());
                     }
                 }
             }
@@ -3209,41 +3238,33 @@ proof fn lemma_unique_backward_check(
     let (_, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
     reveal(unique_index_matches_rows);
     reveal(unique_index_backward_clause);
-    lemma_row_and_unique_ops_disjoint(tenant, dataset_id, pk_arity, idx, old_row, new_row, ops);
-    lemma_expose_ops_shape(r_ops, i_ops);
-    reveal_with_fuel(point_ops_lookup, 5);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    let old_sv = unique_suf_val_opt(idx, old_pair);
+    let new_sv = unique_suf_val_opt(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops, i_ops, ops,
+    );
 
     let ik = index_key(tenant, dataset_id, idx.index_id, iv);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, ik);
+    lemma_index_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, iv,
+    );
 
     if let Some((opk, orow, _)) = old_row {
         lemma_extract_index_cols_canonical(orow, idx.col_fields);
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
         if tuple_has_null(oiv) {
-            lemma_concat_canonical(oiv, opk);
-            assert(osuf.len() != iv.len());
+            assert((oiv + opk).len() != iv.len());
         }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, opk, osuf, iv);
     }
     if let Some((npk, nrow)) = new_row {
         lemma_extract_index_cols_canonical(nrow, idx.col_fields);
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
         if tuple_has_null(niv) {
-            lemma_concat_canonical(niv, npk);
-            assert(nsuf.len() != iv.len());
-        }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, npk, nsuf, iv);
-    }
-    if let (Some((opk, orow, _)), Some((npk, nrow))) = (old_row, new_row) {
-        let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk, osuf, nsuf);
-        if tuple_has_null(oiv) != tuple_has_null(niv) {
-            assert(osuf.len() != nsuf.len());
+            assert((niv + npk).len() != iv.len());
         }
     }
 
@@ -3253,12 +3274,12 @@ proof fn lemma_unique_backward_check(
             if !tuple_has_null(niv) && niv == iv {
                 let nrk = row_key(tenant, dataset_id, npk);
                 lemma_apply_point_ops_effect(ops, store_tau, commit_ts, nrk);
+                lemma_row_probe_lookup(
+                    store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv,
+                    r_ops, i_ops, commit_ts, npk,
+                );
                 if let Some((opk, orow, _)) = old_row {
                     let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-                    let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-                    if tuple_has_null(oiv) { lemma_concat_canonical(oiv, opk); }
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk, osuf, iv);
-                    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, opk, osuf, iv);
                     if !tuple_has_null(oiv) && oiv == iv {
                         assert(visible_value(store_tau, ik, commit_ts) == Some(pk_to_value(opk))) by {
                             reveal(unique_index_forward_clause);
@@ -3270,7 +3291,6 @@ proof fn lemma_unique_backward_check(
                 return;
             }
         }
-        // Otherwise `ik` was untouched by `ops` and already held `Some(v)` in `store_tau`.
         assert(visible_value(store_tau, ik, commit_ts) == Some(v));
         let owner_pk = choose|pk: Seq<KeyValueSpec>|
             tuple_canonical(pk) && pk.len() == pk_arity && v == pk_to_value(pk)
@@ -3284,22 +3304,17 @@ proof fn lemma_unique_backward_check(
                 };
         let ork = row_key(tenant, dataset_id, owner_pk);
         lemma_apply_point_ops_effect(ops, store_tau, commit_ts, ork);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), owner_pk, owner_pk, iv, iv);
+        lemma_row_probe_lookup(
+            store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+            i_ops, commit_ts, owner_pk,
+        );
         if let Some((opk, orow, _)) = old_row {
             let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-            let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-            if tuple_has_null(oiv) { lemma_concat_canonical(oiv, opk); }
-            lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), owner_pk, opk, osuf, iv);
             if owner_pk == opk {
-                // Impossible because `oiv == iv` would either have deleted `ik` or matched `niv == iv` above.
                 assert(oiv == iv);
             }
         }
-        if let Some((npk, nrow)) = new_row {
-            let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-            let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-            if tuple_has_null(niv) { lemma_concat_canonical(niv, npk); }
-            lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), owner_pk, npk, nsuf, iv);
+        if let Some((npk, _)) = new_row {
             assert(owner_pk != npk);
         }
         assert(visible_value(after, ork, commit_ts) == visible_value(store_tau, ork, commit_ts));
@@ -3362,15 +3377,27 @@ proof fn lemma_unique_null_entry_check(
     let (_, i_ops) = general_unique_index_diff(tenant, dataset_id, idx, old_pair, new_row);
     reveal(unique_index_matches_rows);
     reveal(unique_index_null_clause);
-    lemma_row_and_unique_ops_disjoint(tenant, dataset_id, pk_arity, idx, old_row, new_row, ops);
-    lemma_expose_ops_shape(r_ops, i_ops);
-    reveal_with_fuel(point_ops_lookup, 5);
-
     lemma_concat_canonical(iv, pk);
+    lemma_index_suf_val_canonical(idx, old_pair);
+    lemma_index_suf_val_canonical(idx, new_row);
+    let old_sv = unique_suf_val_opt(idx, old_pair);
+    let new_sv = unique_suf_val_opt(idx, new_row);
+    lemma_row_and_index_ops_disjoint(
+        tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops, i_ops, ops,
+    );
+
     let ik = index_key(tenant, dataset_id, idx.index_id, iv + pk);
     let rk = row_key(tenant, dataset_id, pk);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, ik);
     lemma_apply_point_ops_effect(ops, store_tau, commit_ts, rk);
+    lemma_row_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, pk,
+    );
+    lemma_index_probe_lookup(
+        store_tau, tenant, dataset_id, idx.index_id, old_row, new_row, old_sv, new_sv, r_ops,
+        i_ops, commit_ts, iv + pk,
+    );
 
     assert((visible_value(store_tau, ik, commit_ts)).is_some()
         <==> match visible_value(store_tau, rk, commit_ts) {
@@ -3378,46 +3405,28 @@ proof fn lemma_unique_null_entry_check(
             None => false,
         });
 
-    lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, pk, iv + pk, iv + pk);
-
     if let Some((opk, orow, _)) = old_row {
         lemma_extract_index_cols_canonical(orow, idx.col_fields);
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        if tuple_has_null(oiv) { lemma_concat_canonical(oiv, opk); } else { assert(osuf.len() != (iv + pk).len()); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, pk, osuf, iv + pk);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, opk, osuf, iv + pk);
-        if index_key(tenant, dataset_id, idx.index_id, osuf) == ik {
-            assert(osuf == iv + pk);
-            if tuple_has_null(oiv) {
-                lemma_seq_split_equal_prefix(oiv, opk, iv, pk);
-            }
+        if !tuple_has_null(oiv) {
+            assert(oiv.len() != (iv + pk).len());
+        } else if oiv + opk == iv + pk {
+            lemma_seq_split_equal_prefix(oiv, opk, iv, pk);
         }
     }
     if let Some((npk, nrow)) = new_row {
         lemma_extract_index_cols_canonical(nrow, idx.col_fields);
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        if tuple_has_null(niv) { lemma_concat_canonical(niv, npk); } else { assert(nsuf.len() != (iv + pk).len()); }
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), npk, pk, nsuf, iv + pk);
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), pk, npk, nsuf, iv + pk);
-        if index_key(tenant, dataset_id, idx.index_id, nsuf) == ik {
-            assert(nsuf == iv + pk);
-            if tuple_has_null(niv) {
-                lemma_seq_split_equal_prefix(niv, npk, iv, pk);
-            }
+        if !tuple_has_null(niv) {
+            assert(niv.len() != (iv + pk).len());
+        } else if niv + npk == iv + pk {
+            lemma_seq_split_equal_prefix(niv, npk, iv, pk);
         }
     }
     if let (Some((opk, orow, _)), Some((npk, nrow))) = (old_row, new_row) {
         let oiv = extract_index_cols(orow, idx.col_fields).unwrap();
         let niv = extract_index_cols(nrow, idx.col_fields).unwrap();
-        let osuf = if tuple_has_null(oiv) { oiv + opk } else { oiv };
-        let nsuf = if tuple_has_null(niv) { niv + npk } else { niv };
-        lemma_dataset_key_disjointness(tenant, dataset_id, idx.index_id, Seq::empty(), Seq::empty(), Seq::empty(), opk, npk, osuf, nsuf);
-        if tuple_has_null(oiv) != tuple_has_null(niv) {
-            assert(osuf.len() != nsuf.len());
-        }
-        if tuple_has_null(oiv) && tuple_has_null(niv) && osuf == nsuf {
+        if tuple_has_null(oiv) && tuple_has_null(niv) && oiv + opk == niv + npk {
             lemma_seq_split_equal_prefix(oiv, opk, niv, npk);
         }
     }
@@ -3461,6 +3470,173 @@ pub open spec fn spec07_pk_change_corrupts_unique_index(
         })
 }
 
+/// Monotonicity of `unique_index_matches_rows` in `ts` once `ts >= store_last_ts(store)`.
+proof fn lemma_unique_index_matches_rows_later_ts(
+    store: Store,
+    tenant: i64,
+    dataset_id: i64,
+    pk_arity: nat,
+    idx: IndexSpec,
+    t1: Timestamp,
+    t2: Timestamp,
+)
+    requires
+        store_wf(store),
+        store_last_ts(store) <= t1,
+        t1 <= t2,
+        unique_index_matches_rows(store, tenant, dataset_id, pk_arity, idx, t1),
+    ensures
+        unique_index_matches_rows(store, tenant, dataset_id, pk_arity, idx, t2),
+{
+    reveal(unique_index_matches_rows);
+    reveal(rows_satisfy_unique_index);
+    reveal(unique_index_forward_clause);
+    reveal(unique_index_backward_clause);
+    reveal(unique_index_null_clause);
+    assert forall|k: RawKey| #[trigger] visible_value(store, k, t2) == visible_value(store, k, t1) by {
+        crate::completeness::lemma_visible_at_capped_at_last_ts(store.events, k, t1, t2);
+    }
+    assert forall|iv: Seq<KeyValueSpec>|
+        (tuple_canonical(iv) && iv.len() == idx.col_fields.len() && !tuple_has_null(iv))
+        implies match #[trigger] visible_value(
+            store,
+            index_key(tenant, dataset_id, idx.index_id, iv),
+            t2,
+        ) {
+            Some(v) => exists|pk: Seq<KeyValueSpec>|
+                tuple_canonical(pk) && pk.len() == pk_arity && v == pk_to_value(pk)
+                    && match #[trigger] visible_value(store, row_key(tenant, dataset_id, pk), t2) {
+                        Some(r) => extract_index_cols(r, idx.col_fields) == Some(iv),
+                        None => false,
+                    },
+            None => true,
+        } by {
+        let ik = index_key(tenant, dataset_id, idx.index_id, iv);
+        crate::completeness::lemma_visible_at_capped_at_last_ts(store.events, ik, t1, t2);
+        if let Some(v) = visible_value(store, ik, t1) {
+            let pk = choose|pk: Seq<KeyValueSpec>|
+                tuple_canonical(pk) && pk.len() == pk_arity && v == pk_to_value(pk)
+                    && match #[trigger] visible_value(store, row_key(tenant, dataset_id, pk), t1) {
+                        Some(r) => extract_index_cols(r, idx.col_fields) == Some(iv),
+                        None => false,
+                    };
+            crate::completeness::lemma_visible_at_capped_at_last_ts(
+                store.events,
+                row_key(tenant, dataset_id, pk),
+                t1,
+                t2,
+            );
+            assert(visible_value(store, row_key(tenant, dataset_id, pk), t2)
+                == visible_value(store, row_key(tenant, dataset_id, pk), t1));
+        }
+    }
+}
+
+/// Construct the initial 1-row store for `lemma_spec07_unique_index_pk_change_counterexample` via `lower_write_with_unique_index` so `lemma_unique_index_view_preserved` establishes the pre-state invariant cleanly.
+proof fn lemma_spec07_counterexample_init_store(
+    idx: IndexSpec,
+    pk1: Seq<KeyValueSpec>,
+    pk2: Seq<KeyValueSpec>,
+    row: Value,
+    iv: Seq<KeyValueSpec>,
+) -> (store: Store)
+    requires
+        idx == (IndexSpec { index_id: 1, col_fields: seq![seq![b'e']] }),
+        pk1 == seq![KeyValueSpec::Int(7)],
+        pk2 == seq![KeyValueSpec::Int(8)],
+        row == Value::Map(seq![(seq![b'e'], Value::Str(seq![b'a']))]),
+        iv == seq![KeyValueSpec::Str(seq![b'a'])],
+    ensures
+        store_wf(store),
+        unique_index_matches_rows(store, 0, 1, 1, idx, 2),
+        extract_index_cols(row, idx.col_fields) == Some(iv),
+        !tuple_has_null(iv),
+        visible_record(store, row_key(0, 1, pk1), 3).is_some(),
+        visible_record(store, row_key(0, 1, pk1), 3).unwrap().value == row,
+        visible_record(store, row_key(0, 1, pk1), 3).unwrap().mod_ts == 1,
+        visible_record(store, row_key(0, 1, pk2), 3).is_none(),
+        visible_value(store, index_key(0, 1, 1, iv), 3) == Some(pk_to_value(pk1)),
+{
+    let rk1 = row_key(0, 1, pk1);
+    let rk2 = row_key(0, 1, pk2);
+    let ik = index_key(0, 1, 1, iv);
+
+    assert(idx.col_fields.subrange(1, 1) =~= Seq::<Seq<u8>>::empty());
+    assert(extract_index_cols(row, Seq::<Seq<u8>>::empty()) == Some(Seq::<KeyValueSpec>::empty()));
+    assert(seq![KeyValueSpec::Str(seq![b'a'])] + Seq::<KeyValueSpec>::empty() =~= iv);
+    assert(extract_index_cols(row, idx.col_fields) == Some(iv));
+    assert(iv.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    assert(!tuple_has_null(Seq::<KeyValueSpec>::empty()));
+    assert(!tuple_has_null(iv));
+
+    assert(pk1[0] != pk2[0]);
+    lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk1, pk2, iv, iv);
+    lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk2, pk1, iv, iv);
+
+    let s0 = empty_store();
+    assert(unique_index_matches_rows(s0, 0, 1, 1, idx, 1)) by {
+        reveal(unique_index_matches_rows);
+        reveal(rows_satisfy_unique_index);
+        reveal(unique_index_forward_clause);
+        reveal(unique_index_backward_clause);
+        reveal(unique_index_null_clause);
+    }
+    let (init_r_cmps, init_r_ops) = row_change_compares_and_ops(0, 1, None, Some((pk1, row)));
+    let (init_i_cmps, init_i_ops) = general_unique_index_diff(0, 1, idx, None, Some((pk1, row)));
+    let init_ops = init_r_ops + init_i_ops;
+    lemma_eval_compares_all_true_iff(init_r_cmps, s0, 1);
+    lemma_eval_compares_all_true_iff(init_i_cmps, s0, 1);
+    assert(eval_compares(init_r_cmps, s0, 1) == ComparesEval::AllTrue);
+    assert(eval_compares(init_i_cmps, s0, 1) == ComparesEval::AllTrue);
+    assert(s0.events =~= s0.events + Seq::<StoreEvent>::empty());
+    lemma_lower_write_with_unique_index_exec(0, 1, 1, idx, None, Some((pk1, row)), s0, 1);
+    lemma_unique_index_view_preserved(
+        s0,
+        Seq::empty(),
+        s0,
+        0,
+        1,
+        1,
+        idx,
+        None,
+        Some((pk1, row)),
+        0,
+        1,
+    );
+    let store = apply_ops(init_ops, s0, 1).0;
+    crate::txn::lemma_apply_ops_wf_and_ts(init_ops, s0, 1);
+    let added = choose|added: Seq<StoreEvent>|
+        store.events == s0.events + added
+            && forall|i: int| 0 <= i < added.len() ==> (#[trigger] added[i]).ts == 1;
+    if store.events.len() > 0 {
+        assert(added.len() > 0 && store.events.last() == added[added.len() - 1]);
+    }
+    lemma_unique_index_matches_rows_later_ts(store, 0, 1, 1, idx, 1, 2);
+
+    lemma_index_suf_val_canonical(idx, Some((pk1, row)));
+    let init_sv = unique_suf_val_opt(idx, Some((pk1, row)));
+    lemma_row_and_index_ops_disjoint(
+        0, 1, 1, None, Some((pk1, row)), None, init_sv, init_r_ops, init_i_ops, init_ops,
+    );
+    lemma_apply_point_ops_effect(init_ops, s0, 1, rk1);
+    lemma_apply_point_ops_effect(init_ops, s0, 1, rk2);
+    lemma_apply_point_ops_effect(init_ops, s0, 1, ik);
+    lemma_row_probe_lookup(
+        s0, 0, 1, 1, None, Some((pk1, row)), None, init_sv, init_r_ops, init_i_ops, 1, pk1,
+    );
+    lemma_row_probe_lookup(
+        s0, 0, 1, 1, None, Some((pk1, row)), None, init_sv, init_r_ops, init_i_ops, 1, pk2,
+    );
+    lemma_index_probe_lookup(
+        s0, 0, 1, 1, None, Some((pk1, row)), None, init_sv, init_r_ops, init_i_ops, 1, iv,
+    );
+    lemma_visible_record_wf(store.events, rk1, 1);
+    crate::completeness::lemma_visible_at_capped_at_last_ts(store.events, rk1, 1, 3);
+    crate::completeness::lemma_visible_at_capped_at_last_ts(store.events, rk2, 1, 3);
+    crate::completeness::lemma_visible_at_capped_at_last_ts(store.events, ik, 1, 3);
+    store
+}
+
 /// Counterexample: on a primary-key update `pk1 -> pk2` where the unique-indexed column is unchanged (`idx(r) == idx(r')`), specification 07's literal `idx(r') - idx(r)` formula omits `put(e, pk2)` and commits a transaction whose resulting store violates `unique_index_matches_rows` by leaving `Index(after)[e] == pk1`.
 pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     ensures
@@ -3486,175 +3662,51 @@ pub proof fn lemma_spec07_unique_index_pk_change_counterexample()
     let rk2 = row_key(0, 1, pk2);
     let ik = index_key(0, 1, 1, iv);
 
-    let s0 = empty_store();
-    let s1 = apply_put_event(s0, rk1, row, 1);
-    let store = apply_put_event(s1, ik, pk_to_value(pk1), 2);
-    assert(s1.events.drop_last() =~= s0.events);
-    assert(store.events.drop_last() =~= s1.events);
-    assert(store_wf(store)) by {
-        assert(store_wf(s0));
-        assert(apply_ops(seq![Op::Put { key: rk1, value: row }], s0, 1).0 == s1) by {
-            reveal_with_fuel(apply_ops, 2);
-            assert(seq![Op::Put { key: rk1, value: row }].subrange(1, 1) =~= Seq::<Op>::empty());
-        }
-        crate::txn::lemma_apply_ops_wf_and_ts(seq![Op::Put { key: rk1, value: row }], s0, 1);
-        assert(s1.events.len() == 1 && s1.events[0].ts == 1);
-        assert(apply_ops(seq![Op::Put { key: ik, value: pk_to_value(pk1) }], s1, 2).0 == store) by {
-            reveal_with_fuel(apply_ops, 2);
-            assert(seq![Op::Put { key: ik, value: pk_to_value(pk1) }].subrange(1, 1) =~= Seq::<Op>::empty());
-        }
-        crate::txn::lemma_apply_ops_wf_and_ts(
-            seq![Op::Put { key: ik, value: pk_to_value(pk1) }],
-            s1,
-            2,
-        );
-    }
-
-    // Run PK update `pk1 -> pk2` using `spec07_unique_index_diff` (`idx(r') - idx(r) == ∅`).
-    let (r_cmps, r_ops) = row_change_compares_and_ops(0, 1, Some((pk1, row, 1)), Some((pk2, row)));
-    let (i_cmps_spec07, i_ops_spec07) =
-        spec07_unique_index_diff(0, 1, idx, Some((pk1, row)), Some((pk2, row)));
-    let txn = Txn {
-        compares: r_cmps + i_cmps_spec07,
-        success: r_ops + i_ops_spec07,
-        failure: Seq::empty(),
-    };
-    let after = apply_ops(r_ops + i_ops_spec07, store, 3).0;
-
-    reveal_with_fuel(extract_index_cols, 2);
-    reveal_with_fuel(tuple_has_null, 2);
-    assert(idx.col_fields.subrange(1, 1) =~= Seq::<Seq<u8>>::empty());
-    assert(extract_index_cols(row, idx.col_fields) == Some(iv));
-    assert(iv.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(!tuple_has_null(iv));
-    assert(i_cmps_spec07 =~= Seq::<Compare>::empty());
-    assert(i_ops_spec07 =~= Seq::<Op>::empty());
-
+    let store = lemma_spec07_counterexample_init_store(idx, pk1, pk2, row, iv);
     assert(pk1[0] != pk2[0]);
     lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk1, pk2, iv, iv);
     lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk2, pk1, iv, iv);
     assert(rk1 != rk2 && rk1 != ik && rk2 != ik);
 
+    // Run PK update `pk1 -> pk2` at `commit_ts = 3` using `spec07_unique_index_diff` (`idx(r') - idx(r) == empty`).
+    let (r_cmps, r_ops) = row_change_compares_and_ops(0, 1, Some((pk1, row, 1)), Some((pk2, row)));
+    let (i_cmps_spec07, i_ops_spec07) =
+        spec07_unique_index_diff(0, 1, idx, Some((pk1, row)), Some((pk2, row)));
+    assert(i_cmps_spec07 =~= Seq::<Compare>::empty());
+    assert(i_ops_spec07 =~= Seq::<Op>::empty());
     assert((r_cmps + i_cmps_spec07) =~= r_cmps);
     assert((r_ops + i_ops_spec07) =~= r_ops);
-    assert(r_ops.subrange(1, 2) =~= seq![r_ops[1]]);
-    assert(r_ops.subrange(1, 2).subrange(1, 1) =~= Seq::<Op>::empty());
-
-    assert(visible_record(store, rk1, 2).is_some()
-        && visible_record(store, rk1, 2).unwrap().value == row
-        && visible_record(store, rk1, 2).unwrap().mod_ts == 1
-        && visible_record(store, rk1, 3) == visible_record(store, rk1, 2)
-        && visible_record(store, rk2, 3).is_none()
-        && visible_value(store, ik, 2) == Some(pk_to_value(pk1))) by {
-        reveal_with_fuel(crate::txn::visible_at, 4);
+    let txn = Txn {
+        compares: r_cmps + i_cmps_spec07,
+        success: r_ops + i_ops_spec07,
+        failure: Seq::empty(),
+    };
+    assert((r_ops + Seq::<Op>::empty()) =~= r_ops);
+    lemma_row_and_index_ops_disjoint(
+        0, 1, 1, Some((pk1, row, 1)), Some((pk2, row)), None, None, r_ops, Seq::empty(), r_ops,
+    );
+    lemma_apply_point_ops_effect(r_ops, store, 3, rk1);
+    lemma_apply_point_ops_effect(r_ops, store, 3, rk2);
+    lemma_apply_point_ops_effect(r_ops, store, 3, ik);
+    assert forall|k: int| 0 <= k < r_cmps.len() implies !(eval_single_compare(
+        #[trigger] r_cmps[k],
+        store,
+        3,
+    ) matches ComparesEval::Refused(_)) by {
+        lemma_metadata_compare_never_refuses(r_cmps[k], store, 3);
     }
+    lemma_eval_compares_all_true_iff(r_cmps, store, 3);
+    assert(eval_compares(r_cmps, store, 3) == ComparesEval::AllTrue);
+    lemma_eval_index_write_txn(r_cmps, r_ops, txn, store, 3);
 
-    // Verify `eval_txn(txn, store, 3)` commits with `succeeded == true` and `store == after`.
-    assert(eval_txn(txn, store, 3) == TxnExecResult::Committed {
-        store: after,
-        succeeded: true,
-        responses: apply_ops(txn.success, store, 3).1,
-    }) by {
-        assert(check_unique_branch_writes(txn.success).is_none());
-        assert(check_unique_branch_writes(txn.failure).is_none());
-        reveal_with_fuel(crate::txn::check_atomic_targets, 3);
-        assert(check_atomic_targets(txn.success, store, 3).is_none());
-        reveal_with_fuel(eval_compares, 3);
-        assert(r_cmps.subrange(1, 2) =~= seq![r_cmps[1]]);
-        assert(r_cmps.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(eval_compares(txn.compares, store, 3) == ComparesEval::AllTrue);
-    }
-
-    // Verify `unique_index_matches_rows(store, 0, 1, 1, idx, 2)`.
-    assert(unique_index_matches_rows(store, 0, 1, 1, idx, 2)) by {
-        reveal_with_fuel(crate::txn::visible_at, 4);
-        reveal(unique_index_matches_rows);
-        reveal(rows_satisfy_unique_index);
-        reveal(unique_index_forward_clause);
-        reveal(unique_index_backward_clause);
-        reveal(unique_index_null_clause);
-        assert(rows_satisfy_unique_index(store, 0, 1, 1, idx, 2)) by {
-            assert forall|a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>|
-                (tuple_canonical(a) && a.len() == 1 && tuple_canonical(b) && b.len() == 1)
-                implies match (
-                    #[trigger] visible_value(store, row_key(0, 1, a), 2),
-                    #[trigger] visible_value(store, row_key(0, 1, b), 2),
-                ) {
-                    (Some(ra), Some(rb)) => match (
-                        extract_index_cols(ra, idx.col_fields),
-                        extract_index_cols(rb, idx.col_fields),
-                    ) {
-                        (Some(iva), Some(ivb)) => (!tuple_has_null(iva) && iva == ivb) ==> a == b,
-                        _ => true,
-                    },
-                    _ => true,
-                } by {
-                lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), a, pk1, iv, iv);
-                lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), b, pk1, iv, iv);
-            }
-        }
-        assert forall|p: Seq<KeyValueSpec>|
-            (tuple_canonical(p) && p.len() == 1) implies match #[trigger] visible_value(
-                store,
-                row_key(0, 1, p),
-                2,
-            ) {
-                Some(r) => match extract_index_cols(r, idx.col_fields) {
-                    Some(v_iv) => !tuple_has_null(v_iv) ==> visible_value(
-                        store,
-                        index_key(0, 1, idx.index_id, v_iv),
-                        2,
-                    ) == Some(pk_to_value(p)),
-                    None => true,
-                },
-                None => true,
-            } by {
-            lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), p, pk1, iv, iv);
-        }
-        assert forall|v_iv: Seq<KeyValueSpec>|
-            (tuple_canonical(v_iv) && v_iv.len() == idx.col_fields.len() && !tuple_has_null(v_iv))
-            implies match #[trigger] visible_value(store, index_key(0, 1, idx.index_id, v_iv), 2) {
-                Some(v) => exists|p: Seq<KeyValueSpec>|
-                    tuple_canonical(p) && p.len() == 1 && v == pk_to_value(p)
-                        && match #[trigger] visible_value(store, row_key(0, 1, p), 2) {
-                            Some(r) => extract_index_cols(r, idx.col_fields) == Some(v_iv),
-                            None => false,
-                        },
-                None => true,
-            } by {
-            lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), pk1, pk1, v_iv, iv);
-            if v_iv == iv {
-                assert(visible_value(store, row_key(0, 1, pk1), 2) == Some(row));
-            }
-        }
-        assert forall|v_iv: Seq<KeyValueSpec>, p: Seq<KeyValueSpec>|
-            (tuple_canonical(v_iv) && v_iv.len() == idx.col_fields.len() && tuple_has_null(v_iv)
-                && tuple_canonical(p) && p.len() == 1) implies (
-                (#[trigger] visible_value(store, index_key(0, 1, idx.index_id, v_iv + p), 2)).is_some()
-                    <==> match visible_value(store, row_key(0, 1, p), 2) {
-                        Some(r) => extract_index_cols(r, idx.col_fields) == Some(v_iv),
-                        None => false,
-                    }
-            ) by {
-            lemma_concat_canonical(v_iv, p);
-            assert((v_iv + p).len() == 2 && iv.len() == 1);
-            lemma_dataset_key_disjointness(0, 1, 1, Seq::empty(), Seq::empty(), Seq::empty(), p, pk1, v_iv + p, iv);
-        }
-    }
-
+    let after = apply_ops(r_ops, store, 3).0;
+    lemma_point_ops_lookup_small(store, 3, rk1, rk1, rk2, row);
+    lemma_point_ops_lookup_small(store, 3, rk2, rk1, rk2, row);
+    lemma_point_ops_lookup_small(store, 3, ik, rk1, rk2, row);
     assert(pk_to_value(pk1) != pk_to_value(pk2)) by {
         if pk_to_value(pk1) == pk_to_value(pk2) {
             lemma_pk_to_value_injective(pk1, pk2);
         }
-    }
-    assert(visible_value(after, rk1, 3).is_none()
-        && visible_value(after, rk2, 3) == Some(row)
-        && visible_value(after, ik, 3) == Some(pk_to_value(pk1))) by {
-        reveal_with_fuel(apply_ops, 3);
-        reveal_with_fuel(crate::txn::visible_at, 6);
-        let r1 = apply_single_op(r_ops[0], store, 3).0;
-        assert(r1.events.drop_last() =~= store.events);
-        assert(after.events.drop_last() =~= r1.events);
     }
     assert(!unique_index_matches_rows(after, 0, 1, 1, idx, 3)) by {
         if unique_index_matches_rows(after, 0, 1, 1, idx, 3) {
@@ -3780,29 +3832,6 @@ pub open spec fn lower_bound_dataset_write(
     }
 }
 
-/// Helper: splitting two prepended compares out of `eval_compares(...) == AllTrue`.
-proof fn lemma_eval_compares_prepend_two(
-    c0: Compare,
-    c1: Compare,
-    rest: Seq<Compare>,
-    store: Store,
-    ts: Timestamp,
-)
-    requires
-        eval_compares(seq![c0, c1] + rest, store, ts) == ComparesEval::AllTrue,
-    ensures
-        eval_single_compare(c0, store, ts) == ComparesEval::AllTrue,
-        eval_single_compare(c1, store, ts) == ComparesEval::AllTrue,
-        eval_compares(rest, store, ts) == ComparesEval::AllTrue,
-{
-    let all = seq![c0, c1] + rest;
-    let t1 = all.subrange(1, all.len() as int);
-    assert(all[0] == c0);
-    assert(t1[0] == c1);
-    assert(t1.subrange(1, t1.len() as int) =~= rest);
-    reveal_with_fuel(eval_compares, 3);
-}
-
 /// Invariant 6 theorem (part 1): every dialect write lowered through `lower_bound_dataset_write` either refuses schema or keyability violations up front or commits only when the catalog entry and description match their pinned versions, the written row satisfies all column, `NOT NULL` and `CHECK` rules, and `unique_index_matches_rows` is preserved.
 pub proof fn lemma_description_binds_dataset_write(
     store_s: Store,
@@ -3899,55 +3928,55 @@ pub proof fn lemma_description_binds_dataset_write(
 {
     if let Ok(txn) = lower_bound_dataset_write(desc, cat_mod_ts, desc_mod_ts, idx, old_row, new_row)
     {
-        lemma_empty_branch_valid(store_tau, commit_ts);
-        if let TxnExecResult::Committed { store: after, succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
-        {
-            let ck = catalog_key(desc.tenant, desc.database, desc.schema, desc.name);
-            let dk = description_key(desc.tenant, desc.dataset_id);
-            let c0 = Compare::Point {
+        let ck = catalog_key(desc.tenant, desc.database, desc.schema, desc.name);
+        let dk = description_key(desc.tenant, desc.dataset_id);
+        let schema_cmps = seq![
+            Compare::Point {
                 key: ck,
                 target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: cat_mod_ts },
-            };
-            let c1 = Compare::Point {
+            },
+            Compare::Point {
                 key: dk,
                 target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: desc_mod_ts },
-            };
-            let base_txn = lower_write_with_unique_index(
-                desc.tenant,
-                desc.dataset_id,
-                idx,
-                old_row,
-                new_row,
-            );
-            assert(txn.compares == seq![c0, c1] + base_txn.compares);
-            assert(txn.success == base_txn.success);
-            assert(base_txn.failure == Seq::<Op>::empty()) by {
-                reveal(lower_write_with_unique_index);
-            }
-            assert(txn.failure == base_txn.failure);
-            lemma_eval_compares_prepend_two(c0, c1, base_txn.compares, store_tau, commit_ts);
-            assert(check_unique_branch_writes(base_txn.success).is_none());
-            assert(check_unique_branch_writes(base_txn.failure).is_none());
-            assert(check_atomic_targets(base_txn.success, store_tau, commit_ts).is_none());
-            assert(eval_txn(base_txn, store_tau, commit_ts) == TxnExecResult::Committed {
-                store: after,
-                succeeded: true,
-                responses: apply_ops(base_txn.success, store_tau, commit_ts).1,
-            });
-            lemma_unique_index_view_preserved(
-                store_s,
-                later,
-                store_tau,
-                desc.tenant,
-                desc.dataset_id,
-                pk_arity,
-                idx,
-                old_row,
-                new_row,
-                snapshot,
-                commit_ts,
-            );
+            },
+        ];
+        let base_txn = lower_write_with_unique_index(
+            desc.tenant,
+            desc.dataset_id,
+            idx,
+            old_row,
+            new_row,
+        );
+        assert(base_txn.failure == Seq::<Op>::empty()) by {
+            reveal(lower_write_with_unique_index);
+        }
+        lemma_metadata_compare_never_refuses(schema_cmps[0], store_tau, commit_ts);
+        lemma_metadata_compare_never_refuses(schema_cmps[1], store_tau, commit_ts);
+        assert forall|i: int| 0 <= i < schema_cmps.len() implies !(eval_single_compare(
+            #[trigger] schema_cmps[i],
+            store_tau,
+            commit_ts,
+        ) matches ComparesEval::Refused(_)) by {}
+        lemma_empty_branch_valid(store_tau, commit_ts);
+        lemma_guarded_txn_refines(schema_cmps, base_txn, txn, store_tau, commit_ts);
+        lemma_unique_index_view_preserved(
+            store_s,
+            later,
+            store_tau,
+            desc.tenant,
+            desc.dataset_id,
+            pk_arity,
+            idx,
+            old_row,
+            new_row,
+            snapshot,
+            commit_ts,
+        );
+        if let TxnExecResult::Committed { succeeded: true, .. } =
+            eval_txn(txn, store_tau, commit_ts)
+        {
+            assert(eval_single_compare(schema_cmps[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+            assert(eval_single_compare(schema_cmps[1], store_tau, commit_ts) == ComparesEval::AllTrue);
         }
     }
 }
@@ -3976,6 +4005,41 @@ pub open spec fn raw_kv_ops_disjoint_from_protected(ops: Seq<Op>) -> bool {
                 #[trigger] key_in_range(k, range) ==> !is_protected_system_or_dataset_key(k),
             Op::RangeRead { .. } => true,
         }
+}
+
+/// Bridge from `raw_kv_ops_disjoint_from_protected` to `lemma_ops_disjoint_from_key_preserve_record`.
+proof fn lemma_unprotected_ops_preserve_key(
+    ops: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+    target_key: RawKey,
+)
+    requires
+        raw_kv_ops_disjoint_from_protected(ops),
+        is_protected_system_or_dataset_key(target_key),
+    ensures
+        visible_record(apply_ops(ops, store, commit_ts).0, target_key, commit_ts)
+            == visible_record(store, target_key, commit_ts),
+{
+    assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
+        Op::Put { key, .. }
+        | Op::DeleteKey { key }
+        | Op::AtomicBytes { key, .. }
+        | Op::MutateMap { key, .. } => key != target_key,
+        Op::DeleteRange { range } => !key_in_range(target_key, range),
+        Op::RangeRead { .. } => true,
+    } by {
+        assert(match ops[i] {
+            Op::Put { key, .. }
+            | Op::DeleteKey { key }
+            | Op::AtomicBytes { key, .. }
+            | Op::MutateMap { key, .. } => !is_protected_system_or_dataset_key(key),
+            Op::DeleteRange { range } => forall|k: RawKey|
+                #[trigger] key_in_range(k, range) ==> !is_protected_system_or_dataset_key(k),
+            Op::RangeRead { .. } => true,
+        });
+    }
+    lemma_ops_disjoint_from_key_preserve_record(ops, store, commit_ts, target_key);
 }
 
 /// Invariant 6 theorem (part 2): every cluster key (`0xFF...`), catalog entry, dataset description, table row and index entry has a protected key prefix, so any raw KV transaction that passes `raw_kv_ops_disjoint_from_protected` leaves all cluster, catalog, description, row and index keys completely unchanged.
@@ -4010,7 +4074,7 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
             | TxnExecResult::Refused { store: after, .. } => {
                 visible_record(after, seq![0xFFu8] + cluster_rest, commit_ts)
                     == visible_record(store, seq![0xFFu8] + cluster_rest, commit_ts)
-                    && visible_record(after, catalog_key(tenant, db, schema, name), commit_ts)
+                     && visible_record(after, catalog_key(tenant, db, schema, name), commit_ts)
                         == visible_record(store, catalog_key(tenant, db, schema, name), commit_ts)
                     && visible_record(after, description_key(tenant, dataset_id), commit_ts)
                         == visible_record(store, description_key(tenant, dataset_id), commit_ts)
@@ -4036,24 +4100,25 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
     let p_ds = seq![KeyValueSpec::Int(tenant), KeyValueSpec::Int(2)];
     let c_tup = catalog_entry_tuple(tenant, db, schema, name);
     let d_tup = description_tuple(tenant, dataset_id);
+    let r_pref = seq![
+        KeyValueSpec::Int(tenant),
+        KeyValueSpec::Int(2),
+        KeyValueSpec::Int(dataset_id),
+        KeyValueSpec::Int(0),
+    ];
+    let i_pref = seq![
+        KeyValueSpec::Int(tenant),
+        KeyValueSpec::Int(2),
+        KeyValueSpec::Int(dataset_id),
+        KeyValueSpec::Int(index_id),
+    ];
     let r_tup = row_tuple(tenant, dataset_id, pk);
     let i_tup = index_tuple(tenant, dataset_id, index_id, idx_suf);
 
     assert(tuple_valid(p_cat) && tuple_valid(p_ds) && tuple_valid(c_tup) && tuple_valid(d_tup));
-    assert(tuple_valid(r_tup)) by {
-        assert forall|j: int| 0 <= j < r_tup.len() implies #[trigger] key_value_valid(r_tup[j]) by {
-            if j >= 4 {
-                assert(r_tup[j] == pk[j - 4]);
-            }
-        }
-    }
-    assert(tuple_valid(i_tup)) by {
-        assert forall|j: int| 0 <= j < i_tup.len() implies #[trigger] key_value_valid(i_tup[j]) by {
-            if j >= 4 {
-                assert(i_tup[j] == idx_suf[j - 4]);
-            }
-        }
-    }
+    assert(tuple_valid(r_pref) && tuple_valid(i_pref));
+    lemma_tuple_valid_concat(r_pref, pk);
+    lemma_tuple_valid_concat(i_pref, idx_suf);
 
     assert(tuple_prefix_equiv(p_cat, c_tup));
     lemma_encode_tuple_prefix_iff(p_cat, c_tup);
@@ -4077,110 +4142,29 @@ pub proof fn lemma_raw_kv_guard_protects_catalog_and_datasets(
     assert(cluster_key[0] == 0xFFu8);
     assert(is_protected_system_or_dataset_key(cluster_key));
 
-    if let TxnExecResult::Committed { store: after, succeeded, .. } =
-        eval_txn(txn, store, commit_ts)
-    {
+    if let TxnExecResult::Committed { succeeded, .. } = eval_txn(txn, store, commit_ts) {
         let ops = if succeeded { txn.success } else { txn.failure };
-        lemma_unprotected_ops_preserve_protected_key(ops, store, commit_ts, cluster_key);
-        lemma_unprotected_ops_preserve_protected_key(
+        lemma_unprotected_ops_preserve_key(ops, store, commit_ts, cluster_key);
+        lemma_unprotected_ops_preserve_key(
             ops,
             store,
             commit_ts,
             catalog_key(tenant, db, schema, name),
         );
-        lemma_unprotected_ops_preserve_protected_key(
+        lemma_unprotected_ops_preserve_key(
             ops,
             store,
             commit_ts,
             description_key(tenant, dataset_id),
         );
-        lemma_unprotected_ops_preserve_protected_key(
-            ops,
-            store,
-            commit_ts,
-            row_key(tenant, dataset_id, pk),
-        );
-        lemma_unprotected_ops_preserve_protected_key(
+        lemma_unprotected_ops_preserve_key(ops, store, commit_ts, row_key(tenant, dataset_id, pk));
+        lemma_unprotected_ops_preserve_key(
             ops,
             store,
             commit_ts,
             index_key(tenant, dataset_id, index_id, idx_suf),
         );
     }
-}
-
-/// Helper proving `apply_ops` of unprotected operations leaves any protected `target_key` unchanged.
-proof fn lemma_unprotected_ops_preserve_protected_key(
-    ops: Seq<Op>,
-    store: Store,
-    commit_ts: Timestamp,
-    target_key: RawKey,
-)
-    requires
-        raw_kv_ops_disjoint_from_protected(ops),
-        is_protected_system_or_dataset_key(target_key),
-    ensures
-        visible_record(apply_ops(ops, store, commit_ts).0, target_key, commit_ts)
-            == visible_record(store, target_key, commit_ts),
-    decreases ops.len(),
-{
-    if ops.len() > 0 {
-        let head = ops[0];
-        let rest = ops.subrange(1, ops.len() as int);
-        let mid = apply_single_op(head, store, commit_ts).0;
-        assert(match ops[0] {
-            Op::Put { key, .. }
-            | Op::DeleteKey { key }
-            | Op::AtomicBytes { key, .. }
-            | Op::MutateMap { key, .. } => !is_protected_system_or_dataset_key(key),
-            Op::DeleteRange { range } => forall|k: RawKey|
-                #[trigger] key_in_range(k, range) ==> !is_protected_system_or_dataset_key(k),
-            Op::RangeRead { .. } => true,
-        });
-        match head {
-            Op::Put { key, .. }
-            | Op::DeleteKey { key }
-            | Op::AtomicBytes { key, .. } => {
-                assert(key != target_key);
-                assert(mid.events.drop_last() =~= store.events);
-            }
-            Op::MutateMap { key, map_mutation } => {
-                assert(key != target_key);
-                if apply_map_mutation_exists(store, key, map_mutation, commit_ts) {
-                    assert(mid.events.drop_last() =~= store.events);
-                }
-            }
-            Op::DeleteRange { range } => {
-                assert(!key_in_range(target_key, range));
-                assert(mid.events.drop_last() =~= store.events);
-            }
-            Op::RangeRead { .. } => {}
-        }
-        assert(raw_kv_ops_disjoint_from_protected(rest)) by {
-            assert forall|i: int| 0 <= i < rest.len() implies match #[trigger] rest[i] {
-                Op::Put { key, .. }
-                | Op::DeleteKey { key }
-                | Op::AtomicBytes { key, .. }
-                | Op::MutateMap { key, .. } => !is_protected_system_or_dataset_key(key),
-                Op::DeleteRange { range } => forall|k: RawKey|
-                    #[trigger] key_in_range(k, range) ==> !is_protected_system_or_dataset_key(k),
-                Op::RangeRead { .. } => true,
-            } by {
-                assert(rest[i] == ops[i + 1]);
-            }
-        }
-        lemma_unprotected_ops_preserve_protected_key(rest, mid, commit_ts, target_key);
-    }
-}
-
-/// Helper predicate naming whether `MutateMap` emits a `Put` event.
-spec fn apply_map_mutation_exists(
-    store: Store,
-    key: RawKey,
-    map_mutation: crate::txn::MapMutation,
-    commit_ts: Timestamp,
-) -> bool {
-    crate::txn::apply_map_mutation(visible_value(store, key, commit_ts), map_mutation).is_some()
 }
 
 } // verus!

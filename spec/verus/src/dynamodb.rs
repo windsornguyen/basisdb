@@ -7,26 +7,28 @@
 //! operations (`GetItem`, `PutItem`, `UpdateItem`, `DeleteItem` and
 //! `TransactWriteItems`) from specification 21.
 
-use crate::completeness::{lemma_empty_branch_valid, lemma_pinned_mod_version_preserves_record};
-use crate::embeddings::{ddb_wf, embed_ddb_spec07, DdbValue};
-use crate::indexes::{
-    catalog_key, description_key, lemma_concat_canonical, lemma_dataset_key_disjointness, row_key,
+use crate::completeness::{
+    lemma_class_delete, lemma_class_point_read, lemma_class_read_dependent_write,
+    lemma_class_replace, lemma_empty_branch_valid, lemma_guarded_txn_refines,
+    lemma_pinned_mod_version_preserves_record, schema_delete, schema_read_dependent_write,
+    schema_replace, ReadVal, StoreOp,
 };
+use crate::embeddings::{embed_ddb_spec07, DdbValue};
+use crate::indexes::{catalog_key, description_key, row_key};
 use crate::keys::{
     bytes_prefix, decimal_is_canonical, key_decimal_to_decimal, key_value_canonical,
-    tuple_canonical, KeyDecimalSpec, KeyValueSpec,
+    tuple_canonical, KeyValueSpec,
 };
 use crate::txn::{
     apply_ops, apply_put_event, apply_single_op, check_atomic_targets, check_unique_branch_writes,
-    empty_store, eval_compares, eval_single_compare, eval_txn, key_in_range,
-    lemma_visible_record_wf, op_point_write_key, read_key_at_snapshot, store_last_ts, store_wf,
-    visible_record, visible_value, Compare, CompareTarget, ComparesEval, Op, RawKey, Store,
-    StoreEvent, Timestamp, Txn, TxnExecResult,
+    eval_compares, eval_single_compare, eval_txn, lemma_eval_compares_all_true_iff,
+    lemma_eval_compares_concat, lemma_metadata_compare_never_refuses, lemma_put_delete_ops_valid,
+    op_point_write_key, read_key_at_snapshot, store_last_ts, store_wf, visible_record,
+    visible_value, Compare, CompareTarget, ComparesEval, Op, RawKey, Store, StoreEvent, Timestamp,
+    Txn, TxnExecResult,
 };
 use crate::value::{
-    bytes_lt, decimal_to_rational, lemma_bytes_lt_asymmetric, lemma_bytes_lt_irreflexive,
-    lemma_bytes_lt_transitive, lemma_bytes_lt_trichotomy, map_keys_sorted, rat_cmp, CmpOrder,
-    CompareOp, Value,
+    bytes_lt, decimal_to_rational, map_keys_sorted, rat_cmp, CmpOrder, CompareOp, Value,
 };
 use vstd::prelude::*;
 
@@ -995,6 +997,56 @@ pub open spec fn lower_ddb_get_item(
     }
 }
 
+/// Table-metadata `ModVersion` guards never refuse, and when both hold at `commit_ts`, `table` still exists with `(c_mod, d_mod)` at `commit_ts`.
+proof fn lemma_ddb_table_guards_hold(
+    store_s: Store,
+    later: Seq<StoreEvent>,
+    store_tau: Store,
+    table: DdbTable,
+    c_mod: Timestamp,
+    d_mod: Timestamp,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+)
+    requires
+        store_wf(store_s),
+        store_wf(store_tau),
+        store_last_ts(store_s) <= snapshot,
+        store_tau.events == store_s.events + later,
+        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
+        snapshot <= commit_ts,
+        read_ddb_table_versions(store_s, table, snapshot) == Some((c_mod, d_mod)),
+    ensures
+        ({
+            let guards = ddb_table_version_compares(table, c_mod, d_mod);
+            (forall|i: int|
+                0 <= i < guards.len()
+                    ==> !(eval_single_compare(#[trigger] guards[i], store_tau, commit_ts)
+                        matches ComparesEval::Refused(_)))
+                && (eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue
+                    ==> read_ddb_table_versions(store_tau, table, commit_ts)
+                        == Some((c_mod, d_mod)))
+        }),
+{
+    let guards = ddb_table_version_compares(table, c_mod, d_mod);
+    assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
+        #[trigger] guards[i],
+        store_tau,
+        commit_ts,
+    ) matches ComparesEval::Refused(_)) by {
+        lemma_metadata_compare_never_refuses(guards[i], store_tau, commit_ts);
+    }
+    lemma_eval_compares_all_true_iff(guards, store_tau, commit_ts);
+    if eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue {
+        let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
+        let dk = description_key(table.tenant, table.dataset_id);
+        assert(eval_single_compare(guards[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+        assert(eval_single_compare(guards[1], store_tau, commit_ts) == ComparesEval::AllTrue);
+        lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, ck, snapshot, commit_ts);
+        lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
+    }
+}
+
 /// Refinement theorem for `GetItem`: `lower_ddb_get_item` equals `ddb_get_item_spec` on all inputs.
 pub proof fn lemma_ddb_get_item_refines(
     store_s: Store,
@@ -1007,6 +1059,14 @@ pub proof fn lemma_ddb_get_item_refines(
         lower_ddb_get_item(store_s, table, key_attrs, decode_item, snapshot)
             == ddb_get_item_spec(store_s, table, key_attrs, decode_item, snapshot),
 {
+    let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
+    let dk = description_key(table.tenant, table.dataset_id);
+    lemma_class_point_read(store_s, ck, snapshot);
+    lemma_class_point_read(store_s, dk, snapshot);
+    lemma_validated_ddb_key_canonical(key_attrs, table);
+    if let Ok(kt) = validate_ddb_key_map(key_attrs, table) {
+        lemma_class_point_read(store_s, row_key(table.tenant, table.dataset_id, kt), snapshot);
+    }
 }
 
 /// Blind `PutItem` lowering (`spec/21` line 125: omits row-key compare when `cond == None`, `ret_vals == None` and unindexed).
@@ -1095,44 +1155,33 @@ pub proof fn lemma_ddb_put_item_blind_refines(
         },
 {
     if let Ok(txn) = lower_ddb_put_item_blind(store_s, table, item, encode_item, snapshot) {
+        lemma_validated_ddb_key_canonical(item, table);
+        let (c_mod, d_mod) = read_ddb_table_versions(store_s, table, snapshot).unwrap();
         let kt = unwrap_ok(extract_ddb_key_tuple(item, table));
         let rk = row_key(table.tenant, table.dataset_id, kt);
-        crate::completeness::lemma_single_op_branch_unique(Op::Put {
-            key: rk,
-            value: encode_item(item),
-        });
+        let guards = ddb_table_version_compares(table, c_mod, d_mod);
+        let cur_mod: Timestamp = match visible_record(store_tau, rk, commit_ts) {
+            Some(rec) => rec.mod_ts,
+            None => 0,
+        };
+        let base = schema_replace(rk, cur_mod, encode_item(item));
+        let guarded = Txn {
+            compares: guards + base.compares,
+            success: base.success,
+            failure: Seq::empty(),
+        };
+        lemma_ddb_table_guards_hold(
+            store_s, later, store_tau, table, c_mod, d_mod, snapshot, commit_ts,
+        );
         lemma_empty_branch_valid(store_tau, commit_ts);
-        reveal_with_fuel(eval_compares, 3);
-        reveal_with_fuel(check_atomic_targets, 2);
-        reveal_with_fuel(apply_ops, 2);
-        assert(txn.compares.subrange(1, 2) =~= seq![txn.compares[1]]);
-        assert(txn.compares.subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
-
-        if let TxnExecResult::Committed { succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
-        {
-            let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
-            let dk = description_key(table.tenant, table.dataset_id);
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(
-                store_s,
-                later,
-                store_tau,
-                ck,
-                snapshot,
-                commit_ts,
-            );
-            lemma_pinned_mod_version_preserves_record(
-                store_s,
-                later,
-                store_tau,
-                dk,
-                snapshot,
-                commit_ts,
-            );
-        }
+        lemma_eval_compares_all_true_iff(guards, store_tau, commit_ts);
+        lemma_eval_compares_all_true_iff(base.compares, store_tau, commit_ts);
+        assert(eval_single_compare(base.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
+        lemma_eval_compares_concat(guards, base.compares, store_tau, commit_ts);
+        assert(eval_compares(txn.compares, store_tau, commit_ts)
+            == eval_compares(guarded.compares, store_tau, commit_ts));
+        lemma_guarded_txn_refines(guards, base, guarded, store_tau, commit_ts);
+        lemma_class_replace(store_tau, rk, cur_mod, encode_item(item), commit_ts, rk);
     }
 }
 
@@ -1306,32 +1355,27 @@ pub proof fn lemma_ddb_put_item_refines(
         decode_item,
         snapshot,
     ) {
-        let kt = unwrap_ok(extract_ddb_key_tuple(item, table));
-        let rk = row_key(table.tenant, table.dataset_id, kt);
-        crate::completeness::lemma_single_op_branch_unique(Op::Put {
-            key: rk,
-            value: encode_item(item),
-        });
+        lemma_validated_ddb_key_canonical(item, table);
+        let (c_mod, d_mod) = read_ddb_table_versions(store_s, table, snapshot).unwrap();
+        let rk = row_key(table.tenant, table.dataset_id, unwrap_ok(extract_ddb_key_tuple(item, table)));
+        let old_mod: Timestamp = match visible_record(store_s, rk, snapshot) {
+            Some(r) => r.mod_ts,
+            None => 0,
+        };
+        let guards = ddb_table_version_compares(table, c_mod, d_mod);
+        let base = schema_replace(rk, old_mod, encode_item(item));
+        assert(txn.compares =~= guards + base.compares);
+        lemma_ddb_table_guards_hold(
+            store_s, later, store_tau, table, c_mod, d_mod, snapshot, commit_ts,
+        );
         lemma_empty_branch_valid(store_tau, commit_ts);
-        reveal_with_fuel(eval_compares, 4);
-        reveal_with_fuel(check_atomic_targets, 2);
-        reveal_with_fuel(apply_ops, 2);
-        assert(txn.compares.subrange(1, 3) =~= seq![txn.compares[1], txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2) =~= seq![txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
-
-        if let TxnExecResult::Committed { succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
+        lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
+        lemma_class_replace(store_tau, rk, old_mod, encode_item(item), commit_ts, rk);
+        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts)
         {
-            let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
-            let dk = description_key(table.tenant, table.dataset_id);
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[2], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, ck, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, rk, snapshot, commit_ts);
+            lemma_pinned_mod_version_preserves_record(
+                store_s, later, store_tau, rk, snapshot, commit_ts,
+            );
         }
     }
 }
@@ -1519,9 +1563,19 @@ pub proof fn lemma_ddb_update_item_refines(
         decode_item,
         snapshot,
     ) {
-        let kt = unwrap_ok(validate_ddb_key_map(key_attrs, table));
-        let rk = row_key(table.tenant, table.dataset_id, kt);
-        let old_item = match visible_record(store_s, rk, snapshot) {
+        lemma_validated_ddb_key_canonical(key_attrs, table);
+        let (c_mod, d_mod) = read_ddb_table_versions(store_s, table, snapshot).unwrap();
+        let rk = row_key(
+            table.tenant,
+            table.dataset_id,
+            unwrap_ok(validate_ddb_key_map(key_attrs, table)),
+        );
+        let old_rec = visible_record(store_s, rk, snapshot);
+        let old_mod: Timestamp = match old_rec {
+            Some(r) => r.mod_ts,
+            None => 0,
+        };
+        let old_item = match old_rec {
             Some(r) => decode_item(r.value),
             None => None,
         };
@@ -1530,30 +1584,20 @@ pub proof fn lemma_ddb_update_item_refines(
             None => key_attrs,
         };
         let new_item = unwrap_ok(apply_ddb_update_clauses(base_item, clauses, table));
-        crate::completeness::lemma_single_op_branch_unique(Op::Put {
-            key: rk,
-            value: encode_item(new_item),
-        });
+        let guards = ddb_table_version_compares(table, c_mod, d_mod);
+        let base = schema_replace(rk, old_mod, encode_item(new_item));
+        assert(txn.compares =~= guards + base.compares);
+        lemma_ddb_table_guards_hold(
+            store_s, later, store_tau, table, c_mod, d_mod, snapshot, commit_ts,
+        );
         lemma_empty_branch_valid(store_tau, commit_ts);
-        reveal_with_fuel(eval_compares, 4);
-        reveal_with_fuel(check_atomic_targets, 2);
-        reveal_with_fuel(apply_ops, 2);
-        assert(txn.compares.subrange(1, 3) =~= seq![txn.compares[1], txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2) =~= seq![txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
-
-        if let TxnExecResult::Committed { succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
+        lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
+        lemma_class_replace(store_tau, rk, old_mod, encode_item(new_item), commit_ts, rk);
+        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts)
         {
-            let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
-            let dk = description_key(table.tenant, table.dataset_id);
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[2], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, ck, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, rk, snapshot, commit_ts);
+            lemma_pinned_mod_version_preserves_record(
+                store_s, later, store_tau, rk, snapshot, commit_ts,
+            );
         }
     }
 }
@@ -1713,29 +1757,31 @@ pub proof fn lemma_ddb_delete_item_refines(
         decode_item,
         snapshot,
     ) {
-        let kt = unwrap_ok(validate_ddb_key_map(key_attrs, table));
-        let rk = row_key(table.tenant, table.dataset_id, kt);
-        crate::completeness::lemma_single_op_branch_unique(Op::DeleteKey { key: rk });
+        lemma_validated_ddb_key_canonical(key_attrs, table);
+        let (c_mod, d_mod) = read_ddb_table_versions(store_s, table, snapshot).unwrap();
+        let rk = row_key(
+            table.tenant,
+            table.dataset_id,
+            unwrap_ok(validate_ddb_key_map(key_attrs, table)),
+        );
+        let old_mod: Timestamp = match visible_record(store_s, rk, snapshot) {
+            Some(r) => r.mod_ts,
+            None => 0,
+        };
+        let guards = ddb_table_version_compares(table, c_mod, d_mod);
+        let base = schema_delete(rk, old_mod);
+        assert(txn.compares =~= guards + base.compares);
+        lemma_ddb_table_guards_hold(
+            store_s, later, store_tau, table, c_mod, d_mod, snapshot, commit_ts,
+        );
         lemma_empty_branch_valid(store_tau, commit_ts);
-        reveal_with_fuel(eval_compares, 4);
-        reveal_with_fuel(check_atomic_targets, 2);
-        reveal_with_fuel(apply_ops, 2);
-        assert(txn.compares.subrange(1, 3) =~= seq![txn.compares[1], txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2) =~= seq![txn.compares[2]]);
-        assert(txn.compares.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<Compare>::empty());
-        assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
-
-        if let TxnExecResult::Committed { succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
+        lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
+        lemma_class_delete(store_tau, rk, old_mod, commit_ts, rk);
+        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts)
         {
-            let ck = catalog_key(table.tenant, table.database, table.schema, table.table_name);
-            let dk = description_key(table.tenant, table.dataset_id);
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[2], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, ck, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, rk, snapshot, commit_ts);
+            lemma_pinned_mod_version_preserves_record(
+                store_s, later, store_tau, rk, snapshot, commit_ts,
+            );
         }
     }
 }
@@ -2175,32 +2221,11 @@ proof fn lemma_collect_transact_actions_replay(
             decode_item,
             snapshot,
         ));
-        let all_cmps = cmps0 + rest_cmps;
-
-        lemma_collect_transact_actions_well_formed(
-            store_s,
-            rest_actions,
-            encode_item,
-            decode_item,
-            snapshot,
-            store_tau,
-            commit_ts,
-        );
-
-        reveal_with_fuel(eval_compares, 4);
-        assert(all_cmps[0] == cmps0[0]);
-        assert(all_cmps.subrange(1, all_cmps.len() as int)[0] == cmps0[1]);
-        assert(all_cmps.subrange(1, all_cmps.len() as int).subrange(1, (all_cmps.len() - 1) as int)[0]
-            == cmps0[2]);
-        assert(all_cmps
-            .subrange(1, all_cmps.len() as int)
-            .subrange(1, (all_cmps.len() - 1) as int)
-            .subrange(1, (all_cmps.len() - 2) as int)
-            =~= rest_cmps);
+        lemma_eval_compares_concat(cmps0, rest_cmps, store_tau, commit_ts);
+        lemma_eval_compares_all_true_iff(cmps0, store_tau, commit_ts);
         assert(eval_single_compare(cmps0[0], store_tau, commit_ts) == ComparesEval::AllTrue);
         assert(eval_single_compare(cmps0[1], store_tau, commit_ts) == ComparesEval::AllTrue);
         assert(eval_single_compare(cmps0[2], store_tau, commit_ts) == ComparesEval::AllTrue);
-        assert(eval_compares(rest_cmps, store_tau, commit_ts) == ComparesEval::AllTrue);
 
         lemma_eval_transact_action_step_replay(
             store_s,
@@ -2225,47 +2250,7 @@ proof fn lemma_collect_transact_actions_replay(
     }
 }
 
-/// Helper: a branch of pairwise-distinct `Put` and `DeleteKey` operations passes `check_unique_branch_writes`.
-proof fn lemma_ddb_point_ops_unique_branch_writes(ops: Seq<Op>)
-    requires
-        forall|i: int|
-            0 <= i < ops.len() ==> match #[trigger] ops[i] {
-                Op::Put { .. } | Op::DeleteKey { .. } => true,
-                _ => false,
-            },
-        forall|i: int, j: int|
-            0 <= i < j < ops.len() ==> op_point_write_key(#[trigger] ops[i])
-                != op_point_write_key(#[trigger] ops[j]),
-    ensures
-        check_unique_branch_writes(ops).is_none(),
-{
-    assert forall|i: int, j: int|
-        0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
-        implies !match #[trigger] ops[j] {
-            Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
-            _ => false,
-        } by {
-        assert(match ops[j] {
-            Op::Put { .. } | Op::DeleteKey { .. } => true,
-            _ => false,
-        });
-    }
-    assert forall|i: int, j: int|
-        0 <= i < j < ops.len() implies !match (#[trigger] ops[i], #[trigger] ops[j]) {
-            (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
-                crate::txn::ranges_overlap(r1, r2)
-            }
-            _ => false,
-        } by {
-        assert(match ops[i] {
-            Op::Put { .. } | Op::DeleteKey { .. } => true,
-            _ => false,
-        });
-    }
-}
-
 /// Helper proving `collect_transact_actions` emits only `ModVersion` compares and pairwise-distinct `Put`/`DeleteKey` ops whose keys are a subset of `rks`.
-#[verifier::rlimit(40)]
 proof fn lemma_collect_transact_actions_well_formed(
     store: Store,
     actions: Seq<DdbTransactAction>,
@@ -2332,17 +2317,13 @@ proof fn lemma_collect_transact_actions_well_formed(
         ));
         assert(!rest_rks.contains(rk0));
 
-        // Prove `!(eval_compares(cmps0 + rest_cmps, eval_store, eval_ts) matches Refused)`.
-        reveal_with_fuel(eval_compares, 4);
-        assert(cmps[0] == cmps0[0]);
-        assert(cmps.subrange(1, cmps.len() as int)[0] == cmps0[1]);
-        assert(cmps.subrange(1, cmps.len() as int).subrange(1, (cmps.len() - 1) as int)[0]
-            == cmps0[2]);
-        assert(cmps
-            .subrange(1, cmps.len() as int)
-            .subrange(1, (cmps.len() - 1) as int)
-            .subrange(1, (cmps.len() - 2) as int)
-            =~= rest_cmps);
+        assert forall|i: int| 0 <= i < cmps0.len() implies !(eval_single_compare(
+            #[trigger] cmps0[i],
+            eval_store,
+            eval_ts,
+        ) matches ComparesEval::Refused(_)) by {}
+        lemma_eval_compares_all_true_iff(cmps0, eval_store, eval_ts);
+        lemma_eval_compares_concat(cmps0, rest_cmps, eval_store, eval_ts);
 
         assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
             Op::Put { .. } | Op::DeleteKey { .. } => {
@@ -2391,16 +2372,11 @@ proof fn lemma_collect_transact_actions_well_formed(
             }
         }
 
-        lemma_ddb_point_ops_unique_branch_writes(ops);
-
-        if ops0.len() == 0 {
-            assert(ops =~= rest_ops);
-        } else {
-            assert(ops0.len() == 1);
-            assert(ops[0] == ops0[0]);
-            assert(ops.subrange(1, ops.len() as int) =~= rest_ops);
-            reveal_with_fuel(check_atomic_targets, 2);
-        }
+        assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        } by {}
+        lemma_put_delete_ops_valid(ops, eval_store, eval_ts);
     }
 }
 
@@ -2471,7 +2447,13 @@ pub proof fn lemma_ddb_transact_write_items_refines(
             store_tau,
             commit_ts,
         );
+        let op = StoreOp { reads: Seq::empty(), compute: |_vals: Seq<ReadVal>| (txn.success, ()) };
+        let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
+        assert(txn.compares =~= txn.compares + base.compares);
+        lemma_eval_compares_all_true_iff(txn.compares, store_tau, commit_ts);
         lemma_empty_branch_valid(store_tau, commit_ts);
+        lemma_guarded_txn_refines(txn.compares, base, txn, store_tau, commit_ts);
+        lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
 
         if let TxnExecResult::Committed { succeeded: true, .. } =
             eval_txn(txn, store_tau, commit_ts)

@@ -1192,7 +1192,7 @@ pub proof fn lemma_sorted_scan_entries_extensional(
 }
 
 /// Helper showing that `scan_entries_lookup` returning `Some` witnesses an index in `entries`.
-proof fn lemma_scan_lookup_some_implies_member(
+pub proof fn lemma_scan_lookup_some_implies_member(
     entries: Seq<(RawKey, LiveRecord)>,
     key: RawKey,
 )
@@ -1235,7 +1235,7 @@ proof fn lemma_scan_lookup_absent_in_sorted_tail(
 }
 
 /// Helper proving `scan_entries_lookup` returns `None` when no entry matches `key`.
-proof fn lemma_scan_lookup_none_when_missing(
+pub proof fn lemma_scan_lookup_none_when_missing(
     entries: Seq<(RawKey, LiveRecord)>,
     key: RawKey,
 )
@@ -1251,6 +1251,37 @@ proof fn lemma_scan_lookup_none_when_missing(
             assert(rest[i] == entries[i + 1]);
         }
         lemma_scan_lookup_none_when_missing(rest, key);
+    }
+}
+
+/// Strictly sorted `(RawKey, LiveRecord)` entries map every valid index `idx` to `Some(entries[idx].1)`.
+pub proof fn lemma_sorted_scan_entries_lookup_index(
+    entries: Seq<(RawKey, LiveRecord)>,
+    idx: int,
+)
+    requires
+        scan_entries_sorted(entries),
+        0 <= idx < entries.len(),
+    ensures
+        scan_entries_lookup(entries, entries[idx].0) == Some(entries[idx].1),
+    decreases entries.len(),
+{
+    if idx > 0 {
+        assert(bytes_lt(entries[0].0, entries[idx].0));
+        if entries[0].0 == entries[idx].0 {
+            lemma_bytes_lt_irreflexive(entries[0].0);
+        }
+        let rest = entries.subrange(1, entries.len() as int);
+        assert(scan_entries_sorted(rest)) by {
+            assert forall|i: int, j: int| 0 <= i < j < rest.len() implies bytes_lt(
+                #[trigger] rest[i].0,
+                #[trigger] rest[j].0,
+            ) by {
+                assert(rest[i] == entries[i + 1] && rest[j] == entries[j + 1]);
+            }
+        }
+        assert(rest[idx - 1] == entries[idx]);
+        lemma_sorted_scan_entries_lookup_index(rest, idx - 1);
     }
 }
 
@@ -1487,6 +1518,192 @@ pub proof fn lemma_any_entry_in_range_iff(
                 if i > 0 {
                     assert(rest[i - 1] == entries[i]);
                 }
+            }
+        }
+    }
+}
+
+/// Helper: `eval_range_compare_entries` with metadata targets never returns `Refused`.
+proof fn lemma_range_metadata_compare_never_refused(
+    entries: Seq<(RawKey, LiveRecord)>,
+    target: CompareTarget,
+)
+    requires
+        match target {
+            CompareTarget::CreateVersion { .. }
+            | CompareTarget::ModVersion { .. }
+            | CompareTarget::VersionCount { .. } => true,
+            _ => false,
+        },
+    ensures
+        !(eval_range_compare_entries(entries, target) matches CompareOutcome::Refused { .. }),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        lemma_range_metadata_compare_never_refused(
+            entries.subrange(1, entries.len() as int),
+            target,
+        );
+    }
+}
+
+/// Metadata compares (`CreateVersion`, `ModVersion`, `VersionCount`) and above-watermark `UnchangedSince` compares never refuse.
+pub proof fn lemma_metadata_compare_never_refuses(
+    cmp: Compare,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        match cmp {
+            Compare::Point { target, .. } | Compare::Range { target, .. } => match target {
+                CompareTarget::CreateVersion { .. }
+                | CompareTarget::ModVersion { .. }
+                | CompareTarget::VersionCount { .. } => true,
+                _ => false,
+            },
+            Compare::UnchangedSince { snapshot, .. } => snapshot >= store.watermark,
+        },
+    ensures
+        !(eval_single_compare(cmp, store, commit_ts) matches ComparesEval::Refused(_)),
+{
+    if let Compare::Range { range, target } = cmp {
+        lemma_range_metadata_compare_never_refused(scan_range(store, range, commit_ts), target);
+    }
+}
+
+/// A range compare `CreateVersion == 0` on a well-formed store never refuses and holds iff the range has no live keys.
+pub proof fn lemma_range_create_zero_iff_empty(
+    store: Store,
+    range: KeyRange,
+    ts: Timestamp,
+)
+    requires
+        store_wf(store),
+    ensures
+        eval_single_compare(
+            Compare::Range {
+                range,
+                target: CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
+            },
+            store,
+            ts,
+        ) == if scan_range(store, range, ts).len() == 0 {
+            ComparesEval::AllTrue
+        } else {
+            ComparesEval::SomeFalse
+        },
+{
+    let scanned = scan_range(store, range, ts);
+    if scanned.len() > 0 {
+        let k0 = scanned[0].0;
+        lemma_scan_range_sound_and_complete(store.events, range, ts, k0);
+        assert(scan_entries_lookup(scanned, k0) == Some(scanned[0].1));
+        assert(visible_record(store, k0, ts) == Some(scanned[0].1));
+        lemma_visible_record_wf(store.events, k0, ts);
+        assert(scanned[0].1.create_ts > 0);
+        lemma_range_metadata_compare_never_refused(
+            scanned.subrange(1, scanned.len() as int),
+            CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
+        );
+    }
+}
+
+/// Evaluating `eval_compares` distributes over compare-sequence concatenation for both `AllTrue` and non-refusal.
+pub proof fn lemma_eval_compares_concat(
+    a: Seq<Compare>,
+    b: Seq<Compare>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    ensures
+        (eval_compares(a + b, store, commit_ts) == ComparesEval::AllTrue) <==> (
+            eval_compares(a, store, commit_ts) == ComparesEval::AllTrue
+                && eval_compares(b, store, commit_ts) == ComparesEval::AllTrue
+        ),
+        (!(eval_compares(a, store, commit_ts) matches ComparesEval::Refused(_))
+            && !(eval_compares(b, store, commit_ts) matches ComparesEval::Refused(_)))
+            <==> !(eval_compares(a + b, store, commit_ts) matches ComparesEval::Refused(_)),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+    } else {
+        let a_tail = a.subrange(1, a.len() as int);
+        assert((a + b)[0] == a[0]);
+        assert((a + b).subrange(1, (a + b).len() as int) =~= a_tail + b);
+        lemma_eval_compares_concat(a_tail, b, store, commit_ts);
+    }
+}
+
+/// Pointwise characterization of `eval_compares` without fuel or subrange unfolding.
+pub proof fn lemma_eval_compares_all_true_iff(
+    cmps: Seq<Compare>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    ensures
+        (forall|i: int|
+            0 <= i < cmps.len()
+                ==> !(eval_single_compare(#[trigger] cmps[i], store, commit_ts)
+                    matches ComparesEval::Refused(_)))
+            <==> !(eval_compares(cmps, store, commit_ts) matches ComparesEval::Refused(_)),
+        (eval_compares(cmps, store, commit_ts) == ComparesEval::AllTrue) <==> (forall|i: int|
+            0 <= i < cmps.len()
+                ==> eval_single_compare(#[trigger] cmps[i], store, commit_ts)
+                    == ComparesEval::AllTrue),
+    decreases cmps.len(),
+{
+    if cmps.len() > 0 {
+        let rest = cmps.subrange(1, cmps.len() as int);
+        lemma_eval_compares_all_true_iff(rest, store, commit_ts);
+        if forall|i: int|
+            0 <= i < cmps.len()
+                ==> !(eval_single_compare(#[trigger] cmps[i], store, commit_ts)
+                    matches ComparesEval::Refused(_))
+        {
+            assert(!(eval_single_compare(cmps[0], store, commit_ts) matches ComparesEval::Refused(_)));
+            assert forall|i: int| 0 <= i < rest.len() implies !(eval_single_compare(
+                #[trigger] rest[i],
+                store,
+                commit_ts,
+            ) matches ComparesEval::Refused(_)) by {
+                assert(rest[i] == cmps[i + 1]);
+            }
+        }
+        if !(eval_compares(cmps, store, commit_ts) matches ComparesEval::Refused(_)) {
+            assert forall|i: int| 0 <= i < cmps.len() implies !(eval_single_compare(
+                #[trigger] cmps[i],
+                store,
+                commit_ts,
+            ) matches ComparesEval::Refused(_)) by {
+                if i > 0 {
+                    assert(cmps[i] == rest[i - 1]);
+                }
+            }
+        }
+        if eval_compares(cmps, store, commit_ts) == ComparesEval::AllTrue {
+            assert forall|i: int| 0 <= i < cmps.len() implies eval_single_compare(
+                #[trigger] cmps[i],
+                store,
+                commit_ts,
+            ) == ComparesEval::AllTrue by {
+                if i > 0 {
+                    assert(cmps[i] == rest[i - 1]);
+                }
+            }
+        }
+        if forall|i: int|
+            0 <= i < cmps.len()
+                ==> eval_single_compare(#[trigger] cmps[i], store, commit_ts)
+                    == ComparesEval::AllTrue
+        {
+            assert(eval_single_compare(cmps[0], store, commit_ts) == ComparesEval::AllTrue);
+            assert forall|i: int| 0 <= i < rest.len() implies eval_single_compare(
+                #[trigger] rest[i],
+                store,
+                commit_ts,
+            ) == ComparesEval::AllTrue by {
+                assert(rest[i] == cmps[i + 1]);
             }
         }
     }
@@ -2089,6 +2306,194 @@ pub proof fn lemma_eval_txn_deterministic(
     }
 }
 
+/// Closed-form evaluation of a 1-operation branch without fuel or subrange unfolding.
+pub proof fn lemma_apply_ops_single(op: Op, store: Store, commit_ts: Timestamp)
+    ensures
+        apply_ops(seq![op], store, commit_ts) == (
+            apply_single_op(op, store, commit_ts).0,
+            seq![apply_single_op(op, store, commit_ts).1],
+        ),
+{
+    reveal_with_fuel(apply_ops, 2);
+    assert(seq![op].subrange(1, 1) =~= Seq::<Op>::empty());
+}
+
+/// `apply_ops` distributes over operation-sequence concatenation for both store state and responses.
+pub proof fn lemma_apply_ops_concat(
+    ops1: Seq<Op>,
+    ops2: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    ensures
+        apply_ops(ops1 + ops2, store, commit_ts) == (
+            apply_ops(ops2, apply_ops(ops1, store, commit_ts).0, commit_ts).0,
+            apply_ops(ops1, store, commit_ts).1
+                + apply_ops(ops2, apply_ops(ops1, store, commit_ts).0, commit_ts).1,
+        ),
+    decreases ops1.len(),
+{
+    if ops1.len() == 0 {
+        assert(ops1 + ops2 =~= ops2);
+        assert(Seq::<OpResponse>::empty() + apply_ops(ops2, store, commit_ts).1
+            =~= apply_ops(ops2, store, commit_ts).1);
+    } else {
+        let rest1 = ops1.subrange(1, ops1.len() as int);
+        assert((ops1 + ops2)[0] == ops1[0]);
+        assert((ops1 + ops2).subrange(1, (ops1 + ops2).len() as int) =~= rest1 + ops2);
+        let (mid, r0) = apply_single_op(ops1[0], store, commit_ts);
+        lemma_apply_ops_concat(rest1, ops2, mid, commit_ts);
+        assert((seq![r0] + apply_ops(rest1, mid, commit_ts).1)
+            + apply_ops(ops2, apply_ops(rest1, mid, commit_ts).0, commit_ts).1
+            =~= seq![r0]
+                + (apply_ops(rest1, mid, commit_ts).1
+                    + apply_ops(ops2, apply_ops(rest1, mid, commit_ts).0, commit_ts).1));
+    }
+}
+
+/// Any branch containing no `AtomicBytes` or `MutateMap` operations passes `check_atomic_targets`.
+pub proof fn lemma_check_atomic_targets_non_atomic(
+    ops: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::AtomicBytes { .. } | Op::MutateMap { .. } => false,
+                _ => true,
+            },
+    ensures
+        check_atomic_targets(ops, store, commit_ts).is_none(),
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        assert(match ops[0] {
+            Op::AtomicBytes { .. } | Op::MutateMap { .. } => false,
+            _ => true,
+        });
+        let rest = ops.subrange(1, ops.len() as int);
+        assert forall|i: int| 0 <= i < rest.len() implies match #[trigger] rest[i] {
+            Op::AtomicBytes { .. } | Op::MutateMap { .. } => false,
+            _ => true,
+        } by {
+            assert(rest[i] == ops[i + 1]);
+        }
+        lemma_check_atomic_targets_non_atomic(rest, store, commit_ts);
+    }
+}
+
+/// Any sequence of pairwise-distinct `Put` and `DeleteKey` operations passes both `check_unique_branch_writes` and `check_atomic_targets`.
+pub proof fn lemma_put_delete_ops_valid(ops: Seq<Op>, store: Store, commit_ts: Timestamp)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::Put { .. } | Op::DeleteKey { .. } => true,
+                _ => false,
+            },
+        forall|i: int, j: int|
+            0 <= i < j < ops.len()
+                ==> op_point_write_key(#[trigger] ops[i]) != op_point_write_key(#[trigger] ops[j]),
+    ensures
+        check_unique_branch_writes(ops).is_none(),
+        check_atomic_targets(ops, store, commit_ts).is_none(),
+{
+    assert forall|i: int| 0 <= i < ops.len() implies match #[trigger] ops[i] {
+        Op::AtomicBytes { .. } | Op::MutateMap { .. } => false,
+        _ => true,
+    } by {
+        assert(match ops[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        });
+    }
+    lemma_check_atomic_targets_non_atomic(ops, store, commit_ts);
+    assert forall|i: int, j: int|
+        0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
+        implies !match #[trigger] ops[j] {
+            Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
+            _ => false,
+        } by {
+        assert(match ops[j] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        });
+    }
+    assert forall|i: int, j: int|
+        0 <= i < j < ops.len() implies !match (#[trigger] ops[i], #[trigger] ops[j]) {
+            (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => ranges_overlap(r1, r2),
+            _ => false,
+        } by {
+        assert(match ops[i] {
+            Op::Put { .. } | Op::DeleteKey { .. } => true,
+            _ => false,
+        });
+    }
+}
+
+/// Applying operations that never write `target_key` preserves `visible_record(store, target_key, commit_ts)`.
+pub proof fn lemma_ops_disjoint_from_key_preserve_record(
+    ops: Seq<Op>,
+    store: Store,
+    commit_ts: Timestamp,
+    target_key: RawKey,
+)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::Put { key, .. }
+                | Op::DeleteKey { key }
+                | Op::AtomicBytes { key, .. }
+                | Op::MutateMap { key, .. } => key != target_key,
+                Op::DeleteRange { range } => !key_in_range(target_key, range),
+                Op::RangeRead { .. } => true,
+            },
+    ensures
+        visible_record(apply_ops(ops, store, commit_ts).0, target_key, commit_ts)
+            == visible_record(store, target_key, commit_ts),
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        let head = ops[0];
+        let rest = ops.subrange(1, ops.len() as int);
+        let mid = apply_single_op(head, store, commit_ts).0;
+        assert(match ops[0] {
+            Op::Put { key, .. }
+            | Op::DeleteKey { key }
+            | Op::AtomicBytes { key, .. }
+            | Op::MutateMap { key, .. } => key != target_key,
+            Op::DeleteRange { range } => !key_in_range(target_key, range),
+            Op::RangeRead { .. } => true,
+        });
+        match head {
+            Op::Put { .. }
+            | Op::DeleteKey { .. }
+            | Op::DeleteRange { .. }
+            | Op::AtomicBytes { .. } => {
+                assert(mid.events.drop_last() =~= store.events);
+            }
+            Op::MutateMap { key, map_mutation } => {
+                if apply_map_mutation(visible_value(store, key, commit_ts), map_mutation).is_some()
+                {
+                    assert(mid.events.drop_last() =~= store.events);
+                }
+            }
+            Op::RangeRead { .. } => {}
+        }
+        assert forall|i: int| 0 <= i < rest.len() implies match #[trigger] rest[i] {
+            Op::Put { key, .. }
+            | Op::DeleteKey { key }
+            | Op::AtomicBytes { key, .. }
+            | Op::MutateMap { key, .. } => key != target_key,
+            Op::DeleteRange { range } => !key_in_range(target_key, range),
+            Op::RangeRead { .. } => true,
+        } by {
+            assert(rest[i] == ops[i + 1]);
+        }
+        lemma_ops_disjoint_from_key_preserve_record(rest, mid, commit_ts, target_key);
+    }
+}
+
 /// Any transaction refusal leaves the store state completely unchanged (`spec/07` Contract 3 and `spec/08` Invariant 4).
 pub proof fn lemma_refused_txn_leaves_store_unchanged(
     txn: Txn,
@@ -2156,23 +2561,11 @@ pub proof fn lemma_spec07_two_way_formula_writes_on_refused_compare()
     assert(visible_value(store, k_cmp, commit_ts) == Some(Value::Str(seq![b'a'])));
     assert(visible_value(store, fk, commit_ts).is_none());
 
-    assert(check_unique_branch_writes(txn.success).is_none());
-    assert(check_unique_branch_writes(txn.failure).is_none()) by {
-        assert forall|i: int, j: int|
-            0 <= i < j < txn.failure.len() implies !(op_point_write_key(#[trigger] txn.failure[i]).is_some()
-            && op_point_write_key(txn.failure[i]) == op_point_write_key(#[trigger] txn.failure[j])) by {}
-        assert forall|i: int, j: int|
-            0 <= i < txn.failure.len() && 0 <= j < txn.failure.len()
-                && op_point_write_key(#[trigger] txn.failure[i]).is_some() implies !match #[trigger] txn.failure[j] {
-            Op::DeleteRange { range } => key_in_range(op_point_write_key(txn.failure[i]).unwrap(), range),
-            _ => false,
-        } by {}
-    }
-
+    lemma_put_delete_ops_valid(txn.success, store, commit_ts);
+    lemma_put_delete_ops_valid(txn.failure, store, commit_ts);
     reveal_with_fuel(eval_compares, 2);
-    reveal_with_fuel(apply_ops, 2);
     assert(txn.compares.subrange(1, 1) =~= Seq::<Compare>::empty());
-    assert(txn.failure.subrange(1, 1) =~= Seq::<Op>::empty());
+    lemma_apply_ops_single(f_op, store, commit_ts);
     assert(eval_compares(txn.compares, store, commit_ts)
         == ComparesEval::Refused(TxnRefusal::UnorderedCompare {
             left: ValueKind::Str,
@@ -2279,6 +2672,35 @@ proof fn lemma_apply_single_op_wf_and_ts(
     }
 }
 
+/// Dropping the last event of a well-formed event log preserves `events_wf`.
+proof fn lemma_events_wf_drop_last_local(events: Seq<StoreEvent>)
+    requires
+        events_wf(events),
+        events.len() > 0,
+    ensures
+        events_wf(events.drop_last()),
+{
+    let prev = events.drop_last();
+    assert forall|i: int| 0 <= i < prev.len() implies (#[trigger] prev[i]).ts > 0 by {
+        assert(prev[i] == events[i]);
+    }
+    assert forall|i: int, j: int|
+        0 <= i < j < prev.len() implies (#[trigger] prev[i]).ts <= (#[trigger] prev[j]).ts by {
+        assert(prev[i] == events[i]);
+        assert(prev[j] == events[j]);
+    }
+    assert forall|i: int|
+        0 <= i < prev.len() implies match (#[trigger] prev[i]).kind {
+        StoreEventKind::Put { key: _, record } => {
+            record.mod_ts == prev[i].ts && record.create_ts > 0
+                && record.create_ts <= prev[i].ts && record.version_count >= 1
+        }
+        _ => true,
+    } by {
+        assert(prev[i] == events[i]);
+    }
+}
+
 /// Every record returned by `visible_at` on a well-formed log came from a well-formed Put event at or below `snap`.
 pub proof fn lemma_visible_record_wf(
     events: Seq<StoreEvent>,
@@ -2300,26 +2722,7 @@ pub proof fn lemma_visible_record_wf(
 {
     if events.len() > 0 {
         let prev = events.drop_last();
-        assert(events_wf(prev)) by {
-            assert forall|i: int| 0 <= i < prev.len() implies (#[trigger] prev[i]).ts > 0 by {
-                assert(prev[i] == events[i]);
-            }
-            assert forall|i: int, j: int|
-                0 <= i < j < prev.len() implies (#[trigger] prev[i]).ts <= (#[trigger] prev[j]).ts by {
-                assert(prev[i] == events[i]);
-                assert(prev[j] == events[j]);
-            }
-            assert forall|i: int|
-                0 <= i < prev.len() implies match (#[trigger] prev[i]).kind {
-                StoreEventKind::Put { key: _, record } => {
-                    record.mod_ts == prev[i].ts && record.create_ts > 0
-                        && record.create_ts <= prev[i].ts && record.version_count >= 1
-                }
-                _ => true,
-            } by {
-                assert(prev[i] == events[i]);
-            }
-        }
+        lemma_events_wf_drop_last_local(events);
         lemma_visible_record_wf(prev, key, snap);
         if prev.len() > 0 {
             assert(events[prev.len() - 1] == prev.last());
@@ -2558,26 +2961,7 @@ proof fn lemma_events_up_to_split(events: Seq<StoreEvent>, ts: Timestamp)
         assert(events =~= events_up_to(events, ts) + later);
     } else {
         let prev = events.drop_last();
-        assert(events_wf(prev)) by {
-            assert forall|i: int| 0 <= i < prev.len() implies (#[trigger] prev[i]).ts > 0 by {
-                assert(prev[i] == events[i]);
-            }
-            assert forall|i: int, j: int|
-                0 <= i < j < prev.len() implies (#[trigger] prev[i]).ts <= (#[trigger] prev[j]).ts by {
-                assert(prev[i] == events[i]);
-                assert(prev[j] == events[j]);
-            }
-            assert forall|i: int|
-                0 <= i < prev.len() implies match (#[trigger] prev[i]).kind {
-                StoreEventKind::Put { key: _, record } => {
-                    record.mod_ts == prev[i].ts && record.create_ts > 0
-                        && record.create_ts <= prev[i].ts && record.version_count >= 1
-                }
-                _ => true,
-            } by {
-                assert(prev[i] == events[i]);
-            }
-        }
+        lemma_events_wf_drop_last_local(events);
         lemma_events_up_to_split(prev, ts);
         let l0 = choose|l0: Seq<StoreEvent>|
             prev == events_up_to(prev, ts) + l0
@@ -2650,6 +3034,214 @@ pub proof fn lemma_append_if_fits_not_associative_counterexample()
     let combined = apply_byte_mutation(ByteMutation::AppendIfFits { limit }, Some(base), x + y);
     assert(combined =~= seq![1u8]);
     assert(seq_apply != combined);
+}
+
+/// Combine two `ComparesEval` steps sequentially.
+pub open spec fn combine_compares_eval(a: ComparesEval, b: ComparesEval) -> ComparesEval {
+    match a {
+        ComparesEval::Refused(r) => ComparesEval::Refused(r),
+        ComparesEval::SomeFalse => match b {
+            ComparesEval::Refused(r) => ComparesEval::Refused(r),
+            _ => ComparesEval::SomeFalse,
+        },
+        ComparesEval::AllTrue => b,
+    }
+}
+
+/// Closed-form 1-element `eval_compares` helper.
+pub proof fn lemma_eval_compares_single(c: Compare, store: Store, ts: Timestamp)
+    ensures
+        eval_compares(seq![c], store, ts) == eval_single_compare(c, store, ts),
+{
+    let empty_c = Seq::<Compare>::empty();
+    assert(seq![c].subrange(1, 1) =~= empty_c);
+    assert(eval_compares(empty_c, store, ts) == ComparesEval::AllTrue);
+}
+
+/// Closed-form 1-step `eval_compares` prepend helper.
+pub proof fn lemma_eval_compares_prepend_one(
+    head: Compare,
+    tail: Seq<Compare>,
+    store: Store,
+    ts: Timestamp,
+)
+    ensures
+        eval_compares(seq![head] + tail, store, ts)
+            == combine_compares_eval(
+                eval_single_compare(head, store, ts),
+                eval_compares(tail, store, ts),
+            ),
+{
+    let s = seq![head] + tail;
+    assert(s[0] == head);
+    assert(s.subrange(1, s.len() as int) =~= tail);
+}
+
+/// Closed-form 2-element `eval_compares` helper without `Seq::add`.
+pub proof fn lemma_eval_compares_two(c0: Compare, c1: Compare, store: Store, ts: Timestamp)
+    ensures
+        eval_compares(seq![c0, c1], store, ts)
+            == combine_compares_eval(
+                eval_single_compare(c0, store, ts),
+                eval_single_compare(c1, store, ts),
+            ),
+{
+    assert(seq![c0, c1].subrange(1, 2) == seq![c1]) by {
+        assert(seq![c0, c1].subrange(1, 2) =~= seq![c1]);
+    }
+    lemma_eval_compares_single(c1, store, ts);
+}
+
+/// Closed-form 3-element `eval_compares` helper without `Seq::add`.
+pub proof fn lemma_eval_compares_three(
+    c0: Compare,
+    c1: Compare,
+    c2: Compare,
+    store: Store,
+    ts: Timestamp,
+)
+    ensures
+        eval_compares(seq![c0, c1, c2], store, ts)
+            == combine_compares_eval(
+                eval_single_compare(c0, store, ts),
+                combine_compares_eval(
+                    eval_single_compare(c1, store, ts),
+                    eval_single_compare(c2, store, ts),
+                ),
+            ),
+{
+    assert(seq![c0, c1, c2].subrange(1, 3) == seq![c1, c2]) by {
+        assert(seq![c0, c1, c2].subrange(1, 3) =~= seq![c1, c2]);
+    }
+    lemma_eval_compares_two(c1, c2, store, ts);
+}
+
+/// Closed-form 4-element `eval_compares` helper without `Seq::add`.
+pub proof fn lemma_eval_compares_four(
+    c0: Compare,
+    c1: Compare,
+    c2: Compare,
+    c3: Compare,
+    store: Store,
+    ts: Timestamp,
+)
+    ensures
+        eval_compares(seq![c0, c1, c2, c3], store, ts)
+            == combine_compares_eval(
+                eval_single_compare(c0, store, ts),
+                combine_compares_eval(
+                    eval_single_compare(c1, store, ts),
+                    combine_compares_eval(
+                        eval_single_compare(c2, store, ts),
+                        eval_single_compare(c3, store, ts),
+                    ),
+                ),
+            ),
+{
+    assert(seq![c0, c1, c2, c3].subrange(1, 4) == seq![c1, c2, c3]) by {
+        assert(seq![c0, c1, c2, c3].subrange(1, 4) =~= seq![c1, c2, c3]);
+    }
+    lemma_eval_compares_three(c1, c2, c3, store, ts);
+}
+
+/// Congruence of `eval_txn` when two transactions have equal `eval_compares` results and identical `success` and `failure` branches.
+pub proof fn lemma_eval_txn_compares_congruent(t1: Txn, t2: Txn, store: Store, ts: Timestamp)
+    requires
+        eval_compares(t1.compares, store, ts) == eval_compares(t2.compares, store, ts),
+        t1.success == t2.success,
+        t1.failure == t2.failure,
+    ensures
+        eval_txn(t1, store, ts) == eval_txn(t2, store, ts),
+{
+}
+
+/// Branch-validity helper for sequences of non-atomic ops with pairwise distinct point-write keys, point writes outside every `DeleteRange`, and at most one `DeleteRange`.
+pub proof fn lemma_disjoint_point_and_range_ops_valid(ops: Seq<Op>, store: Store, ts: Timestamp)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::AtomicBytes { .. } | Op::MutateMap { .. } => false,
+                _ => true,
+            },
+        forall|i: int, j: int|
+            0 <= i < j < ops.len() ==> !(op_point_write_key(#[trigger] ops[i]).is_some()
+                && op_point_write_key(ops[i]) == op_point_write_key(#[trigger] ops[j])),
+        forall|i: int, j: int|
+            0 <= i < ops.len() && 0 <= j < ops.len() && op_point_write_key(#[trigger] ops[i]).is_some()
+                ==> !match #[trigger] ops[j] {
+                    Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
+                    _ => false,
+                },
+        forall|i: int, j: int|
+            0 <= i < j < ops.len() ==> !match (#[trigger] ops[i], #[trigger] ops[j]) {
+                (Op::DeleteRange { .. }, Op::DeleteRange { .. }) => true,
+                _ => false,
+            },
+    ensures
+        check_unique_branch_writes(ops).is_none(),
+        check_atomic_targets(ops, store, ts).is_none(),
+{
+    assert forall|i: int, j: int|
+        0 <= i < j < ops.len() implies !match (#[trigger] ops[i], #[trigger] ops[j]) {
+            (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                ranges_overlap(r1, r2)
+            }
+            _ => false,
+        } by {}
+    lemma_check_atomic_targets_non_atomic(ops, store, ts);
+}
+
+/// Read-only `RangeRead` sequences leave the store untouched without unfolding `scan_range`.
+pub proof fn lemma_range_reads_preserve_store(ops: Seq<Op>, store: Store, ts: Timestamp)
+    requires
+        forall|i: int|
+            0 <= i < ops.len() ==> match #[trigger] ops[i] {
+                Op::RangeRead { .. } => true,
+                _ => false,
+            },
+    ensures
+        apply_ops(ops, store, ts).0 == store,
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        let rest = ops.subrange(1, ops.len() as int);
+        assert(match ops[0] { Op::RangeRead { .. } => true, _ => false });
+        assert forall|i: int| 0 <= i < rest.len() implies match #[trigger] rest[i] {
+            Op::RangeRead { .. } => true,
+            _ => false,
+        } by {
+            assert(rest[i] == ops[i + 1]);
+        }
+        lemma_range_reads_preserve_store(rest, store, ts);
+    }
+}
+
+/// When `txn.compares` has at least two elements, its second compare evaluates to `SomeFalse`, and `txn.failure` preserves `store`, `eval_txn` never commits `succeeded: true` and always returns `store`.
+pub proof fn lemma_second_compare_false_leaves_store_unchanged(
+    txn: Txn,
+    store: Store,
+    ts: Timestamp,
+)
+    requires
+        txn.compares.len() >= 2,
+        eval_single_compare(txn.compares[1], store, ts) == ComparesEval::SomeFalse,
+        apply_ops(txn.failure, store, ts).0 == store,
+    ensures
+        match eval_txn(txn, store, ts) {
+            TxnExecResult::Committed { store: final_store, succeeded, .. } => {
+                !succeeded && final_store == store
+            }
+            TxnExecResult::Refused { store: final_store, .. } => {
+                final_store == store
+            }
+        },
+{
+    let c0 = txn.compares[0];
+    let c1 = txn.compares[1];
+    let rest = txn.compares.subrange(2, txn.compares.len() as int);
+    assert(txn.compares =~= seq![c0] + (seq![c1] + rest));
+    lemma_eval_compares_prepend_one(c0, seq![c1] + rest, store, ts);
+    lemma_eval_compares_prepend_one(c1, rest, store, ts);
 }
 
 } // verus!

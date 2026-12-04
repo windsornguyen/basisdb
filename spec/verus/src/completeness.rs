@@ -10,13 +10,17 @@ use crate::txn::{
     any_entry_in_range, apply_map_mutation, apply_ops, apply_put_event, apply_single_op,
     check_atomic_targets, check_unique_branch_writes, eval_compares, eval_single_compare,
     eval_txn, event_changes_range, events_unchanged_since, events_wf, half_open_range,
-    key_in_range, lemma_any_entry_in_range_iff, lemma_point_range_singleton,
-    lemma_scan_range_ignores_future_events, lemma_scan_range_sound_and_complete,
-    lemma_sorted_scan_entries_extensional, lemma_visible_at_ignores_future_events,
-    lemma_visible_record_wf, op_point_write_key, point_range, read_key_at_snapshot, scan_entries_lookup,
-    scan_range, scan_range_at, store_last_ts, store_wf, visible_at, visible_record, visible_value,
-    Compare, CompareTarget, ComparesEval, KeyRange, LiveRecord, MapMutation, Op, OpResponse,
-    RawKey, Store, StoreEvent, StoreEventKind, Timestamp, Txn, TxnExecResult, TxnRefusal,
+    key_in_range, lemma_any_entry_in_range_iff, lemma_apply_ops_single,
+    lemma_check_atomic_targets_non_atomic, lemma_eval_compares_all_true_iff,
+    lemma_eval_compares_concat, lemma_metadata_compare_never_refuses, lemma_point_range_singleton,
+    lemma_scan_lookup_some_implies_member, lemma_scan_range_ignores_future_events,
+    lemma_scan_range_sound_and_complete, lemma_sorted_scan_entries_extensional,
+    lemma_sorted_scan_entries_lookup_index, lemma_visible_at_ignores_future_events,
+    lemma_visible_record_wf, op_point_write_key, point_range, read_key_at_snapshot,
+    scan_entries_lookup, scan_range, scan_range_at, store_last_ts, store_wf, visible_at,
+    visible_record, visible_value, Compare, CompareTarget, ComparesEval, KeyRange, LiveRecord,
+    MapMutation, Op, OpResponse, RawKey, Store, StoreEvent, StoreEventKind, Timestamp, Txn,
+    TxnExecResult,
 };
 use crate::value::{CompareOp, Value};
 use vstd::prelude::*;
@@ -161,7 +165,7 @@ pub proof fn lemma_unchanged_since_preserves_key_visibility(
                             lemma_scan_range_sound_and_complete(prev, del_range, ev.ts, key);
                             let scanned = scan_range_at(prev, del_range, ev.ts);
                             assert(scan_entries_lookup(scanned, key).is_some());
-                            lemma_lookup_some_index(scanned, key);
+                            lemma_scan_lookup_some_implies_member(scanned, key);
                             let idx = choose|idx: int|
                                 0 <= idx < scanned.len() && (#[trigger] scanned[idx]).0 == key;
                             lemma_any_entry_in_range_iff(scanned, range);
@@ -171,22 +175,6 @@ pub proof fn lemma_unchanged_since_preserves_key_visibility(
                 }
             }
         }
-    }
-}
-
-/// Helper locating an index in `entries` when `scan_entries_lookup` returns `Some`.
-proof fn lemma_lookup_some_index(entries: Seq<(RawKey, LiveRecord)>, key: RawKey)
-    requires
-        scan_entries_lookup(entries, key).is_some(),
-    ensures
-        exists|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).0 == key,
-    decreases entries.len(),
-{
-    if entries[0].0 != key {
-        let rest = entries.subrange(1, entries.len() as int);
-        lemma_lookup_some_index(rest, key);
-        let i = choose|i: int| 0 <= i < rest.len() && (#[trigger] rest[i]).0 == key;
-        assert(entries[i + 1].0 == key);
     }
 }
 
@@ -874,7 +862,14 @@ pub proof fn lemma_class_range_read(
             == Err(store.watermark),
         snapshot >= store.watermark ==> match schema_range_read(store, start, end, snapshot) {
             Ok(entries) => {
-                crate::txn::scan_entries_sorted(entries)
+                entries == scan_range(store, half_open_range(start, end), snapshot)
+                    && crate::txn::scan_entries_sorted(entries)
+                    && (forall|i: int|
+                        0 <= i < entries.len() ==> {
+                            let rk = (#[trigger] entries[i]).0;
+                            key_in_range(rk, half_open_range(start, end))
+                                && visible_record(store, rk, snapshot) == Some(entries[i].1)
+                        })
                     && scan_entries_lookup(entries, probe)
                         == if key_in_range(probe, half_open_range(start, end)) {
                             visible_record(store, probe, snapshot)
@@ -886,12 +881,17 @@ pub proof fn lemma_class_range_read(
         },
 {
     if snapshot >= store.watermark {
-        lemma_scan_range_sound_and_complete(
-            store.events,
-            half_open_range(start, end),
-            snapshot,
-            probe,
-        );
+        let range = half_open_range(start, end);
+        let entries = scan_range(store, range, snapshot);
+        lemma_scan_range_sound_and_complete(store.events, range, snapshot, probe);
+        assert forall|i: int| 0 <= i < entries.len() implies {
+            let rk = (#[trigger] entries[i]).0;
+            key_in_range(rk, range) && visible_record(store, rk, snapshot) == Some(entries[i].1)
+        } by {
+            let rk = entries[i].0;
+            lemma_sorted_scan_entries_lookup_index(entries, i);
+            lemma_scan_range_sound_and_complete(store.events, range, snapshot, rk);
+        }
     }
 }
 
@@ -940,7 +940,8 @@ pub proof fn lemma_class_create(
             TxnExecResult::Committed { store: after, succeeded, .. } => {
                 (succeeded <==> visible_record(store, key, commit_ts).is_none())
                     && (succeeded ==> (
-                        visible_record(after, key, commit_ts) == Some(LiveRecord {
+                        after == apply_put_event(store, key, value, commit_ts)
+                        && visible_record(after, key, commit_ts) == Some(LiveRecord {
                             value,
                             create_ts: commit_ts,
                             mod_ts: commit_ts,
@@ -957,15 +958,16 @@ pub proof fn lemma_class_create(
     let txn = schema_create(key, value);
     lemma_single_op_branch_unique(Op::Put { key, value });
     lemma_empty_branch_valid(store, commit_ts);
-    reveal_with_fuel(eval_compares, 2);
-    reveal_with_fuel(check_atomic_targets, 2);
-    reveal_with_fuel(apply_ops, 2);
-    assert(txn.compares.subrange(1, 1) =~= Seq::<Compare>::empty());
-    assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
+    lemma_metadata_compare_never_refuses(txn.compares[0], store, commit_ts);
+    lemma_eval_compares_all_true_iff(txn.compares, store, commit_ts);
+    lemma_check_atomic_targets_non_atomic(txn.success, store, commit_ts);
+    lemma_apply_ops_single(Op::Put { key, value }, store, commit_ts);
     if let Some(rec) = visible_record(store, key, commit_ts) {
         lemma_visible_record_wf(store.events, key, commit_ts);
         assert(rec.create_ts > 0);
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::SomeFalse);
     } else {
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::AllTrue);
         let after = apply_put_event(store, key, value, commit_ts);
         assert(after.events.drop_last() =~= store.events);
     }
@@ -1007,7 +1009,8 @@ pub proof fn lemma_class_replace(
                 };
                 (succeeded <==> cur_mod == expected_mod_ts)
                     && (succeeded ==> (
-                        visible_value(after, key, commit_ts) == Some(value)
+                        after == apply_put_event(store, key, value, commit_ts)
+                        && visible_value(after, key, commit_ts) == Some(value)
                         && (other != key ==> visible_record(after, other, commit_ts)
                             == visible_record(store, other, commit_ts))
                     ))
@@ -1019,18 +1022,20 @@ pub proof fn lemma_class_replace(
     let txn = schema_replace(key, expected_mod_ts, value);
     lemma_single_op_branch_unique(Op::Put { key, value });
     lemma_empty_branch_valid(store, commit_ts);
-    reveal_with_fuel(eval_compares, 2);
-    reveal_with_fuel(check_atomic_targets, 2);
-    reveal_with_fuel(apply_ops, 2);
-    assert(txn.compares.subrange(1, 1) =~= Seq::<Compare>::empty());
-    assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
+    lemma_metadata_compare_never_refuses(txn.compares[0], store, commit_ts);
+    lemma_eval_compares_all_true_iff(txn.compares, store, commit_ts);
+    lemma_check_atomic_targets_non_atomic(txn.success, store, commit_ts);
+    lemma_apply_ops_single(Op::Put { key, value }, store, commit_ts);
     let cur_mod = match visible_record(store, key, commit_ts) {
         Some(rec) => rec.mod_ts,
         None => 0nat,
     };
     if cur_mod == expected_mod_ts {
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::AllTrue);
         let after = apply_put_event(store, key, value, commit_ts);
         assert(after.events.drop_last() =~= store.events);
+    } else {
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::SomeFalse);
     }
 }
 
@@ -1068,7 +1073,8 @@ pub proof fn lemma_class_mutate(
                 (succeeded <==> eval_compares(field_compares, store, commit_ts)
                     == ComparesEval::AllTrue)
                     && (succeeded ==> (
-                        visible_value(after, key, commit_ts)
+                        after == apply_single_op(Op::MutateMap { key, map_mutation }, store, commit_ts).0
+                        && visible_value(after, key, commit_ts)
                             == apply_map_mutation(visible_value(store, key, commit_ts), map_mutation)
                         && (other != key ==> visible_record(after, other, commit_ts)
                             == visible_record(store, other, commit_ts))
@@ -1082,8 +1088,8 @@ pub proof fn lemma_class_mutate(
     lemma_single_op_branch_unique(Op::MutateMap { key, map_mutation });
     lemma_empty_branch_valid(store, commit_ts);
     reveal_with_fuel(check_atomic_targets, 2);
-    reveal_with_fuel(apply_ops, 2);
     assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
+    lemma_apply_ops_single(Op::MutateMap { key, map_mutation }, store, commit_ts);
     if eval_compares(field_compares, store, commit_ts) == ComparesEval::AllTrue {
         let next_val = apply_map_mutation(visible_value(store, key, commit_ts), map_mutation).unwrap();
         let after = apply_put_event(store, key, next_val, commit_ts);
@@ -1126,7 +1132,8 @@ pub proof fn lemma_class_delete(
                 };
                 (succeeded <==> cur_mod == expected_mod_ts)
                     && (succeeded ==> (
-                        visible_record(after, key, commit_ts).is_none()
+                        after == apply_single_op(Op::DeleteKey { key }, store, commit_ts).0
+                        && visible_record(after, key, commit_ts).is_none()
                         && (other != key ==> visible_record(after, other, commit_ts)
                             == visible_record(store, other, commit_ts))
                     ))
@@ -1138,18 +1145,20 @@ pub proof fn lemma_class_delete(
     let txn = schema_delete(key, expected_mod_ts);
     lemma_single_op_branch_unique(Op::DeleteKey { key });
     lemma_empty_branch_valid(store, commit_ts);
-    reveal_with_fuel(eval_compares, 2);
-    reveal_with_fuel(check_atomic_targets, 2);
-    reveal_with_fuel(apply_ops, 2);
-    assert(txn.compares.subrange(1, 1) =~= Seq::<Compare>::empty());
-    assert(txn.success.subrange(1, 1) =~= Seq::<Op>::empty());
+    lemma_metadata_compare_never_refuses(txn.compares[0], store, commit_ts);
+    lemma_eval_compares_all_true_iff(txn.compares, store, commit_ts);
+    lemma_check_atomic_targets_non_atomic(txn.success, store, commit_ts);
+    lemma_apply_ops_single(Op::DeleteKey { key }, store, commit_ts);
     let cur_mod = match visible_record(store, key, commit_ts) {
         Some(rec) => rec.mod_ts,
         None => 0nat,
     };
     if cur_mod == expected_mod_ts {
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::AllTrue);
         let after = apply_single_op(Op::DeleteKey { key }, store, commit_ts).0;
         assert(after.events.drop_last() =~= store.events);
+    } else {
+        assert(eval_single_compare(txn.compares[0], store, commit_ts) == ComparesEval::SomeFalse);
     }
 }
 
@@ -1232,6 +1241,15 @@ pub proof fn lemma_class_read_dependent_write<Out>(
                 TxnExecResult::Committed { store: after, succeeded: true, responses } => {
                     (TxnExecResult::Committed { store: after, succeeded: true, responses }, out_s)
                         == run_op_atomically(op, store_tau, commit_ts)
+                        && eval_read_reqs(op.reads, store_tau, commit_ts)
+                            == eval_read_reqs(op.reads, store_s, snapshot)
+                        && after
+                            == apply_ops(
+                                (op.compute)(eval_read_reqs(op.reads, store_s, snapshot)).0,
+                                store_tau,
+                                commit_ts,
+                            )
+                            .0
                 }
                 TxnExecResult::Committed { store: after, succeeded: false, .. }
                 | TxnExecResult::Refused { store: after, .. } => after == store_tau,
@@ -1249,6 +1267,16 @@ pub proof fn lemma_class_read_dependent_write<Out>(
     lemma_optimistic_completeness(op, store_s, later, store_tau, snapshot, commit_ts);
     let (txn, _out_s) = schema_read_dependent_write(op, store_s, snapshot);
     lemma_empty_branch_valid(store_tau, commit_ts);
+    if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts) {
+        lemma_unchanged_compares_imply_equal_reads(
+            op.reads,
+            store_s,
+            later,
+            store_tau,
+            snapshot,
+            commit_ts,
+        );
+    }
     if snapshot >= store_tau.watermark
         && reads_unchanged_since(store_tau, op.reads, snapshot, commit_ts)
         && check_unique_branch_writes(txn.success).is_none()
@@ -1256,6 +1284,216 @@ pub proof fn lemma_class_read_dependent_write<Out>(
     {
         lemma_reads_unchanged_implies_compares_all_true(op.reads, store_tau, snapshot, commit_ts);
     }
+}
+
+/// Diagnostic failure-branch operation sequence reading `point_range(keys[i])` with limit 1 for each key in `keys`.
+pub open spec fn point_diagnostic_read_ops(keys: Seq<RawKey>) -> Seq<Op> {
+    Seq::new(
+        keys.len(),
+        |i: int| Op::RangeRead { range: point_range(keys[i]), limit: Some(1) },
+    )
+}
+
+/// Helper characterizing a single `RangeRead(point_range(k), Some(1))` operation.
+proof fn lemma_single_point_diagnostic_read(k: RawKey, store: Store, commit_ts: Timestamp)
+    ensures
+        ({
+            let (after, resp) = apply_single_op(
+                Op::RangeRead { range: point_range(k), limit: Some(1) },
+                store,
+                commit_ts,
+            );
+            after == store
+                && match resp {
+                    OpResponse::Range { entries, .. } => {
+                        ((entries.len() > 0) <==> visible_record(store, k, commit_ts).is_some())
+                            && (entries.len() > 0
+                                ==> entries[0].1 == visible_record(store, k, commit_ts).unwrap())
+                    }
+                    _ => false,
+                }
+        }),
+{
+    lemma_scan_range_sound_and_complete(store.events, point_range(k), commit_ts, k);
+    lemma_point_range_singleton(k, k);
+    let scanned = scan_range(store, point_range(k), commit_ts);
+    if visible_record(store, k, commit_ts).is_some() {
+        assert(scan_entries_lookup(scanned, k) == visible_record(store, k, commit_ts));
+        assert(scanned.len() > 0);
+        let k0 = scanned[0].0;
+        lemma_scan_range_sound_and_complete(store.events, point_range(k), commit_ts, k0);
+        lemma_point_range_singleton(k, k0);
+        assert(scan_entries_lookup(scanned, k0) == Some(scanned[0].1));
+        assert(k0 == k);
+        let limited = crate::txn::apply_scan_limit(scanned, Some(1)).0;
+        assert(limited.len() == 1 && limited[0] == scanned[0]);
+    } else {
+        if scanned.len() > 0 {
+            let k0 = scanned[0].0;
+            lemma_scan_range_sound_and_complete(store.events, point_range(k), commit_ts, k0);
+            lemma_point_range_singleton(k, k0);
+            assert(scan_entries_lookup(scanned, k0) == Some(scanned[0].1));
+            assert(k0 == k);
+        }
+        assert(scanned.len() == 0);
+        assert(crate::txn::apply_scan_limit(scanned, Some(1)).0.len() == 0);
+    }
+}
+
+/// Any diagnostic failure-branch `point_diagnostic_read_ops(keys)` passes branch checks, leaves `store` unchanged and reports each `visible_record(store, keys[i], commit_ts)`.
+pub proof fn lemma_point_diagnostic_reads_branch(
+    keys: Seq<RawKey>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    ensures
+        ({
+            let ops = point_diagnostic_read_ops(keys);
+            let (after, resps) = apply_ops(ops, store, commit_ts);
+            check_unique_branch_writes(ops).is_none()
+                && check_atomic_targets(ops, store, commit_ts).is_none()
+                 && after == store
+                && resps.len() == keys.len()
+                && forall|i: int|
+                    0 <= i < keys.len() ==> match #[trigger] resps[i] {
+                        OpResponse::Range { entries, .. } => {
+                            ((entries.len() > 0)
+                                <==> visible_record(store, keys[i], commit_ts).is_some())
+                                && (entries.len() > 0
+                                    ==> entries[0].1
+                                        == visible_record(store, keys[i], commit_ts).unwrap())
+                        }
+                        _ => false,
+                    }
+        }),
+    decreases keys.len(),
+{
+    let ops = point_diagnostic_read_ops(keys);
+    assert(check_unique_branch_writes(ops).is_none()) by {
+        assert forall|i: int, j: int|
+            0 <= i < j < ops.len() implies !(op_point_write_key(#[trigger] ops[i]).is_some()
+            && op_point_write_key(ops[i]) == op_point_write_key(#[trigger] ops[j])) by {}
+        assert forall|i: int, j: int|
+            0 <= i < ops.len() && 0 <= j < ops.len()
+                && op_point_write_key(#[trigger] ops[i]).is_some() implies !match #[trigger] ops[j] {
+            Op::DeleteRange { range } => key_in_range(op_point_write_key(ops[i]).unwrap(), range),
+            _ => false,
+        } by {}
+        assert forall|i: int, j: int|
+            0 <= i < j < ops.len() implies !match (#[trigger] ops[i], #[trigger] ops[j]) {
+                (Op::DeleteRange { range: r1 }, Op::DeleteRange { range: r2 }) => {
+                    crate::txn::ranges_overlap(r1, r2)
+                }
+                _ => false,
+            } by {}
+    }
+    lemma_check_atomic_targets_non_atomic(ops, store, commit_ts);
+    if keys.len() == 0 {
+        assert(ops =~= Seq::<Op>::empty());
+    } else {
+        let rest_keys = keys.subrange(1, keys.len() as int);
+        assert(ops.subrange(1, ops.len() as int) =~= point_diagnostic_read_ops(rest_keys));
+        lemma_single_point_diagnostic_read(keys[0], store, commit_ts);
+        lemma_point_diagnostic_reads_branch(rest_keys, store, commit_ts);
+        let (_, resps) = apply_ops(ops, store, commit_ts);
+        let (_, rest_resps) = apply_ops(point_diagnostic_read_ops(rest_keys), store, commit_ts);
+        assert forall|i: int| 0 <= i < keys.len() implies match #[trigger] resps[i] {
+            OpResponse::Range { entries, .. } => {
+                ((entries.len() > 0) <==> visible_record(store, keys[i], commit_ts).is_some())
+                    && (entries.len() > 0
+                        ==> entries[0].1 == visible_record(store, keys[i], commit_ts).unwrap())
+            }
+            _ => false,
+        } by {
+            if i > 0 {
+                assert(resps[i] == rest_resps[i - 1]);
+                assert(rest_keys[i - 1] == keys[i]);
+            }
+        }
+    }
+}
+
+/// Helper: prepending non-refusing `guards` preserves any `Refused(r)` from `base_compares`.
+proof fn lemma_non_refusing_guards_preserve_refusal(
+    guards: Seq<Compare>,
+    base_compares: Seq<Compare>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        !(eval_compares(guards, store, commit_ts) matches ComparesEval::Refused(_)),
+    ensures
+        match eval_compares(guards + base_compares, store, commit_ts) {
+            ComparesEval::Refused(r) => {
+                eval_compares(base_compares, store, commit_ts) == ComparesEval::Refused(r)
+            }
+            _ => !(eval_compares(base_compares, store, commit_ts) matches ComparesEval::Refused(_)),
+        },
+    decreases guards.len(),
+{
+    if guards.len() == 0 {
+        assert(guards + base_compares =~= base_compares);
+    } else {
+        let g_tail = guards.subrange(1, guards.len() as int);
+        assert((guards + base_compares)[0] == guards[0]);
+        assert((guards + base_compares).subrange(1, (guards + base_compares).len() as int)
+            =~= g_tail + base_compares);
+        lemma_non_refusing_guards_preserve_refusal(g_tail, base_compares, store, commit_ts);
+    }
+}
+
+/// Framing lemma for guarded class transactions: prepending non-refusing `guards` (such as catalog/description `ModVersion` checks) and an optional read-only failure branch `txn.failure` reduces `eval_txn(txn, ...)` directly to `eval_txn(base, ...)`.
+pub proof fn lemma_guarded_txn_refines(
+    guards: Seq<Compare>,
+    base: Txn,
+    txn: Txn,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        base.failure == Seq::<Op>::empty(),
+        txn.compares == guards + base.compares,
+        txn.success == base.success,
+        check_unique_branch_writes(txn.failure).is_none(),
+        check_atomic_targets(txn.failure, store, commit_ts).is_none(),
+        apply_ops(txn.failure, store, commit_ts).0 == store,
+        forall|i: int|
+            0 <= i < guards.len()
+                ==> !(eval_single_compare(#[trigger] guards[i], store, commit_ts)
+                    matches ComparesEval::Refused(_)),
+    ensures
+        match eval_txn(txn, store, commit_ts) {
+            TxnExecResult::Committed { store: after, succeeded: true, responses } => {
+                eval_compares(guards, store, commit_ts) == ComparesEval::AllTrue
+                    && (forall|i: int|
+                        0 <= i < guards.len()
+                            ==> eval_single_compare(#[trigger] guards[i], store, commit_ts)
+                                == ComparesEval::AllTrue)
+                    && eval_txn(base, store, commit_ts)
+                        == (TxnExecResult::Committed {
+                            store: after,
+                            succeeded: true,
+                            responses,
+                        })
+            }
+            TxnExecResult::Committed { store: after, succeeded: false, responses } => {
+                after == store
+                    && responses == apply_ops(txn.failure, store, commit_ts).1
+                    && !(eval_compares(guards, store, commit_ts) == ComparesEval::AllTrue
+                        && (eval_txn(base, store, commit_ts)
+                            matches TxnExecResult::Committed { succeeded: true, .. }))
+            }
+            TxnExecResult::Refused { store: after, reason } => {
+                after == store
+                    && eval_txn(base, store, commit_ts)
+                        == (TxnExecResult::Refused { store, reason })
+            }
+        },
+{
+    lemma_empty_branch_valid(store, commit_ts);
+    lemma_eval_compares_all_true_iff(guards, store, commit_ts);
+    lemma_eval_compares_concat(guards, base.compares, store, commit_ts);
+    lemma_non_refusing_guards_preserve_refusal(guards, base.compares, store, commit_ts);
 }
 
 // ============================================================================
@@ -1409,9 +1647,7 @@ pub proof fn lemma_apply_unique_buffer_matches_overlay(
         }
 
         crate::txn::lemma_apply_ops_wf_and_ts(seq![buffered_write_to_op(head)], store, commit_ts);
-        reveal_with_fuel(apply_ops, 2);
-        assert(seq![buffered_write_to_op(head)].subrange(1, 1) =~= Seq::<Op>::empty());
-        assert(apply_ops(seq![buffered_write_to_op(head)], store, commit_ts).0 == mid);
+        lemma_apply_ops_single(buffered_write_to_op(head), store, commit_ts);
         if mid.events.len() > 0 {
             assert(mid.events.last().ts == commit_ts);
         }

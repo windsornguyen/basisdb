@@ -8,10 +8,13 @@
 //! key-order preservation and counterexample theorems.
 
 use crate::keys::{
-    decimal_is_canonical, encode_component_spec, encode_tuple_spec, key_decimal_to_decimal,
-    key_value_lt, key_value_valid, lemma_canonical_decimal_unique_rational,
-    lemma_encode_tuple_injective, lemma_encode_tuple_strictly_monotone, lemma_key_value_trichotomy,
-    tuple_lt, tuple_valid, KeyDecimalSpec, KeyValueSpec,
+    bytes_strictly_diverge_lt, decimal_is_canonical, encode_component_spec, encode_seq_with,
+    encode_tuple_spec, key_decimal_to_decimal, lemma_bytes_equal_len_concat_iff,
+    lemma_canonical_decimal_unique_rational, lemma_encode_component_strictly_monotone,
+    lemma_encode_tuple_injective, lemma_encode_tuple_strictly_monotone,
+    lemma_self_delimiting_tuple_codec, lemma_tuple_lt_1, lemma_tuple_lt_2, lemma_tuple_lt_3,
+    lemma_tuple_lt_4, self_delimiting_ord_codec, seq_all_valid, seq_component_equiv, seq_lex_lt,
+    tuple_valid, KeyDecimalSpec, KeyValueSpec,
 };
 use crate::value::{
     bytes_lt, canonical_float_bits, decimal_to_rational, ext_real_cmp, float_is_canonical,
@@ -166,33 +169,13 @@ proof fn lemma_lower_hex_nibble_monotone(a: u8, b: u8)
 {
 }
 
-/// Helper reducing single-component key monotonicity to tuple monotonicity.
-proof fn lemma_single_component_monotone(a: KeyValueSpec, b: KeyValueSpec)
-    requires
-        key_value_valid(a),
-        key_value_valid(b),
+/// Lowercase hex encoding of a byte is a self-delimiting, order-preserving 2-byte code.
+proof fn lemma_byte_to_hex_diverge(a: u8, b: u8)
     ensures
-        key_value_lt(a, b) <==> bytes_lt(encode_component_spec(a), encode_component_spec(b)),
-{
-    reveal_with_fuel(encode_tuple_spec, 2);
-    reveal_with_fuel(tuple_lt, 2);
-    let ta = seq![a];
-    let tb = seq![b];
-    assert(ta.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(tb.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(encode_tuple_spec(ta) =~= encode_component_spec(a));
-    assert(encode_tuple_spec(tb) =~= encode_component_spec(b));
-    lemma_key_value_trichotomy(a, b);
-    lemma_encode_tuple_strictly_monotone(ta, tb);
-}
-
-/// Lowercase hex encoding of a byte preserves unsigned byte order and is injective.
-proof fn lemma_byte_to_hex_monotone(a: u8, b: u8)
-    ensures
-        (a < b) <==> bytes_lt(byte_to_hex(a), byte_to_hex(b)),
+        byte_to_hex(a).len() == 2,
+        (a < b) ==> bytes_strictly_diverge_lt(byte_to_hex(a), byte_to_hex(b)),
         (a == b) <==> (byte_to_hex(a) == byte_to_hex(b)),
 {
-    reveal_with_fuel(bytes_lt, 3);
     let ah: u8 = (a >> 4u8) & 0x0Fu8;
     let al: u8 = a & 0x0Fu8;
     let bh: u8 = (b >> 4u8) & 0x0Fu8;
@@ -222,12 +205,33 @@ proof fn lemma_byte_to_hex_monotone(a: u8, b: u8)
     lemma_lower_hex_nibble_monotone(al, bl);
     let ha = byte_to_hex(a);
     let hb = byte_to_hex(b);
-    assert(ha.subrange(1, 2) =~= seq![lower_hex_nibble(al)]);
-    assert(hb.subrange(1, 2) =~= seq![lower_hex_nibble(bl)]);
-    assert(ha.subrange(1, 2).subrange(1, 1) =~= Seq::<u8>::empty());
-    assert(hb.subrange(1, 2).subrange(1, 1) =~= Seq::<u8>::empty());
+    if a < b {
+        if ah < bh {
+            assert(ha.subrange(0, 0) =~= hb.subrange(0, 0) && ha[0] < hb[0]);
+        } else {
+            assert(ha.subrange(0, 1) =~= hb.subrange(0, 1) && ha[1] < hb[1]);
+        }
+    }
     if ha == hb {
         assert(ha[0] == hb[0] && ha[1] == hb[1]);
+    }
+}
+
+/// Bridge connecting `bytes_to_hex` and `bytes_lt` to `encode_seq_with` and `seq_lex_lt`.
+proof fn lemma_bytes_to_hex_codec_bridge(a: Seq<u8>, b: Seq<u8>)
+    ensures
+        bytes_to_hex(a).len() == 2 * a.len(),
+        bytes_to_hex(a) == encode_seq_with(a, |x: u8| byte_to_hex(x)),
+        bytes_lt(a, b) == seq_lex_lt(a, b, |x: u8, y: u8| x == y, |x: u8, y: u8| x < y),
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        let at = a.subrange(1, a.len() as int);
+        if b.len() > 0 {
+            lemma_bytes_to_hex_codec_bridge(at, b.subrange(1, b.len() as int));
+        } else {
+            lemma_bytes_to_hex_codec_bridge(at, b);
+        }
     }
 }
 
@@ -240,75 +244,40 @@ proof fn lemma_bytes_to_hex_monotone(a: Seq<u8>, b: Seq<u8>)
         bytes_to_hex(b).len() == 2 * b.len(),
         bytes_lt(a, b) <==> bytes_lt(bytes_to_hex(a), bytes_to_hex(b)),
         (a == b) <==> (bytes_to_hex(a) == bytes_to_hex(b)),
-    decreases a.len(),
 {
-    reveal_with_fuel(bytes_lt, 3);
-    if a.len() == 0 {
-        assert(a =~= b);
-    } else {
-        let at = a.subrange(1, a.len() as int);
-        let bt = b.subrange(1, b.len() as int);
-        lemma_bytes_to_hex_monotone(at, bt);
-        lemma_byte_to_hex_monotone(a[0], b[0]);
-        let ha = bytes_to_hex(a);
-        let hb = bytes_to_hex(b);
-        let h0a = byte_to_hex(a[0]);
-        let h0b = byte_to_hex(b[0]);
-        assert(ha =~= h0a + bytes_to_hex(at));
-        assert(hb =~= h0b + bytes_to_hex(bt));
-        lemma_bytes_lt_equal_len_concat(h0a, bytes_to_hex(at), h0b, bytes_to_hex(bt));
-        if h0a == h0b {
-            assert(a[0] == b[0]);
-            if ha == hb {
-                assert(at == bt);
-                assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
-                    if i > 0 {
-                        assert(a[i] == at[i - 1] && b[i] == bt[i - 1]);
-                    }
-                }
-                assert(a =~= b);
-            }
-        } else {
-            assert(a[0] != b[0]);
-            assert(ha != hb);
+    let valid = |_x: u8| true;
+    let equiv = |x: u8, y: u8| x == y;
+    let lt = |x: u8, y: u8| x < y;
+    let encode = |x: u8| byte_to_hex(x);
+    assert(self_delimiting_ord_codec(valid, equiv, lt, encode)) by {
+        reveal(self_delimiting_ord_codec);
+        assert forall|x: u8| #[trigger] valid(x) implies encode(x).len() >= 1 by {}
+        assert forall|x: u8, y: u8|
+            #![trigger valid(x), valid(y)]
+            valid(x) && valid(y) implies (
+            (lt(x, y) || equiv(x, y) || lt(y, x))
+            && !(lt(x, y) && lt(y, x))
+            && !(lt(x, y) && equiv(x, y))
+        ) by {}
+        assert forall|x: u8, y: u8|
+            valid(x) && valid(y) && #[trigger] equiv(x, y) implies encode(x) == encode(y) by {}
+        assert forall|x: u8, y: u8|
+            valid(x) && valid(y) && #[trigger] lt(x, y) implies bytes_strictly_diverge_lt(
+            encode(x),
+            encode(y),
+        ) by {
+            lemma_byte_to_hex_diverge(x, y);
         }
     }
-}
-
-/// Helper linking `bytes_lt(p1 + q1, p2 + q2)` to lexicographical order of equal-length prefixes and suffixes.
-proof fn lemma_bytes_lt_equal_len_concat(p1: Seq<u8>, q1: Seq<u8>, p2: Seq<u8>, q2: Seq<u8>)
-    requires
-        p1.len() == p2.len(),
-    ensures
-        bytes_lt(p1 + q1, p2 + q2) <==> (bytes_lt(p1, p2) || (p1 == p2 && bytes_lt(q1, q2))),
-        ((p1 + q1) == (p2 + q2)) <==> (p1 == p2 && q1 == q2),
-    decreases p1.len(),
-{
-    if p1.len() == 0 {
-        assert(p1 =~= p2);
-        assert(p1 + q1 =~= q1);
-        assert(p2 + q2 =~= q2);
-    } else {
-        let p1t = p1.subrange(1, p1.len() as int);
-        let p2t = p2.subrange(1, p2.len() as int);
-        assert((p1 + q1).subrange(1, (p1 + q1).len() as int) =~= p1t + q1);
-        assert((p2 + q2).subrange(1, (p2 + q2).len() as int) =~= p2t + q2);
-        lemma_bytes_lt_equal_len_concat(p1t, q1, p2t, q2);
-        if p1[0] == p2[0] && p1t == p2t {
-            assert forall|i: int| 0 <= i < p1.len() implies p1[i] == p2[i] by {
-                if i > 0 {
-                    assert(p1[i] == p1t[i - 1] && p2[i] == p2t[i - 1]);
-                }
-            }
-            assert(p1 =~= p2);
+    assert(seq_all_valid(a, valid) && seq_all_valid(b, valid));
+    lemma_bytes_to_hex_codec_bridge(a, b);
+    lemma_bytes_to_hex_codec_bridge(b, a);
+    lemma_self_delimiting_tuple_codec(valid, equiv, lt, encode, a, b);
+    if seq_component_equiv(a, b, equiv) {
+        assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
+            assert(equiv(a[i], b[i]));
         }
-        if (p1 + q1) == (p2 + q2) {
-            assert((p1 + q1)[0] == (p2 + q2)[0]);
-            assert((p1 + q1).subrange(1, (p1 + q1).len() as int) == (p2 + q2).subrange(
-                1,
-                (p2 + q2).len() as int,
-            ));
-        }
+        assert(a =~= b);
     }
 }
 
@@ -433,18 +402,44 @@ pub proof fn lemma_sql_scalar_embeddings_injective_and_ordered(
     assert((s1 as int) * 1int == s1 as int && (s2 as int) * 1int == s2 as int);
     lemma_bytes_lt_irreflexive(t1);
     lemma_bytes_lt_trichotomy(t1, t2);
-    lemma_single_component_monotone(KeyValueSpec::Int(i1), KeyValueSpec::Int(i2));
-    lemma_single_component_monotone(KeyValueSpec::Int(j1 as i64), KeyValueSpec::Int(j2 as i64));
-    lemma_single_component_monotone(KeyValueSpec::Int(s1 as i64), KeyValueSpec::Int(s2 as i64));
-    lemma_single_component_monotone(KeyValueSpec::Bool(b1), KeyValueSpec::Bool(b2));
-    lemma_single_component_monotone(KeyValueSpec::Str(t1), KeyValueSpec::Str(t2));
-    lemma_single_component_monotone(KeyValueSpec::Bytes(t1), KeyValueSpec::Bytes(t2));
-    lemma_single_component_monotone(KeyValueSpec::Float(f1), KeyValueSpec::Float(f2));
-    lemma_single_component_monotone(KeyValueSpec::Decimal(d1), KeyValueSpec::Decimal(d2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Int(i1), KeyValueSpec::Int(i2));
+    lemma_encode_component_strictly_monotone(
+        KeyValueSpec::Int(j1 as i64),
+        KeyValueSpec::Int(j2 as i64),
+    );
+    lemma_encode_component_strictly_monotone(
+        KeyValueSpec::Int(s1 as i64),
+        KeyValueSpec::Int(s2 as i64),
+    );
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Bool(b1), KeyValueSpec::Bool(b2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Str(t1), KeyValueSpec::Str(t2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Bytes(t1), KeyValueSpec::Bytes(t2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Float(f1), KeyValueSpec::Float(f2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Decimal(d1), KeyValueSpec::Decimal(d2));
     if d1 != d2 {
         lemma_canonical_decimal_unique_rational(d1, d2);
     }
     lemma_float_sort_key_matches_extended_real(f1, f2);
+}
+
+/// Helper relating equal-length hex segments joined by `-` to raw byte segment concatenation.
+proof fn lemma_hex_hyphen_step(a_head: Seq<u8>, a_tail: Seq<u8>, s1: Seq<u8>, b_head: Seq<u8>, b_tail: Seq<u8>, s2: Seq<u8>)
+    requires
+        a_head.len() == b_head.len(),
+        bytes_lt(a_tail, b_tail) <==> bytes_lt(s1, s2),
+        (a_tail == b_tail) <==> (s1 == s2),
+    ensures
+        bytes_lt(a_head + a_tail, b_head + b_tail)
+            <==> bytes_lt(bytes_to_hex(a_head) + seq![b'-'] + s1, bytes_to_hex(b_head) + seq![b'-'] + s2),
+        ((a_head + a_tail) == (b_head + b_tail))
+            <==> ((bytes_to_hex(a_head) + seq![b'-'] + s1) == (bytes_to_hex(b_head) + seq![b'-'] + s2)),
+{
+    let h = seq![b'-'];
+    lemma_bytes_to_hex_monotone(a_head, b_head);
+    lemma_bytes_lt_irreflexive(h);
+    lemma_bytes_equal_len_concat_iff(a_head, a_tail, b_head, b_tail);
+    lemma_bytes_equal_len_concat_iff(bytes_to_hex(a_head), h, bytes_to_hex(b_head), h);
+    lemma_bytes_equal_len_concat_iff(bytes_to_hex(a_head) + h, s1, bytes_to_hex(b_head) + h, s2);
 }
 
 /// Helper proving `uuid_to_hex36` preserves order and is injective on 16-byte UUIDs.
@@ -456,47 +451,34 @@ proof fn lemma_uuid_to_hex36_monotone(u1: Seq<u8>, u2: Seq<u8>)
         (uuid_to_hex36(u1) == uuid_to_hex36(u2)) <==> (u1 == u2),
         bytes_lt(u1, u2) <==> bytes_lt(uuid_to_hex36(u1), uuid_to_hex36(u2)),
 {
-    let a0 = u1.subrange(0, 4);
-    let a1 = u1.subrange(4, 6);
-    let a2 = u1.subrange(6, 8);
-    let a3 = u1.subrange(8, 10);
-    let a4 = u1.subrange(10, 16);
-    let b0 = u2.subrange(0, 4);
-    let b1 = u2.subrange(4, 6);
-    let b2 = u2.subrange(6, 8);
-    let b3 = u2.subrange(8, 10);
-    let b4 = u2.subrange(10, 16);
+    let (a0, a1, a2, a3, a4) = (
+        u1.subrange(0, 4),
+        u1.subrange(4, 6),
+        u1.subrange(6, 8),
+        u1.subrange(8, 10),
+        u1.subrange(10, 16),
+    );
+    let (b0, b1, b2, b3, b4) = (
+        u2.subrange(0, 4),
+        u2.subrange(4, 6),
+        u2.subrange(6, 8),
+        u2.subrange(8, 10),
+        u2.subrange(10, 16),
+    );
+    let h = seq![b'-'];
+    lemma_bytes_to_hex_monotone(a4, b4);
+    let (s1_4, s2_4) = (bytes_to_hex(a4), bytes_to_hex(b4));
+    let (s1_3, s2_3) = (bytes_to_hex(a3) + h + s1_4, bytes_to_hex(b3) + h + s2_4);
+    let (s1_2, s2_2) = (bytes_to_hex(a2) + h + s1_3, bytes_to_hex(b2) + h + s2_3);
+    let (s1_1, s2_1) = (bytes_to_hex(a1) + h + s1_2, bytes_to_hex(b1) + h + s2_2);
+    lemma_hex_hyphen_step(a3, a4, s1_4, b3, b4, s2_4);
+    lemma_hex_hyphen_step(a2, a3 + a4, s1_3, b2, b3 + b4, s2_3);
+    lemma_hex_hyphen_step(a1, a2 + (a3 + a4), s1_2, b1, b2 + (b3 + b4), s2_2);
+    lemma_hex_hyphen_step(a0, a1 + (a2 + (a3 + a4)), s1_1, b0, b1 + (b2 + (b3 + b4)), s2_1);
     assert(u1 =~= a0 + (a1 + (a2 + (a3 + a4))));
     assert(u2 =~= b0 + (b1 + (b2 + (b3 + b4))));
-    lemma_bytes_to_hex_monotone(a0, b0);
-    lemma_bytes_to_hex_monotone(a1, b1);
-    lemma_bytes_to_hex_monotone(a2, b2);
-    lemma_bytes_to_hex_monotone(a3, b3);
-    lemma_bytes_to_hex_monotone(a4, b4);
-    let h = seq![b'-'];
-    lemma_bytes_lt_equal_len_concat(a3, a4, b3, b4);
-    lemma_bytes_lt_equal_len_concat(a2, a3 + a4, b2, b3 + b4);
-    lemma_bytes_lt_equal_len_concat(a1, a2 + (a3 + a4), b1, b2 + (b3 + b4));
-    lemma_bytes_lt_equal_len_concat(a0, a1 + (a2 + (a3 + a4)), b0, b1 + (b2 + (b3 + b4)));
-    let s1_4 = bytes_to_hex(a4);
-    let s2_4 = bytes_to_hex(b4);
-    let s1_3 = bytes_to_hex(a3) + h + s1_4;
-    let s2_3 = bytes_to_hex(b3) + h + s2_4;
-    let s1_2 = bytes_to_hex(a2) + h + s1_3;
-    let s2_2 = bytes_to_hex(b2) + h + s2_3;
-    let s1_1 = bytes_to_hex(a1) + h + s1_2;
-    let s2_1 = bytes_to_hex(b1) + h + s2_2;
     assert(uuid_to_hex36(u1) =~= bytes_to_hex(a0) + h + s1_1);
     assert(uuid_to_hex36(u2) =~= bytes_to_hex(b0) + h + s2_1);
-    lemma_bytes_lt_irreflexive(h);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a3) + h, s1_4, bytes_to_hex(b3) + h, s2_4);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a3), h, bytes_to_hex(b3), h);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a2) + h, s1_3, bytes_to_hex(b2) + h, s2_3);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a2), h, bytes_to_hex(b2), h);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a1) + h, s1_2, bytes_to_hex(b1) + h, s2_2);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a1), h, bytes_to_hex(b1), h);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a0) + h, s1_1, bytes_to_hex(b0) + h, s2_1);
-    lemma_bytes_lt_equal_len_concat(bytes_to_hex(a0), h, bytes_to_hex(b0), h);
 }
 
 /// Both SQL UUID embeddings (16-byte Bytes per spec 07 and 36-char lowercase Str per spec 16) are injective and order-preserving.
@@ -518,8 +500,8 @@ pub proof fn lemma_sql_uuid_embeddings_injective_and_ordered(u1: Seq<u8>, u2: Se
         ),
 {
     lemma_uuid_to_hex36_monotone(u1, u2);
-    lemma_single_component_monotone(KeyValueSpec::Bytes(u1), KeyValueSpec::Bytes(u2));
-    lemma_single_component_monotone(
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Bytes(u1), KeyValueSpec::Bytes(u2));
+    lemma_encode_component_strictly_monotone(
         KeyValueSpec::Str(uuid_to_hex36(u1)),
         KeyValueSpec::Str(uuid_to_hex36(u2)),
     );
@@ -539,13 +521,19 @@ pub proof fn lemma_sql_interval_embedding_injective(a: SqlInterval, b: SqlInterv
             assert(ea[0] == eb[0] && ea[1] == eb[1] && ea[2] == eb[2]);
         }
     }
-    reveal_with_fuel(bytes_lt, 2);
     let k0 = seq![b'd', b'a', b'y', b's'];
     let k1 = seq![b'm', b'i', b'c', b'r', b'o', b's'];
     let k2 = seq![b'm', b'o', b'n', b't', b'h', b's'];
     assert(bytes_lt(k0, k1));
     assert(bytes_lt(k0, k2));
-    assert(k1.subrange(1, 6)[0] == b'i' && k2.subrange(1, 6)[0] == b'o');
+    assert(k1 =~= seq![b'm'] + seq![b'i', b'c', b'r', b'o', b's']);
+    assert(k2 =~= seq![b'm'] + seq![b'o', b'n', b't', b'h', b's']);
+    lemma_bytes_equal_len_concat_iff(
+        seq![b'm'],
+        seq![b'i', b'c', b'r', b'o', b's'],
+        seq![b'm'],
+        seq![b'o', b'n', b't', b'h', b's'],
+    );
     assert(bytes_lt(k1, k2));
 }
 
@@ -822,37 +810,13 @@ pub proof fn lemma_spec21_dynamodb_embedding_injective(a: DdbValue, b: DdbValue)
             }
             assert(xs =~= ys);
         }
-        (DdbValue::SS(xs), DdbValue::NS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::SS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::NS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Str(xs[0]) && sy[0] == ValueWithSet::Decimal(key_decimal_to_decimal(ys[0])));
+        _ => {
+            if let (ValueWithSet::Set(sx), ValueWithSet::Set(sy)) =
+                (embed_ddb_spec21(a), embed_ddb_spec21(b))
+            {
+                assert(sx[0] == sy[0]);
+            }
         }
-        (DdbValue::SS(xs), DdbValue::BS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::SS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::BS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Str(xs[0]) && sy[0] == ValueWithSet::Bytes(ys[0]));
-        }
-        (DdbValue::NS(xs), DdbValue::SS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::NS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::SS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Decimal(key_decimal_to_decimal(xs[0])) && sy[0] == ValueWithSet::Str(ys[0]));
-        }
-        (DdbValue::NS(xs), DdbValue::BS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::NS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::BS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Decimal(key_decimal_to_decimal(xs[0])) && sy[0] == ValueWithSet::Bytes(ys[0]));
-        }
-        (DdbValue::BS(xs), DdbValue::SS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::BS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::SS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Bytes(xs[0]) && sy[0] == ValueWithSet::Str(ys[0]));
-        }
-        (DdbValue::BS(xs), DdbValue::NS(ys)) => {
-            let sx = match embed_ddb_spec21(DdbValue::BS(xs)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            let sy = match embed_ddb_spec21(DdbValue::NS(ys)) { ValueWithSet::Set(s) => s, _ => Seq::empty() };
-            assert(sx[0] == ValueWithSet::Bytes(xs[0]) && sy[0] == ValueWithSet::Decimal(key_decimal_to_decimal(ys[0])));
-        }
-        _ => {}
     }
 }
 
@@ -895,9 +859,9 @@ pub proof fn lemma_dynamodb_key_types_injective_and_ordered(
             encode_component_spec(KeyValueSpec::Bytes(b2)),
         ),
 {
-    lemma_single_component_monotone(KeyValueSpec::Str(s1), KeyValueSpec::Str(s2));
-    lemma_single_component_monotone(KeyValueSpec::Decimal(n1), KeyValueSpec::Decimal(n2));
-    lemma_single_component_monotone(KeyValueSpec::Bytes(b1), KeyValueSpec::Bytes(b2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Str(s1), KeyValueSpec::Str(s2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Decimal(n1), KeyValueSpec::Decimal(n2));
+    lemma_encode_component_strictly_monotone(KeyValueSpec::Bytes(b1), KeyValueSpec::Bytes(b2));
     if n1 != n2 {
         lemma_canonical_decimal_unique_rational(n1, n2);
     }
@@ -988,7 +952,6 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
         // User metadata map embedding is injective.
         (embed_s3_metadata(m1) == embed_s3_metadata(m2)) <==> (m1 == m2),
 {
-    reveal_with_fuel(tuple_lt, 3);
     lemma_bytes_lt_irreflexive(k1);
     lemma_bytes_lt_irreflexive(oid1);
     lemma_bytes_lt_irreflexive(u1);
@@ -996,28 +959,28 @@ pub proof fn lemma_s3_embeddings_injective_and_ordered(
     let ov2 = embed_s3_object_version_key(k2, seq2);
     assert(tuple_valid(ov1) && tuple_valid(ov2));
     lemma_encode_tuple_strictly_monotone(ov1, ov2);
-    assert(ov1.subrange(1, 2) =~= seq![KeyValueSpec::Int(seq1)]);
-    assert(ov2.subrange(1, 2) =~= seq![KeyValueSpec::Int(seq2)]);
-    assert(ov1.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(ov2.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    lemma_tuple_lt_2(ov1[0], ov1[1], ov2[0], ov2[1]);
+    if ov1 == ov2 {
+        assert(ov1[0] == ov2[0] && ov1[1] == ov2[1]);
+    }
 
     let pk1 = embed_s3_part_key(oid1, p1);
     let pk2 = embed_s3_part_key(oid2, p2);
     assert(tuple_valid(pk1) && tuple_valid(pk2));
     lemma_encode_tuple_strictly_monotone(pk1, pk2);
-    assert(pk1.subrange(1, 2) =~= seq![KeyValueSpec::Int(p1)]);
-    assert(pk2.subrange(1, 2) =~= seq![KeyValueSpec::Int(p2)]);
-    assert(pk1.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(pk2.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    lemma_tuple_lt_2(pk1[0], pk1[1], pk2[0], pk2[1]);
+    if pk1 == pk2 {
+        assert(pk1[0] == pk2[0] && pk1[1] == pk2[1]);
+    }
 
     let uk1 = embed_s3_upload_key(k1, u1);
     let uk2 = embed_s3_upload_key(k2, u2);
     assert(tuple_valid(uk1) && tuple_valid(uk2));
     lemma_encode_tuple_strictly_monotone(uk1, uk2);
-    assert(uk1.subrange(1, 2) =~= seq![KeyValueSpec::Str(u1)]);
-    assert(uk2.subrange(1, 2) =~= seq![KeyValueSpec::Str(u2)]);
-    assert(uk1.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    assert(uk2.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
+    lemma_tuple_lt_2(uk1[0], uk1[1], uk2[0], uk2[1]);
+    if uk1 == uk2 {
+        assert(uk1[0] == uk2[0] && uk1[1] == uk2[1]);
+    }
 
     if embed_s3_metadata(m1) == embed_s3_metadata(m2) {
         lemma_embed_s3_metadata_injective(m1, m2);
@@ -1468,39 +1431,24 @@ pub proof fn lemma_mongodb_key_encoding_injective_and_ordered(a: BsonScalarKey, 
             encode_tuple_spec(embed_bson_key_tuple(b)),
         ),
 {
-    reveal_with_fuel(tuple_lt, 5);
     let ta = embed_bson_key_tuple(a);
     let tb = embed_bson_key_tuple(b);
     assert(tuple_valid(ta) && tuple_valid(tb));
     lemma_encode_tuple_strictly_monotone(ta, tb);
     lemma_encode_tuple_injective(ta, tb);
-    if ta.len() == tb.len() && ta.len() == 1 {
-        assert(ta.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-        assert(tb.subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    }
-    if ta.len() == tb.len() && ta.len() >= 2 {
-        assert(ta.subrange(1, ta.len() as int)[0] == ta[1]);
-        assert(tb.subrange(1, tb.len() as int)[0] == tb[1]);
-    }
-    if ta.len() == tb.len() && ta.len() == 2 {
-        assert(ta.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-        assert(tb.subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    }
-    if ta.len() == tb.len() && ta.len() >= 3 {
-        assert(ta.subrange(1, ta.len() as int).subrange(1, (ta.len() - 1) as int)[0] == ta[2]);
-        assert(tb.subrange(1, tb.len() as int).subrange(1, (tb.len() - 1) as int)[0] == tb[2]);
-    }
-    if ta.len() == tb.len() && ta.len() == 3 {
-        assert(ta.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-        assert(tb.subrange(1, 3).subrange(1, 2).subrange(1, 1) =~= Seq::<KeyValueSpec>::empty());
-    }
-    if ta.len() == tb.len() && ta.len() == 4 {
-        assert(ta.subrange(1, 4).subrange(1, 3).subrange(1, 2)[0] == ta[3]);
-        assert(tb.subrange(1, 4).subrange(1, 3).subrange(1, 2)[0] == tb[3]);
-        assert(ta.subrange(1, 4).subrange(1, 3).subrange(1, 2).subrange(1, 1)
-            =~= Seq::<KeyValueSpec>::empty());
-        assert(tb.subrange(1, 4).subrange(1, 3).subrange(1, 2).subrange(1, 1)
-            =~= Seq::<KeyValueSpec>::empty());
+    if ta.len() == tb.len() {
+        if ta.len() == 1 {
+            lemma_tuple_lt_1(ta[0], tb[0]);
+        } else if ta.len() == 2 {
+            lemma_tuple_lt_2(ta[0], ta[1], tb[0], tb[1]);
+        } else if ta.len() == 3 {
+            lemma_tuple_lt_3(ta[0], ta[1], ta[2], tb[0], tb[1], tb[2]);
+            lemma_tuple_lt_2(ta[1], ta[2], tb[1], tb[2]);
+        } else if ta.len() == 4 {
+            lemma_tuple_lt_4(ta[0], ta[1], ta[2], ta[3], tb[0], tb[1], tb[2], tb[3]);
+            lemma_tuple_lt_3(ta[1], ta[2], ta[3], tb[1], tb[2], tb[3]);
+            lemma_tuple_lt_2(ta[2], ta[3], tb[2], tb[3]);
+        }
     }
     match (a, b) {
         (BsonScalarKey::FiniteNum(x), BsonScalarKey::FiniteNum(y)) => {
