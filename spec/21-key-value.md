@@ -62,7 +62,7 @@ ones before it.
 Empty sets or input sets with duplicate elements (after `N` normalization)
 return `ValidationException`, and a `DELETE` update removing the last element
 deletes the attribute. Empty `S` and `B` values are allowed in
-non-key attributes and refused in primary and index key attributes with
+non-key attributes and refused in primary, LSI and GSI key attributes with
 `ValidationException`. Out-of-range numbers, `NaN`, infinities and malformed
 input return `ValidationException`.
 
@@ -81,15 +81,18 @@ input return `ValidationException`.
 - **Key-value reading `table` and `documents`.** A SQL `table` with one or two
   primary key columns of catalog type `text`, `uuid`, `int`, `decimal` or
   `bytes` maps present columns by `name`: `text` to `S`, `int`, `decimal` and
-  finite `float` in range to `N`, `bool` to `BOOL`, `bytes` and `uuid` (16
-  bytes) to `B`, `timestamp`, `date` and `time` to `N`, `interval` to `M`,
-  `json` to its matching DynamoDB value and `list<T>` to `L` with `NULL` for
-  SQL `NULL` elements. SQL `NULL` columns are absent. Key lookups encode keys
-  by the column's catalog type (`int` tag `01`, `decimal` tag `06`, `text` tag
-  `02`, `bytes` and `uuid` tag `04`), hitting SQL's exact row keys. Any other
-  `table` key shape, a `documents` dataset without fixed `S`/`N`/`B` keys or
-  holding a top-level `List`, non-finite or out-of-range `Float` or
-  over-precision or out-of-range `Decimal` returns `ValidationException`.
+  finite `float` within `N`'s precision and range to `N`, `bool` to `BOOL`,
+  `bytes` and `uuid` (16 bytes) to `B`, `timestamp`, `date` and `time` to `N`,
+  `interval` to `M`, `json` to its matching DynamoDB value and `list<T>` to `L`
+  with `NULL` for SQL `NULL` elements. SQL `NULL` columns are absent. Key
+  lookups encode keys by the column's catalog type (`int` tag `01`, `decimal`
+  tag `06`, `text` tag `02`, `bytes` and `uuid` tag `04`), hitting SQL's exact
+  row keys. On a foreign `int` key column, a non-integer or out-of-`i64` `N`
+  key matches no row on equality, and a `Query` sort-key bound narrows to the
+  matching `i64` range. Any other `table` key shape, a `documents` dataset
+  without fixed `S`/`N`/`B` keys or holding a top-level `List`, an empty `S`
+  or `B` key, or a non-finite, over-precision or out-of-range `Float` or
+  `Decimal` returns `ValidationException`.
 - **Shared dataset-write path.** Every insert, update or delete lowers through
   the shared dataset-write path
   ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
@@ -104,11 +107,12 @@ input return `ValidationException`.
   `Float` and `Decimal` value in the item to canonical DynamoDB `Decimal`
   within `N`'s precision and range, refusing non-finite, over-precision or
   out-of-range numbers and empty or duplicate `Set`s. It enforces the dataset's
-  required primary key and present index key scalar types, non-empty `S`/`B`
-  keys, 1,280-byte encoded key cap and 400 KiB item limit, and maintains its
-  sparse LSI, GSI and TTL index entries. `DeleteTable`, `UpdateTable` and
-  `UpdateTimeToLive` refuse datasets whose `kind` is not `"kv"` with
-  `ValidationException`. A raw key-value write overlapping the catalog or any
+  required primary key and present LSI and GSI key scalar types, non-empty
+  `S`/`B` keys, 1,280-byte encoded key cap and 400 KiB item limit, and
+  maintains its sparse LSI, GSI and TTL index entries (leaving non-qualifying
+  TTL attributes unindexed without rejecting the write). `DeleteTable`,
+  `UpdateTable` and `UpdateTimeToLive` refuse datasets whose `kind` is not
+  `"kv"` with `ValidationException`. A raw key-value write overlapping the catalog or any
   dataset prefix is refused.
 
 ## Operations
@@ -118,16 +122,17 @@ Tables resolve through the tenant catalog at
 with the tenant
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)). A table's
 description at `t/<tenant>/d/<id>` (`(tenant, 2, id)`) sets `kind: "kv"`,
-`primary_key` to `[pk]` or `[pk, sk]`, `columns` to the typed primary and index
-key attributes (`text`, `decimal` or `bytes`), `indexes` to every LSI, GSI and
-TTL index, and `dialect` to key roles, index projections, TTL settings and
-stream settings. Each item stores whole as a core `Map` at
+`primary_key` to `[pk]` or `[pk, sk]`, `columns` to the typed primary, LSI
+and GSI key attributes (`text`, `decimal` or `bytes`), `indexes` to every
+LSI, GSI and TTL index, and `dialect` to key roles, index projections, TTL
+settings and stream settings. Each item stores whole as a core `Map` at
 `t/<tenant>/d/<id>/r/<pk>` or `t/<tenant>/d/<id>/r/<pk>/<sk>` (tuple
 `(tenant, 2, id, 0, pk[, sk])`). Each LSI and GSI entry stores at
 `t/<tenant>/d/<id>/i/<index_id>/<idx_pk>/[<idx_sk>/]<base_pk>[/<base_sk>]`
-(tuple `(tenant, 2, id, index_id, ...)` with `index_id >= 1`) with a core `Map`
-of projected non-key attributes. Tags `02`, `06` and `04` match DynamoDB
-sort-key order for `S`, `N` and `B`.
+(tuple `(tenant, 2, id, index_id, ...)` with `index_id = 1` reserved for
+TTL-delete markers and LSI, GSI and TTL indexes allocated from `index_id >= 2`)
+with a core `Map` of projected non-key attributes. Tags `02`, `06` and `04`
+match DynamoDB sort-key order for `S`, `N` and `B`.
 
 Every writing operation on an existing table lowers through the shared
 dataset-write path
@@ -166,14 +171,15 @@ evaluates `UpdateExpression` in its logical level, so no operation uses
 A write whose `ConditionExpression` fails at its snapshot writes nothing and
 returns `ConditionalCheckFailedException` (or `TransactionCanceledException`),
 carrying the item read when `ReturnValuesOnConditionCheckFailure: ALL_OLD` is
-set. Secondary indexes are sparse: an item projects into an index only when
+set. Secondary indexes are sparse: an item projects into an LSI or GSI only when
 every key attribute of that index is present with its declared scalar type,
 non-empty `S`/`B` bytes and an encoded index tuple of at most 1,280 bytes.
-Foreground writes reject a resulting item that violates any declared index's
-key type, non-emptiness or 1,280-byte tuple cap (`ValidationException`, or
-`TransactionCanceledException` `ValidationError` in `TransactWriteItems`).
+Foreground writes reject a resulting item that violates any declared LSI or
+GSI key's type, non-emptiness or 1,280-byte tuple cap (`ValidationException`,
+or `TransactionCanceledException` `ValidationError` in `TransactWriteItems`).
 Deletes and overwrites treat pre-existing violating items as having no prior
-entry in that index. Online GSI creation in `UpdateTable` and TTL index
+entry in that index. TTL indexes never reject a write for a non-qualifying
+TTL attribute and simply omit the TTL index entry. Online GSI creation in `UpdateTable` and TTL index
 creation in `UpdateTimeToLive` follow
 [11-indexes-schema.md](11-indexes-schema.md#online-backfill), skipping
 pre-existing items that do not qualify for the index. They fence foreground
@@ -186,13 +192,13 @@ with elided index tombstones
 | Outcome | DynamoDB error | HTTP |
 |---|---|---|
 | Single-item `ConditionExpression` fails | `ConditionalCheckFailedException` | 400 |
-| `TransactWriteItems` fails a condition, an action's item-level validation against the stored item (path or type mismatch, update over 400 KiB or index-key violation) or retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
+| `TransactWriteItems` fails a condition, an action's item-level validation against the stored item (path or type mismatch, update over 400 KiB or LSI or GSI key violation) or retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
 | Single-item write loses serialization retries at deadline | `TransactionConflictException` | 400 |
 | Concurrent request with the same `ClientRequestToken` is in flight | `TransactionInProgressException` | 400 |
 | Repeated `ClientRequestToken` carries different parameters | `IdempotentParameterMismatchException` | 400 |
 | Table or stream does not exist, or `UpdateTable` deletes a missing GSI | `ResourceNotFoundException` | 400 |
 | `CreateTable` names a taken table, or a table transition is active | `ResourceInUseException` | 400 |
-| Invalid expression, type, key, unknown `IndexName` on `Query` or `Scan`, duplicate batch or `TransactWriteItems` key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
+| Invalid expression, type, key, unknown or non-`Readable` `IndexName` on `Query` or `Scan`, duplicate batch or `TransactWriteItems` key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
 | Operation outside the core | `UnknownOperationException` | 400 |
 | Transaction exceeds one log entry before intents land | `LimitExceededException` | 400 |
 | Stream position fell below retention | `TrimmedDataAccessException` | 400 |
@@ -227,9 +233,12 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   cap apply before `FilterExpression`. `LastEvaluatedKey` carries the base
   primary key plus the index key on an index scan.
 - **TTL.** Enabling TTL in `UpdateTimeToLive` creates and backfills
-  `t/<tenant>/d/<id>/i/<ttl_index_id>/<ttl_seconds>/<base_pk>[/<base_sk>]`
-  (with `<ttl_seconds>` set to `ceil(ttl)` as `Int` epoch seconds, tag `01`)
-  through the fenced online backfill lifecycle of
+  `t/<tenant>/d/<id>/i/<ttl_index_id>/<ttl_seconds>/<base_key_sha256>`
+  (with `<ttl_seconds>` set to `ceil(ttl)` as `Int` epoch seconds, tag `01`,
+  `<base_key_sha256>` the 32-byte SHA-256 of the encoded `<base_pk>[/<base_sk>]`
+  tuple under tag `04`, and the entry value holding the primary key `Map`, so
+  TTL index keys never exceed the storage user-key cap) through the fenced
+  online backfill lifecycle of
   [11-indexes-schema.md](11-indexes-schema.md#online-backfill). The TTL index
   indexes pre-existing and newly written items whose TTL attribute is a
   `Decimal` `N` with `0 <= ttl` and `ceil(ttl) <= i64::MAX` (larger future `N`
@@ -237,13 +246,15 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   entry). Disabling TTL removes the TTL index from the description and
   range-deletes `t/<tenant>/d/<id>/i/<ttl_index_id>/`. Enabling when already
   enabled or disabling when already disabled returns `ValidationException`.
-  Once the TTL index is `Readable`, a sweeper scans entries above the 5-year
-  past cutoff with `ttl_seconds <= floor((now().earliest - 1) / 1_000_000)` and
-  deletes each item still within 5 years of `now()` in a transaction comparing
-  the catalog entry, table description and row key at the versions read.
-  Concurrent updates or TTL disables therefore cancel the sweep, and bounded
-  time ([02-timestamps.md](02-timestamps.md#provider-contract)) never deletes
-  an item early. Reads see expired items until the sweeper commits their delete.
+  Once the TTL index is `Readable`, a sweeper scans entries from the 5-year
+  past cutoff at `now().latest` through
+  `ttl_seconds <= floor((now().earliest - 1) / 1_000_000)` and deletes each
+  item whose TTL attribute is still within 5 years of `now().latest` in a
+  transaction comparing the catalog entry, table description and row key at the
+  versions read. Concurrent updates or TTL disables therefore cancel the sweep,
+  and bounded time ([02-timestamps.md](02-timestamps.md#provider-contract))
+  never deletes an item early or past the 5-year cutoff. Reads see expired
+  items until the sweeper commits their delete.
 - **Streams.** Enabling a stream in `CreateTable` or `UpdateTable` creates a
   stream descriptor bounded below by its enable revision and attaches a BasisDB
   change feed ([01-mvcc.md](01-mvcc.md#change-streams)) to
@@ -251,26 +262,30 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   disabling when no stream is enabled returns `ValidationException`. A rolling
   24-hour protected-timestamp window
   ([01-mvcc.md](01-mvcc.md#garbage-collection)) covers both
-  `t/<tenant>/d/<id>/r/` and the reserved TTL-marker index prefix while any
-  stream on the dataset is `ENABLED` or within its 24-hour `DISABLED` window.
-  Each range covering `t/<tenant>/d/<id>/r/` is one shard. A split closes the
-  parent shard and opens two child shards naming `ParentShardId`, and ranges
-  covering `t/<tenant>/d/<id>/r/` do not merge while any `ENABLED` or unexpired
-  `DISABLED` stream exists so every child shard has at most one parent.
-  Sequence numbers encode `(revision, key_ordinal)` in fixed-width decimal (21
-  to 40 digits). `INSERT`, `MODIFY` and `REMOVE` records read the version at
-  `revision` and the prior visible version below `revision` per
+  `t/<tenant>/d/<id>/r/` and the reserved TTL-marker index prefix (`index_id =
+  1`), holding `watermark` strictly below every retained stream revision so
+  reading the prior visible version at `revision - 1` never hits `Compacted`,
+  while any stream on the dataset is `ENABLED` or within its 24-hour `DISABLED`
+  window. Each range covering `t/<tenant>/d/<id>/r/` is one shard. A split
+  closes the parent shard and opens two child shards naming `ParentShardId`,
+  and ranges covering `t/<tenant>/d/<id>/r/` do not merge while any `ENABLED`
+  or unexpired `DISABLED` stream exists so every child shard has at most one
+  parent. Sequence numbers encode `(revision, key_ordinal)` in fixed-width
+  decimal (21 to 40 digits). `INSERT`, `MODIFY` and `REMOVE` records read the
+  version at `revision` and the prior visible version below `revision` per
   `StreamViewType` within the stream descriptor's `[start_revision,
   end_revision]` bounds, omitting no-op versions, tombstones with no prior
   visible item and `DeleteTable` range-delete events. When a stream is active,
-  each TTL sweeper delete writes a marker key `<base_pk>[/<base_sk>]` under the
-  reserved TTL-marker index id in the same transaction (pruned past 24 hours).
-  The stream reader checks whether that marker's `mod_version` at `revision`
-  equals `revision`, so the TTL service `userIdentity` attaches only to sweeper
-  deletes for the full 24-hour window. Disabling a stream in `UpdateTable` sets
-  its `end_revision`, closes its open shards and retains its descriptor in
-  `DISABLED` status for 24 hours without blocking a later `UpdateTable` from
-  enabling a new stream descriptor at a higher `start_revision`. `DeleteTable`
+  each TTL sweeper delete writes a marker key `<base_pk>[/<base_sk>]` under
+  reserved `index_id = 1` (same 2-byte `Int` encoding as row prefix `0`, so
+  marker keys match their base row key length) in the same transaction (pruned
+  past 24 hours). The stream reader checks whether that marker's `mod_version`
+  at `revision` equals `revision`, so the TTL service `userIdentity` attaches
+  only to sweeper deletes for the full 24-hour window. Disabling a stream in
+  `UpdateTable` sets its `end_revision`, closes its open shards and retains its
+  descriptor in `DISABLED` status for 24 hours without blocking a later
+  `UpdateTable` from enabling a new stream descriptor at a higher
+  `start_revision`. `DeleteTable`
   transitions any active stream to `DISABLED` at the delete revision,
   range-deletes rows and non-marker indexes, and emits a `delete-range` event
   on `t/<tenant>/d/<id>/r/` that closes its open shards at that revision without
