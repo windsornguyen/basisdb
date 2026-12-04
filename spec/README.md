@@ -110,6 +110,7 @@ correctness contract.
 | [19-objects.md](19-objects.md) | Full S3 object API levels, types, operations, conditional requests, GetPart, tagging, multipart uploads and versioning |
 | [19-objects.md](19-objects.md) | S3-compatible object levels, types, operations, multipart uploads and versioning |
 | [20-analytics.md](20-analytics.md) | ClickHouse-modeled analytical SQL over columnar projections, insert-only ingest and snapshot consistency |
+| [22-vectors.md](22-vectors.md) | Vector types, distance operators, exact and HNSW search, freshness gating, pgvector-compatible SQL and native API |
 
 ## Performance Claims
 
