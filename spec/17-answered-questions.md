@@ -28,7 +28,7 @@ the question a reader should ask and its answer.
 | Generation | A version number on a shape, and a request carrying an older one is refused | [06-sharding-partitioning.md](06-sharding-partitioning.md#range-directory) |
 | Change feed | Every committed change to a key range since a revision, in order | [01-mvcc.md](01-mvcc.md#change-streams) |
 | Envelope key | Each file has its own data key, wrapped by a key-encryption key | [14-storage.md](14-storage.md#encryption-at-rest) |
-| Lease | A record with an expiry timestamp, renewed by its holder through one log and expired through that log once real time, as bounded clocks prove it, passes the expiry | [02-timestamps.md](02-timestamps.md), [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing) |
+| Lease | A record with an expiry timestamp, renewed by its holder through one log and expired through that log once real time, as bounded clocks prove it, passes the expiry | [01-mvcc.md](01-mvcc.md#garbage-collection), [02-timestamps.md](02-timestamps.md), [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing) |
 
 ## How does a range split, move or merge?
 
@@ -180,12 +180,13 @@ Erasing a tenant takes four steps:
    to truncate.
 4. Destroy the tenant's key.
 
-Every file and backup sealed under the tenant's key, including any backup
-taken after step 2, becomes unreadable at once. Copies made before step 2,
-such as backups taken while the tenant shared a range and pre-split shared
-files still named by neighbor ranges, are sealed under the cluster's key.
-Neighbor ranges drop those shared files when they compact, and those earlier
-backups become unreadable only when backup retention deletes them.
+Every file and manifest sealed under the tenant's key, including the tenant's
+ranges in any backup taken after step 2, becomes unreadable at once.
+Pre-split shared files are sealed under the cluster's key, and neighbor
+ranges still name them until compaction replaces those files. Any backup
+taken before step 2, or while another range still names those files, pins
+them and keeps that pre-split data readable under the cluster's key until
+backup retention deletes the backup.
 
 *Why not a key per record?* Wrapping a key per record costs a lookup and a
 tag on every value. A key per range costs one wrap per file, and isolating a
