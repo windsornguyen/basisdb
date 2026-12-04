@@ -34,7 +34,7 @@ A failed call returns a non-200 status and a Connect error body:
 | `not_found` | 404 | The key does not exist. |
 | `aborted` | 409 | The request lost a race with another request or a leader change. |
 | `resource_exhausted` | 429 | A limit was reached, such as the value size or the proposal queue. |
-| `unavailable` | 503 | The node could not commit or confirm in time. The outcome of a write is unknown. |
+| `unavailable` | 503 | The node could not commit or confirm in time, or a disk error stopped it. The outcome of a write is unknown. |
 | `internal` | 500 | A bug. Report it with the node's log. |
 
 ### Tokens

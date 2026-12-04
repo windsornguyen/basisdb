@@ -128,14 +128,14 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     driver.abort();
 }
 
-/// A write whose WAL sync fails cannot be acknowledged, and a restart keeps earlier writes.
+/// A write whose WAL sync fails is refused as unavailable, and a restart keeps earlier writes.
 /// A single replica witnesses this by acknowledging one put before the next sync returns EIO.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_wal_sync_failure_preserves_acknowledged_writes() -> Result<()> {
     assert_wal_failure_preserves_acknowledged_write(WalFault::Sync, Errno::IO).await
 }
 
-/// A disk that fills during append cannot acknowledge the write or lose a previously synced put.
+/// A disk that fills during append refuses the write as unavailable and keeps every synced put.
 /// A single replica witnesses this by acknowledging one put before the next append returns ENOSPC.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invariant_wal_disk_full_preserves_acknowledged_writes() -> Result<()> {
@@ -158,7 +158,7 @@ async fn assert_wal_failure_preserves_acknowledged_write(
     faults.send(fault(WalError::Io { path: runtime.config().raft_dir(), source: errno.into() }))?;
     let pending = TxnRequest { success: vec![put(b"pending", b"second")], ..Default::default() };
     let error = api.txn_apply(pending).await.expect_err("a WAL failure cannot acknowledge a put");
-    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(error.code, ErrorCode::Unavailable);
     let stopped = tokio::time::timeout(WAIT_LIMIT, driver).await??;
     assert!(
         matches!(stopped, Err(RuntimeError::Store(StoreError::Wal(WalError::Io { source, .. })))
