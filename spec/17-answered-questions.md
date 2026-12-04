@@ -140,10 +140,12 @@ readable by every later release, since old files outlive the upgrade.
 data keys wrapped by a key in a key management service, and SQLCipher's
 passphrase-derived keys for embedded databases.
 
-Encryption is on by default. Each file has a fresh data key wrapped by a
-key-encryption key from a key file, a passphrase or a key service, and every
-frame is authenticated
-([14-storage.md](14-storage.md#encryption-at-rest)).
+Encryption is on by default. Each file and log segment has a fresh data key
+wrapped by one cluster key-encryption key from a key file, a passphrase or a
+key service, and every frame is authenticated
+([14-storage.md](14-storage.md#encryption-at-rest)). Every wrapped key, frame
+and segment carries a key identifier so per-tenant keys can be added later
+without a format change.
 
 *Is it ready for quantum computers?* Data is sealed with AES-256, which a
 quantum computer weakens at most to the strength of a 128-bit key. RSA and
@@ -159,38 +161,25 @@ and a key service's round trip per data key.
 
 ## How are tenants isolated in storage?
 
-**Falls out** of tenant-first keys, envelope keys and placement. Prior art:
-tenant prefixes in multi-tenant databases, and per-tenant keys.
+**Falls out** for placement, from tenant-first keys and range splits.
+**Direction** for per-tenant keys and tenant erasure. Prior art: tenant
+prefixes in multi-tenant databases, and per-tenant keys.
 
 Every tenant key starts with its tenant
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-catalog)), so a
-tenant's data is contiguous. Small tenants share ranges under the cluster's
-key, and a growing tenant splits into ranges of its own at its tenant
-boundaries ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
-A range that holds one tenant seals every file it writes under that tenant's
-key ([14-storage.md](14-storage.md#encryption-at-rest)).
+tenant's data is contiguous. Small tenants share ranges, and a hot or growing
+tenant splits into ranges of its own at its tenant boundaries
+([06-sharding-partitioning.md](06-sharding-partitioning.md#splits)).
 
-Erasing a tenant takes four steps:
+Per-tenant keys and tenant erasure are a separate design, deferred. Storage
+uses one cluster key-encryption key, and the key identifier on every wrapped
+key, frame and segment is the format hook
+([14-storage.md](14-storage.md#encryption-at-rest)).
 
-1. Split the tenant into ranges of its own at its tenant boundaries.
-2. Compact those ranges so every file they name is sealed under the tenant's
-   key.
-3. Delete the tenant's data and retire its ranges, so no live range, manifest
-   or sweeper needs the key, and wait for the log segments holding its writes
-   to truncate.
-4. Destroy the tenant's key.
-
-Every file and manifest sealed under the tenant's key, including the tenant's
-ranges in any backup taken after step 2, becomes unreadable at once.
-Pre-split shared files are sealed under the cluster's key, and neighbor
-ranges still name them until compaction replaces those files. Any backup
-taken before step 2, or while another range still names those files, pins
-them and keeps that pre-split data readable under the cluster's key until
-backup retention deletes the backup.
-
-*Why not a key per record?* Wrapping a key per record costs a lookup and a
-tag on every value. A key per range costs one wrap per file, and isolating a
-tenant at its boundaries costs at most two splits.
+*Why not give every tenant its own range from the start?* A range per tenant
+keeps thousands of Raft groups alive for idle tenants, burning heartbeats and
+metadata. Sharing ranges keeps small tenants cheap, and splitting at tenant
+boundaries isolates a hot tenant once its size or load warrants it.
 
 ## How does a database branch, and merge back?
 
