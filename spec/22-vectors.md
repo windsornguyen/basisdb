@@ -172,20 +172,23 @@ catalog entry (`t/<tenant>/c/<database>/<schema>/<name>`) and description
 (`t/<tenant>/d/<id>`) at its snapshot and compares both at the versions read.
 When a SQL write resolves an unqualified table name along `search_path`, it
 also compares any earlier absent schema or catalog entries checked during
-resolution. Inside `BEGIN`, every table read records `unchanged since s` over
-the resolved catalog entry, description and any earlier absent `search_path`
-entries it checked. Standalone read-only operations read at one snapshot with
-no compares.
+resolution. A write that reads any other table from a source query, join,
+subquery or foreign-key check compares that table's resolved catalog entry,
+description and earlier absent `search_path` entries the same way, plus
+`unchanged since s` over every key and range it reads. Inside `BEGIN`, every
+table read records `unchanged since s` over the resolved catalog entry,
+description and any earlier absent `search_path` entries it checked. Standalone
+read-only operations read at one snapshot with no compares.
 
 | Operation (SQL / Native) | Class | Compares, besides catalog entry and description | Writes |
 |---|---|---|---|
 | `CREATE TABLE` / `CreateTable` | `Read-dependent write` | Schema entry `t/<tenant>/c/<database>/<schema>` exists at version read, schema catalog range unchanged since `s` and schema table descriptions at versions read (verifying `<name>` is unused by any catalog entry or active index in `<schema>`), `t/<tenant>/next` unchanged (absent included), and any referenced parent table's catalog entry and description at versions read | Catalog entry, incremented `t/<tenant>/next` and description `t/<tenant>/d/<id>` with vector column metadata |
 | `DROP TABLE` / `DropTable` | `Read-dependent write` | Tenant catalog range `[(tenant, 1), (tenant, 2))` unchanged since `s` and every other table's description `t/<tenant>/d/<other_id>` at version read after verifying at `s` that none references `id` | Deletes catalog entry and range-deletes `[(tenant, 2, id), (tenant, 2, id + 1))`. Applying that deletion retires the dataset's per-range HNSW projections in each range's manifest for GC once no active snapshot references them |
-| `INSERT` / `Insert` | `Create` | Each new primary key absent, plus unique-index absence and referenced parent keys when declared | Rows under `t/<tenant>/d/<id>/r/<pk>` and synchronous secondary index entries |
-| `INSERT ... ON CONFLICT DO UPDATE` / `Upsert` | `Read-dependent write` | Each target primary key and conflict-target unique key (and any matched row) at the version read (absent included), each new primary key outside matched keys absent, plus unique-index and foreign-key compares | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
-| `UPDATE` by pinned primary key (primary key unchanged) / `Update` | `Replace` | Each pinned primary key at the version read (absent included), plus unique-index and foreign-key compares | Resulting rows (empty when unmatched) and synchronous secondary index diffs |
-| Primary-key-changing `UPDATE`, or `UPDATE` / `DELETE` by scan | `Read-dependent write` | Matched and index-read rows at versions read (absent included for pinned keys), new primary keys outside matched keys absent, unique-index absence and foreign-key compares, and unchanged since `s` over any scanned row or index ranges | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
-| `DELETE` by pinned primary key / `Delete` | `Delete` | Pinned primary key at version read (absent included), plus child foreign-key range unchanged since `s` when referenced | Deletes row key and synchronous secondary index entries |
+| `INSERT ... VALUES` (no subquery or `ON CONFLICT`) / `Insert` | `Create` | Each new primary key absent, plus unique-index absence and referenced parent keys when declared | Rows under `t/<tenant>/d/<id>/r/<pk>` and synchronous secondary index entries |
+| `INSERT ... ON CONFLICT` (`DO NOTHING` or `DO UPDATE`) / `Upsert` | `Read-dependent write` | Each target primary key and conflict-target or declared unique key (and any matched row) at the version read (absent included), each new primary key outside matched keys absent, unique-index and foreign-key compares, plus catalog entry, description, earlier absent `search_path` entries and `unchanged since s` over any read source or subquery keys and ranges | Resulting inserted or updated rows (none for `DO NOTHING` or unmatched `DO UPDATE` conflicts), vacated primary key deletes and synchronous secondary index diffs |
+| `UPDATE` by pinned primary key (primary key unchanged, no subquery, join or cascading foreign key) / `Update` | `Replace` | Each pinned primary key at the version read (absent included), plus unique-index and foreign-key compares | Resulting rows (empty when unmatched) and synchronous secondary index diffs |
+| `INSERT ... SELECT`, primary-key-changing `UPDATE`, `UPDATE` or `DELETE` by scan, or DML with subqueries, joins or cascading foreign keys | `Read-dependent write` | Matched and index-read rows at versions read (absent included for pinned keys), new primary keys outside matched keys absent, unique-index absence and foreign-key compares, plus catalog entry, description, earlier absent `search_path` entries and `unchanged since s` over every scanned, source, joined or subquery row or index key and range read | Resulting rows (empty when unmatched), deleted or vacated primary keys and synchronous secondary index diffs |
+| `DELETE` by pinned primary key (no subquery, join or cascading foreign key) / `Delete` | `Delete` | Pinned primary key at version read (absent included), plus child foreign-key range unchanged since `s` when referenced and matched | Deletes row key and synchronous secondary index entries (none when absent or unmatched) |
 | `SELECT` by primary key / `Get` | `Point read` | None outside `BEGIN`, or unchanged since `s` on the row key inside `BEGIN` | None |
 | Exact k-NN `SELECT` / `Search(EXACT)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over every row key and every row or index range read inside `BEGIN` | None |
 | Approximate HNSW `SELECT` / `Search(APPROXIMATE \| AUTO)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over the dataset's row range and any other key or range read inside `BEGIN` | None |
@@ -216,7 +219,8 @@ range's derived vector projection.
 | Invalid text or binary wire representation, or `vector` or `halfvec` numeric overflow | `22P02`, `22P03` or `22003` | `INVALID_ARGUMENT` |
 | Dimension typmod `< 1`, `vector` or `halfvec` typmod `> 16000`, or invalid index or session option | `22023` invalid parameter value | `INVALID_ARGUMENT` |
 | Incompatible vector types or undefined operator | `42883` undefined function | `INVALID_ARGUMENT` |
-| Operator class does not match the column type | `42804` datatype mismatch | `INVALID_ARGUMENT` |
+| Operator class does not match the column type, or partial index predicate is not boolean | `42804` datatype mismatch | `INVALID_ARGUMENT` |
+| Non-`IMMUTABLE` function or operator, aggregate or window function in partial index predicate | `42P17`, `42803` or `42P20` | `INVALID_ARGUMENT` |
 | `CREATE INDEX` or `DROP INDEX` inside `BEGIN` | `25001` active SQL transaction | `FAILED_PRECONDITION` |
 | Write exceeds one log entry before intents land, or dynamic vector exceeds 16,000 dimensions | `54000` program limit exceeded | `RESOURCE_EXHAUSTED` |
 | Result buffer exceeds 100,000 rows (`k + offset`) | `54000` program limit exceeded | `RESOURCE_EXHAUSTED` |
@@ -244,19 +248,19 @@ resolved timestamp ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). No HNSW
 projection keeps a write-ahead log of its own.
 
 A row is indexable when its vector column is non-`NULL`, satisfies the index's
-partial `WHERE` predicate if declared, and has non-zero L2 norm for cosine
-operator classes (`vector_cosine_ops` and `halfvec_cosine_ops`), matching
-pgvector. Each node in an HNSW projection stores `(primary_key, vector_bytes,
-t_ins, t_del)`, where `t_ins` is the commit revision that made the row
-indexable with that vector and `t_del` is the commit revision that replaced the
-vector, removed indexability, or deleted the row (or unset while live). Layer
-assignment uses a deterministic hash of `(index_id, primary_key, t_ins)` so
-rebuilds assign identical levels. At freshness watermark `w`, the set of nodes
-in the range's key span with `t_ins <= w` and (`t_del` unset or `t_del > w`)
-contains **exactly** the range's indexable authoritative rows at revision `w`.
-Projection compaction drops out-of-span nodes and nodes with `t_del` at or
-below the range's garbage-collection watermark and repairs neighbor lists into
-new immutable files swapped atomically into the manifest.
+immutable partial `WHERE` predicate if declared, and has non-zero L2 norm for
+cosine operator classes (`vector_cosine_ops` and `halfvec_cosine_ops`),
+matching pgvector. Each node in an HNSW projection stores `(primary_key,
+vector_bytes, t_ins, t_del)`, where `t_ins` is the commit revision that made
+the row indexable with that vector and `t_del` is the commit revision that
+replaced the vector, removed indexability, or deleted the row (or unset while
+live). Layer assignment uses a deterministic hash of `(index_id, primary_key,
+t_ins)` so rebuilds assign identical levels. At freshness watermark `w`, the
+set of nodes in the range's key span with `t_ins <= w` and (`t_del` unset or
+`t_del > w`) contains **exactly** the range's indexable authoritative rows at
+revision `w`. Projection compaction drops out-of-span nodes and nodes with
+`t_del` at or below the range's garbage-collection watermark and repairs
+neighbor lists into new immutable files swapped atomically into the manifest.
 
 ### Online Backfill
 
@@ -351,7 +355,8 @@ traversal in this order:
    logical level, and recompute the exact distance from the authoritative
    vector before adding the row to the top `k + offset` heap.
 
-When `WHERE` filters out candidates during HNSW traversal:
+When the initial `ef_search` beam yields fewer than `k + offset` matching rows
+(because `WHERE` filters out candidates or `k + offset > hnsw.ef_search`):
 
 - With `hnsw.iterative_scan = off` (default), traversal stops after the initial
   `ef_search` beam and returns the matching rows found (which may be fewer than
@@ -372,19 +377,23 @@ When `WHERE` filters out candidates during HNSW traversal:
 
 Across multiple ranges, the coordinator dispatches the search at snapshot `s`
 to every non-pruned range (using follower reads when closed timestamps allow,
-[06-sharding-partitioning.md](06-sharding-partitioning.md#follower-reads)),
-receives each range's top `k + offset` verified hits with exact distances, and
-merges them by `(exact_distance ASC, primary_key ASC)`.
+[06-sharding-partitioning.md](06-sharding-partitioning.md#follower-reads)).
+For a single-table search without grouping or `DISTINCT`, each range returns
+its top `k + offset` verified hits with exact distances and the coordinator
+merges them by `(exact_distance ASC, primary_key ASC)`. When a join, grouping
+or `DISTINCT` sits above an HNSW scan, each range streams verified candidates
+to the coordinator instead of truncating at `k + offset`.
 
 ## Transactions
 
 Every transaction is serializable
 ([08-transactions.md](08-transactions.md#guarantees)). A standalone write or
-DDL statement runs as one serializable transaction and retries `40001`
-(`ABORTED`) until its deadline before acknowledging. A standalone search runs
-as a read-only snapshot transaction at `now().latest` with commit-wait
-([01-mvcc.md](01-mvcc.md#reads)), seeing every write acknowledged before it
-started.
+single-step DDL statement runs as one serializable transaction and retries
+`40001` (`ABORTED`) until its deadline before acknowledging, while
+`CREATE INDEX` commits each lifecycle transition as its own serializable
+transaction. A standalone search runs as a read-only snapshot transaction at
+`now().latest` with commit-wait ([01-mvcc.md](01-mvcc.md#reads)), seeing every
+write acknowledged before it started.
 
 Inside an interactive `BEGIN` to `COMMIT` block
 ([08-transactions.md](08-transactions.md#interactive-transactions)):
@@ -424,7 +433,11 @@ while other extensions still return `0A000`.
   <table> USING hnsw (<col> <opclass>) [WITH (m = <int>, ef_construction =
   <int>)] [WHERE <pred>]` and `DROP INDEX [CONCURRENTLY] [IF EXISTS] <name>`.
   `CONCURRENTLY` is accepted because all vector index builds and drops are
-  online.
+  online. A partial index `<pred>` must be an `IMMUTABLE` boolean expression
+  over `<table>`'s columns alone without subqueries, aggregates or window
+  functions (refusing subqueries with `0A000`, non-boolean expressions with
+  `42804`, non-`IMMUTABLE` functions or operators with `42P17`, and aggregates
+  or window functions with `42803` or `42P20`, as in PostgreSQL).
 - **Operator classes.** `vector_l2_ops`, `vector_ip_ops`, `vector_cosine_ops`,
   `halfvec_l2_ops`, `halfvec_ip_ops`, `halfvec_cosine_ops`, `bit_hamming_ops`
   and `bit_jaccard_ops`.
@@ -440,8 +453,9 @@ while other extensions still return `0A000`.
 
 BasisDB exposes `basisdb.vector.v1.VectorService` over Connect/gRPC with TLS
 and client token authentication (optional on loopback in local mode). Requests
-pass and receive packed little-endian `f32`/`f16` or MSB-first `bit` bytes
-directly without text parsing:
+operate on `table` datasets (refusing other catalog dataset kinds with
+`UNSUPPORTED`) and pass and receive packed little-endian `f32`/`f16` or
+MSB-first `bit` bytes directly without text parsing:
 
 - `CreateTable` and `DropTable` manage tables with typed scalar and vector
   columns in the shared tenant catalog.
@@ -452,9 +466,12 @@ directly without text parsing:
   optional structured filter predicate (`=`, `<>`, `<`, `<=`, `>`, `>=`, `IN`,
   `IS NULL`, `IS NOT NULL`, `AND`, `OR`, `NOT` over scalar columns), search
   `mode` (`EXACT`, `APPROXIMATE`, `AUTO`), `ef_search`, `iterative_scan`,
-  `max_scan_tuples` and optional snapshot revision. It returns hits `(primary_key,
-  exact_distance, columns)`, `snapshot_revision` and `index_used`.
-- `CreateIndex`, `DescribeIndex` and `DropIndex` manage HNSW projections and
+  `max_scan_tuples` and optional snapshot revision. It returns hits
+  `(primary_key, exact_distance, columns)` ordered by `(exact_distance ASC,
+  primary_key ASC)` (using negative inner product `-sum(a_i * b_i)` for
+  `INNER_PRODUCT` to match `<#>`), `snapshot_revision` and `index_used`.
+- `CreateIndex`, `DescribeIndex` and `DropIndex` manage HNSW projections (with
+  optional deterministic scalar partial predicates over the table's columns) and
   expose lifecycle state, `t_fence`, freshness watermark `w` and indexed node
   count.
 
