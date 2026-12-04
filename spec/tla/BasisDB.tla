@@ -1,30 +1,32 @@
 ----------------------------- MODULE BasisDB -----------------------------
 (*
- * Whole-design BasisDB model composing range ownership (spec/06) and
- * single-round timestamp commit (spec/08).
+ * Verify safety across BasisDB's range ownership (spec/06) and single-round
+ * timestamp commit (spec/08) protocols.
  *
- * Bounded to 2 keys, 2 ranges, at most one topology change (a Split from 1
- * range to 2, or a Merge from 2 ranges to 1), and 2 compare-and-branch
- * transactions (write-skew pattern). Checks that ownership stays unique,
- * topology changes wait for drained ranges (no pending transactions and no
- * deferred entries), fenced ranges apply no mutations, and transactions stay
- * atomic and serializable with no lost or reordered writes across splits and
- * merges.
+ * Composing both protocols checks ownership handoffs, stale routing, and
+ * transaction recovery. Ownership stays unique. Topology changes
+ * wait for drained ranges with no pending transactions and no deferred
+ * entries. Fenced ranges apply no mutations. Transactions stay atomic and
+ * serializable with no lost or reordered writes across splits and merges.
+ *
+ * Bounds cover 2 keys, 2 ranges, at most one topology change, and 2
+ * compare-and-branch transactions in a write-skew pattern. The topology
+ * change is a Split from 1 range to 2 or a Merge from 2 ranges to 1.
  *)
 
 EXTENDS Integers, FiniteSets, TLC
 
 CONSTANTS
-    MaxTimestamp,   \* Transaction commit timestamps are 1..MaxTimestamp
-    MaxMsgCopies,   \* Upper bound on duplicate copies of one message in flight
-    MaxInFlight,    \* Bound on total messages in flight
-    Nil             \* Model value representing absence
+    MaxTimestamp,   \* Transaction commit timestamps span 1..MaxTimestamp
+    MaxMsgCopies,   \* Maximum duplicate copies of one message in flight
+    MaxInFlight,    \* Maximum total messages in flight
+    Nil             \* Model value for absence
 
 Keys            == {1, 2}
 RangeIds        == {1, 2}
 Txns            == {1, 2}
 Timestamps      == 1..MaxTimestamp
-\* Closed timestamps can advance one step past MaxTimestamp (merge or fence release).
+\* Merge or fence release advances closed timestamps one step past MaxTimestamp.
 ClosedTimes     == 0..(MaxTimestamp + 1)
 AllVersionTimes == 0..MaxTimestamp
 Generations     == 0..2
@@ -48,12 +50,12 @@ VARIABLES
     rangeStatus,            \* [RangeIds -> RangeStatuses]
     rangeSpan,              \* [RangeIds -> ValidSpans \cup {Nil}]
     rangeGeneration,        \* [RangeIds -> Generations]
-    rangeFence,             \* [RangeIds -> BOOLEAN] (TRUE when range 2 is fenced for merge)
+    rangeFence,             \* [RangeIds -> BOOLEAN]: TRUE when a merge fences range 2
     rangeMergeDecision,     \* [RangeIds -> MergeOutcomes] (single merge attempt)
-    topologyChanges,        \* 0..1: bounds model to at most one split or merge
+    topologyChanges,        \* 0..1: limits model to at most one split or merge
     directory,              \* [RangeIds -> [span, generation] \cup {Nil}]
-    cachedDirectory,        \* Potentially stale client/coordinator snapshot of directory
-    topologyWhilePending,   \* Latch: TRUE if split/fence/merge ever applied while not drained
+    cachedDirectory,        \* Client/coordinator directory snapshot, current or stale
+    topologyWhilePending,   \* Latch: TRUE if split, fence, or merge applies on an undrained range
 
     \* Range transaction and MVCC storage state (spec 08).
     closed,                 \* [RangeIds -> ClosedTimes]
@@ -64,20 +66,20 @@ VARIABLES
     decided,                \* [RangeIds -> [Txns -> TxnOutcomes]]
     firstDecided,           \* [RangeIds -> [Txns -> TxnOutcomes]]
     applied,                \* [RangeIds -> [Txns -> TxnOutcomes]]
-    appliedWrite,           \* [Txns -> BOOLEAN]: TRUE once tx wrote WriteKey(tx)
+    appliedWrite,           \* [Txns -> BOOLEAN]: TRUE after tx writes WriteKey(tx)
     versions,               \* [RangeIds -> [Keys -> [AllVersionTimes -> Values \cup {Nil}]]]
     evalSent,               \* [Txns -> BOOLEAN]
-    closedPromiseViolation, \* Latch: TRUE if Admit ever admits with t <= closed[r]
-    staleAdmitViolation,    \* Latch: TRUE if Admit ever admits while not serving or wrong gen
+    closedPromiseViolation, \* Latch: TRUE if Admit admits with t <= closed[r]
+    staleAdmitViolation,    \* Latch: TRUE if Admit admits while not serving or with a wrong generation
 
-    \* Coordinator volatile state (lost on crash, cleared once decided).
+    \* Coordinator volatile state. Crashes lose it and decisions clear it.
     txTs,                   \* [Txns -> Timestamps \cup {Nil}]
     txParticipants,         \* [Txns -> SUBSET RangeIds]
     txExpectedGen,          \* [Txns -> [RangeIds -> Generations]]
     coordPhase,             \* [Txns -> CoordPhases]
     coordAdmitted,          \* [Txns -> [RangeIds -> BOOLEAN]]
     coordBit,               \* [Txns -> BOOLEAN \cup {Nil}]
-    coordResolved,          \* [Txns -> TxnOutcomes]: outcome resolved by coordinator via Status
+    coordResolved,          \* [Txns -> TxnOutcomes]: outcome coordinator resolves via Status
 
     \* Network message bag.
     messages
@@ -171,8 +173,8 @@ HasPending(r)  == \E tx \in Txns : pending[r][tx]
 HasDeferred(r) == \E tx \in Txns : deferred[r][tx] # "none"
 IsDrained(r)   == ~HasPending(r) /\ ~HasDeferred(r)
 
-\* Whether tx on range r is blocked by a lower-timestamp pending transaction
-\* or deferred Decide entry writing a key that tx compares or writes.
+\* TRUE if a lower-timestamp pending transaction or deferred Decide entry on r
+\* writes a key that tx compares or writes.
 BlockedByLowerPending(tx, r, t) ==
     \E other \in Txns :
         /\ other # tx
@@ -203,8 +205,8 @@ EmptyAdmitted   == [r \in RangeIds |-> FALSE]
 InitialVersions == [k \in Keys |-> [t \in AllVersionTimes |-> IF t = 0 THEN 0 ELSE Nil]]
 
 -----------------------------------------------------------------------------
-\* Initial states: either 1 range owning {1, 2} (can Split) or 2 ranges
-\* owning {1} and {2} (can Merge).
+\* Initial states start with 1 range owning {1, 2} (enables Split) or 2 ranges
+\* owning {1} and {2} (enables Merge).
 
 CommonTxnInit ==
     /\ closed = [r \in RangeIds |-> 0]
@@ -266,8 +268,8 @@ Init == InitSingleRange \/ InitTwoRanges
 \* Retire, ReleaseFence, Directory publish, and route cache refresh).
 
 \* Split range 1 ([1, 3)) at key 2 into range 1 ([1, 2)) and range 2 ([2, 3)).
-\* Applies only when range 1 holds no pending transaction and no deferred entry.
-\* Child inherits closed, decided outcomes, and MVCC versions for its keys.
+\* Range 1 must hold no pending transaction and no deferred entry.
+\* Child range 2 inherits closed, decided outcomes, and MVCC versions for its keys.
 Split ==
     /\ topologyChanges = 0
     /\ rangeStatus[1] = "serving"
@@ -305,7 +307,7 @@ PublishSplitToDirectory(m) ==
                    topologyWhilePending, txnVars, coordVars>>
 
 \* Right range 2 commits Fence as its vote to merge into left range 1.
-\* Applies only when range 2 holds no pending transaction and no deferred entry.
+\* Range 2 must hold no pending transaction and no deferred entry.
 Fence ==
     /\ topologyChanges = 0
     /\ rangeStatus[2] = "serving"
@@ -319,9 +321,9 @@ Fence ==
     /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeMergeDecision,
                    directory, cachedDirectory, txnVars, coordVars>>
 
-\* Left range 1 commits DecideMerge when drained and generation matches,
-\* absorbing range 2's span, MVCC versions for key 2, decided outcomes, and
-\* advancing closed above right's closed timestamp at fence.
+\* Left range 1 commits DecideMerge when drained and its generation matches.
+\* It absorbs range 2's span, MVCC versions for key 2, and decided outcomes.
+\* It advances closed above range 2's closed timestamp at fence.
 DecideMerge(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -361,7 +363,7 @@ DecideMerge(m) ==
                       pending, everAdmitted, duplicateRefused, deferred, appliedWrite,
                       evalSent, closedPromiseViolation, staleAdmitViolation, coordVars>>
 
-\* Left range 1 commits AbortMerge if undrained or rejecting the merge.
+\* Left range 1 commits AbortMerge when undrained or rejecting the merge.
 AbortMerge(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeRequest"
@@ -373,7 +375,7 @@ AbortMerge(m) ==
                    topologyChanges, directory, cachedDirectory,
                    topologyWhilePending, txnVars, coordVars>>
 
-\* Range 2 retires after learning DecideMerge committed.
+\* Range 2 retires on a DecideMerge reply.
 Retire(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeDecisionReply"
@@ -385,8 +387,8 @@ Retire(m) ==
     /\ UNCHANGED <<rangeSpan, rangeGeneration, rangeMergeDecision, topologyChanges,
                    directory, cachedDirectory, topologyWhilePending, txnVars, coordVars>>
 
-\* Range 2 releases its fence, advances closed to the release entry's timestamp,
-\* and serves again after learning AbortMerge committed (spec 06: Merges step 2).
+\* Range 2 releases its fence on an AbortMerge reply (spec 06: Merges step 2).
+\* It advances closed to the release entry's timestamp and resumes serving.
 ReleaseFence(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "MergeDecisionReply"
@@ -402,15 +404,15 @@ ReleaseFence(m) ==
                    firstDecided, applied, appliedWrite, versions, evalSent,
                    closedPromiseViolation, staleAdmitViolation, coordVars>>
 
-\* Fenced range 2 queries range 1 for the merge decision if messages were lost.
+\* Fenced range 2 queries range 1 for the merge decision after message loss.
 QueryMergeDecision ==
     /\ rangeStatus[2] = "fenced"
     /\ [type |-> "QueryMergeDecision"] \notin DOMAIN messages
     /\ Send([type |-> "QueryMergeDecision"])
     /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
 
-\* Range 1 answers QueryMergeDecision from committed state, committing AbortMerge
-\* if still undecided (spec 06: Who Decides).
+\* Range 1 answers QueryMergeDecision from committed state (spec 06: Who Decides).
+\* If undecided, range 1 commits AbortMerge and replies aborted.
 AnswerMergeDecision(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "QueryMergeDecision"
@@ -463,8 +465,8 @@ RefreshRouteCache ==
 -----------------------------------------------------------------------------
 \* Transaction protocol actions (spec 08, routed through cachedDirectory).
 
-\* Coordinator plans participants from cachedDirectory (possibly stale), picks
-\* timestamp t, and sends Admit carrying the expected generation to each participant.
+\* Coordinator plans participants from cachedDirectory (current or stale).
+\* It picks timestamp t and sends Admit with each participant's expected generation.
 StartTxn(tx, t) ==
     /\ coordPhase[tx] = "init"
     /\ t \in Timestamps
@@ -479,7 +481,7 @@ StartTxn(tx, t) ==
                     expectedGen |-> cachedDirectory[r].generation] : r \in parts})
        /\ UNCHANGED <<ownershipVars, txnVars, coordAdmitted, coordBit, coordResolved>>
 
-\* Coordinator crashes at any step, losing all volatile state.
+\* Coordinator crashes at any active step and loses all volatile state.
 CoordinatorCrash(tx) ==
     /\ coordPhase[tx] = "active"
     /\ coordPhase' = [coordPhase EXCEPT ![tx] = "crashed"]
@@ -497,8 +499,8 @@ AdvanceClosed(r) ==
                    decided, firstDecided, applied, appliedWrite, versions, evalSent,
                    closedPromiseViolation, staleAdmitViolation, coordVars, networkVars>>
 
-\* Participant decides Admit: checks serving status and generation first
-\* (spec 08: Admission), then recorded decision, then closed and duplicate timestamps.
+\* Participant decides Admit in spec 08 (Admission) order.
+\* It checks serving status and generation, then recorded decision, then closed and duplicate timestamps.
 HandleAdmit(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "Admit"
@@ -508,7 +510,7 @@ HandleAdmit(m) ==
        IN
        /\ rangeStatus[r] \in {"serving", "fenced"}
        /\ IF rangeStatus[r] # "serving" \/ rangeGeneration[r] # m.expectedGen THEN
-              \* Fenced or stale generation: refuse first without mutating range state (spec 08: Admission).
+              \* Refuse fenced ranges or stale generations without mutating range state (spec 08: Admission).
               /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r, answer |-> "stale_route"], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
           ELSE IF decided[r][tx] # "none" THEN
@@ -542,8 +544,8 @@ HandleAdmit(m) ==
                              decided, firstDecided, applied, appliedWrite, versions,
                              evalSent, coordVars>>
 
-\* Coordinator aborts immediately only on durable refusals (late or duplicate).
-\* Stale-route or fence refusals resolve through Status (spec 06, spec 08).
+\* Coordinator aborts on a durable refusal (late or duplicate).
+\* On a stale-route or fence refusal, the coordinator resolves through Status instead of aborting (spec 06, spec 08).
 HandleAdmitReply(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "AdmitReply"
@@ -618,8 +620,8 @@ CoordinatorDecideCommit(tx) ==
        /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
                       txExpectedGen, coordResolved>>
 
-\* Range 0 records R's retired span on PublishMergeToDirectory so Status queries
-\* addressed to a retired right range reach the range owning its span (spec 06).
+\* Range 0 records right range R's retired span on PublishMergeToDirectory so
+\* Status queries for a retired right range reach the range owning its span (spec 06).
 RetiredSpan(r) ==
     IF r = 2 /\ directory[1] # Nil
        /\ directory[1].span = SpanFull /\ directory[1].generation = 2
@@ -1014,20 +1016,21 @@ NoTopologyChangeWhilePending ==
     /\ ~topologyWhilePending
     /\ \A r \in RangeIds : rangeStatus[r] = "fenced" => IsDrained(r)
 
-\* Invariant 4 (Closed promise): never admit at or below closed, and closed never decreases.
+\* Invariant 4 (Closed promise): No range admits at or below closed.
+\* Closed timestamps never decrease.
 ClosedPromise ==
     ~closedPromiseViolation
 
 ClosedMonotonic ==
     [][\A r \in RangeIds : rangeStatus[r] # "unborn" => closed'[r] >= closed[r]]_vars
 
-\* While fenced, a range's closed timestamp never changes (spec 06: Merges step 2).
+\* A fenced range keeps its closed timestamp unchanged (spec 06: Merges step 2).
 FencedClosedFrozen ==
     [][\A r \in RangeIds :
         (rangeStatus[r] = "fenced" /\ rangeStatus'[r] = "fenced") =>
             closed'[r] = closed[r]]_vars
 
-\* Invariant 5: Stale routes and non-serving ranges never admit a transaction.
+\* Invariant 5: No range admits a transaction from a stale route or while not serving.
 StaleRouteNeverAdmitted ==
     ~staleAdmitViolation
 
@@ -1046,8 +1049,9 @@ Atomicity ==
             (rangeStatus[r] # "unborn" /\ applied[r][tx] # "none") =>
                 applied[r][tx] = decided[r][tx]
 
-\* Invariant 7 (Commit rule): commit requires every participant's durable admission,
-\* abort requires at least one participant's durable refusal (spec 08: Invariant 3).
+\* Invariant 7 (Commit rule, spec 08: Invariant 3): Commit requires every
+\* participant's durable admission. Abort requires at least one participant's
+\* durable refusal.
 CommitRule ==
     \A tx \in Txns :
         /\ \A r \in RangeIds : ~(everAdmitted[r][tx] /\ duplicateRefused[r][tx])
@@ -1058,22 +1062,22 @@ CommitRule ==
                 rangeStatus[r] # "unborn" /\ decided[r][tx] = "aborted") =>
             (\E p \in txParticipants[tx] : DurablyRefused(p, tx))
 
-\* Invariant 8 (Decision immutability): a decided outcome never changes on any
+\* Invariant 8 (Decision immutability): A decided outcome never changes on any
 \* range, including across splits and merges.
 DecisionNeverChanges ==
     \A r \in RangeIds, tx \in Txns :
         (rangeStatus[r] # "unborn" /\ decided[r][tx] # "none") =>
             decided[r][tx] = firstDecided[r][tx]
 
-\* Invariant 9 (Pending consistency): pending holds only transactions without a
-\* decided or applied outcome.
+\* Invariant 9 (Pending consistency): Every pending transaction has no decided
+\* or applied outcome.
 PendingConsistent ==
     \A r \in RangeIds, tx \in Txns :
         (rangeStatus[r] # "unborn" /\ pending[r][tx]) =>
             (decided[r][tx] = "none" /\ applied[r][tx] = "none")
 
-\* Invariant 10 (Waits point down): admitted transactions on a range have unique
-\* timestamps, so every wait edge points to a strictly lower timestamp.
+\* Invariant 10 (Waits point down): Admitted transactions on a range have unique
+\* timestamps. Every wait edge points to a strictly lower timestamp.
 WaitsPointDown ==
     /\ \A r \in RangeIds, t1, t2 \in Txns :
         (t1 # t2 /\ everAdmitted[r][t1] /\ everAdmitted[r][t2]) =>
@@ -1090,8 +1094,8 @@ WaitsPointDown ==
 \* Invariant 11 (Serializability across topology changes):
 \* - Committed transactions have distinct timestamps.
 \* - Every decided branch equals the serial timestamp-order execution.
-\* - Every applied write remains present on the key's current unique owner with
-\*   its decided outcome and MVCC version (catching lost split or merge data).
+\* - Each key's current unique owner preserves every applied write with its
+\*   decided outcome and MVCC version, catching lost split or merge data.
 SerializabilityAcrossTopologyChanges ==
     /\ \A t1, t2 \in CommittedTxns : t1 # t2 => txTs[t1] # txTs[t2]
     /\ \A tx \in CommittedTxns, r \in RangeIds :
@@ -1112,7 +1116,7 @@ SerializabilityAcrossTopologyChanges ==
                 /\ applied[o][tx] = SerialBranch(tx)
 
 \* Invariant 12: Coordinator Status resolution after a stale-route or fence
-\* refusal agrees with the committed or durably refused outcome across splits and merges.
+\* refusal matches the committed outcome or a durable refusal across splits and merges.
 StatusResolutionSound ==
     \A tx \in Txns :
         /\ coordResolved[tx] \in WriteOutcomes =>
