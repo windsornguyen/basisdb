@@ -110,6 +110,31 @@ Every dialect obeys these invariants. Each has a property that checks it
 5. **Apply is deterministic.** A lowered transaction applies as a pure
    function of the range's state, the transaction and the branch
    ([08-transactions.md](08-transactions.md#invariants)).
+6. **A description binds every writer.** Every dialect lowers every insert,
+   update, and delete of a dataset's rows through one shared dataset-write
+   path. When the key or key range of a raw key-value write overlaps the
+   catalog or any dataset's keys, BasisDB refuses the write with a typed error.
+   That check depends on the key alone.
+
+   The dataset-write path reads the catalog entry and the description at its
+   snapshot. It compares both at the versions from that read.
+
+   On a `table` dataset, the path:
+
+   - reads each matched row and each target primary key, including absent keys,
+     so an insert or primary-key change refuses a taken key
+   - maps only the description's columns and refuses unknown columns
+   - checks each value against its column's `type`, `not_null`, and `dialect`
+     rules
+   - evaluates `CHECK` expressions on each written row and refuses `false`
+   - enforces unique indexes and foreign keys in both directions against the
+     snapshot overlaid with the transaction's own writes
+   - adds the compares that keep every read valid at commit
+   - deletes vacated primary keys
+   - writes and deletes the dataset's index entries with its rows
+
+   On a `documents` dataset, the path accepts any shape the description allows.
+   It maintains the dataset's indexes.
 
 ## The Catalog
 
@@ -183,8 +208,9 @@ that adds it.
 A column's `type` is one of `bool`, `int`, `float`, `decimal`, `text`,
 `bytes`, `timestamp`, `date`, `time`, `interval`, `uuid` or `json`, or
 `list<T>` for one of them. Any dialect reads any dataset through these types.
-`dialect` holds what only the creating dialect needs, such as SQL's exact type
-and its modifiers, and other dialects ignore it.
+`dialect` holds rules the creating dialect adds, such as SQL's exact type and
+its modifiers. Other dialects ignore it on reads. The shared dataset-write path
+enforces it on writes.
 
 A `documents` dataset holds documents whose shape may change from one to the
 next. Each is stored whole as the row's value, and its `primary_key` names
@@ -238,6 +264,7 @@ test that names it.
 | Contract 4 | A concurrent predicate update conflicts | cluster driver | checked |
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |
 | Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
+| Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
 
 ## Rationale and Rejected Alternatives
 
@@ -273,6 +300,13 @@ the tenant first in every tenant key. Putting the tenant inside the catalog
 interleaves a tenant's rows with every other tenant's rows. A hot tenant
 cannot get ranges of its own. No range holds one tenant's data alone, so a
 range cannot seal that data under the tenant's key.
+
+**Enforcing constraints in the SQL dialect alone.** One shared write path keeps
+both the open key-value API and SQL's guarantees. If the SQL dialect enforces
+constraints by itself, a key-value or document client writing a table's row
+keys bypasses types, `NOT NULL`, unique indexes, and foreign keys. No Postgres
+client can bypass those rules. Systems that layer tables over a key-value store
+either hide the store from users or let any client bypass the schema.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,
