@@ -128,9 +128,10 @@ that is not its sole primary key returns `115` (`CommandNotSupported`) rather
 than hiding that column. Catalog types map to BSON directly (element-wise on
 `list<T>`, preserving `Null` elements: `date` to midnight UTC `UTC Datetime`,
 `timestamp` to `UTC Datetime` refusing sub-millisecond values with `115`
-`CommandNotSupported`, `decimal` to `Decimal128` refusing out-of-range values
-with `115` `CommandNotSupported`, `uuid` to 36-character lowercase `String`,
-and `json` to its BSON equivalent). Reading or writing any dataset whose `kind`
+`CommandNotSupported`, `decimal` (and `Decimal` numbers inside `json`) to
+`Decimal128` refusing out-of-range values with `115` `CommandNotSupported`,
+`uuid` to 36-character lowercase `String`, and `json` to its BSON equivalent).
+Reading or writing any dataset whose `kind`
 is neither `"documents"` nor `"table"`, or any `table` with `time`, `interval`,
 `list<time>` or `list<interval>` columns, returns `115`
 (`CommandNotSupported`). Every insert, update, replace or delete on either a
@@ -166,9 +167,10 @@ seven operation classes of
 [07-sql-kv-unification.md](07-sql-kv-unification.md#classification). Documents
 evaluates filters and updates in its logical level over `Map` rows, so no
 operation uses `Mutate`. `drop`, `renameCollection` (source and any existing
-`dropTarget: true` target), `createIndexes` and `dropIndexes` require
-`description.kind == "documents"` and return `115` (`CommandNotSupported`) on
-other dataset kinds. `dropIndexes` on `"_id_"` returns `72` (`InvalidOptions`),
+`dropTarget: true` target), `createIndexes`, `dropIndexes`, `listIndexes` and
+collection `$changeStream` require `description.kind == "documents"` and return
+`115` (`CommandNotSupported`) on other dataset kinds. `dropIndexes` on `"_id_"`
+returns `72` (`InvalidOptions`),
 and `dropIndexes: "*"` drops every user index (`index id >= 2`). On a missing
 collection, `find`, non-`$changeStream` `aggregate`, non-upsert `update`,
 `replace`, `delete` and `findAndModify`, and `drop` return empty or zero
@@ -226,11 +228,12 @@ any `11000` (`DuplicateKey`), `171` (`CannotIndexParallelArrays`) or `115`
 id)`, range-deletes `[(tenant, 2, id, index id), (tenant, 2, id, index id +
 1))`, releases its `t_fence` protection, and returns that error. A `bulkWrite`
 lowers each item as its corresponding `insert`, `update`, `replace` or `delete`
-above. Non-unique index entries append the `_id` key. Unique index entries omit
-`_id` and store it as the value, indexing missing and `null` values under rank
-`2` unless the index is sparse (which omits documents having none of the
-indexed fields, including paths whose remaining segments traverse an empty
-array). Each `documents` index descriptor records its observed array path
+above. Non-unique index entries append the `_id` key, while unique index
+entries omit `_id` and store it as the value. Both index missing and `null`
+values under rank `2` unless the index is sparse. A sparse index omits any
+expanded entry where every indexed field path is absent, including paths whose
+remaining segments traverse an empty array or non-document. Each `documents`
+index descriptor records its observed array path
 prefixes in `dialect.multikey_paths`. `createIndexes` merges all array paths
 observed during backfill into `(tenant, 2, id)` before publication, and every
 CRUD write (inside or outside a transaction) extends `dialect.multikey_paths`
@@ -284,6 +287,7 @@ updates with `$addFields`/`$set`, `$project`/`$unset` and
 | `dropIndexes` names an unknown index | `27` `IndexNotFound` |
 | `getMore` names an unknown or expired cursor | `43` `CursorNotFound` |
 | A retryable write or transaction carries a retired `txnNumber` | `225` `TransactionTooOld` |
+| `startTransaction` or a retryable write conflicts with `max_txnNumber` | `117` `ConflictingOperationInProgress` |
 | A command targets an aborted or unknown transaction | `251` `NoSuchTransaction` |
 | A non-commit command targets an already committed transaction | `256` `TransactionCommitted` |
 | A command is forbidden inside a multi-document transaction | `263` `OperationNotSupportedInTransaction` |
@@ -291,7 +295,7 @@ updates with `$addFields`/`$set`, `$project`/`$unset` and
 | A transaction writes more than one log entry holds | `257` `TransactionTooLarge` |
 | `$sort`, `$group` or `$facet` buffers more than 100 MiB | `292` `QueryExceededMemoryLimitNoDiskUseAllowed` |
 | The node cannot read what the command needs | `133` `FailedToSatisfyReadPreference` |
-| A command, operator, stage, BSON type, option, non-`documents` DDL target or key past 1,280 bytes is outside the core | `115` `CommandNotSupported` |
+| A command, operator, stage, BSON type, option, non-`documents` DDL, index or stream target or key past 1,280 bytes is outside the core | `115` `CommandNotSupported` |
 
 A transaction larger than one log entry ([14-storage.md](14-storage.md#limits))
 returns `257` (`TransactionTooLarge`) until intents land at level 4. Inside a
@@ -345,50 +349,75 @@ nothing (`modifiedCount: 0`). On an existing document in a `documents` dataset,
 transaction, and any delete of the document deletes that marker (elided when
 absent per [14-storage.md](14-storage.md#garbage-collection)). A collection
 stream watches `(tenant, 1, database, "public", collection)` (including before
-creation or across recreation after `startAfter`) and, while bound to a
-`documents` dataset `id`, watches row span `[(tenant, 2, id, 0), (tenant, 2,
-id, 1))`. Database and deployment streams watch `(tenant, 1, database,
-"public")` or `(tenant, 1)` to track `documents` dataset ids and merge watched
-row and catalog spans in `(timestamp, key)` order up to the minimum resolved
-timestamp across them. On a catalog-entry delete for a `documents` dataset `id`
-at `t` without a matching dataset range tombstone at `t`, the stream looks up
-`id` under `(tenant, 1)` at `t` to find its destination `{ db, coll }`, emitting
-`rename` when that destination lies outside the stream's watched catalog prefix
-(and unbinding `id`). When `(tenant, 1, db, "public", coll)` is written with
-`{ id }` for a `documents` dataset at `t`, any `documents` dataset `old_id` it
-replaced at `t - 1` (`dropTarget: true`) first emits `drop` (deduplicated
-against `old_id`'s range tombstone at `t`, and followed by `invalidate` to close
-a collection stream on `coll`). If `(tenant, 2, id)` has `create_timestamp < t`
-(an existing collection renamed onto `coll`), a stream still open looks up `id`
-under `(tenant, 1)` at `t - 1` and emits `rename` at that same target catalog
-key with the next `seq` (followed by `invalidate` to close a collection stream
-on `coll`, while database and deployment streams rebind `coll` to `id` after
-`t`). Row versions map to `insert` (create equals mod timestamp), `replace` or
-`update` when `create < t`, and `delete` (row point tombstone). When `create < t`, the stream point-reads
-`(tenant, 2, id, 1, primary key...)` at `t`: it emits `replace` (with
-`fullDocument` at `t` and no `updateDescription`) when that key holds a live
-value with `mod_timestamp == t`, and otherwise emits `update` (with
-`updateDescription` diffed against `t - 1` and no `fullDocument` unless
-requested). Dataset range tombstones and catalog moves map to `drop` and
-`rename`. On a collection stream, `drop` or `rename` is followed by `invalidate`
-and closes the cursor. Database and deployment streams emit `drop` or `rename`
-without `invalidate` and stay open. `fullDocument` and
-`fullDocumentBeforeChange` read at `t` and `t - 1`. An unresumed stream takes a
-current snapshot `s >= watermark` (`286` `ChangeStreamHistoryLost` otherwise),
-registers its protected timestamp at `s` across `(tenant, 1)` and `(tenant, 2)`
-([01-mvcc.md](01-mvcc.md#garbage-collection)), and emits `t > s`.
-`startAtOperationTime` (inclusive of its least revision `s >= T`) and
-`resumeAfter` or `startAfter` (exclusive of `(s, key, seq)`) require
-`s > watermark` (`286` when `s <= watermark`), register their protected
-timestamp at `s - 1` across `(tenant, 1)` and `(tenant, 2)`, and start the MVCC
-feed after `s - 1` (filtering events at or below `(s, key, seq)` for
-`resumeAfter` and `startAfter`), so `t - 1` pre-images, `t` replace markers and
-rename targets stay readable. Each `_id` resume token encodes `(timestamp, key,
-seq)` with distinct `seq` for multiple events from one key at `t` (such as
-`drop`, `rename` and any trailing `invalidate`) and an `invalidate` flag on
-`invalidate`. Passing an `invalidate` or malformed token to
-`resumeAfter` returns `260` (`InvalidResumeToken`), while `startAfter` starts a
-new stream after it. Trailing pipeline stages filter the emitted stream.
+creation or across recreation after `startAfter`, returning `115`
+`CommandNotSupported` whenever that entry names a non-`documents` dataset) and,
+while bound to a `documents` dataset `id`, watches row span `[(tenant, 2, id,
+0), (tenant, 2, id, 1))`. Database and deployment streams watch `(tenant, 1,
+database, "public")` or `(tenant, 1)` to track `documents` dataset ids. Every
+stream merges its watched row and catalog spans up to the minimum resolved
+timestamp across them and emits each timestamp's events in `(timestamp, key,
+seq)` resume-token order.
+
+On a catalog-entry delete at `src_key = (tenant, 1, db, "public", coll)` for a
+`documents` dataset `id` at `t`, the stream checks whether `id` has a dataset
+range tombstone at `t`. If it does, the stream emits `drop` keyed at `src_key`
+(`seq = 0`, deduplicated against `id`'s `t` range tombstone), follows it with
+`invalidate` keyed at `src_key` (`seq = 1`) on a collection stream, and unbinds
+`id`. Otherwise it looks up `id` under `(tenant, 1)` at `t` to find
+`to = { dst_db, dst_coll }`, emits `rename` (`ns: { db, coll }`,
+`to: { dst_db, dst_coll }`) keyed at `src_key` (`seq = 0`, followed on a
+collection stream by `invalidate` at `seq = 1`), and unbinds `id` when `to`
+lies outside the stream's watched catalog prefix. When `(tenant, 1, db,
+"public", coll)` is written with `{ id }` for a `documents` dataset at `t` and
+`(tenant, 2, id)` has `create_timestamp == t`, the stream binds `coll` to `id`.
+When `(tenant, 2, id)` has `create_timestamp < t` (an existing collection
+renamed onto `coll`), any `documents` dataset `old_id` replaced at `t - 1`
+(`dropTarget: true`) is unbound and its `t` range tombstone is suppressed
+without emitting `drop`. The stream looks up `id` under `(tenant, 1)` at
+`t - 1` for its source `src_key = (tenant, 1, src_db, "public", src_coll)`. If
+`src_key` lies outside the stream's watched catalog prefix, the stream emits
+`rename` (`ns: { src_db, src_coll }`, `to: { db, coll }`) keyed at `src_key`
+(`seq = 0`, followed on a collection stream by `invalidate` at `seq = 1`).
+Database and deployment streams bind `coll` to `id` after `t`.
+
+Row versions map to `insert` (create equals mod timestamp), `replace` or
+`update` when `create < t`, and `delete` (row point tombstone). When
+`create < t`, the stream point-reads `(tenant, 2, id, 1, primary key...)` at
+`t`. It emits `replace` (with `fullDocument` at `t` and no `updateDescription`)
+when that key holds a live value with `mod_timestamp == t`, and otherwise emits
+`update` (with `updateDescription` diffed against `t - 1` and no `fullDocument`
+unless requested). Dataset range tombstones and catalog moves map to `drop` and
+`rename`. On a collection stream, `drop` or `rename` is followed by
+`invalidate`, which closes the cursor when emitted (after `resumeAfter` or
+`startAfter` filtering). Database and deployment streams emit `drop` or
+`rename` without `invalidate` and stay open. `fullDocument` and
+`fullDocumentBeforeChange` read at `t` and `t - 1`.
+
+An unresumed stream takes a current snapshot `s >= watermark` (`286`
+`ChangeStreamHistoryLost` otherwise), registers its protected timestamp at `s`
+across `(tenant, 1)` and `(tenant, 2)`
+([01-mvcc.md](01-mvcc.md#garbage-collection)), binds its watched `documents`
+datasets at `s`, and emits `t > s`. `startAtOperationTime` (inclusive of its
+least revision `s >= T`) and `resumeAfter` or `startAfter` on a
+non-`invalidate` token (exclusive of `(s, key, seq)`) require `s > watermark`
+(`286` when `s <= watermark`), register their protected timestamp at `s - 1`
+across `(tenant, 1)` and `(tenant, 2)`, bind watched `documents` datasets at
+`s - 1`, and start the MVCC feed after `s - 1` (filtering events at or below
+`(s, key, seq)` for `resumeAfter` and `startAfter`), so `t - 1` pre-images, `t`
+replace markers and rename sources and targets stay readable. On an
+`invalidate` token at `s`, `startAfter` instead requires `s >= watermark`
+(`286` otherwise), registers its protected timestamp at `s` across `(tenant, 1)`
+and `(tenant, 2)`, binds watched `documents` datasets at `s` (binding a
+collection stream to whatever `documents` dataset `id`, if any, `(tenant, 1,
+database, "public", collection)` holds at `s`), and starts the MVCC feed after
+`s` (`t > s`). A collection renamed onto `coll` at `s` is therefore watched at
+once without replaying the closing `invalidate` or any dropped dataset's range
+tombstone. Each `_id` resume token encodes `(timestamp, key, seq)` with
+distinct `seq` for multiple events from one key at `t` (such as `drop` or
+`rename` and its trailing `invalidate`) and an `invalidate` flag on
+`invalidate`. Passing an `invalidate` or malformed token to `resumeAfter`
+returns `260` (`InvalidResumeToken`), while `startAfter` starts a new stream
+after it. Trailing pipeline stages filter the emitted stream.
 
 ## Transactions
 
@@ -417,39 +446,61 @@ commands return `251` (`NoSuchTransaction`). Commands forbidden in transactions
 (`listDatabases`, `listCollections`, `listIndexes`, `$changeStream` and
 informational commands with `autocommit: false`) return `263`
 (`OperationNotSupportedInTransaction`) without aborting an active transaction.
-DDL or implicit collection creation inside a transaction returns `115`
-(`CommandNotSupported`). Passing `txnNumber` without `autocommit: false` on
-`multi: true` updates or `limit: 0` deletes returns `2` (`BadValue`). Retryable
-writes and `commitTransaction` deduplicate by `(tenant, lsid, txnNumber,
-stmtId)` in replicated session state
+DDL or implicit collection creation inside a transaction aborts the transaction
+and returns `115` (`CommandNotSupported`). Passing `txnNumber` without
+`autocommit: false` on `multi: true` updates or `limit: 0` deletes returns `2`
+(`BadValue`). Retryable writes and `commitTransaction` deduplicate by `(tenant,
+lsid, txnNumber, stmtId)` in replicated session state
 ([08-transactions.md](08-transactions.md#identity-and-retries),
 [14-storage.md](14-storage.md#the-manifest)) committed atomically with the
 write or transaction commit and routed deterministically by `(tenant, lsid)`.
 Each commit attempt uses a fresh 128-bit transaction identity so retries after
 an admission refusal or `112` (`WriteConflict`) can commit, resolving any
 in-flight attempt through `Status` before starting a new one so a statement
-never applies twice. Replicated session state records the highest `txnNumber`
-on `(tenant, lsid)` with its state (`retryable`, `committed` or `aborted`),
-refuses `txnNumber < max_txnNumber` with `225` (`TransactionTooOld`), and
-retains `max_txnNumber`'s committed statement results (including
-`findAndModify`'s returned document) and transaction outcome until a higher
-`txnNumber` retires them. Every retryable write and `commitTransaction`
+never applies twice.
+
+Replicated session state records the highest `txnNumber` on `(tenant, lsid)`
+with its state (`retryable`, `in_progress`, `committed` or `aborted`), refuses
+`txnNumber < max_txnNumber` with `225` (`TransactionTooOld`), and retains
+`max_txnNumber`'s committed statement results (including `findAndModify`'s
+returned document) and transaction outcome until a higher `txnNumber` retires
+them. Every session-state write, retryable write and `commitTransaction`
 compares `(tenant, lsid)`'s session state at its `mod_version` (`0` when
-absent) so an aborted or retired `txnNumber` cannot commit. When `txnNumber >
-max_txnNumber` (or no session state exists), aborting an active transaction (by
-`abortTransaction` or a CRUD error), or receiving `abortTransaction` or an
-unbuffered `commitTransaction`, durably records `(max_txnNumber = txnNumber,
-aborted)` in replicated session state (comparing its `mod_version` and
-re-checking if a concurrent commit or higher `txnNumber` won) before returning
-`{ ok: 1 }` (when `abortTransaction` aborts an active transaction), the CRUD
-error or `251` (`NoSuchTransaction`). A repeated `commitTransaction` for a
-`committed` `max_txnNumber` returns `{ ok: 1 }`, while `abortTransaction` or
-further CRUD commands on that `committed` transaction return `256`
+absent) and re-checks on conflict so an aborted, superseded or retired
+`txnNumber` cannot commit.
+
+When `txnNumber > max_txnNumber` (or no session state exists), the session
+advances `(tenant, lsid)` before returning:
+
+- `startTransaction: true` (`autocommit: false`) durably records
+  `(max_txnNumber = txnNumber, in_progress)` before taking snapshot `s`, or
+  `(max_txnNumber = txnNumber, aborted)` when that first command fails
+  (including `263` or `115`).
+- Any command with `autocommit: false` and no `startTransaction: true`
+  (including `abortTransaction` and `commitTransaction`) durably records
+  `(max_txnNumber = txnNumber, aborted)` and returns `251`
+  (`NoSuchTransaction`).
+- A retryable write without `autocommit: false` durably advances `(tenant,
+  lsid)` to `(max_txnNumber = txnNumber, retryable)` atomically with its write,
+  or before returning when it matches zero rows or fails.
+
+Aborting an active `in_progress` transaction durably records `(max_txnNumber,
+aborted)` before returning. This applies to `abortTransaction` (returning
+`{ ok: 1 }`), a CRUD or `115` error, a `commitTransaction` failure such as
+`112` `WriteConflict` (returning that error), and an `autocommit: false`
+command arriving at a coordinator without that transaction's buffer (returning
+`251` `NoSuchTransaction`).
+
+When `txnNumber == max_txnNumber`, `startTransaction: true` returns `117`
+(`ConflictingOperationInProgress`). Without `startTransaction: true`, a
+repeated `commitTransaction` on a `committed` `max_txnNumber` returns
+`{ ok: 1 }`, while `abortTransaction` or further CRUD commands with
+`autocommit: false` on a `committed` `max_txnNumber` return `256`
 (`TransactionCommitted`). Any command with `autocommit: false` on an `aborted`
-or `retryable` `max_txnNumber` returns `251` (`NoSuchTransaction`), and a
-retryable write without `autocommit: false` reuses `max_txnNumber` only when
-its state is `retryable` (returning `256` if `committed` or `251` if
-`aborted`).
+or `retryable` `max_txnNumber` returns `251` (`NoSuchTransaction`). A retryable
+write without `autocommit: false` reuses `max_txnNumber` only when its state is
+`retryable`, returning `117` if `in_progress`, `256` if `committed` or `251` if
+`aborted`.
 
 Every transaction is serializable
 ([08-transactions.md](08-transactions.md#guarantees)). BasisDB `Revision`
