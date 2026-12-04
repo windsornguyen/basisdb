@@ -297,7 +297,7 @@ child's span, so a split copies no data.
 A snapshot at index `i` is a manifest at applied index `i` whose files are all
 shared objects.
 
-1. The leader publishes its private runs as shared objects by content and
+1. The leader publishes its private runs as shared objects by stored bytes and
    writes a snapshot manifest under the range's `snapshots/` path.
 2. `InstallSnapshot` carries the snapshot manifest's location and SHA-256,
    never file bytes.
@@ -441,86 +441,114 @@ backup or an object store bucket learns file sizes, paths and access
 patterns, never contents, and one who changes a byte is detected when it is
 read.
 
-**Keys.** Every immutable file, every log segment and every write of the store
-header has its own fresh 256-bit data key. Its header records the format
-version, the key-encryption key's id, its own random 128-bit id and the
-wrapped data key. A key-encryption key protects data keys, and comes from one
-of three sources:
+**Keys.** Every immutable file, every log segment and every write of a store
+header or incarnation object has its own fresh 256-bit data key. Its header
+records the format version, the key-encryption key's id, its own random 128-bit
+id and the wrapped data key. A key-encryption key protects data keys, and comes
+from one of three sources:
 
 | Source | Use | Derivation |
 |---|---|---|
 | Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
-| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB and two passes, all stored in the store header and preserved across rewrites, run once at open |
-| Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys in its own authenticated format, and its keys never reach the node |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB, two passes and one lane, all stored in the store header, bounded before open and preserved across rewrites, run once at open |
+| Key service | Clusters whose keys live in a key management service | The service wraps and unwraps data keys in its own authenticated format with the same associated data below, and its keys never reach the node |
 
-With a key file or passphrase, every wrapped data key carries its own random
-256-bit salt, and HKDF-SHA-256 of the key-encryption key and that salt gives
-a one-time wrapping key. AES-256-GCM under that key, with a zero nonce, wraps
-the data key, and its associated data is the format version, the
-key-encryption key's id and the id of the file, segment or store header that
-holds it. A one-time key makes the fixed nonce safe and puts no limit on how
-many keys one key-encryption key protects. Each write of the store header
-draws a fresh data key, wrapped under a fresh salt or by the key service, and
-seals its payload as a single frame under that data key. A wrong key or
-passphrase therefore fails at open, before any data is read, and rewriting
-the store header never reuses a key and nonce. `encryption = "off"` turns
-encryption off explicitly, and a store written under one setting refuses to
-open under another.
+With any key source, the wrap's associated data is the format version, the
+key-encryption key's id, the object's kind and the id of the object that holds
+it. With a key file or passphrase, every wrapped data key carries its own
+random 256-bit salt, and HKDF-SHA-256 of the key-encryption key and that salt,
+with a fixed domain label, gives a one-time wrapping key. AES-256-GCM under
+that key, with a zero nonce, wraps the data key with that associated data. A
+one-time key makes the fixed nonce safe and puts no limit on how many keys one
+key-encryption key protects. Each write of the store header or an incarnation
+object draws a fresh data key, wrapped under a fresh salt or by the key
+service, and seals its payload as a single frame under that data key. A wrong
+key or passphrase therefore fails at open, before any data is read, and
+rewriting a store header or incarnation object never reuses a key and nonce.
+`encryption = "off"` turns encryption off explicitly, and a store written under
+one setting refuses to open under another.
 
-**File identity.** Every file, log segment and store header gets a random
-128-bit id before it is written, stored in its header and sealed into every
-frame's associated data. A `FileRef` or blob pointer records the id of the
-file it names, and a reader passes the id it expects, so a file swapped for
-another valid file fails authentication. A replica manifest also seals its range's id, slot,
-incarnation and sequence, a snapshot manifest seals its range's id, index and
-term, and an incarnation object seals its slot, so moving any of them to
-another range, slot or position fails, while renaming its directory changes
-nothing it sealed. A shared
-object's name is the SHA-256 of its encrypted bytes, so publishing a private
-run copies its bytes unchanged, and two writers of one object still write
-identical bytes.
+**File identity.** Every file, log segment, store header and incarnation object
+gets a random 128-bit id before it is written, stored in its header and sealed
+with the format version and object kind (data file, replica manifest, snapshot
+manifest, backup manifest, incarnation object, store header or log segment)
+into every frame's or record's associated data. A `FileRef` or blob pointer
+records the id of the file it names, and a reader passes the kind and id it
+expects, so a file swapped for another valid file fails authentication. Objects
+that no `FileRef` names also seal their own position: a store header,
+incarnation object and log segment each seal their node's slot, a replica
+manifest seals its range's id, slot, incarnation and sequence, a snapshot
+manifest seals its range's id, index and term, and a backup manifest seals its
+backup id and records the id and SHA-256 of each snapshot manifest it pins.
+Forging one from a data file or moving one to another kind, range, slot or
+position therefore fails authentication, while renaming its directory changes
+nothing it sealed. A shared object's name is the SHA-256 of its encrypted
+bytes, so publishing a private run copies its bytes unchanged, and two writers
+of one object still write identical bytes.
 
-**Frames.** An immutable file is a sequence of frames, each sealed with
-AES-256-GCM under the file's data key. The nonce is the frame's index, which
-never repeats because a data key seals one file. The associated data is the
-file's id, the frame's index and whether the frame is the last, so swapping,
-reordering or truncating frames fails authentication. Each frame costs a
-16-byte tag, and a read decrypts only the frames it needs.
+**Frames.** Every object other than a log segment is a sequence of frames, each
+sealed with AES-256-GCM under its data key, and a zero-byte file writes one
+empty final frame. The nonce is the frame's index, which never repeats because
+a data key seals one object. Along with the identity fields listed above, the
+associated data seals the frame's index and whether the frame is the last, so
+swapping, reordering, truncating or substituting across object kinds fails
+authentication. Each frame costs a 16-byte tag, and a read decrypts only the
+frames it needs.
 
-**Ranges and tenants.** Every file a range writes, manifests, runs, blobs,
-columnar segments, transaction and session state alike, has its data key
-wrapped by the range's key-encryption key: the tenant's when the range holds
-one tenant, and the cluster's when it holds several. Erasing a tenant runs
-four steps in order:
+**Ranges and tenants.** Each range has one key-encryption key for its lifetime:
+the tenant's when created for one tenant, and the cluster's otherwise. Every
+file a range writes, manifests, runs, blobs, columnar segments, transaction and
+session state alike, has its data key wrapped by that key. Ranges merge without
+rewriting only when they share a key-encryption key. Merging ranges that do not
+share one rewrites every tenant-sealed file and blob they reference under the
+cluster's key, so no cluster-sealed range, snapshot or shared backup ever names
+a file or blob sealed under a tenant's key. Erasing a tenant runs four steps in
+order:
 
-1. Split the tenant into ranges of its own at its tenant boundaries
-   ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits-and-merges)).
-2. Compact those ranges, rewriting any cluster-sealed blobs they reference,
-   so every file they name is sealed under the tenant's key.
-3. Fence the tenant's writes, wait for its cross-range transactions to finish
-   across participants ([08-transactions.md](08-transactions.md)), delete its
-   data and retire its ranges by replacing their empty spans with empty
-   ranges sealed under the cluster's key (or merging them into adjacent
-   cluster-key ranges). Wait until every replica's cluster-sealed manifest
-   covers the log and the log segments holding the tenant's records are
-   truncated, then record the tenant's key id as erased.
+1. Fence the tenant's writes, split the tenant into ranges of its own at its
+   tenant boundaries
+   ([06-sharding-partitioning.md](06-sharding-partitioning.md#splits-and-merges)),
+   and wait for its cross-range transactions to finish across participants
+   ([08-transactions.md](08-transactions.md)).
+2. Flush and compact those ranges, rewriting any cluster-sealed files and blobs
+   they reference, so every file they name is sealed under the tenant's key.
+3. Retire those ranges, dropping their files rather than keeping MVCC history,
+   and replace their spans with empty ranges sealed under the cluster's key
+   whose `closed` and `watermark` start strictly above the retired ranges'
+   `closed` timestamps. An empty replacement range merges into an adjacent
+   cluster-key range only once that neighbor's watermark reaches or passes its
+   own. Wait until every live node that held the tenant's ranges has dropped
+   the retired replicas, advanced its live ranges' manifests past the tenant's
+   log records, rotated its active log segment if needed, truncated the log
+   segments holding those records and deleted any `stale-<incarnation>` logs.
+   Then durably record in cluster metadata, under the cluster's key, the
+   tenant's erased key id together with every range id and single-tenant backup
+   id ever sealed under it.
 4. Destroy the tenant's key.
 
-No live range or replica manifest needs the destroyed key. The cluster object
-sweeper skips snapshot and backup manifests whose header names an erased key
-id, while any unwrap failure for a live key aborts the sweep. Every copy
-sealed under the tenant's key, including any backup taken after step 2,
-becomes unreadable at once, and no other tenant's data ever depends on the
-destroyed key. Copies made before step 2 while the tenant shared a range,
-such as earlier backups or pre-split files still referenced by a sibling
-range, are sealed under the cluster's key. They become unreadable only when
-compaction replaces those sibling files and backup retention deletes those
-backups.
+No live range needs the destroyed key. Recovery drops any local replica of a
+recorded erased range whose manifest header names its erased key id and
+truncates its old log segments once any remaining live ranges' manifests cover
+the log. When the cluster object sweeper reads a single-tenant backup manifest
+of a recorded erased backup whose header names its erased key id, it skips it.
+When it reads a snapshot manifest of a recorded erased range whose header names
+its erased key id, it first verifies any pinning backup manifest's SHA-256 and
+expected id, then skips it. An erased key id anywhere else, or any unwrap
+failure for a live key, is an authentication error that aborts recovery or the
+sweep. Every copy sealed under the tenant's key, including any backup taken
+after step 2, becomes unreadable at once, and no other tenant's data ever
+depends on the destroyed key. Copies sealed under the cluster's key, including
+pre-split sibling files, cluster-sealed objects retired in step 2, earlier
+backups, and logs on unreachable removed nodes or nodes that held pre-split
+replicas, become unreadable only as sibling compaction, the object sweeper,
+backup retention, log truncation and node recovery or disk disposal delete
+them.
 
 **Log segments.** A log segment grows one record at a time and has its own
 data key, generated fresh and never reused. Its records are sealed with a
-segment-wide counter as the nonce and the segment's id and the counter as
-associated data, so dropping, reordering or splicing records fails
+segment-wide counter as the nonce and the format version, the log-segment kind,
+the node's slot, the segment's id and the counter as associated data, so
+dropping, reordering, splicing or moving records across nodes fails
 authentication. Initializing a store syncs the first segment's initial record
 before writing and syncing the store header with that segment's id. Every
 later segment seals its predecessor's id and final record count in its first
@@ -530,12 +558,12 @@ are truncated, so recovery deletes any leftover segments older than that id
 and checks an unbroken chain from that segment to the newest. Recovery never
 appends to an existing segment: it cuts back only an unsynced torn write at
 the end of the newest segment, discards a newest segment after the oldest if
-that leaves no complete record, and opens a new segment with a new key, so a
-crash cannot reuse a nonce. Any authentication failure in a synced record or
-a closed segment, or a missing or empty oldest retained segment, is
-corruption, fatal to that replica ([10-consensus.md](10-consensus.md)). A
-segment interleaves ranges, so its key is wrapped by the cluster's
-key-encryption key.
+that leaves no complete record, syncs the kept prefix of the newest remaining
+segment, and opens a new segment with a new key, so a crash cannot reuse a
+nonce. Any authentication failure in a synced record or a closed segment, or a
+missing or empty oldest retained segment, is corruption, fatal to that replica
+([10-consensus.md](10-consensus.md)). A segment interleaves ranges, so its key
+is wrapped by the cluster's key-encryption key.
 
 **Quantum computers.** Data is sealed only with AES-256, which a quantum
 computer weakens at most to the strength of a 128-bit key (Grover's
