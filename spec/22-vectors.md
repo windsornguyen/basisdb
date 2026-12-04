@@ -105,9 +105,10 @@ Vectors are never keys. A vector column cannot appear in `PRIMARY KEY`,
 `UNIQUE` or B-tree secondary indexes, and attempting to do so returns `0A000`
 (`UNSUPPORTED` on the native API). Because vectors are never keys, their
 embedding requires injectivity only and never order preservation. Equality (`=`
-and `<>`) between two vectors of the same type and dimension evaluates
-bytewise in the dialect's logical level. Lexicographic ordering (`<`, `<=`, `>`,
-`>=`) on raw vector columns returns `0A000`.
+and `<>`) between two vectors of the same type compares dimensions and then
+bytes in the dialect's logical level, returning `false` for `=` and `true` for
+`<>` when dimensions differ. Lexicographic ordering (`<`, `<=`, `>`, `>=`) on
+raw vector columns returns `0A000`.
 
 ### Cross-Dialect Reads and Writes
 
@@ -133,8 +134,8 @@ All distance operators return `DOUBLE PRECISION` (`Float`). Matching pgvector,
 `vector` and `halfvec` distance kernels (`<->`, `<#>`, `<=>`) accumulate
 element products and squared differences in `f32` before widening to `f64`,
 preserving `f32` overflow to `Infinity` or `NaN`. `vector_norm` and `l2_norm`
-accumulate in `f64`. Any `NULL` operand returns SQL `NULL`. Operands with
-different dimensions return `22000` (`INVALID_ARGUMENT`). As in pgvector,
+accumulate in `f64`. Any `NULL` operand returns SQL `NULL`. Distance operands
+with different dimensions return `22000` (`INVALID_ARGUMENT`). As in pgvector,
 `vector` casts implicitly to `halfvec` (failing with `22003` on `f16`
 overflow) and `halfvec` casts to `vector` on assignment or explicit cast.
 Mixing `bit` with `vector` or `halfvec` returns `42883`.
@@ -142,15 +143,17 @@ Mixing `bit` with `vector` or `halfvec` returns `42883`.
 | Operator | Metric | Types | Definition | Edge cases |
 |---|---|---|---|---|
 | `<->` | Euclidean (L2) | `vector(d)`, `halfvec(d)` | `sqrt(sum((a_i - b_i)^2))` | Exact `0.0` for equal vectors, `+Infinity` on `f32` sum overflow |
-| `<#>` | Negative inner product | `vector(d)`, `halfvec(d)` | `-sum(a_i * b_i)` | Negated so `ASC` finds maximum inner product, `Infinity` on `f32` overflow |
+| `<#>` | Negative inner product | `vector(d)`, `halfvec(d)` | `-sum(a_i * b_i)` | Negated so `ASC` finds maximum inner product, `Infinity` or `NaN` on `f32` overflow |
 | `<=>` | Cosine distance | `vector(d)`, `halfvec(d)` | `1 - clamp(sum(a_i * b_i) / sqrt(sum(a_i^2) * sum(b_i^2)), -1.0, 1.0)` | Returns `NaN` when either vector is all-zero or `f32` overflow produces `NaN` |
 | `<~>` | Hamming distance | `bit(d)` | `popcount(a XOR b)` | Exact integer count as `f64` |
 | `<%>` | Jaccard distance | `bit(d)` | `1 - popcount(a AND b) / popcount(a OR b)` | Returns `1.0` when `popcount(a AND b) = 0`, including when both vectors are all-zero |
 
 Named functions mirror the operators: `l2_distance`, `inner_product` (positive
 dot product), `cosine_distance`, `hamming_distance` and `jaccard_distance`.
-Core helper functions are `vector_dims`, `vector_norm(vector)`,
-`l2_norm(halfvec)`, `l2_normalize`, `subvector` and `binary_quantize`. Casts
+Core helper functions on `vector` and `halfvec` are `vector_dims`,
+`vector_norm(vector)`, `l2_norm(halfvec)`, `l2_normalize`, `subvector` and
+`binary_quantize`. `bit(d)` uses PostgreSQL's built-in `bit_length`, `length`
+and `substring`. Casts
 follow pgvector: `integer[]`, `real[]`, `double precision[]` and `numeric[]`
 cast to `vector(d)` and `halfvec(d)`, `vector(d)` and `halfvec(d)` cast to
 `real[]`, and all three vector types cast to and from `text`. Values larger
@@ -164,25 +167,28 @@ Every operation falls into one of the core model's seven classes
 ([07-sql-kv-unification.md](07-sql-kv-unification.md)): `Point read`,
 `Range read`, `Create`, `Replace`, `Mutate`, `Delete` and
 `Read-dependent write`. Vector columns are atomic `Bytes` values, so no vector
-operation uses `Mutate`. Every table operation reads the dataset's catalog
-entry (`t/<tenant>/c/<database>/<schema>/<name>`) and description
+operation uses `Mutate`. Every write on an existing table reads the dataset's
+catalog entry (`t/<tenant>/c/<database>/<schema>/<name>`) and description
 (`t/<tenant>/d/<id>`) at its snapshot and compares both at the versions read.
+Inside `BEGIN`, every table read records `unchanged since s` over both keys.
+Standalone read-only operations read at one snapshot with no compares.
 
 | Operation (SQL / Native) | Class | Compares, besides catalog entry and description | Writes |
 |---|---|---|---|
-| `CREATE TABLE` / `CreateTable` | `Create` | Catalog entry absent, `t/<tenant>/next` and schema entry unchanged | Catalog entry, incremented `t/<tenant>/next` and description with vector column metadata |
-| `DROP TABLE` / `DropTable` | `Delete` | No referencing child foreign keys in other tables | Deletes catalog entry, range-deletes `t/<tenant>/d/<id>` and its row and index prefix, and transitions the dataset's HNSW projections to `Retiring` |
+| `CREATE TABLE` / `CreateTable` | `Read-dependent write` | Schema entry `t/<tenant>/c/<database>/<schema>` exists at version read, schema catalog range unchanged since `s` and schema table descriptions at versions read (verifying `<name>` is unused by any catalog entry or active index in `<schema>`), `t/<tenant>/next` unchanged (absent included), and any referenced parent table's catalog entry and description at versions read | Catalog entry, incremented `t/<tenant>/next` and description `t/<tenant>/d/<id>` with vector column metadata |
+| `DROP TABLE` / `DropTable` | `Read-dependent write` | Tenant catalog range `[(tenant, 1), (tenant, 2))` unchanged since `s` and every other table's description `t/<tenant>/d/<other_id>` at version read after verifying at `s` that none references `id` | Deletes catalog entry and range-deletes `[(tenant, 2, id), (tenant, 2, id + 1))`. Applying that deletion retires the dataset's per-range HNSW projections in each range's manifest for GC once no active snapshot references them |
 | `INSERT` / `Insert` | `Create` | Each new primary key absent, plus unique-index absence and referenced parent keys when declared | Rows under `t/<tenant>/d/<id>/r/<pk>` and synchronous secondary index entries |
-| `INSERT ... ON CONFLICT DO UPDATE` / `Upsert` | `Read-dependent write` | Each target primary key at the version read (absent included), each new primary key outside matched keys absent, plus unique-index and foreign-key compares | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
-| `UPDATE` by pinned primary key / `Update` | `Replace` | Each pinned primary key at the version read (absent included), each new primary key outside matched keys absent, plus unique-index and foreign-key compares | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
-| `UPDATE`, `DELETE` by scan | `Read-dependent write` | Matched and index-read rows at versions read, new primary keys absent, unique-index absence and foreign-key compares, and unchanged since `s` over scanned row or index ranges | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
+| `INSERT ... ON CONFLICT DO UPDATE` / `Upsert` | `Read-dependent write` | Each target primary key and conflict-target unique key (and any matched row) at the version read (absent included), each new primary key outside matched keys absent, plus unique-index and foreign-key compares | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
+| `UPDATE` by pinned primary key (primary key unchanged) / `Update` | `Replace` | Each pinned primary key at the version read (absent included), plus unique-index and foreign-key compares | Resulting rows (empty when unmatched) and synchronous secondary index diffs |
+| Primary-key-changing `UPDATE`, or `UPDATE` / `DELETE` by scan | `Read-dependent write` | Matched and index-read rows at versions read (absent included for pinned keys), new primary keys outside matched keys absent, unique-index absence and foreign-key compares, and unchanged since `s` over any scanned row or index ranges | Resulting rows, vacated primary key deletes and synchronous secondary index diffs |
 | `DELETE` by pinned primary key / `Delete` | `Delete` | Pinned primary key at version read (absent included), plus child foreign-key range unchanged since `s` when referenced | Deletes row key and synchronous secondary index entries |
 | `SELECT` by primary key / `Get` | `Point read` | None outside `BEGIN`, or unchanged since `s` on the row key inside `BEGIN` | None |
-| Exact k-NN `SELECT` / `Search(EXACT)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over scanned row or index ranges inside `BEGIN` | None |
-| Approximate HNSW `SELECT` / `Search(APPROXIMATE \| AUTO)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over the dataset's row range inside `BEGIN` | None |
-| `CREATE INDEX ... USING hnsw` / `CreateIndex` | `Read-dependent write` | Description at version read, index name unused, column matches operator class, and descriptor still `Validating` at publication | Updates `indexes` in `t/<tenant>/d/<id>` through `Declared -> Backfilling -> Validating -> Readable` |
-| `DROP INDEX` / `DropIndex` | `Replace` | Description at version read and index exists in `indexes` | Transitions index descriptor to `Retiring` and removes its active name in `t/<tenant>/d/<id>` |
-| Catalog query / `DescribeIndex` | `Point read` | None outside `BEGIN`, or unchanged since `s` on the description key inside `BEGIN` | None |
+| Exact k-NN `SELECT` / `Search(EXACT)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over every row key and every row or index range read inside `BEGIN` | None |
+| Approximate HNSW `SELECT` / `Search(APPROXIMATE \| AUTO)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over the dataset's row range and any other key or range read inside `BEGIN` | None |
+| `CREATE INDEX ... USING hnsw` / `CreateIndex` | `Read-dependent write` | At `Declared`: schema catalog range unchanged since `s` and schema table descriptions at versions read (after verifying at `s` that `<name>` is unused in `<schema>`). At each later step: none beyond catalog entry and description at versions read (verified at `s` to hold the expected prior state, `Validating` at publication) | Commits separate lifecycle transitions updating `indexes` in `t/<tenant>/d/<id>` through `Declared -> Backfilling -> Validating -> Readable` |
+| `DROP INDEX` / `DropIndex` | `Read-dependent write` | Schema catalog range unchanged since `s` (for SQL name resolution), with catalog entry and `t/<tenant>/d/<id>` at versions read after verifying at `s` that the active index exists | Transitions index descriptor to `Retiring` and removes its active name in `t/<tenant>/d/<id>` |
+| `DescribeIndex` | `Point read` | None | None |
+| SQL catalog query (`pg_type`, `pg_am`, `pg_opclass`, `pg_index`, `pg_indexes`) | `Range read` | None outside `BEGIN`, or unchanged since `s` over every catalog and description range read inside `BEGIN` | None |
 
 HNSW graph updates are never synchronous writes in a user's row transaction.
 They materialize asynchronously from committed Raft log entries into each
@@ -197,12 +203,15 @@ range's derived vector projection.
 | A primary or unique key is already taken | `23505` unique violation | `ALREADY_EXISTS` |
 | A `NOT NULL` column receives `NULL` | `23502` not-null violation | `INVALID_ARGUMENT` |
 | A `CHECK` constraint evaluates to `false` | `23514` check violation | `INVALID_ARGUMENT` |
-| A foreign-key constraint is violated | `23503` foreign key violation | `FAILED_PRECONDITION` |
-| A table or index is absent from the catalog | `42P01` or `42704` | `NOT_FOUND` |
+| A foreign-key constraint is violated, or `DROP TABLE` has referencing foreign keys | `23503` or `2BP01` | `FAILED_PRECONDITION` |
+| A table, schema or index is absent from the catalog | `42P01`, `3F000` or `42704` | `NOT_FOUND` |
 | A table or index name is already taken | `42P07` duplicate table | `ALREADY_EXISTS` |
-| Dimension mismatch, empty vector, `NaN`, `Infinity` or non-zero trailing bits | `22000` data exception | `INVALID_ARGUMENT` |
-| Invalid text syntax, or `vector` or `halfvec` numeric overflow | `22P02` or `22003` | `INVALID_ARGUMENT` |
+| Dimension mismatch on distance or `vector` or `halfvec` input, empty `vector` or `halfvec`, `NaN`, `Infinity`, or non-zero trailing bits on raw `Bytes` write | `22000` data exception | `INVALID_ARGUMENT` |
+| `bit(d)` input or implicit cast bit-length mismatch (including empty `''`) | `22026` string data length mismatch | `INVALID_ARGUMENT` |
+| Array cast to `vector` or `halfvec` contains `NULL` | `22004` null value not allowed | `INVALID_ARGUMENT` |
+| Invalid text or binary wire representation, or `vector` or `halfvec` numeric overflow | `22P02`, `22P03` or `22003` | `INVALID_ARGUMENT` |
 | Dimension typmod `< 1`, `vector` or `halfvec` typmod `> 16000`, or invalid index or session option | `22023` invalid parameter value | `INVALID_ARGUMENT` |
+| Incompatible vector types or undefined operator | `42883` undefined function | `INVALID_ARGUMENT` |
 | Operator class does not match the column type | `42804` datatype mismatch | `INVALID_ARGUMENT` |
 | `CREATE INDEX` or `DROP INDEX` inside `BEGIN` | `25001` active SQL transaction | `FAILED_PRECONDITION` |
 | Write exceeds one log entry before intents land, or dynamic vector exceeds 16,000 dimensions | `54000` program limit exceeded | `RESOURCE_EXHAUSTED` |
@@ -239,10 +248,11 @@ indexable with that vector and `t_del` is the commit revision that replaced the
 vector, removed indexability, or deleted the row (or unset while live). Layer
 assignment uses a deterministic hash of `(index_id, primary_key, t_ins)` so
 rebuilds assign identical levels. At freshness watermark `w`, the set of nodes
-with `t_ins <= w` and (`t_del` unset or `t_del > w`) contains **exactly** the
-indexable authoritative rows at revision `w`. Projection compaction drops nodes
-with `t_del` at or below the range's garbage-collection watermark and repairs
-neighbor lists into new immutable files swapped atomically into the manifest.
+in the range's key span with `t_ins <= w` and (`t_del` unset or `t_del > w`)
+contains **exactly** the range's indexable authoritative rows at revision `w`.
+Projection compaction drops out-of-span nodes and nodes with `t_del` at or
+below the range's garbage-collection watermark and repairs neighbor lists into
+new immutable files swapped atomically into the manifest.
 
 ### Online Backfill
 
@@ -253,20 +263,23 @@ Index creation follows the fenced lifecycle of
 Declared -> Backfilling -> Validating -> Readable -> Retiring
 ```
 
-1. Commit the index descriptor in `t/<tenant>/d/<id>` in state `Declared` with
-   fence timestamp `t_fence`, target column field, operator class, optional
-   partial predicate, `m` (default `16`, range `2..=100`) and `ef_construction`
+1. Register a bounded-expiry protected timestamp at a current snapshot `t_prot`
+   in each range's `Manifest.protected`
+   ([01-mvcc.md](01-mvcc.md#garbage-collection),
+   [14-storage.md](14-storage.md#the-manifest)), renewing it periodically until
+   catch-up completes, and then commit the index descriptor in
+   `t/<tenant>/d/<id>` in state `Declared` with fence timestamp
+   `t_fence >= t_prot`, target column field, operator class, optional partial
+   predicate, `m` (default `16`, range `2..=100`) and `ef_construction`
    (default `64`, range `4..=1000`, requiring `ef_construction >= 2 * m`).
-   Register a protected timestamp at `t_fence` in each range's
-   `Manifest.protected` ([01-mvcc.md](01-mvcc.md#garbage-collection),
-   [14-storage.md](14-storage.md#the-manifest)) so garbage collection retains
-   versions at and above `t_fence` until catch-up completes.
+   Protecting every range before committing `Declared` ensures garbage
+   collection retains versions at and above `t_fence`.
 2. Writes continue uninterrupted at and after `t_fence`. Each range records
    committed mutations in its Raft log and sorted runs as usual.
 3. Transition to `Backfilling`. Each range scans its indexable authoritative
    rows at snapshot `t_fence`, builds the initial HNSW graph segment, and
-   persists durable progress checkpoints so a crash resumes rather than
-   restarting.
+   persists durable progress checkpoints so a transient crash resumes rather
+   than restarting.
 4. Consume each range's MVCC change stream
    ([01-mvcc.md](01-mvcc.md#change-streams)) from `t_fence` through a resolved
    high-water revision `t_catchup`, advancing the range's protected timestamp
@@ -275,16 +288,21 @@ Declared -> Backfilling -> Validating -> Readable -> Retiring
    indexability changes and deletes in resolved-timestamp order so an older
    backfill entry never overwrites a newer write, and hands off to the live
    projection applier at `t_catchup`.
-5. Transition to `Validating`. Check that the projection's live node count and
-   order-independent digest of `(primary_key, sha256(vector_bytes))` at
-   `t_catchup` equal the indexable authoritative rows at `t_catchup`.
+5. Transition to `Validating`. Check in each range that the projection's live
+   in-span node count and order-independent digest of
+   `(primary_key, sha256(vector_bytes))` at `t_catchup` equal the range's
+   indexable authoritative rows at `t_catchup`.
 6. Commit `Readable` with the publication timestamp and release the backfill's
    protected timestamps. No query may use the index before `Readable`. A
    transient failure stays unreadable and resumes from durable checkpoints
-   ([11-indexes-schema.md](11-indexes-schema.md#online-backfill)). A canceled
-   or dropped backfill releases its protected timestamps, transitions to
-   `Retiring`, and has its files swept once no active manifest or read
-   references them.
+   ([11-indexes-schema.md](11-indexes-schema.md#online-backfill)). If a
+   prolonged outage lets a protection expire and any range returns `Compacted`
+   for `t_fence`, a checkpoint or `t_catchup`, the backfill discards its
+   partial segments, registers a fresh protected timestamp on every range,
+   updates `t_fence` in `t/<tenant>/d/<id>` in state `Backfilling`, and
+   restarts. A canceled or dropped backfill releases its protected timestamps,
+   transitions to `Retiring`, and has its files swept once no active manifest
+   or read references them.
 
 ### Planner Rules and Freshness Gating
 
@@ -292,8 +310,10 @@ A search at snapshot `s` may select an HNSW projection only when all of the
 following hold:
 
 1. The request permits approximation: in SQL, `ORDER BY <col> <op> <query> ASC
-   LIMIT k` (with optional `OFFSET`) matching the index's column and operator
-   class, or in the native API, `mode = APPROXIMATE` or `mode = AUTO`.
+   NULLS LAST LIMIT k` (where `ASC NULLS LAST` is the default, commuted
+   `<query> <op> <col>` is accepted, and `OFFSET` is optional) matching the
+   index's column and operator class, or in the native API, `mode =
+   APPROXIMATE` or `mode = AUTO`.
 2. The query vector is non-`NULL` and finite, and non-zero for cosine distance.
 3. The index is `Readable` at `s`, and its partial `WHERE` predicate (if any)
    is implied by the query's `WHERE` predicate.
@@ -315,7 +335,8 @@ traversal in this order:
    `k + offset` heap.
 2. **Selective B-tree pre-filter.** When a `WHERE` predicate uses a primary-key
    or B-tree secondary index whose matched row count is at most
-   `hnsw.ef_search`, score those rows directly by exact distance at `s`.
+   `hnsw.ef_search`, evaluate any remaining `WHERE` predicates in the logical
+   level and score the matching rows directly by exact distance at `s`.
 3. **HNSW traversal with exact verification.** Traverse the fresh HNSW graph at
    snapshot `s` with search queue width `hnsw.ef_search` (default `40`, range
    `1..=1000`). Traversal steps through all graph nodes as routing hops while
@@ -334,7 +355,8 @@ When `WHERE` filters out candidates during HNSW traversal:
 - With `hnsw.iterative_scan = relaxed_order` or `strict_order`, traversal
   resumes from the unexpanded frontier until it gathers `k + offset` matching
   rows, exhausts the reachable graph, or reaches `hnsw.max_scan_tuples`
-  (default `20000`) or `work_mem * hnsw.scan_mem_multiplier` (default `1`).
+  (default `20000`, range `1..=2147483647`) or `work_mem *
+  hnsw.scan_mem_multiplier` (default `1`, range `1..=1000`).
   Under `relaxed_order`, expansion accepts closer candidates discovered in
   later batches, stops as soon as `k + offset` matching rows are collected, and
   returns them sorted by exact distance. Under `strict_order`, matching
@@ -367,8 +389,9 @@ Inside an interactive `BEGIN` to `COMMIT` block
   exact scan overlaying the transaction's write buffer onto snapshot `s`, so
   read-your-own-writes holds without mutating shared HNSW projections.
 - Any HNSW search on an unmodified table records an `unchanged since s` compare
-  over the dataset's row range so a concurrent closer vector conflicts at
-  `COMMIT` instead of producing a phantom.
+  over the dataset's row range and any other key or range read so a concurrent
+  closer vector or joined-row update conflicts at `COMMIT` instead of producing
+  a phantom.
 - `CREATE INDEX` and `DROP INDEX` return `25001` inside `BEGIN` because online
   backfill commits multiple lifecycle transitions outside the user's
   transaction.
@@ -389,7 +412,10 @@ while other extensions still return `0A000`.
   refusing `unused != 0` with `22000`, followed by `d` big-endian `f32` or
   `f16` elements translated to and from core little-endian `Bytes`. It encodes
   `bit(d)` in PostgreSQL `varbit` wire format: a big-endian `int32` bit length
-  `d` followed by `ceil(d / 8)` MSB-first bytes matching core `Bytes`.
+  `d` (rejecting negative or out-of-range lengths with `22P03` and typmod
+  mismatches with `22026`) followed by `ceil(d / 8)` MSB-first bytes with
+  unused trailing bits masked to zero as in `bit_recv`. Explicit SQL casts
+  `::bit(d)` truncate or zero-pad on the right as in PostgreSQL.
 - **Index DDL.** `CREATE INDEX [CONCURRENTLY] [IF NOT EXISTS] <name> ON
   <table> USING hnsw (<col> <opclass>) [WITH (m = <int>, ef_construction =
   <int>)] [WHERE <pred>]` and `DROP INDEX [CONCURRENTLY] [IF EXISTS] <name>`.
@@ -461,7 +487,7 @@ on the native API:
 | Contract 1 | Vector columns embed injectively as core Bytes with dimension in the description | `basisdb-vectortest` property | pending |
 | Contract 3 | A refused vector statement or RPC writes nothing | cluster driver | pending |
 | Contract 6 | Any dialect writing a vector column enforces dimension and finite encoding or is refused | cluster driver | pending |
-| Projection watermark | An HNSW projection at its watermark holds exactly the indexable authoritative vectors at that revision | `basisdb-vector` property | pending |
+| Projection watermark | An HNSW projection's live in-span nodes at its watermark hold exactly the range's indexable authoritative vectors at that revision | `basisdb-vector` property | pending |
 | Freshness gating | A search at a snapshot uses an HNSW projection only when fresh at that snapshot | cluster driver | pending |
 | Result exactness | Every approximate search result exists at the snapshot, satisfies all predicates and carries its exact distance | cluster driver | pending |
 | Online backfill | An HNSW index backfills and validates under concurrent writes and crashes without serving before publication | cluster driver | pending |
