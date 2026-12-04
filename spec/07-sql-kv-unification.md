@@ -184,8 +184,9 @@ mutations on byte keys remove the read altogether
 
 ### Derivations
 
-A SQL update by primary key, with `cat = c/db/public/accounts`,
-`desc = d/42/c` and `k = d/42/r/7`:
+A SQL update by primary key in tenant 0, with
+`cat = t/0/c/db/public/accounts`, `desc = t/0/d/42` and
+`k = t/0/d/42/r/7`:
 
 ```text
 UPDATE accounts SET balance = balance - 10 WHERE id = 7
@@ -236,34 +237,42 @@ PutItem with attribute_not_exists(pk)
 ### Classification
 
 Every dialect operation falls into one of seven classes, and each class has
-one lowering schema. On an existing cataloged dataset, every row write also
-reads and compares its catalog entry and description at their `mod_version`s,
-checks the dataset's constraints at `s`, appends the foreign-key compares
+one lowering schema. On an existing cataloged dataset, every read reads the
+catalog entry and description at `s` (comparing them unchanged since `s`
+inside an interactive transaction). Every row write on an existing cataloged
+dataset reads and compares its catalog entry and description at their
+`mod_version`s, checks the dataset's constraints against `s` overlaid with the
+transaction's own writes, appends the foreign-key compares
 ([16-sql.md](16-sql.md#transactions)), and appends the index compares and
 writes from [Indexes are a derived view](#indexes-are-a-derived-view). Raw
 key-value operations act on `k` alone, and raw writes whose key or key range
 overlaps the catalog or any dataset's keys are refused with a typed error.
 Here `absent(k)` means `create_version(k) = 0`, and `delete(k)` is a
 single-key `DeleteRange`. In `Create`, cataloged writes read `k` and any new
-enforced unique-index keys at `s` first so a taken key returns the dialect's
-duplicate or precondition error before lowering. In `Replace` and `Delete`,
-`guard` is empty only for a blind unconditional write that does not read `k`
-(no indexes, foreign keys, condition, non-upsert match check, stream, or
-old-row or count return). Otherwise `guard` is `mod_version(k) = v₀` (`0` when
-absent), an unmatched non-upsert `Replace` emits `S = []`, and an absent
-guarded `Delete` emits `S = []`. A dialect spec lowers an operation by naming
-its class and filling in the schema, so reducing a dialect means classifying
-its operations, never writing new transaction logic.
+enforced unique-index keys at `s` overlaid with the transaction's own writes
+so a taken key returns the dialect's duplicate or precondition error before
+lowering. In `Replace` and `Delete`, any precondition on `k` (`If-Match`,
+`ConditionExpression`, or an upsert whose filter misses an existing `k`) is
+checked against `s` overlaid with the transaction's own writes and refuses
+before lowering when false. Their `guard` on `k` is empty only for a blind
+unconditional write that does not read `k` (not a `table` dataset, and no
+indexes, foreign keys, dependent part rows, condition, non-upsert match check,
+stream, or old-row or count return). Otherwise `guard` is
+`mod_version(k) = v₀` (`0` when absent), an unmatched non-upsert `Replace`
+emits `S = []`, and an absent or unmatched guarded `Delete` emits `S = []`. A
+dialect spec lowers an operation by naming its class and filling in the
+schema, so reducing a dialect means classifying its operations, never writing
+new transaction logic.
 
 | Class | Schema on `k` | SQL | MongoDB | S3 | DynamoDB |
 |---|---|---|---|---|---|
 | Point read | read `k` at `s` | `SELECT … WHERE pk = v` | `findOne({_id})` | `GetObject` | `GetItem` |
 | Range read | read `[a, b)` at `s` | range or index scan | `find` on an index or `_id` range | `ListObjectsV2` | `Query`, `Scan` |
-| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT` | `insertOne` | unversioned `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists(pk)` |
-| Replace | `C = [guard on k]`, `S = [put(k, v)]` (or `[]` if unmatched) | `UPDATE` by pinned key (primary key unchanged, guarded) | `replaceOne({_id})` (guarded) | unversioned `PutObject` (unconditional or `If-Match`) | `PutItem` (unconditional or conditional) |
+| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT … VALUES` (no subquery or `ON CONFLICT`) | `insertOne` | unversioned `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists(pk)` |
+| Replace | `C = [guard on k]`, `S = [put(k, v)]` (or `[]` if unmatched) | `UPDATE` by pinned key (primary key unchanged, no subquery or join, guarded) | `replaceOne({_id})` (guarded) | unversioned `PutObject` (unconditional or `If-Match`) | `PutItem` (unconditional or conditional) |
 | Mutate | `C = []`, `S = [atomic(k, op, param)]` on raw `Bytes` | none | none | none | none |
-| Delete | `C = [guard on k]`, `S = [delete(k)]` (or `[]` if absent) | `DELETE` by pinned key (guarded) | `deleteOne({_id})` (guarded) | unversioned `DeleteObject` | `DeleteItem` |
-| Read-dependent write | reads `R` at `s`, then `C = [validation over R]`, `S = f(reads)` | `UPDATE` or `DELETE` on a scan, primary-key-changing `UPDATE`, `INSERT … SELECT`, DDL | `updateOne`, `updateMany`, non-`_id` `replaceOne` or `deleteOne`, `$merge` | `CopyObject`, `CompleteMultipartUpload`, versioned `PutObject` and `DeleteObject` | `UpdateItem`, `TransactWriteItems` |
+| Delete | `C = [guard on k]`, `S = [delete(k)]` (or `[]` if absent or unmatched) | `DELETE` by pinned key (no subquery or join, guarded) | `deleteOne({_id})` (guarded) | unversioned `DeleteObject` | `DeleteItem` |
+| Read-dependent write | reads `R` at `s`, then `C = [validation over R]`, `S = f(reads)` | `UPDATE` or `DELETE` on a scan, primary-key-changing `UPDATE`, DML with subqueries, joins or `ON CONFLICT`, `INSERT … SELECT`, DDL | `updateOne`, `updateMany`, non-`_id` `replaceOne` or `deleteOne`, `$merge` | `CopyObject`, `CompleteMultipartUpload`, versioned `PutObject` and `DeleteObject` | `UpdateItem`, `TransactWriteItems` |
 
 Analytical queries are range reads over projections that are fresh at their
 snapshot, so they need no class of their own.
@@ -275,8 +284,8 @@ Each supported dialect type embeds into `Value`:
 | `Int` | `BIGINT`, `INTEGER`, `SMALLINT`, `TIMESTAMPTZ`, `TIMESTAMP`, `DATE`, `TIME`, `JSONB` integer | `int32`, `int64` | size, part number, timestamps, version sequence | none |
 | `Decimal` | finite `NUMERIC`, `JSONB` number | finite `decimal128` | none | `N` |
 | `Float` | `DOUBLE PRECISION`, `REAL` | `double` | none | none |
-| `Str` | `TEXT`, `VARCHAR`, `UUID` (36 lowercase chars), enums, `JSON`, `JSONB` string | `string` | key, version and upload IDs, ETag, headers, checksums | `S` |
-| `Bytes` | `BYTEA` | generic `binData` (subtype 0) | object and part bytes | `B` |
+| `Str` | `TEXT`, `VARCHAR`, enums, `JSON`, `JSONB` string | `string` | key, version and upload IDs, ETag, headers, checksums | `S` |
+| `Bytes` | `BYTEA`, `UUID` (16 bytes) | generic `binData` (subtype 0) | object and part bytes | `B` |
 | `Bool` | `BOOLEAN`, `JSONB` boolean | `bool` | `is_latest`, `is_delete_marker` | `BOOL` |
 | `List` | one-dimensional arrays, `JSONB` array | array | `part_numbers`, `part_sizes` | `L`, and `SS`, `NS`, `BS` sorted and deduplicated |
 | `Map` | row, `INTERVAL`, `JSONB` object | document, tagged BSON extended types (`date`, `objectId`, other `binData` subtypes, `timestamp`, `regex`, `minKey`, `maxKey`) | object row, user metadata, tags | item, `M` |
@@ -285,10 +294,10 @@ Each supported dialect type embeds into `Value`:
 On a `table` dataset, the column's catalog type distinguishes SQL types that
 share a `Value` kind, such as `BIGINT` and `TIMESTAMPTZ`. In schemaless
 datasets, `Value` carries no column metadata, so some types collide or use
-tagged wrappers. MongoDB represents extended BSON types as reserved
-`$`-tagged `Map`s, refuses non-finite `decimal128` under contract 3, maps
-both `int32` and `int64` to `Int` without preserving their width distinction,
-and normalizes document field order to sorted `Map` key order. DynamoDB sets
+tagged wrappers. MongoDB represents extended BSON types as reserved `$`-tagged `Map`s and
+refuses colliding user documents and non-finite `decimal128` under contract 3.
+It maps both `int32` and `int64` to `Int` without preserving their width
+distinction, and normalizes document field order to sorted `Map` key order. DynamoDB sets
 (`SS`, `NS`, `BS`) embed as `List` with set semantics enforced by the
 dialect, and this embedding is neither injective against `L` nor
 order-preserving for sets. Key encoding orders within one `Value` tag with
@@ -300,11 +309,12 @@ level (as SQL does for enum keys, [16-sql.md](16-sql.md#types)).
 ### Indexes are a derived view
 
 An index maps each row `r` to a set of `(e, v)` entries `entries(r)` using
-the layout in [The Catalog](#the-catalog). For an enforced unique entry
-(every entry without `NULL` under SQL's default `NULLS DISTINCT`, or every
-indexed entry including `NULL` or missing fields under MongoDB's non-sparse
-`unique: true` and SQL `NULLS NOT DISTINCT`), `e` encodes the indexed fields
-and `v = pk(r)`. Otherwise `e` ends with `pk(r)` and `v` holds `Null` (or the
+the layout in [The Catalog](#the-catalog). A sparse or partial index omits
+unindexed rows from `entries(r)`. For an enforced unique entry (every entry
+without `NULL` under SQL's default `NULLS DISTINCT`, or every indexed entry
+under MongoDB's `unique: true` and SQL `NULLS NOT DISTINCT`, including `NULL`
+or missing fields when indexed), `e` encodes the indexed fields and
+`v = pk(r)`. Otherwise `e` ends with `pk(r)` and `v` holds `Null` (or the
 index's projected attributes, as on a DynamoDB GSI). The index is a view of
 the rows:
 
@@ -459,13 +469,14 @@ components:
 | `06` | `Decimal` | Trailing zeros dropped and `-0` written as `0`, then a sign byte, the exponent and the digits, each ordered and self-delimiting |
 | `FF` | `Null` | Nothing, so `NULL` sorts last |
 
-A dataset with no primary key gets a random 128-bit row id. An enforced
-unique index entry (one without `NULL` under SQL's default `NULLS DISTINCT`,
-or any indexed entry under MongoDB's non-sparse `unique: true` or SQL `NULLS
-NOT DISTINCT`) encodes only the indexed fields and holds the primary key as
-its value, so a second row with the same key finds it taken. Every other
-index key ends with the row's primary key and holds `Null` or projected
-attributes. Lists, maps, intervals and `json` values cannot be keys.
+A dataset with no primary key gets a random 128-bit row id. A sparse or
+partial index omits unindexed rows. An enforced unique index entry (one
+without `NULL` under SQL's default `NULLS DISTINCT`, or any indexed entry
+under MongoDB's `unique: true` or SQL `NULLS NOT DISTINCT`) encodes only the
+indexed fields and holds the primary key as its value, so a second row with
+the same key finds it taken. Every other index key ends with the row's
+primary key and holds `Null` or projected attributes. Lists, maps, intervals
+and `json` values cannot be keys.
 
 ## Physical Projections
 
