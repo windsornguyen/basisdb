@@ -34,7 +34,7 @@ RangeStatuses  == {"unborn", "serving", "fenced", "retired"}
 MergeOutcomes  == {"undecided", "merged", "aborted"}
 TxnOutcomes    == {"none", "committed_success", "committed_failure", "aborted"}
 WriteOutcomes  == {"committed_success", "committed_failure"}
-CoordPhases    == {"init", "active", "done", "crashed"}
+CoordPhases    == {"init", "active", "resolving", "done", "crashed"}
 
 SpanOne    == [start |-> 1, end |-> 2]
 SpanTwo    == [start |-> 2, end |-> 3]
@@ -77,6 +77,7 @@ VARIABLES
     coordPhase,             \* [Txns -> CoordPhases]
     coordAdmitted,          \* [Txns -> [RangeIds -> BOOLEAN]]
     coordBit,               \* [Txns -> BOOLEAN \cup {Nil}]
+    coordResolved,          \* [Txns -> TxnOutcomes]: outcome resolved by coordinator via Status
 
     \* Network message bag.
     messages
@@ -88,7 +89,7 @@ txnVars       == <<closed, pending, everAdmitted, duplicateRefused, deferred,
                    decided, firstDecided, applied, appliedWrite, versions,
                    evalSent, closedPromiseViolation, staleAdmitViolation>>
 coordVars     == <<txTs, txParticipants, txExpectedGen, coordPhase,
-                   coordAdmitted, coordBit>>
+                   coordAdmitted, coordBit, coordResolved>>
 networkVars   == <<messages>>
 
 vars == <<ownershipVars, txnVars, coordVars, networkVars>>
@@ -225,6 +226,7 @@ CommonTxnInit ==
     /\ coordPhase = [tx \in Txns |-> "init"]
     /\ coordAdmitted = [tx \in Txns |-> EmptyAdmitted]
     /\ coordBit = [tx \in Txns |-> Nil]
+    /\ coordResolved = [tx \in Txns |-> "none"]
     /\ messages = << >>
 
 InitSingleRange ==
@@ -475,7 +477,7 @@ StartTxn(tx, t) ==
        /\ coordPhase' = [coordPhase EXCEPT ![tx] = "active"]
        /\ SendSet({[type |-> "Admit", tx |-> tx, ts |-> t, to |-> r,
                     expectedGen |-> cachedDirectory[r].generation] : r \in parts})
-       /\ UNCHANGED <<ownershipVars, txnVars, coordAdmitted, coordBit>>
+       /\ UNCHANGED <<ownershipVars, txnVars, coordAdmitted, coordBit, coordResolved>>
 
 \* Coordinator crashes at any step, losing all volatile state.
 CoordinatorCrash(tx) ==
@@ -483,7 +485,8 @@ CoordinatorCrash(tx) ==
     /\ coordPhase' = [coordPhase EXCEPT ![tx] = "crashed"]
     /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx] = EmptyAdmitted]
     /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
-    /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen, networkVars>>
+    /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen,
+                   coordResolved, networkVars>>
 
 \* A live serving range advances its closed timestamp.
 AdvanceClosed(r) ==
@@ -494,8 +497,8 @@ AdvanceClosed(r) ==
                    decided, firstDecided, applied, appliedWrite, versions, evalSent,
                    closedPromiseViolation, staleAdmitViolation, coordVars, networkVars>>
 
-\* Participant decides Admit: checks recorded decision first (spec 08), then
-\* serving status and generation (spec 06), then closed and duplicate timestamps.
+\* Participant decides Admit: checks serving status and generation first
+\* (spec 08: Admission), then recorded decision, then closed and duplicate timestamps.
 HandleAdmit(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "Admit"
@@ -503,17 +506,17 @@ HandleAdmit(m) ==
            tx == m.tx
            t  == m.ts
        IN
-       /\ rangeStatus[r] # "unborn"
-       /\ IF decided[r][tx] # "none" THEN
+       /\ rangeStatus[r] \in {"serving", "fenced"}
+       /\ IF rangeStatus[r] # "serving" \/ rangeGeneration[r] # m.expectedGen THEN
+              \* Fenced or stale generation: refuse first without mutating range state (spec 08: Admission).
+              /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r, answer |-> "stale_route"], m)
+              /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
+          ELSE IF decided[r][tx] # "none" THEN
               /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r,
                         answer |-> IF decided[r][tx] = "aborted" THEN "late" ELSE "admitted"], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
           ELSE IF everAdmitted[r][tx] THEN
               /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r, answer |-> "admitted"], m)
-              /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
-          ELSE IF rangeStatus[r] # "serving" \/ rangeGeneration[r] # m.expectedGen THEN
-              \* Fenced, retired, or stale generation: refuse without mutating range state.
-              /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r, answer |-> "stale_route"], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
           ELSE IF duplicateRefused[r][tx] THEN
               /\ Reply([type |-> "AdmitReply", tx |-> tx, from |-> r, answer |-> "duplicate"], m)
@@ -552,13 +555,14 @@ HandleAdmitReply(m) ==
               /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx][r] = TRUE]
               /\ Discard(m)
               /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
-                             txExpectedGen, coordPhase, coordBit>>
+                             txExpectedGen, coordPhase, coordBit, coordResolved>>
           ELSE IF m.answer = "stale_route" THEN
-              /\ coordPhase' = [coordPhase EXCEPT ![tx] = "crashed"]
+              /\ coordPhase' = [coordPhase EXCEPT ![tx] = "resolving"]
               /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx] = EmptyAdmitted]
               /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
               /\ Discard(m)
-              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen>>
+              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
+                             txExpectedGen, coordResolved>>
           ELSE
               /\ LET next == AddMessages(
                                {[type |-> "Decide", tx |-> tx,
@@ -570,7 +574,8 @@ HandleAdmitReply(m) ==
               /\ coordPhase' = [coordPhase EXCEPT ![tx] = "done"]
               /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx] = EmptyAdmitted]
               /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
-              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen>>
+              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
+                             txExpectedGen, coordResolved>>
 
 \* Compare participant evaluates tx's compare at t once t is closed and unblocked.
 EvaluateAtTimestamp(r, tx) ==
@@ -595,10 +600,10 @@ HandleEvalReply(m) ==
        /\ coordBit' = [coordBit EXCEPT ![tx] = m.bit]
        /\ Discard(m)
        /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen,
-                      coordPhase, coordAdmitted>>
+                      coordPhase, coordAdmitted, coordResolved>>
 
 CoordinatorDecideCommit(tx) ==
-    /\ coordPhase[tx] = "active"
+    /\ coordPhase[tx] \in {"active", "resolving"}
     /\ coordBit[tx] # Nil
     /\ \A r \in txParticipants[tx] : coordAdmitted[tx][r]
     /\ LET branch == IF coordBit[tx] = TRUE
@@ -610,10 +615,33 @@ CoordinatorDecideCommit(tx) ==
        /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
        /\ SendSet({[type |-> "Decide", tx |-> tx, outcome |-> branch, to |-> p]
                      : p \in txParticipants[tx]})
-       /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen>>
+       /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
+                      txExpectedGen, coordResolved>>
 
-\* Status query recovery: a participant holding tx pending queries its peer
-\* participant (or records Decide directly if single-range).
+\* Range 0 records R's retired span on PublishMergeToDirectory so Status queries
+\* addressed to a retired right range reach the range owning its span (spec 06).
+RetiredSpan(r) ==
+    IF r = 2 /\ directory[1] # Nil
+       /\ directory[1].span = SpanFull /\ directory[1].generation = 2
+    THEN SpanTwo
+    ELSE Nil
+
+RoutesStatusTarget(p, gen, target) ==
+    /\ directory[target] # Nil
+    /\ LET pKeys == IF p = 1 /\ gen = 1 /\ directory[2] # Nil /\ directory[2].generation = 2
+                    THEN Keys
+                    ELSE IF directory[p] # Nil
+                    THEN SpanKeys(directory[p].span)
+                    ELSE IF RetiredSpan(p) # Nil
+                    THEN SpanKeys(RetiredSpan(p))
+                    ELSE {}
+       IN SpanKeys(directory[target].span) \cap pKeys # {}
+
+SuccOfParticipant(r, p, gen) ==
+    \/ (r = p /\ rangeGeneration[r] >= gen)
+    \/ (p = 1 /\ gen = 1 /\ r = 2 /\ rangeGeneration[2] = 2)
+    \/ (p = 2 /\ r = 1 /\ rangeMergeDecision[1] = "merged")
+
 SendStatusQuery(r, tx) ==
     /\ rangeStatus[r] = "serving"
     /\ pending[r][tx]
@@ -626,44 +654,75 @@ SendStatusQuery(r, tx) ==
              IN /\ msg \notin DOMAIN messages
                 /\ Send(msg)
        ELSE
-          \E p \in txParticipants[tx] \ {r} :
-              LET msg == [type |-> "Status", tx |-> tx, ts |-> txTs[tx], from |-> r, to |-> p] IN
-              /\ msg \notin DOMAIN messages
-              /\ Send(msg)
+          \E p \in txParticipants[tx] \ {r}, target \in RangeIds :
+              /\ RoutesStatusTarget(p, txExpectedGen[tx][p], target)
+              /\ LET msg == [type        |-> "Status",
+                             tx          |-> tx,
+                             ts          |-> txTs[tx],
+                             targetRange |-> p,
+                             targetGen   |-> txExpectedGen[tx][p],
+                             from        |-> r,
+                             to          |-> target]
+                 IN /\ msg \notin DOMAIN messages
+                    /\ Send(msg)
+    /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
+
+CoordSendStatusQuery(tx, p, target) ==
+    /\ coordPhase[tx] = "resolving"
+    /\ p \in txParticipants[tx]
+    /\ ~coordAdmitted[tx][p]
+    /\ RoutesStatusTarget(p, txExpectedGen[tx][p], target)
+    /\ LET msg == [type        |-> "Status",
+                   tx          |-> tx,
+                   ts          |-> txTs[tx],
+                   targetRange |-> p,
+                   targetGen   |-> txExpectedGen[tx][p],
+                   from        |-> 0,
+                   to          |-> target]
+       IN /\ msg \notin DOMAIN messages
+          /\ Send(msg)
     /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
 
 HandleStatusQuery(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "Status"
-    /\ LET r  == m.to
-           tx == m.tx
-           t  == m.ts
+    /\ LET r   == m.to
+           tx  == m.tx
+           t   == m.ts
+           p   == m.targetRange
+           gen == m.targetGen
        IN
-       /\ rangeStatus[r] # "unborn"
+       /\ rangeStatus[r] \in {"serving", "fenced"}
+       /\ SuccOfParticipant(r, p, gen)
        /\ IF decided[r][tx] # "none" THEN
-              /\ Reply([type |-> "StatusReply", tx |-> tx, from |-> r, to |-> m.from,
+              /\ Reply([type |-> "StatusReply", tx |-> tx, targetRange |-> p,
+                        from |-> r, to |-> m.from,
                         status |-> "decided", outcome |-> decided[r][tx], bit |-> Nil], m)
+              /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
+          ELSE IF r # p \/ rangeGeneration[r] > gen THEN
+              /\ Reply([type |-> "StatusReply", tx |-> tx, targetRange |-> p,
+                        from |-> r, to |-> m.from,
+                        status |-> "refused", outcome |-> "none", bit |-> Nil], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
           ELSE IF pending[r][tx] THEN
               /\ rangeStatus[r] = "serving"
               /\ closed[r] >= t
               /\ ~BlockedByLowerPending(tx, r, t)
-              /\ Reply([type |-> "StatusReply", tx |-> tx, from |-> r, to |-> m.from,
+              /\ Reply([type |-> "StatusReply", tx |-> tx, targetRange |-> p,
+                        from |-> r, to |-> m.from,
                         status |-> "admitted", outcome |-> "none",
                         bit |-> EvalCompare(tx, r, t)], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
-          ELSE IF duplicateRefused[r][tx] \/ closed[r] >= t
-                  \/ rangeStatus[r] = "retired"
-                  \/ rangeGeneration[r] > txExpectedGen[tx][r] THEN
-              /\ Reply([type |-> "StatusReply", tx |-> tx, from |-> r, to |-> m.from,
+          ELSE IF duplicateRefused[r][tx] \/ closed[r] >= t THEN
+              /\ Reply([type |-> "StatusReply", tx |-> tx, targetRange |-> p,
+                        from |-> r, to |-> m.from,
                         status |-> "refused", outcome |-> "none", bit |-> Nil], m)
               /\ UNCHANGED <<ownershipVars, txnVars, coordVars>>
           ELSE
-              \* NotAdmitted with closed < t is not yet an answer while fenced (spec 06, spec 08).
-              \* A serving range closes t via an empty entry and then answers refused.
               /\ rangeStatus[r] = "serving"
               /\ closed' = [closed EXCEPT ![r] = t]
-              /\ Reply([type |-> "StatusReply", tx |-> tx, from |-> r, to |-> m.from,
+              /\ Reply([type |-> "StatusReply", tx |-> tx, targetRange |-> p,
+                        from |-> r, to |-> m.from,
                         status |-> "refused", outcome |-> "none", bit |-> Nil], m)
               /\ UNCHANGED <<ownershipVars, pending, everAdmitted, duplicateRefused,
                              deferred, decided, firstDecided, applied, appliedWrite,
@@ -686,6 +745,7 @@ RecordDecideEntry(r, tx, outcome) ==
 HandleStatusReply(m) ==
     /\ m \in DOMAIN messages
     /\ m.type = "StatusReply"
+    /\ m.to \in RangeIds
     /\ LET r     == m.to
            tx    == m.tx
            t     == txTs[tx]
@@ -730,6 +790,50 @@ HandleStatusReply(m) ==
               /\ UNCHANGED <<ownershipVars, closed, everAdmitted, duplicateRefused,
                              applied, appliedWrite, versions, closedPromiseViolation,
                              staleAdmitViolation, coordVars>>
+
+CoordHandleStatusReply(m) ==
+    /\ m \in DOMAIN messages
+    /\ m.type = "StatusReply"
+    /\ m.to = 0
+    /\ LET tx    == m.tx
+           p     == m.targetRange
+           parts == txParticipants[tx]
+       IN
+       /\ coordPhase[tx] = "resolving"
+       /\ IF m.status = "decided" THEN
+              /\ LET next == AddMessages(
+                               {[type |-> "Decide", tx |-> tx,
+                                 outcome |-> m.outcome, to |-> q] :
+                                   q \in {x \in parts : rangeStatus[x] = "serving"}},
+                               WithoutMessage(m, messages))
+                 IN /\ BagSize(next) <= MaxInFlight
+                    /\ messages' = next
+              /\ coordPhase' = [coordPhase EXCEPT ![tx] = "done"]
+              /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx] = EmptyAdmitted]
+              /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
+              /\ coordResolved' = [coordResolved EXCEPT ![tx] = m.outcome]
+              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen>>
+          ELSE IF m.status = "refused" THEN
+              /\ LET next == AddMessages(
+                               {[type |-> "Decide", tx |-> tx,
+                                 outcome |-> "aborted", to |-> q] :
+                                   q \in {x \in parts : coordAdmitted[tx][x]}},
+                               WithoutMessage(m, messages))
+                 IN /\ BagSize(next) <= MaxInFlight
+                    /\ messages' = next
+              /\ coordPhase' = [coordPhase EXCEPT ![tx] = "done"]
+              /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx] = EmptyAdmitted]
+              /\ coordBit' = [coordBit EXCEPT ![tx] = Nil]
+              /\ coordResolved' = [coordResolved EXCEPT ![tx] = "aborted"]
+              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants, txExpectedGen>>
+          ELSE
+              /\ coordAdmitted' = [coordAdmitted EXCEPT ![tx][p] = TRUE]
+              /\ coordBit' = IF CompareKey(tx) \in SpanKeys(rangeSpan[m.from])
+                             THEN [coordBit EXCEPT ![tx] = m.bit]
+                             ELSE coordBit
+              /\ Discard(m)
+              /\ UNCHANGED <<ownershipVars, txnVars, txTs, txParticipants,
+                             txExpectedGen, coordPhase, coordResolved>>
 
 \* Participant commits Decide into deferred and applies in timestamp order.
 ReceiveDecide(m) ==
@@ -828,8 +932,10 @@ Next ==
     \/ \E m \in DOMAIN messages : HandleEvalReply(m)
     \/ \E tx \in Txns : CoordinatorDecideCommit(tx)
     \/ \E r \in RangeIds, tx \in Txns : SendStatusQuery(r, tx)
+    \/ \E tx \in Txns, p, target \in RangeIds : CoordSendStatusQuery(tx, p, target)
     \/ \E m \in DOMAIN messages : HandleStatusQuery(m)
     \/ \E m \in DOMAIN messages : HandleStatusReply(m)
+    \/ \E m \in DOMAIN messages : CoordHandleStatusReply(m)
     \/ \E m \in DOMAIN messages : ReceiveDecide(m)
     \/ \E r \in RangeIds, tx \in Txns : ApplyDeferred(r, tx)
     \/ \E m \in DOMAIN messages : DropMessage(m)
@@ -868,6 +974,7 @@ TypeOK ==
     /\ coordPhase \in [Txns -> CoordPhases]
     /\ coordAdmitted \in [Txns -> [RangeIds -> BOOLEAN]]
     /\ coordBit \in [Txns -> BOOLEAN \cup {Nil}]
+    /\ coordResolved \in [Txns -> TxnOutcomes]
     /\ \A m \in DOMAIN messages : messages[m] \in 1..MaxMsgCopies
 
 -----------------------------------------------------------------------------
@@ -1003,5 +1110,17 @@ SerializabilityAcrossTopologyChanges ==
                 /\ txTs[tx] = t
                 /\ WriteKey(tx) = k
                 /\ applied[o][tx] = SerialBranch(tx)
+
+\* Invariant 12: Coordinator Status resolution after a stale-route or fence
+\* refusal agrees with the committed or durably refused outcome across splits and merges.
+StatusResolutionSound ==
+    \A tx \in Txns :
+        /\ coordResolved[tx] \in WriteOutcomes =>
+            /\ tx \in CommittedTxns
+            /\ coordResolved[tx] = SerialBranch(tx)
+            /\ \A p \in txParticipants[tx] : everAdmitted[p][tx]
+        /\ coordResolved[tx] = "aborted" =>
+            /\ tx \notin CommittedTxns
+            /\ \E p \in txParticipants[tx] : DurablyRefused(p, tx)
 
 =============================================================================

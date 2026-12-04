@@ -35,7 +35,7 @@ Or run every model in the repository with `ci/check-models.sh`.
 | `AdvanceClosed` | `spec/08-transactions.md` (Invariants: Closed promise) | Planned closed-timestamp progression (`basisdb-mvcc/src/store.rs`, `Store::applied`) |
 | `HandleAdmit`, `HandleAdmitReply` | `spec/06-sharding-partitioning.md` (Range Directory), `spec/08-transactions.md` (Admission) | Planned generation-checked admission, single-range admission in `basisdb-node/src/txn.rs` (`admit`) |
 | `EvaluateAtTimestamp`, `HandleEvalReply`, `CoordinatorDecideCommit` | `spec/08-transactions.md` (Evaluate at `t`, Choose the branch) | `basisdb-mvcc/src/txn.rs` (`Compare::holds`), `basisdb-mvcc/src/store.rs` (`Store::holds`) |
-| `SendStatusQuery`, `HandleStatusQuery`, `HandleStatusReply` | `spec/08-transactions.md` (Failure Cases: Coordinator crash) | Planned `Status` recovery RPC across participants |
+| `SendStatusQuery`, `CoordSendStatusQuery`, `HandleStatusQuery`, `HandleStatusReply`, `CoordHandleStatusReply` | `spec/06-sharding-partitioning.md` (Range Directory), `spec/08-transactions.md` (Identity and Retries, Failure Cases) | Planned `Status` recovery RPC across participants and generation handoffs |
 | `ReceiveDecide`, `ApplyDeferred` | `spec/08-transactions.md` (Apply, Apply Order Inside a Range) | `basisdb-mvcc/src/store.rs` (`Store::apply`), `basisdb-node/src/txn.rs` (`KvState::apply_txn`) |
 | `DropMessage`, `DuplicateMessage` | `spec/06-sharding-partitioning.md`, `spec/08-transactions.md` | Lossy, duplicating network over `basisdb-node/src/transport.rs` (`PeerTransport`) |
 
@@ -49,6 +49,7 @@ Or run every model in the repository with `ci/check-models.sh`.
 | `NoTopologyChangeWhilePending` | `spec/06-sharding-partitioning.md` (Splits, Merges, Properties), `spec/08-transactions.md` (Failure Cases: Splits) | No split, fence, or merge applies while its range holds a pending transaction or deferred entry |
 | `ClosedPromise`, `ClosedMonotonic`, `FencedClosedFrozen` | `spec/08-transactions.md` (Invariants: Closed promise), `spec/06-sharding-partitioning.md` (Merges, step 2) | No range admits at or below its closed timestamp, closed never decreases, and a fenced range's closed timestamp stays frozen |
 | `StaleRouteNeverAdmitted` | `spec/06-sharding-partitioning.md` (Range Directory, Properties) | Stale routes and non-serving ranges never admit a transaction |
+| `StatusResolutionSound` | `spec/06-sharding-partitioning.md` (Range Directory), `spec/08-transactions.md` (Identity and Retries, Failure Cases) | Coordinator `Status` resolution after a stale-route or fence refusal agrees with the committed or durably refused outcome |
 | `Atomicity` | `spec/08-transactions.md` (Guarantees, Invariants: One branch) | Every participant decides and applies the same outcome |
 | `CommitRule` | `spec/08-transactions.md` (Invariants: Commit rule) | Commit requires every planned participant's admission, and abort requires at least one participant's durable refusal |
 | `DecisionNeverChanges` | `spec/08-transactions.md` (Outcome), `spec/06-sharding-partitioning.md` (Splits, Merges) | Decided outcomes never change and are preserved across splits and merges |
