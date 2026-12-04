@@ -453,12 +453,13 @@ key. The cluster's key-encryption key comes from one of three sources:
 | Source | Use | Derivation |
 |---|---|---|
 | Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
-| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB, two passes and one lane, all stored in the store header, bounded before open and preserved across rewrites, run once at open |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB, two passes and one lane, stored in the store header and in every replica, snapshot and backup manifest header, bounded before open and preserved across rewrites and restores, run once at open |
 | Key service | Clusters whose key-encryption key lives in a key management service | The service wraps and unwraps data keys in its own authenticated format with the same associated data below, and the key never reaches the node |
 
 With any key source, a wrapped data key carries the key identifier, and the
 wrap's associated data is the format version, the key identifier, the object's
-kind and the id of the object that holds it. With a key file or passphrase,
+kind, the id of the object that holds it, and any Argon2id parameters in its
+header. With a key file or passphrase,
 every wrapped data key also carries its own random 256-bit salt, and
 HKDF-SHA-256 of the key-encryption key and that salt, with a fixed domain
 label, gives a one-time wrapping key. AES-256-GCM under that key, with a zero
@@ -480,7 +481,8 @@ into every frame's or record's associated data. A `FileRef` or blob pointer
 records the id of the file it names, and a reader passes the kind and id it
 expects, so a file swapped for another valid file fails authentication. Objects
 that no `FileRef` names also seal their own position: a store header,
-incarnation object and log segment each seal their node's slot, a replica
+incarnation object and log segment each seal their node's slot, a store header
+or log segment that belongs to one range also seals the range's id, a replica
 manifest seals its range's id, slot, incarnation and sequence, a snapshot
 manifest seals its range's id, index and term, and a backup manifest seals its
 backup id and records the id and SHA-256 of each snapshot manifest it pins.
@@ -505,8 +507,10 @@ data key, generated fresh and never reused. Each segment header carries the
 format version, the key identifier, the segment's random 128-bit id and its
 wrapped data key. Its records are sealed with a segment-wide counter as the
 nonce and the format version, the log-segment kind, the key identifier, the
-node's slot, the segment's id and the counter as associated data, so dropping,
-reordering, splicing or moving records across nodes fails authentication.
+node's slot, the range's id when the log belongs to one range, the segment's id
+and the counter as associated data, so dropping, reordering, splicing or moving
+records across nodes or ranges fails authentication. A log shared by ranges
+records each entry's range id inside the sealed record.
 Initializing a store syncs the first segment's initial record before writing
 and syncing the store header with that segment's id. Every later segment seals
 its predecessor's id and final record count in its first record. Once a new
