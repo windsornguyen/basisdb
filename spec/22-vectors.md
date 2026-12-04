@@ -170,8 +170,12 @@ Every operation falls into one of the core model's seven classes
 operation uses `Mutate`. Every write on an existing table reads the dataset's
 catalog entry (`t/<tenant>/c/<database>/<schema>/<name>`) and description
 (`t/<tenant>/d/<id>`) at its snapshot and compares both at the versions read.
-Inside `BEGIN`, every table read records `unchanged since s` over both keys.
-Standalone read-only operations read at one snapshot with no compares.
+When a SQL write resolves an unqualified table name along `search_path`, it
+also compares any earlier absent schema or catalog entries checked during
+resolution. Inside `BEGIN`, every table read records `unchanged since s` over
+the resolved catalog entry, description and any earlier absent `search_path`
+entries it checked. Standalone read-only operations read at one snapshot with
+no compares.
 
 | Operation (SQL / Native) | Class | Compares, besides catalog entry and description | Writes |
 |---|---|---|---|
@@ -185,8 +189,8 @@ Standalone read-only operations read at one snapshot with no compares.
 | `SELECT` by primary key / `Get` | `Point read` | None outside `BEGIN`, or unchanged since `s` on the row key inside `BEGIN` | None |
 | Exact k-NN `SELECT` / `Search(EXACT)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over every row key and every row or index range read inside `BEGIN` | None |
 | Approximate HNSW `SELECT` / `Search(APPROXIMATE \| AUTO)` | `Range read` | None outside `BEGIN`, or unchanged since `s` over the dataset's row range and any other key or range read inside `BEGIN` | None |
-| `CREATE INDEX ... USING hnsw` / `CreateIndex` | `Read-dependent write` | At `Declared`: schema catalog range unchanged since `s` and schema table descriptions at versions read (after verifying at `s` that `<name>` is unused in `<schema>`). At each later step: none beyond catalog entry and description at versions read (verified at `s` to hold the expected prior state, `Validating` at publication) | Commits separate lifecycle transitions updating `indexes` in `t/<tenant>/d/<id>` through `Declared -> Backfilling -> Validating -> Readable` |
-| `DROP INDEX` / `DropIndex` | `Read-dependent write` | Schema catalog range unchanged since `s` (for SQL name resolution), with catalog entry and `t/<tenant>/d/<id>` at versions read after verifying at `s` that the active index exists | Transitions index descriptor to `Retiring` and removes its active name in `t/<tenant>/d/<id>` |
+| `CREATE INDEX ... USING hnsw` / `CreateIndex` | `Read-dependent write` | At `Declared`: schema catalog range unchanged since `s` and schema table descriptions at versions read after verifying at `s` that `<name>` is unused in `<schema>` (or none when `IF NOT EXISTS` finds `<name>` already taken at `s`). At each later step: none beyond catalog entry and description at versions read (verified at `s` to hold the expected prior state, `Validating` at publication) | Commits separate lifecycle transitions updating `indexes` in `t/<tenant>/d/<id>` through `Declared -> Backfilling -> Validating -> Readable` (or none when `IF NOT EXISTS` finds `<name>` already taken) |
+| `DROP INDEX` / `DropIndex` | `Read-dependent write` | For SQL name resolution: inspected schema entries at versions read (absent included), inspected schema catalog ranges unchanged since `s`, and inspected table descriptions at versions read, plus target catalog entry and `t/<tenant>/d/<id>` at versions read after verifying at `s` that the active index exists (or none when `IF EXISTS` finds no active index at `s`) | Transitions index descriptor to `Retiring` and removes its active name in `t/<tenant>/d/<id>` (or none when `IF EXISTS` finds no active index) |
 | `DescribeIndex` | `Point read` | None | None |
 | SQL catalog query (`pg_type`, `pg_am`, `pg_opclass`, `pg_index`, `pg_indexes`) | `Range read` | None outside `BEGIN`, or unchanged since `s` over every catalog and description range read inside `BEGIN` | None |
 
@@ -206,7 +210,7 @@ range's derived vector projection.
 | A foreign-key constraint is violated, or `DROP TABLE` has referencing foreign keys | `23503` or `2BP01` | `FAILED_PRECONDITION` |
 | A table, schema or index is absent from the catalog | `42P01`, `3F000` or `42704` | `NOT_FOUND` |
 | A table or index name is already taken | `42P07` duplicate table | `ALREADY_EXISTS` |
-| Dimension mismatch on distance or `vector` or `halfvec` input, empty `vector` or `halfvec`, `NaN`, `Infinity`, or non-zero trailing bits on raw `Bytes` write | `22000` data exception | `INVALID_ARGUMENT` |
+| Dimension mismatch on distance or `vector` or `halfvec` input, empty `vector` or `halfvec`, `NaN`, `Infinity`, or non-zero trailing bits on raw `Bytes` input | `22000` data exception | `INVALID_ARGUMENT` |
 | `bit(d)` input or implicit cast bit-length mismatch (including empty `''`) | `22026` string data length mismatch | `INVALID_ARGUMENT` |
 | Array cast to `vector` or `halfvec` contains `NULL` | `22004` null value not allowed | `INVALID_ARGUMENT` |
 | Invalid text or binary wire representation, or `vector` or `halfvec` numeric overflow | `22P02`, `22P03` or `22003` | `INVALID_ARGUMENT` |
@@ -356,7 +360,7 @@ When `WHERE` filters out candidates during HNSW traversal:
   resumes from the unexpanded frontier until it gathers `k + offset` matching
   rows, exhausts the reachable graph, or reaches `hnsw.max_scan_tuples`
   (default `20000`, range `1..=2147483647`) or `work_mem *
-  hnsw.scan_mem_multiplier` (default `1`, range `1..=1000`).
+  hnsw.scan_mem_multiplier` (`real`, default `1.0`, range `1.0..=1000.0`).
   Under `relaxed_order`, expansion accepts closer candidates discovered in
   later batches, stops as soon as `k + offset` matching rows are collected, and
   returns them sorted by exact distance. Under `strict_order`, matching
@@ -416,7 +420,7 @@ while other extensions still return `0A000`.
   mismatches with `22026`) followed by `ceil(d / 8)` MSB-first bytes with
   unused trailing bits masked to zero as in `bit_recv`. Explicit SQL casts
   `::bit(d)` truncate or zero-pad on the right as in PostgreSQL.
-- **Index DDL.** `CREATE INDEX [CONCURRENTLY] [IF NOT EXISTS] <name> ON
+- **Index DDL.** `CREATE INDEX [CONCURRENTLY] [[IF NOT EXISTS] <name>] ON
   <table> USING hnsw (<col> <opclass>) [WITH (m = <int>, ef_construction =
   <int>)] [WHERE <pred>]` and `DROP INDEX [CONCURRENTLY] [IF EXISTS] <name>`.
   `CONCURRENTLY` is accepted because all vector index builds and drops are
