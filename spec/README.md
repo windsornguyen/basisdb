@@ -80,6 +80,7 @@ correctness contract.
 15. [Storage and durability](14-storage.md)
 16. [Range runtime](15-range-runtime.md)
 17. [SQL](16-sql.md)
+18. [Analytics](20-analytics.md)
 
 ## Specification Map
 
@@ -102,6 +103,7 @@ correctness contract.
 | [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 | [15-range-runtime.md](15-range-runtime.md) | One Ready loop per range on its own thread, joined to the WAL writer, applier and image writer by channels |
 | [16-sql.md](16-sql.md) | PostgreSQL compatibility levels, types, plans and protocol, measured against reference applications' queries |
+| [20-analytics.md](20-analytics.md) | ClickHouse-modeled analytical SQL over columnar projections, insert-only ingest and snapshot consistency |
 
 ## Performance Claims
 
