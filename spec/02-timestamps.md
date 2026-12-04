@@ -333,8 +333,11 @@ would be in `pending`. The process seeds `R` from the greatest `last` or
 resulting `pending` timestamp across all of its ranges
 ([08-transactions.md](08-transactions.md#range-state)). It uses
 `max(R >> 11, local_utc)` as its UTC instant for retention bounds, and caps
-future closes and snapshot reads at `max(R, revision(local_utc + skew))` for
-the configured maximum `skew`. It fails closed with a typed time-source error
+reader-requested future closes and snapshot reads at
+`max(R, revision(local_utc + skew))` for the configured maximum `skew`.
+Closing an admitted cross-range transaction's timestamp is bounded instead by
+the maximum admission lead, checked when the transaction was admitted
+([08-transactions.md](08-transactions.md#admission)). It fails closed with a typed time-source error
 if `local_utc` falls outside `[0, 2^52)` microseconds or a candidate revision
 reaches `2^63`.
 
