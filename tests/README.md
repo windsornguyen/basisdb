@@ -3,6 +3,12 @@
 The Raft simulator and property suite live with the library, in
 [dedalus-labs/raft](https://github.com/dedalus-labs/raft).
 
+The Verus reduction proofs for the core value model, ordered tuple keys,
+derived indexes, and dialect lowerings live in
+[`spec/verus/`](../spec/verus/GUIDE.md). Run `bash ci/check-proofs.sh` from the
+repository root to audit `spec/verus/` for trusted proof escapes and run
+`cargo verus verify` when Verus is installed.
+
 `cluster/` runs four `bdb` processes and one Hegel driver.
 Each replica has a stable address and a separate persistent volume. Nodes 1
 to 3 boot as the voters and list only each other in `cluster.peers`. Node 4

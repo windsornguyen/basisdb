@@ -69,6 +69,23 @@ These check the harness. A distributed correctness result requires running a
 cluster and checking its execution history. Follow the
 [Jepsen instructions](tests/jepsen/README.md) to build the Linux binary and run a test.
 
+### Proofs
+
+`spec/verus/` holds the Verus reduction proofs for the core value and
+transaction model (`spec/07-sql-kv-unification.md`) and its dialect lowerings.
+See [spec/verus/GUIDE.md](spec/verus/GUIDE.md) for where to start, the module
+map, the pinned Verus version, and what is covered. Run the proof audit from the
+repository root:
+
+```bash
+bash ci/check-proofs.sh
+```
+
+It rejects `assume`, `admit`, `external_body`, `axiom`, `uninterp`, `unsafe`,
+and uncommented `verifier::rlimit` attributes in `spec/verus/`, and runs
+`cargo verus verify` when Verus is installed. CI does not run it because the
+hosted runners do not install Verus.
+
 ## Changes and Review
 
 Console development and its checks are documented in [console/README.md](console/README.md).
