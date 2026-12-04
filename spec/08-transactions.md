@@ -501,9 +501,9 @@ execution in timestamp order.
 until `now().earliest > t`, and every later transaction takes a timestamp at or
 above a later `now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)).
 In local mode, one exclusively locked process raises its monotonic revision
-floor `R` to at least `t` before reporting a commit, and every later read or
-write takes a timestamp at or above `R`
-([02-timestamps.md](02-timestamps.md#local-mode)).
+floor `R` to at least `t` before reporting a commit. Every later current read
+takes a timestamp at or above `R`, and every later write takes one strictly
+above `R` ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 **Progress.** Waits point to lower timestamps only. A transaction blocks
 indefinitely only while one of its participants has no quorum, and then only
