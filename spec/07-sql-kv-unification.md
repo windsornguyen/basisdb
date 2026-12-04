@@ -136,6 +136,244 @@ Every dialect obeys these invariants. Each has a property that checks it
    On a `documents` dataset, the path accepts any shape the description allows.
    It maintains the dataset's indexes.
 
+## Why Values and Transactions Suffice
+
+Every dialect lowers to two primitives: `Value`, what data is, and the
+transaction, how data changes. Keys, the catalog, indexes and every dialect
+operation are functions over these two, not further primitives.
+
+### Meaning of a transaction
+
+A store state `σ` maps each key to its versions. A transaction
+`t = (C, S, F)` committed at timestamp `τ` means:
+
+```text
+⟦t⟧(σ, τ) = (σ, error)              if any compare in C refuses in σ below τ, or the chosen branch refuses
+            (apply(S, σ, τ), true)  if every compare in C holds in σ below τ
+            (apply(F, σ, τ), false) otherwise
+```
+
+`apply` is a pure function of the state below `τ`, the timestamp `τ` and the
+operations (contract 5), so every replica computes the same result. A refusal
+writes nothing on either branch (compare rule 4,
+[08-transactions.md](08-transactions.md#invariants)).
+
+### Completeness
+
+Any dialect operation `o` whose effect depends only on the store lowers to
+reads at a snapshot `s` followed by one transaction:
+
+```text
+read at s:   R = keys and ranges o reads,   r = their values
+compute:     W = f(r), the writes o would make
+lower:       t = ( C = [unchanged since s over R],  S = W,  F = [] )
+```
+
+If `t` commits and takes its success branch at `τ`, nothing in `R` changed
+between `s` and `τ`, so `f(r)` is exactly what `o` computes at `τ`, and `o`
+ran atomically at `τ`. If a compare fails or hits `Compacted`, `o` reruns at a
+new snapshot. This is backward-validated optimistic concurrency, so every
+serializable operation of every dialect lowers to `Value` and one transaction.
+A transaction past the single-entry limit refuses under contract 3 or uses
+intent mode ([08-transactions.md](08-transactions.md#intents)). A dialect adds
+meaning, such as parsing, binding and its own logic, never a primitive.
+Narrower compares, such as a key's `mod_version` or one field, replace
+"unchanged since `s`" when the operation read only that much, and blind atomic
+mutations on byte keys remove the read altogether
+([01-mvcc.md](01-mvcc.md#blind-deltas)).
+
+### Derivations
+
+A SQL update by primary key in tenant 0, with
+`cat = t/0/c/db/public/accounts`, `desc = t/0/d/42` and
+`k = t/0/d/42/r/7`:
+
+```text
+UPDATE accounts SET balance = balance - 10 WHERE id = 7
+  read at s:  cat → {id: 42} at mod_version u,  desc → d at mod_version w,
+              k → row r at mod_version v
+  SQL level:  r' = r with balance - 10,  CHECK holds on r' or 23514
+              read new unique-index keys of r → r' at s, all absent or 23505
+  lower:      C = [mod_version(cat) = u, mod_version(desc) = w, mod_version(k) = v]
+                  + unique-index compares of r → r'
+              S = [put(k, r')] + index changes of r → r'
+              F = []                          retry on conflict
+```
+
+A MongoDB conditional increment keeps BSON type bracketing, array-element
+matching, `NaN` order, and `$inc` type and overflow checks in the dialect's
+logical level, and lowers through the same read-and-compare path:
+
+```text
+updateOne({_id: 7, qty: {$gte: 5}}, {$inc: {qty: -5}})
+  read at s:   cat → {id: 42} at mod_version u,  desc → d at mod_version w,
+               k → doc m at mod_version v
+  BSON level:  m.qty (or an element of List m.qty) is numeric, not NaN, and >= 5 (else matched 0)
+               m.qty is numeric (else 14 TypeMismatch)
+               m' = m with qty - 5, checked for overflow
+               read new unique-index keys of m → m' at s, all absent or 11000
+  lower:       C = [mod_version(cat) = u, mod_version(desc) = w, mod_version(k) = v]
+                   + unique-index compares of m → m'
+               S = [put(k, m')] + index changes of m → m'
+               F = []                          retry on conflict
+```
+
+A create-only write on a pinned key checks absence at `s` and uses the same
+absence compare in S3 (on an unversioned bucket) and in DynamoDB, alongside
+the dataset's catalog and description compares:
+
+```text
+PutObject with If-None-Match: *
+PutItem with attribute_not_exists(pk)
+  read at s:  cat at mod_version u,  desc at mod_version w,
+              k → absent (else 412 or ConditionalCheckFailed, with ALL_OLD if requested),
+              new unique-index keys absent
+  lower:      C = [mod_version(cat) = u, mod_version(desc) = w,
+                   create_version(k) = 0] + unique-index compares
+              S = [put(k, v)] + index changes   object row or item
+              F = []                            retry at a new snapshot (409 in S3 if k changed)
+```
+
+### Classification
+
+Every dialect operation falls into one of seven classes, and each class has
+one lowering schema. On an existing cataloged dataset, every read reads the
+catalog entry and description at `s` (comparing them unchanged since `s`
+inside an interactive transaction). Every row write on an existing cataloged
+dataset reads and compares its catalog entry and description at their
+`mod_version`s, checks the dataset's constraints against `s` overlaid with the
+transaction's own writes, appends the foreign-key compares
+([16-sql.md](16-sql.md#transactions)), and appends the index compares and
+writes from [Indexes are a derived view](#indexes-are-a-derived-view). Raw
+key-value operations act on `k` alone, and raw writes whose key or key range
+overlaps the catalog or any dataset's keys are refused with a typed error.
+Here `absent(k)` means `create_version(k) = 0`, and `delete(k)` is a
+single-key `DeleteRange`. In `Create`, cataloged writes read `k` and any new
+enforced unique-index keys at `s` overlaid with the transaction's own writes
+so a taken key returns the dialect's duplicate or precondition error before
+lowering. In `Replace` and `Delete`, any precondition on `k` (`If-Match`,
+`ConditionExpression`, or an upsert whose filter misses an existing `k`) is
+checked against `s` overlaid with the transaction's own writes and refuses
+before lowering when false. Their `guard` on `k` is empty only for a blind
+unconditional write that does not read `k` (not a `table` dataset, and no
+indexes, foreign keys, dependent part rows, condition, non-upsert match check,
+stream, or old-row or count return). Otherwise `guard` is
+`mod_version(k) = v₀` (`0` when absent), an unmatched non-upsert `Replace`
+emits `S = []`, and an absent or unmatched guarded `Delete` emits `S = []`. A
+dialect spec lowers an operation by naming its class and filling in the
+schema, so reducing a dialect means classifying its operations, never writing
+new transaction logic.
+
+| Class | Schema on `k` | SQL | MongoDB | S3 | DynamoDB |
+|---|---|---|---|---|---|
+| Point read | read `k` at `s` | `SELECT … WHERE pk = v` | `findOne({_id})` | `GetObject` | `GetItem` |
+| Range read | read `[a, b)` at `s` | range or index scan | `find` on an index or `_id` range | `ListObjectsV2` | `Query`, `Scan` |
+| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT … VALUES` (no subquery or `ON CONFLICT`) | `insertOne` | unversioned `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists(pk)` |
+| Replace | `C = [guard on k]`, `S = [put(k, v)]` (or `[]` if unmatched) | `UPDATE` by pinned key (primary key unchanged, no subquery or join, guarded) | `replaceOne({_id})` (guarded) | unversioned `PutObject` (unconditional or `If-Match`) | `PutItem` (unconditional or conditional) |
+| Mutate | `C = []`, `S = [atomic(k, op, param)]` on raw `Bytes` | none | none | none | none |
+| Delete | `C = [guard on k]`, `S = [delete(k)]` (or `[]` if absent or unmatched) | `DELETE` by pinned key (no subquery or join, guarded) | `deleteOne({_id})` (guarded) | unversioned `DeleteObject` | `DeleteItem` |
+| Read-dependent write | reads `R` at `s`, then `C = [validation over R]`, `S = f(reads)` | `UPDATE` or `DELETE` on a scan, primary-key-changing `UPDATE`, DML with subqueries, joins or `ON CONFLICT`, `INSERT … SELECT`, DDL | `updateOne`, `updateMany`, non-`_id` `replaceOne` or `deleteOne`, `$merge` | `CopyObject`, `CompleteMultipartUpload`, versioned `PutObject` and `DeleteObject` | `UpdateItem`, `TransactWriteItems` |
+
+Analytical queries are range reads over projections that are fresh at their
+snapshot, so they need no class of their own.
+
+Each supported dialect type embeds into `Value`:
+
+| Value kind | SQL | MongoDB | S3 | DynamoDB |
+|---|---|---|---|---|
+| `Int` | `BIGINT`, `INTEGER`, `SMALLINT`, `TIMESTAMPTZ`, `TIMESTAMP`, `DATE`, `TIME`, `JSONB` integer | `int32`, `int64` | size, part number, timestamps, version sequence | none |
+| `Decimal` | finite `NUMERIC`, `JSONB` number | finite `decimal128` | none | `N` |
+| `Float` | `DOUBLE PRECISION`, `REAL` | `double` | none | none |
+| `Str` | `TEXT`, `VARCHAR`, enums, `JSON`, `JSONB` string | `string` | key, version and upload IDs, ETag, headers, checksums | `S` |
+| `Bytes` | `BYTEA`, `UUID` (16 bytes) | generic `binData` (subtype 0) | object and part bytes | `B` |
+| `Bool` | `BOOLEAN`, `JSONB` boolean | `bool` | `is_latest`, `is_delete_marker` | `BOOL` |
+| `List` | one-dimensional arrays, `JSONB` array | array | `part_numbers`, `part_sizes` | `L`, and `SS`, `NS`, `BS` sorted and deduplicated |
+| `Map` | row, `INTERVAL`, `JSONB` object | document, tagged BSON extended types (`date`, `objectId`, other `binData` subtypes, `timestamp`, `regex`, `minKey`, `maxKey`) | object row, user metadata, tags | item, `M` |
+| `Null` | `JSONB` null, inside arrays | `null` | none | `NULL` |
+
+On a `table` dataset, the column's catalog type distinguishes SQL types that
+share a `Value` kind, such as `BIGINT` and `TIMESTAMPTZ`. In schemaless
+datasets, `Value` carries no column metadata, so some types collide or use
+tagged wrappers. MongoDB represents extended BSON types as reserved `$`-tagged `Map`s and
+refuses colliding user documents and non-finite `decimal128` under contract 3.
+It maps both `int32` and `int64` to `Int` without preserving their width
+distinction, and normalizes document field order to sorted `Map` key order. DynamoDB sets
+(`SS`, `NS`, `BS`) embed as `List` with set semantics enforced by the
+dialect, and this embedding is neither injective against `L` nor
+order-preserving for sets. Key encoding orders within one `Value` tag with
+`NaN` last, so a dialect whose key order differs from core key order either
+encodes canonical tuple keys (such as BSON rank-tagged tuples normalizing
+finite numbers to `Decimal`) or keeps range filters and sorts in its logical
+level (as SQL does for enum keys, [16-sql.md](16-sql.md#types)).
+
+### Indexes are a derived view
+
+An index maps each row `r` to a set of `(e, v)` entries `entries(r)` using
+the layout in [The Catalog](#the-catalog). A sparse or partial index omits
+unindexed rows from `entries(r)`. For an enforced unique entry (every entry
+without `NULL` under SQL's default `NULLS DISTINCT`, or every indexed entry
+under MongoDB's `unique: true` and SQL `NULLS NOT DISTINCT`, including `NULL`
+or missing fields when indexed), `e` encodes the indexed fields and
+`v = pk(r)`. Otherwise `e` ends with `pk(r)` and `v` holds `Null` (or the
+index's projected attributes, as on a DynamoDB GSI). The index is a view of
+the rows:
+
+```text
+Index(σ) = { e → v : r in rows(σ), (e, v) in entries(r) }
+```
+
+Across the net row changes of one transaction from `rows(σ)`, let `old` be
+the index map of deleted and updated pre-images in `rows(σ)` and `new` be
+the index map of inserted and updated post-images, after checking that `new`
+has no duplicate enforced unique key and reading each enforced unique key in
+`dom(new) - dom(old)` at `s` to refuse one already taken (`23505` or
+`11000`). Lowering diffs `(e, v)` pairs and writes each index key at most
+once:
+
+```text
+S += [delete(e) for e in dom(old) - dom(new)]
+   + [put(e, v) for (e, v) in new if old.get(e) != Some(v)]
+C += [absent(e) for e in dom(new) - dom(old)]   for enforced unique entries
+```
+
+When a primary key changes while a unique index key `e` stays the same, `e`
+remains in `dom(new)` with `v = pk(r') != pk(r)`, so lowering emits
+`put(e, pk(r'))` without a failing `absent(e)` compare. When one transaction
+deletes a row and inserts another with the same unique key `e`, lowering
+emits a single `put(e, pk(r'))` instead of both `delete(e)` and
+`put(e, pk(r'))`, while the deleted row's `mod_version` compare guards `e`
+against concurrent writers. If `Index(σ)` is the view of `rows(σ)` before the
+transaction, it is the view of the rows after it, since the row and its index
+changes commit together and no state holds one without the other. Index
+maintenance commutes with apply:
+`view(apply(row change)) = apply(index change)(view(σ))`.
+
+### Lowering as a functor
+
+Each dialect `D` is a category whose objects are its states and whose arrows
+are its committed transactions (autocommit statements or whole `BEGIN` to
+`COMMIT` blocks). The core is a category whose objects are store states and
+whose arrows are transactions, composed by committing one after another. A
+lowering `L_D` sends each state to its encoded values and each committed
+transaction to one core transaction, and keeps the structure:
+
+- `L_D(identity)` is the empty transaction.
+- `L_D(g ∘ f) = L_D(g) ∘ L_D(f)` across sequential committed transactions:
+  committing `f` then `g` in the dialect yields the same store state as
+  committing `L_D(f)` then `L_D(g)` in the core. Inside `BEGIN` and `COMMIT`,
+  statements compose in the session's overlaid read and write sets,
+  coalescing to at most one write per key, and lower at `COMMIT` as one core
+  transaction
+  ([08-transactions.md](08-transactions.md#interactive-transactions)).
+- Every read of every dialect is a function of the core state alone, so a
+  write in dialect `A` followed by a read in dialect `B` gives the same answer
+  as the same steps in the core. This commuting square is contract 1.
+- "Lower exactly or refuse" makes `L_D` partial: an operation outside the
+  supported subset has no image and returns a typed error.
+
+The properties of contracts 1 and 4 check these laws on the running system.
+They are tested, not proved.
+
 ## The Catalog
 
 Every tenant key is a typed tuple that starts with its `Int` tenant id. Its
@@ -231,11 +469,14 @@ components:
 | `06` | `Decimal` | Trailing zeros dropped and `-0` written as `0`, then a sign byte, the exponent and the digits, each ordered and self-delimiting |
 | `FF` | `Null` | Nothing, so `NULL` sorts last |
 
-A dataset with no primary key gets a random 128-bit row id. A non-unique
-index key, and a unique index key containing `NULL`, ends with the row's
-primary key. A unique index key without `NULL` holds the primary key as its
-value, so a second row with the same key finds it taken. Lists, maps,
-intervals and `json` values cannot be keys.
+A dataset with no primary key gets a random 128-bit row id. A sparse or
+partial index omits unindexed rows. An enforced unique index entry (one
+without `NULL` under SQL's default `NULLS DISTINCT`, or any indexed entry
+under MongoDB's `unique: true` or SQL `NULLS NOT DISTINCT`) encodes only the
+indexed fields and holds the primary key as its value, so a second row with
+the same key finds it taken. Every other index key ends with the row's
+primary key and holds `Null` or projected attributes. Lists, maps, intervals
+and `json` values cannot be keys.
 
 ## Physical Projections
 
@@ -265,6 +506,10 @@ test that names it.
 | Contract 4 | A primary key holds at most one row | cluster driver | checked |
 | Contract 5 | Replicas agree on the store at a revision | cluster driver | checked |
 | Contract 6 | A write to a table from any dialect honors its constraints or is refused | cluster driver | pending |
+| Embedding | Each dialect's type embedding is injective given its catalog metadata (outside documented collisions), and order-preserving for key types that lower to core range scans | per-dialect property suites | pending |
+| Key order | Within each tag, the key encoding is strictly monotone over value-order equivalence classes | `basisdb-sql` property | pending |
+| Schemas | Each operation class's schema matches its dialect's reference system | differential tests | pending |
+| Classification | Every supported operation has a class, and one with none is refused | dialect operations tables | pending |
 
 ## Rationale and Rejected Alternatives
 
