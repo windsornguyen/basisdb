@@ -107,6 +107,8 @@ correctness contract.
 | [14-storage.md](14-storage.md) | The log as the only write-ahead log, immutable files under one manifest, and incarnation fencing |
 | [15-range-runtime.md](15-range-runtime.md) | One Ready loop per range on its own thread, joined to the WAL writer, applier and image writer by channels |
 | [16-sql.md](16-sql.md) | PostgreSQL compatibility levels, types, plans and protocol, measured against reference applications' queries |
+| [19-objects.md](19-objects.md) | Full S3 object API levels, types, operations, conditional requests, GetPart, tagging, multipart uploads and versioning |
+| [19-objects.md](19-objects.md) | S3-compatible object levels, types, operations, multipart uploads and versioning |
 | [20-analytics.md](20-analytics.md) | ClickHouse-modeled analytical SQL over columnar projections, insert-only ingest and snapshot consistency |
 
 ## Performance Claims
