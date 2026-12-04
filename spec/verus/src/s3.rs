@@ -8,12 +8,11 @@
 //! and multipart upload state machine) from specification 19.
 
 use crate::completeness::{
-    eval_read_reqs, lemma_class_create, lemma_class_delete, lemma_class_point_read,
-    lemma_class_range_read, lemma_class_read_dependent_write, lemma_class_replace,
-    lemma_empty_branch_valid, lemma_guarded_txn_refines, lemma_pinned_mod_version_preserves_record,
-    lemma_point_diagnostic_reads_branch, point_diagnostic_read_ops, schema_create, schema_delete,
-    schema_read_dependent_write, schema_replace, unchanged_compares_for_reads, ReadReq, ReadVal,
-    StoreOp,
+    lemma_apply_ops_persists_to_later_ts, lemma_class_create, lemma_class_point_read,
+    lemma_class_range_read, lemma_empty_branch_valid, lemma_guarded_const_write_refines,
+    lemma_guarded_range_scan_write_refines, lemma_mod_version_guards_hold,
+    lemma_point_diagnostic_reads_branch, lemma_single_op_branch_unique,
+    mod_version_guard_compares, point_diagnostic_read_ops,
 };
 use crate::embeddings::{
     embed_s3_object_version_key, embed_s3_part_key, embed_s3_upload_key,
@@ -27,18 +26,15 @@ use crate::keys::{
 };
 use crate::txn::{
     apply_ops, apply_single_op, check_atomic_targets, check_unique_branch_writes,
-    combine_compares_eval, eval_compares, eval_single_compare, eval_txn, half_open_range,
-    key_in_range, lemma_apply_ops_concat, lemma_apply_ops_single,
-    lemma_check_atomic_targets_non_atomic, lemma_disjoint_point_and_range_ops_valid,
-    lemma_eval_compares_all_true_iff, lemma_eval_compares_concat, lemma_eval_compares_four,
-    lemma_eval_compares_prepend_one, lemma_eval_compares_single, lemma_eval_compares_three,
-    lemma_eval_compares_two, lemma_eval_txn_compares_congruent,
-    lemma_metadata_compare_never_refuses, lemma_ops_disjoint_from_key_preserve_record,
-    lemma_range_create_zero_iff_empty, lemma_range_reads_preserve_store,
-    lemma_second_compare_false_leaves_store_unchanged, lemma_visible_record_wf, op_point_write_key,
-    point_range, read_key_at_snapshot, scan_entries_lookup, scan_range, store_last_ts, store_wf,
-    visible_record, visible_value, Compare, CompareTarget, ComparesEval, KeyRange, LiveRecord, Op,
-    OpResponse, RawKey, Store, StoreEvent, Timestamp, Txn, TxnExecResult,
+    eval_single_compare, eval_txn, half_open_range, key_in_range, lemma_apply_ops_concat,
+    lemma_apply_ops_single, lemma_check_atomic_targets_non_atomic,
+    lemma_disjoint_point_and_range_ops_valid, lemma_metadata_compare_never_refuses,
+    lemma_ops_disjoint_from_key_preserve_record, lemma_range_create_zero_iff_empty,
+    lemma_range_reads_preserve_store, lemma_second_compare_false_leaves_store_unchanged,
+    lemma_visible_record_wf, op_point_write_key, point_range, read_key_at_snapshot,
+    scan_entries_lookup, scan_range, store_last_ts, store_wf, visible_record, visible_value,
+    Compare, CompareTarget, ComparesEval, KeyRange, LiveRecord, Op, OpResponse, RawKey, Store,
+    StoreEvent, Timestamp, Txn, TxnExecResult,
 };
 use crate::value::{
     bytes_lt, lemma_bytes_lt_asymmetric, lemma_bytes_lt_irreflexive, lemma_bytes_lt_transitive,
@@ -339,6 +335,29 @@ pub proof fn lemma_s3_part_in_parts_range_iff(
     }
 }
 
+/// Canonical tuples differing at component `idx` encode to distinct raw keys.
+proof fn lemma_distinct_canonical_tuples_ne(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>, idx: int)
+    requires
+        tuple_canonical(a),
+        tuple_canonical(b),
+        0 <= idx < a.len(),
+        idx < b.len(),
+        a[idx] != b[idx],
+    ensures
+        encode_tuple_spec(a) != encode_tuple_spec(b),
+{
+    assert forall|i: int| 0 <= i < a.len() implies #[trigger] crate::keys::key_value_valid(a[i]) by {
+        assert(crate::keys::key_value_canonical(a[i]));
+    }
+    assert forall|i: int| 0 <= i < b.len() implies #[trigger] crate::keys::key_value_valid(b[i]) by {
+        assert(crate::keys::key_value_canonical(b[i]));
+    }
+    if encode_tuple_spec(a) == encode_tuple_spec(b) {
+        lemma_encode_tuple_injective(a, b);
+        assert(a == b);
+    }
+}
+
 /// Cross-dataset key disjointness: object rows, object indexes, part rows (and part ranges) and upload rows never collide on a well-formed bucket.
 pub proof fn lemma_s3_three_dataset_keys_disjoint(
     b: S3Bucket,
@@ -365,59 +384,21 @@ pub proof fn lemma_s3_three_dataset_keys_disjoint(
 {
     reveal(crate::indexes::row_key);
     reveal(crate::indexes::index_key);
-    reveal(s3_parts_range);
     let t_obj = crate::indexes::row_tuple(b.tenant, b.objects_id, embed_s3_object_version_key(key, seq_num));
     let t_idx1 = crate::indexes::index_tuple(b.tenant, b.objects_id, 1, seq![KeyValueSpec::Str(key)]);
     let t_idx3 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(upload_id)]);
     let t_part = crate::indexes::row_tuple(b.tenant, b.parts_id, embed_s3_part_key(oid, part_num));
     let t_upl = crate::indexes::row_tuple(b.tenant, b.uploads_id, embed_s3_upload_key(key, upload_id));
-    let t_lo = crate::indexes::row_tuple(b.tenant, b.parts_id, embed_s3_part_key(oid, 1));
-    let t_hi = crate::indexes::row_tuple(b.tenant, b.parts_id, embed_s3_part_key(oid, 10_001));
-
-    assert(tuple_valid(t_obj) && tuple_valid(t_idx1) && tuple_valid(t_idx3) && tuple_valid(t_part) && tuple_valid(t_upl));
-    assert(tuple_valid(t_lo) && tuple_valid(t_hi));
-
-    if encode_tuple_spec(t_obj) == encode_tuple_spec(t_idx1) {
-        lemma_encode_tuple_injective(t_obj, t_idx1);
-        assert(t_obj[3] == KeyValueSpec::Int(0) && t_idx1[3] == KeyValueSpec::Int(1));
-    }
-    if encode_tuple_spec(t_obj) == encode_tuple_spec(t_idx3) {
-        lemma_encode_tuple_injective(t_obj, t_idx3);
-        assert(t_obj[3] == KeyValueSpec::Int(0) && t_idx3[3] == KeyValueSpec::Int(3));
-    }
-    if encode_tuple_spec(t_idx1) == encode_tuple_spec(t_idx3) {
-        lemma_encode_tuple_injective(t_idx1, t_idx3);
-        assert(t_idx1[3] == KeyValueSpec::Int(1) && t_idx3[3] == KeyValueSpec::Int(3));
-    }
-    if encode_tuple_spec(t_obj) == encode_tuple_spec(t_part) {
-        lemma_encode_tuple_injective(t_obj, t_part);
-        assert(t_obj[2] == KeyValueSpec::Int(b.objects_id) && t_part[2] == KeyValueSpec::Int(b.parts_id));
-    }
-    if encode_tuple_spec(t_obj) == encode_tuple_spec(t_upl) {
-        lemma_encode_tuple_injective(t_obj, t_upl);
-        assert(t_obj[2] == KeyValueSpec::Int(b.objects_id) && t_upl[2] == KeyValueSpec::Int(b.uploads_id));
-    }
-    if encode_tuple_spec(t_idx1) == encode_tuple_spec(t_part) {
-        lemma_encode_tuple_injective(t_idx1, t_part);
-        assert(t_idx1[2] == KeyValueSpec::Int(b.objects_id) && t_part[2] == KeyValueSpec::Int(b.parts_id));
-    }
-    if encode_tuple_spec(t_idx1) == encode_tuple_spec(t_upl) {
-        lemma_encode_tuple_injective(t_idx1, t_upl);
-        assert(t_idx1[2] == KeyValueSpec::Int(b.objects_id) && t_upl[2] == KeyValueSpec::Int(b.uploads_id));
-    }
-    if encode_tuple_spec(t_idx3) == encode_tuple_spec(t_part) {
-        lemma_encode_tuple_injective(t_idx3, t_part);
-        assert(t_idx3[2] == KeyValueSpec::Int(b.objects_id) && t_part[2] == KeyValueSpec::Int(b.parts_id));
-    }
-    if encode_tuple_spec(t_idx3) == encode_tuple_spec(t_upl) {
-        lemma_encode_tuple_injective(t_idx3, t_upl);
-        assert(t_idx3[2] == KeyValueSpec::Int(b.objects_id) && t_upl[2] == KeyValueSpec::Int(b.uploads_id));
-    }
-    if encode_tuple_spec(t_part) == encode_tuple_spec(t_upl) {
-        lemma_encode_tuple_injective(t_part, t_upl);
-        assert(t_part[2] == KeyValueSpec::Int(b.parts_id) && t_upl[2] == KeyValueSpec::Int(b.uploads_id));
-    }
-
+    lemma_distinct_canonical_tuples_ne(t_obj, t_idx1, 3);
+    lemma_distinct_canonical_tuples_ne(t_obj, t_idx3, 3);
+    lemma_distinct_canonical_tuples_ne(t_idx1, t_idx3, 3);
+    lemma_distinct_canonical_tuples_ne(t_obj, t_part, 2);
+    lemma_distinct_canonical_tuples_ne(t_obj, t_upl, 2);
+    lemma_distinct_canonical_tuples_ne(t_idx1, t_part, 2);
+    lemma_distinct_canonical_tuples_ne(t_idx1, t_upl, 2);
+    lemma_distinct_canonical_tuples_ne(t_idx3, t_part, 2);
+    lemma_distinct_canonical_tuples_ne(t_idx3, t_upl, 2);
+    lemma_distinct_canonical_tuples_ne(t_part, t_upl, 2);
     let upl_rest = seq![KeyValueSpec::Int(0)] + embed_s3_upload_key(key, upload_id);
     assert(tuple_valid(upl_rest));
     assert(t_upl =~= seq![KeyValueSpec::Int(b.tenant), KeyValueSpec::Int(2), KeyValueSpec::Int(b.uploads_id)] + upl_rest);
@@ -466,30 +447,8 @@ proof fn lemma_s3_parts_ranges_disjoint(
     }
 }
 
-/// Distinct upload ids have distinct index-3 completed upload keys.
-proof fn lemma_s3_completed_upload_index_distinct(
-    b: S3Bucket,
-    key: Seq<u8>,
-    u1: Seq<u8>,
-    u2: Seq<u8>,
-)
-    requires
-        u1 != u2,
-    ensures
-        s3_completed_upload_index(b, key, u1) != s3_completed_upload_index(b, key, u2),
-{
-    reveal(crate::indexes::index_key);
-    let t1 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(u1)]);
-    let t2 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(u2)]);
-    assert(tuple_valid(t1) && tuple_valid(t2));
-    if encode_tuple_spec(t1) == encode_tuple_spec(t2) {
-        lemma_encode_tuple_injective(t1, t2);
-        assert(t1[5] == t2[5]);
-    }
-}
-
-/// Any completed-upload index-3 key (in `objects_id`) is distinct from any upload row key (in `uploads_id`).
-proof fn lemma_s3_completed_upload_index_ne_upload_row(
+/// Distinct upload ids have distinct index-3 completed upload keys, and never collide with upload row keys.
+proof fn lemma_s3_completed_upload_index_disjoint(
     b: S3Bucket,
     key: Seq<u8>,
     u1: Seq<u8>,
@@ -498,17 +457,18 @@ proof fn lemma_s3_completed_upload_index_ne_upload_row(
     requires
         s3_bucket_wf(b),
     ensures
+        u1 != u2 ==> s3_completed_upload_index(b, key, u1) != s3_completed_upload_index(b, key, u2),
         s3_completed_upload_index(b, key, u1) != s3_upload_row_key(b, key, u2),
 {
     reveal(crate::indexes::index_key);
     reveal(crate::indexes::row_key);
-    let t1 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(u1)]);
-    let t2 = crate::indexes::row_tuple(b.tenant, b.uploads_id, embed_s3_upload_key(key, u2));
-    assert(tuple_valid(t1) && tuple_valid(t2));
-    if encode_tuple_spec(t1) == encode_tuple_spec(t2) {
-        lemma_encode_tuple_injective(t1, t2);
-        assert(t1[2] == KeyValueSpec::Int(b.objects_id) && t2[2] == KeyValueSpec::Int(b.uploads_id));
+    let i1 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(u1)]);
+    let i2 = crate::indexes::index_tuple(b.tenant, b.objects_id, 3, seq![KeyValueSpec::Str(key), KeyValueSpec::Str(u2)]);
+    let ur = crate::indexes::row_tuple(b.tenant, b.uploads_id, embed_s3_upload_key(key, u2));
+    if u1 != u2 {
+        lemma_distinct_canonical_tuples_ne(i1, i2, 5);
     }
+    lemma_distinct_canonical_tuples_ne(i1, ur, 2);
 }
 
 /// Whether `header_etag` matches `actual_etag` under RFC 9110 / S3 wildcard `*` semantics.
@@ -1130,11 +1090,6 @@ pub open spec fn lower_s3_put_object(
     }
 }
 
-/// StoreOp wrapper for pre-computed point/range writes whose snapshot reads were narrowed to `ModVersion` guards.
-spec fn s3_const_write_store_op(ops: Seq<Op>) -> StoreOp<()> {
-    StoreOp { reads: Seq::empty(), compute: |_vals: Seq<ReadVal>| (ops, ()) }
-}
-
 /// Shared S3 diagnostic failure-branch helper for `PutObject`, `DeleteObject` (`opt_uk == None`) and `CompleteMultipartUpload` (`opt_uk == Some(uk)`), routing through `lemma_point_diagnostic_reads_branch`.
 proof fn lemma_s3_diagnostic_failure_outcome(
     dk: RawKey,
@@ -1393,48 +1348,13 @@ pub proof fn lemma_s3_put_object_refines(
                 None => None,
             },
         };
-        lemma_s3_put_write_ops_valid(
-            b,
-            cur_live,
-            new_meta,
-            payload,
-            encode_meta,
-            encode_part,
-            store_tau,
-            commit_ts,
-        );
-        lemma_s3_diagnostic_failure_outcome(
-            dk,
-            obj_rk,
-            idx_k,
-            None,
-            expected_obj_mod,
-            is_if_match,
-            is_conditional,
-            txn,
-            store_tau,
-            commit_ts,
-        );
-        let op = s3_const_write_store_op(txn.success);
-        let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-        assert(txn.compares =~= txn.compares + base.compares);
-        assert forall|i: int| 0 <= i < txn.compares.len() implies !(eval_single_compare(
-            #[trigger] txn.compares[i],
-            store_tau,
-            commit_ts,
-        ) matches ComparesEval::Refused(_)) by {
-            lemma_metadata_compare_never_refuses(txn.compares[i], store_tau, commit_ts);
-        }
-        lemma_guarded_txn_refines(txn.compares, base, txn, store_tau, commit_ts);
-        lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-
-        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts)
-        {
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, obj_rk, snapshot, commit_ts);
-        }
+        let gkeys = seq![dk, obj_rk];
+        assert(txn.compares =~= mod_version_guard_compares(store_s, gkeys, snapshot));
+        lemma_s3_put_write_ops_valid(b, cur_live, new_meta, payload, encode_meta, encode_part, store_tau, commit_ts);
+        lemma_s3_diagnostic_failure_outcome(dk, obj_rk, idx_k, None, expected_obj_mod, is_if_match, is_conditional, txn, store_tau, commit_ts);
+        lemma_mod_version_guards_hold(store_s, later, store_tau, gkeys, snapshot, commit_ts);
+        lemma_guarded_const_write_refines(txn, store_s, later, store_tau, snapshot, commit_ts);
+        assert(gkeys[0] == dk && gkeys[1] == obj_rk);
     }
 }
 
@@ -1600,17 +1520,24 @@ proof fn lemma_objects_keys_outside_parts_range(
         !key_in_range(s3_object_row_key(b, key, 0), s3_parts_range(b, oid)),
         !key_in_range(s3_latest_key_index(b, key), s3_parts_range(b, oid)),
         !key_in_range(s3_completed_upload_index(b, key, upload_id), s3_parts_range(b, oid)),
+        !key_in_range(s3_upload_row_key(b, key, upload_id), s3_parts_range(b, oid)),
 {
     reveal(crate::indexes::row_key);
     reveal(crate::indexes::index_key);
     let r_obj = seq![KeyValueSpec::Int(0)] + embed_s3_object_version_key(key, 0);
     let r_idx1 = seq![KeyValueSpec::Int(1), KeyValueSpec::Str(key)];
     let r_idx3 = seq![KeyValueSpec::Int(3), KeyValueSpec::Str(key), KeyValueSpec::Str(upload_id)];
-    assert(tuple_valid(r_obj) && tuple_valid(r_idx1) && tuple_valid(r_idx3));
+    let r_upl = seq![KeyValueSpec::Int(0)] + embed_s3_upload_key(key, upload_id);
+    assert(tuple_valid(r_obj) && tuple_valid(r_idx1) && tuple_valid(r_idx3) && tuple_valid(r_upl));
     let p_obj = seq![
         KeyValueSpec::Int(b.tenant),
         KeyValueSpec::Int(2),
         KeyValueSpec::Int(b.objects_id),
+    ];
+    let p_upl = seq![
+        KeyValueSpec::Int(b.tenant),
+        KeyValueSpec::Int(2),
+        KeyValueSpec::Int(b.uploads_id),
     ];
     assert(crate::indexes::row_tuple(b.tenant, b.objects_id, embed_s3_object_version_key(key, 0))
         =~= p_obj + r_obj);
@@ -1622,9 +1549,12 @@ proof fn lemma_objects_keys_outside_parts_range(
         3,
         seq![KeyValueSpec::Str(key), KeyValueSpec::Str(upload_id)],
     ) =~= p_obj + r_idx3);
+    assert(crate::indexes::row_tuple(b.tenant, b.uploads_id, embed_s3_upload_key(key, upload_id))
+        =~= p_upl + r_upl);
     lemma_other_dataset_tuple_outside_parts_range(b, b.objects_id, r_obj, oid);
     lemma_other_dataset_tuple_outside_parts_range(b, b.objects_id, r_idx1, oid);
     lemma_other_dataset_tuple_outside_parts_range(b, b.objects_id, r_idx3, oid);
+    lemma_other_dataset_tuple_outside_parts_range(b, b.uploads_id, r_upl, oid);
 }
 
 /// Refinement theorem for `DeleteObject` across `Unconditional`, `If-Match: *` and `If-Match: <ETag>`.
@@ -1733,39 +1663,13 @@ pub proof fn lemma_s3_delete_object_refines(
             Some(r) => decode_meta(r.value),
         };
         let idx_k = s3_latest_key_index(b, key);
+        let gkeys = seq![dk, obj_rk];
+        assert(txn.compares =~= mod_version_guard_compares(store_s, gkeys, snapshot));
         lemma_s3_delete_write_ops_valid(b, key, cur_row, store_tau, commit_ts);
-        lemma_s3_diagnostic_failure_outcome(
-            dk,
-            obj_rk,
-            idx_k,
-            None,
-            expected_obj_mod,
-            is_if_match,
-            is_conditional,
-            txn,
-            store_tau,
-            commit_ts,
-        );
-        let op = s3_const_write_store_op(txn.success);
-        let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-        assert(txn.compares =~= txn.compares + base.compares);
-        assert forall|i: int| 0 <= i < txn.compares.len() implies !(eval_single_compare(
-            #[trigger] txn.compares[i],
-            store_tau,
-            commit_ts,
-        ) matches ComparesEval::Refused(_)) by {
-            lemma_metadata_compare_never_refuses(txn.compares[i], store_tau, commit_ts);
-        }
-        lemma_guarded_txn_refines(txn.compares, base, txn, store_tau, commit_ts);
-        lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-
-        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts)
-        {
-            assert(eval_single_compare(txn.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-            assert(eval_single_compare(txn.compares[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, obj_rk, snapshot, commit_ts);
-        }
+        lemma_s3_diagnostic_failure_outcome(dk, obj_rk, idx_k, None, expected_obj_mod, is_if_match, is_conditional, txn, store_tau, commit_ts);
+        lemma_mod_version_guards_hold(store_s, later, store_tau, gkeys, snapshot, commit_ts);
+        lemma_guarded_const_write_refines(txn, store_s, later, store_tau, snapshot, commit_ts);
+        assert(gkeys[0] == dk && gkeys[1] == obj_rk);
     }
 }
 
@@ -1877,35 +1781,78 @@ pub open spec fn lower_s3_create_multipart(
     }
 }
 
-/// Swapping `c1` to the end of `seq![c0, c1, c2, c3]` when none of `c0..c3` refuses preserves `eval_compares` and characterizes `AllTrue`.
-proof fn lemma_s3_create_compares_eq_guarded(
-    c0: Compare,
-    c1: Compare,
-    c2: Compare,
-    c3: Compare,
-    store: Store,
-    ts: Timestamp,
+/// Equivalence and non-refusal of `CreateMultipartUpload`'s four metadata compares.
+proof fn lemma_s3_create_compares_iff(
+    store_s: Store,
+    store_tau: Store,
+    b: S3Bucket,
+    urow: S3UploadRow,
+    cmps: Seq<Compare>,
+    b_mod: Timestamp,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
 )
     requires
-        !(eval_single_compare(c0, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(c1, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(c2, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(c3, store, ts) matches ComparesEval::Refused(_)),
+        store_wf(store_s),
+        store_wf(store_tau),
+        read_s3_bucket_version(store_s, b, snapshot) == Some(b_mod),
+        cmps == seq![
+            Compare::Point {
+                key: description_key(b.tenant, b.objects_id),
+                target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: b_mod },
+            },
+            Compare::Point {
+                key: s3_upload_row_key(b, urow.key, urow.upload_id),
+                target: CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
+            },
+            Compare::Point {
+                key: s3_completed_upload_index(b, urow.key, urow.upload_id),
+                target: CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
+            },
+            Compare::Range {
+                range: s3_parts_range(b, urow.upload_id),
+                target: CompareTarget::CreateVersion { op: CompareOp::Equal, expected_ts: 0 },
+            },
+        ],
     ensures
-        eval_compares(seq![c0, c1, c2, c3], store, ts)
-            == eval_compares(seq![c0, c2, c3] + seq![c1], store, ts),
-        (eval_compares(seq![c0, c1, c2, c3], store, ts) == ComparesEval::AllTrue) <==> (
-            eval_single_compare(c0, store, ts) == ComparesEval::AllTrue
-                && eval_single_compare(c1, store, ts) == ComparesEval::AllTrue
-                && eval_single_compare(c2, store, ts) == ComparesEval::AllTrue
-                && eval_single_compare(c3, store, ts) == ComparesEval::AllTrue
-        ),
+        forall|i: int|
+            0 <= i < cmps.len()
+                ==> !(eval_single_compare(#[trigger] cmps[i], store_tau, commit_ts)
+                    matches ComparesEval::Refused(_)),
+        (forall|i: int|
+            0 <= i < cmps.len()
+                ==> eval_single_compare(#[trigger] cmps[i], store_tau, commit_ts)
+                    == ComparesEval::AllTrue)
+            <==> (read_s3_bucket_version(store_tau, b, commit_ts) == Some(b_mod)
+                && visible_record(
+                    store_tau,
+                    s3_upload_row_key(b, urow.key, urow.upload_id),
+                    commit_ts,
+                )
+                .is_none()
+                && visible_record(
+                    store_tau,
+                    s3_completed_upload_index(b, urow.key, urow.upload_id),
+                    commit_ts,
+                )
+                .is_none()
+                && scan_range(store_tau, s3_parts_range(b, urow.upload_id), commit_ts).len() == 0),
 {
-    lemma_eval_compares_four(c0, c1, c2, c3, store, ts);
-    lemma_eval_compares_four(c0, c2, c3, c1, store, ts);
-    assert(seq![c0, c2, c3] + seq![c1] == seq![c0, c2, c3, c1]) by {
-        assert(seq![c0, c2, c3] + seq![c1] =~= seq![c0, c2, c3, c1]);
+    let dk = description_key(b.tenant, b.objects_id);
+    let uk = s3_upload_row_key(b, urow.key, urow.upload_id);
+    let idx3 = s3_completed_upload_index(b, urow.key, urow.upload_id);
+    let pr = s3_parts_range(b, urow.upload_id);
+    lemma_visible_record_wf(store_s.events, dk, snapshot);
+    lemma_visible_record_wf(store_tau.events, dk, commit_ts);
+    lemma_visible_record_wf(store_tau.events, uk, commit_ts);
+    lemma_visible_record_wf(store_tau.events, idx3, commit_ts);
+    lemma_range_create_zero_iff_empty(store_tau, pr, commit_ts);
+    assert forall|i: int| 0 <= i < cmps.len() implies !(eval_single_compare(
+        #[trigger] cmps[i], store_tau, commit_ts,
+    ) matches ComparesEval::Refused(_)) by {
+        lemma_metadata_compare_never_refuses(cmps[i], store_tau, commit_ts);
     }
+    let _ = (cmps[0], cmps[1], cmps[2], cmps[3]);
 }
 
 /// Refinement theorem for `CreateMultipartUpload`: commits if and only if the bucket description is unchanged, `(key, upload_id)` is absent from both `objects_uploads` and completed index 3, and `s3_parts_range(b, urow.upload_id)` has no live parts, transitioning the upload to `InProgress`.
@@ -1974,41 +1921,17 @@ pub proof fn lemma_s3_create_multipart_refines(
 {
     lemma_s3_three_dataset_keys_disjoint(b, urow.key, 0, urow.upload_id, 1, urow.upload_id);
     if let Ok(txn) = lower_s3_create_multipart(store_s, b, urow, encode_upload, snapshot) {
-        let dk = description_key(b.tenant, b.objects_id);
         let uk = s3_upload_row_key(b, urow.key, urow.upload_id);
-        let idx3 = s3_completed_upload_index(b, urow.key, urow.upload_id);
-        let pr = s3_parts_range(b, urow.upload_id);
-        let c0 = txn.compares[0];
-        let c1 = txn.compares[1];
-        let c2 = txn.compares[2];
-        let c3 = txn.compares[3];
-        let base = schema_create(uk, encode_upload(urow));
-        let guards = seq![c0, c2, c3];
-        let reordered = Txn {
-            compares: guards + base.compares,
-            success: base.success,
-            failure: Seq::empty(),
-        };
-        lemma_visible_record_wf(store_s.events, dk, snapshot);
-        lemma_visible_record_wf(store_tau.events, dk, commit_ts);
-        lemma_visible_record_wf(store_tau.events, uk, commit_ts);
-        lemma_visible_record_wf(store_tau.events, idx3, commit_ts);
-        lemma_range_create_zero_iff_empty(store_tau, pr, commit_ts);
-        lemma_metadata_compare_never_refuses(c0, store_tau, commit_ts);
-        lemma_metadata_compare_never_refuses(c1, store_tau, commit_ts);
-        lemma_metadata_compare_never_refuses(c2, store_tau, commit_ts);
-        lemma_metadata_compare_never_refuses(c3, store_tau, commit_ts);
-        assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
-            #[trigger] guards[i],
-            store_tau,
-            commit_ts,
-        ) matches ComparesEval::Refused(_)) by {}
-        assert(txn.compares =~= seq![c0, c1, c2, c3]);
-        assert(base.compares =~= seq![c1]);
-        lemma_s3_create_compares_eq_guarded(c0, c1, c2, c3, store_tau, commit_ts);
-        assert(eval_txn(txn, store_tau, commit_ts) == eval_txn(reordered, store_tau, commit_ts));
+        let b_mod = read_s3_bucket_version(store_s, b, snapshot).unwrap();
+        let put_op = Op::Put { key: uk, value: encode_upload(urow) };
+        lemma_s3_create_compares_iff(
+            store_s, store_tau, b, urow, txn.compares, b_mod, snapshot, commit_ts,
+        );
+        lemma_single_op_branch_unique(put_op);
+        lemma_check_atomic_targets_non_atomic(txn.success, store_tau, commit_ts);
         lemma_empty_branch_valid(store_tau, commit_ts);
-        lemma_guarded_txn_refines(guards, base, reordered, store_tau, commit_ts);
+        lemma_guarded_const_write_refines(txn, store_s, later, store_tau, snapshot, commit_ts);
+        lemma_apply_ops_single(put_op, store_tau, commit_ts);
         lemma_class_create(store_tau, uk, encode_upload(urow), commit_ts, uk);
     }
 }
@@ -2141,51 +2064,23 @@ pub proof fn lemma_s3_upload_part_refines(
         encode_part,
         snapshot,
     ) {
+        let dk = description_key(b.tenant, b.objects_id);
         let uk = s3_upload_row_key(b, key, upload_id);
         let pk = s3_part_row_key(b, upload_id, part_number);
-        let opk = s3_part_row_key(b, upload_id, other_part_num);
+        let gkeys = seq![dk, uk];
+        let put_op = Op::Put { key: pk, value: encode_part(part) };
+        assert(txn.compares =~= mod_version_guard_compares(store_s, gkeys, snapshot));
         lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, part_number, upload_id);
         lemma_s3_part_row_key_order(b, upload_id, part_number, upload_id, other_part_num);
-
-        let cur_pk_mod: Timestamp = match visible_record(store_tau, pk, commit_ts) {
-            Some(rec) => rec.mod_ts,
-            None => 0,
-        };
-        let guards = txn.compares;
-        let base = schema_replace(pk, cur_pk_mod, encode_part(part));
-        let guarded = Txn {
-            compares: guards + base.compares,
-            success: base.success,
-            failure: Seq::empty(),
-        };
-        assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
-            #[trigger] guards[i],
-            store_tau,
-            commit_ts,
-        ) matches ComparesEval::Refused(_)) by {
-            lemma_metadata_compare_never_refuses(guards[i], store_tau, commit_ts);
-        }
+        lemma_mod_version_guards_hold(store_s, later, store_tau, gkeys, snapshot, commit_ts);
+        lemma_single_op_branch_unique(put_op);
+        lemma_check_atomic_targets_non_atomic(txn.success, store_tau, commit_ts);
         lemma_empty_branch_valid(store_tau, commit_ts);
-        assert(guards =~= seq![guards[0]] + seq![guards[1]]);
-        lemma_eval_compares_prepend_one(guards[0], seq![guards[1]], store_tau, commit_ts);
-        lemma_eval_compares_single(guards[1], store_tau, commit_ts);
-        assert(base.compares =~= seq![base.compares[0]]);
-        lemma_eval_compares_single(base.compares[0], store_tau, commit_ts);
-        assert(eval_single_compare(base.compares[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-        lemma_eval_compares_concat(guards, base.compares, store_tau, commit_ts);
-        assert(eval_compares(txn.compares, store_tau, commit_ts)
-            == eval_compares(guarded.compares, store_tau, commit_ts));
-        assert(eval_txn(txn, store_tau, commit_ts) == eval_txn(guarded, store_tau, commit_ts));
-        lemma_guarded_txn_refines(guards, base, guarded, store_tau, commit_ts);
-        lemma_class_replace(store_tau, pk, cur_pk_mod, encode_part(part), commit_ts, uk);
-        lemma_class_replace(store_tau, pk, cur_pk_mod, encode_part(part), commit_ts, opk);
-
-        if let TxnExecResult::Committed { succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
-        {
-            assert(eval_single_compare(guards[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-            lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, uk, snapshot, commit_ts);
-        }
+        lemma_guarded_const_write_refines(txn, store_s, later, store_tau, snapshot, commit_ts);
+        lemma_apply_ops_single(put_op, store_tau, commit_ts);
+        let after = apply_single_op(put_op, store_tau, commit_ts).0;
+        assert(after.events.drop_last() =~= store_tau.events);
+        assert(gkeys[0] == dk && gkeys[1] == uk);
     }
 }
 
@@ -2296,44 +2191,23 @@ pub proof fn lemma_s3_abort_multipart_refines_and_wipes_racing_parts(
 {
     if let Ok(txn) = lower_s3_abort_multipart(store_s, b, key, upload_id, snapshot) {
         let uk = s3_upload_row_key(b, key, upload_id);
-        let urec = visible_record(store_s, uk, snapshot).unwrap();
         let pr = s3_parts_range(b, upload_id);
         let target_pk = s3_part_row_key(b, upload_id, part_num);
         let other_pk = s3_part_row_key(b, other_oid, other_part_num);
         lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, part_num, upload_id);
         lemma_s3_three_dataset_keys_disjoint(b, key, 0, other_oid, other_part_num, upload_id);
+        lemma_objects_keys_outside_parts_range(b, key, upload_id, upload_id);
         lemma_s3_part_in_parts_range_iff(b, upload_id, part_num, upload_id);
         lemma_s3_part_in_parts_range_iff(b, other_oid, other_part_num, upload_id);
+        assert forall|i: int| 0 <= i < txn.compares.len() implies !(eval_single_compare(
+            #[trigger] txn.compares[i], store_tau, commit_ts,
+        ) matches ComparesEval::Refused(_)) by {
+            lemma_metadata_compare_never_refuses(txn.compares[i], store_tau, commit_ts);
+        }
         lemma_disjoint_point_and_range_ops_valid(txn.success, store_tau, commit_ts);
         lemma_empty_branch_valid(store_tau, commit_ts);
-
-        let guards = seq![txn.compares[0]];
-        let base_del = schema_delete(uk, urec.mod_ts);
-        let guarded_del = Txn {
-            compares: guards + base_del.compares,
-            success: base_del.success,
-            failure: Seq::empty(),
-        };
-        assert(txn.compares =~= guards + base_del.compares);
-        lemma_metadata_compare_never_refuses(guards[0], store_tau, commit_ts);
-        lemma_guarded_txn_refines(guards, base_del, guarded_del, store_tau, commit_ts);
-        lemma_class_delete(store_tau, uk, urec.mod_ts, commit_ts, other_pk);
-
-        if let TxnExecResult::Committed { store: after, succeeded: true, .. } =
-            eval_txn(txn, store_tau, commit_ts)
-        {
-            assert(eval_compares(guarded_del.compares, store_tau, commit_ts) == ComparesEval::AllTrue);
-            let del_range_op = Op::DeleteRange { range: pr };
-            assert(txn.success =~= base_del.success + seq![del_range_op]);
-            lemma_apply_ops_concat(base_del.success, seq![del_range_op], store_tau, commit_ts);
-            lemma_apply_ops_single(Op::DeleteKey { key: uk }, store_tau, commit_ts);
-            let mid = apply_single_op(Op::DeleteKey { key: uk }, store_tau, commit_ts).0;
-            lemma_apply_ops_single(del_range_op, mid, commit_ts);
-            assert(after.events.drop_last() =~= mid.events);
-            assert(!key_in_range(uk, pr));
-            assert(key_in_range(target_pk, pr));
-            assert(!key_in_range(other_pk, pr));
-        }
+        lemma_guarded_const_write_refines(txn, store_s, later, store_tau, snapshot, commit_ts);
+        lemma_s3_abort_ops_effect(uk, pr, target_pk, other_pk, store_tau, commit_ts, commit_ts);
     }
 }
 
@@ -2795,12 +2669,9 @@ proof fn lemma_s3_complete_ops_distinct_point_keys(
     };
     lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, 1, upload_id);
     lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, 1, old_uid);
-    lemma_s3_completed_upload_index_ne_upload_row(b, key, old_uid, upload_id);
+    lemma_s3_completed_upload_index_disjoint(b, key, old_uid, upload_id);
     lemma_objects_keys_outside_parts_range(b, key, upload_id, upload_id);
     lemma_objects_keys_outside_parts_range(b, key, old_uid, upload_id);
-    if old_uid != upload_id {
-        lemma_s3_completed_upload_index_distinct(b, key, old_uid, upload_id);
-    }
     assert forall|i: int, j: int|
         0 <= i < j < ops.len() implies !(op_point_write_key(#[trigger] ops[i]).is_some()
         && op_point_write_key(ops[i]) == op_point_write_key(#[trigger] ops[j])) by {
@@ -3075,11 +2946,8 @@ proof fn lemma_s3_complete_write_ops_effect(
     };
     lemma_s3_three_dataset_keys_disjoint(b, key, 0, old_oid, 1, old_uid);
     lemma_s3_three_dataset_keys_disjoint(b, key, 0, old_oid, 1, upload_id);
-    lemma_s3_completed_upload_index_ne_upload_row(b, key, old_uid, upload_id);
+    lemma_s3_completed_upload_index_disjoint(b, key, old_uid, upload_id);
     lemma_objects_keys_outside_parts_range(b, key, upload_id, old_oid);
-    if old_uid != upload_id {
-        lemma_s3_completed_upload_index_distinct(b, key, old_uid, upload_id);
-    }
 
     let mid = apply_ops(head4, store_tau, commit_ts).0;
     lemma_apply_ops_concat(head4, tail, store_tau, commit_ts);
@@ -3316,108 +3184,7 @@ pub open spec fn lower_s3_complete_multipart(
     }
 }
 
-/// Swapping a non-refusing guard `g2` past `unch` preserves `eval_compares` across all outcomes (`AllTrue`, `SomeFalse`, `Refused`).
-proof fn lemma_s3_complete_compares_eq_guarded(
-    g0: Compare,
-    g1: Compare,
-    unch: Compare,
-    g2: Compare,
-    store: Store,
-    ts: Timestamp,
-)
-    requires
-        !(eval_single_compare(g0, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(g1, store, ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(g2, store, ts) matches ComparesEval::Refused(_)),
-    ensures
-        eval_compares(seq![g0, g1, unch, g2], store, ts)
-            == eval_compares(seq![g0, g1, g2] + seq![unch], store, ts),
-{
-    lemma_eval_compares_four(g0, g1, unch, g2, store, ts);
-    lemma_eval_compares_four(g0, g1, g2, unch, store, ts);
-    assert(seq![g0, g1, g2] + seq![unch] == seq![g0, g1, g2, unch]) by {
-        assert(seq![g0, g1, g2] + seq![unch] =~= seq![g0, g1, g2, unch]);
-    }
-}
-
-/// Build the Class 7 `StoreOp<S3ObjectMeta>` for `CompleteMultipartUpload` scanning `s3_parts_range(b, upload_id)`.
-#[verifier::opaque]
-spec fn s3_complete_store_op(
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    cur_live: Option<S3ObjectMeta>,
-    meta: S3ObjectMeta,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-) -> StoreOp<S3ObjectMeta> {
-    StoreOp {
-        reads: seq![ReadReq::Range(s3_parts_range(b, upload_id))],
-        compute: |vals: Seq<ReadVal>|
-            match vals[0] {
-                ReadVal::Range(entries) => (
-                    s3_complete_write_ops(
-                        b, key, upload_id, cur_live, entries, meta, encode_meta,
-                    ),
-                    meta,
-                ),
-                _ => (Seq::empty(), meta),
-            },
-    }
-}
-
-/// Unfold the single-range `StoreOp` for `CompleteMultipartUpload`.
-proof fn lemma_s3_complete_store_op_unfold(
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    cur_live: Option<S3ObjectMeta>,
-    meta: S3ObjectMeta,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-    store_s: Store,
-    snapshot: Timestamp,
-    store_tau: Store,
-    commit_ts: Timestamp,
-)
-    ensures
-        ({
-            let pr = s3_parts_range(b, upload_id);
-            let op = s3_complete_store_op(b, key, upload_id, cur_live, meta, encode_meta);
-            let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-            base.compares == seq![Compare::UnchangedSince { range: pr, snapshot }]
-                && base.success
-                    == s3_complete_write_ops(
-                        b,
-                        key,
-                        upload_id,
-                        cur_live,
-                        scan_range(store_s, pr, snapshot),
-                        meta,
-                        encode_meta,
-                    )
-                && base.failure == Seq::<Op>::empty()
-                && eval_read_reqs(op.reads, store_s, snapshot)
-                    == seq![ReadVal::Range(scan_range(store_s, pr, snapshot))]
-                && eval_read_reqs(op.reads, store_tau, commit_ts)
-                    == seq![ReadVal::Range(scan_range(store_tau, pr, commit_ts))]
-        }),
-{
-    reveal(s3_complete_store_op);
-    let pr = s3_parts_range(b, upload_id);
-    let op = s3_complete_store_op(b, key, upload_id, cur_live, meta, encode_meta);
-    let empty_reqs = Seq::<ReadReq>::empty();
-    assert(op.reads.subrange(1, 1) =~= empty_reqs);
-    assert(unchanged_compares_for_reads(empty_reqs, snapshot) == Seq::<Compare>::empty());
-    assert(eval_read_reqs(empty_reqs, store_s, snapshot) == Seq::<ReadVal>::empty());
-    assert(eval_read_reqs(empty_reqs, store_tau, commit_ts) == Seq::<ReadVal>::empty());
-    assert(unchanged_compares_for_reads(op.reads, snapshot)
-        =~= seq![Compare::UnchangedSince { range: pr, snapshot }]);
-    assert(eval_read_reqs(op.reads, store_s, snapshot)
-        =~= seq![ReadVal::Range(scan_range(store_s, pr, snapshot))]);
-    assert(eval_read_reqs(op.reads, store_tau, commit_ts)
-        =~= seq![ReadVal::Range(scan_range(store_tau, pr, commit_ts))]);
-}
-
-/// Establish sortedness and range membership of `scan_range(store, s3_parts_range(b, upload_id), ts)` via `lemma_class_range_read` without revealing `s3_parts_range` in callers.
+/// Establish sortedness and range membership of `scan_range(store, s3_parts_range(b, upload_id), ts)` via `lemma_class_range_read`.
 proof fn lemma_s3_staged_parts_scan_wf(
     store: Store,
     b: S3Bucket,
@@ -3444,224 +3211,6 @@ proof fn lemma_s3_staged_parts_scan_wf(
         ts,
         Seq::empty(),
     );
-}
-
-/// Apply `lemma_guarded_txn_refines` + `lemma_class_read_dependent_write` to the 4-compare `CompleteMultipartUpload` transaction without unfolding `lower_s3_complete_multipart` or `s3_complete_multipart_spec`.
-proof fn lemma_s3_complete_txn_commits_unchanged(
-    store_s: Store,
-    later: Seq<StoreEvent>,
-    store_tau: Store,
-    after: Store,
-    responses: Seq<OpResponse>,
-    txn: Txn,
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    cur_live: Option<S3ObjectMeta>,
-    meta: S3ObjectMeta,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-    c0: Compare,
-    c1: Compare,
-    c3: Compare,
-    snapshot: Timestamp,
-    commit_ts: Timestamp,
-)
-    requires
-        store_wf(store_tau),
-        store_tau.events == store_s.events + later,
-        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
-        snapshot <= commit_ts,
-        !(eval_single_compare(c0, store_tau, commit_ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(c1, store_tau, commit_ts) matches ComparesEval::Refused(_)),
-        !(eval_single_compare(c3, store_tau, commit_ts) matches ComparesEval::Refused(_)),
-        check_unique_branch_writes(txn.failure).is_none(),
-        check_atomic_targets(txn.failure, store_tau, commit_ts).is_none(),
-        apply_ops(txn.failure, store_tau, commit_ts).0 == store_tau,
-        txn.compares == seq![
-            c0,
-            c1,
-            Compare::UnchangedSince { range: s3_parts_range(b, upload_id), snapshot },
-            c3,
-        ],
-        txn.success == s3_complete_write_ops(
-            b,
-            key,
-            upload_id,
-            cur_live,
-            scan_range(store_s, s3_parts_range(b, upload_id), snapshot),
-            meta,
-            encode_meta,
-        ),
-        eval_txn(txn, store_tau, commit_ts) == (TxnExecResult::Committed {
-            store: after,
-            succeeded: true,
-            responses,
-        }),
-    ensures
-        eval_single_compare(c0, store_tau, commit_ts) == ComparesEval::AllTrue,
-        eval_single_compare(c1, store_tau, commit_ts) == ComparesEval::AllTrue,
-        eval_single_compare(c3, store_tau, commit_ts) == ComparesEval::AllTrue,
-        scan_range(store_tau, s3_parts_range(b, upload_id), commit_ts)
-            == scan_range(store_s, s3_parts_range(b, upload_id), snapshot),
-        after == apply_ops(txn.success, store_tau, commit_ts).0,
-{
-    let op = s3_complete_store_op(b, key, upload_id, cur_live, meta, encode_meta);
-    lemma_s3_complete_store_op_unfold(
-        b, key, upload_id, cur_live, meta, encode_meta, store_s, snapshot, store_tau, commit_ts,
-    );
-    let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-    let guards = seq![c0, c1, c3];
-    let guarded = Txn {
-        compares: guards + base.compares,
-        success: base.success,
-        failure: txn.failure,
-    };
-    assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
-        #[trigger] guards[i],
-        store_tau,
-        commit_ts,
-    ) matches ComparesEval::Refused(_)) by {}
-    let unch = Compare::UnchangedSince { range: s3_parts_range(b, upload_id), snapshot };
-    lemma_s3_complete_compares_eq_guarded(c0, c1, unch, c3, store_tau, commit_ts);
-    lemma_eval_txn_compares_congruent(txn, guarded, store_tau, commit_ts);
-    lemma_guarded_txn_refines(guards, base, guarded, store_tau, commit_ts);
-    lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-    assert(eval_single_compare(guards[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-    assert(eval_single_compare(guards[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-    assert(eval_single_compare(guards[2], store_tau, commit_ts) == ComparesEval::AllTrue);
-    assert(eval_read_reqs(op.reads, store_tau, commit_ts)[0]
-        == eval_read_reqs(op.reads, store_s, snapshot)[0]);
-}
-
-/// Success-branch corollary for `CompleteMultipartUpload` via `lemma_s3_complete_txn_commits_unchanged` and `lemma_s3_complete_write_ops_effect`.
-proof fn lemma_s3_complete_committed_true_refines(
-    store_s: Store,
-    later: Seq<StoreEvent>,
-    store_tau: Store,
-    after: Store,
-    responses: Seq<OpResponse>,
-    txn: Txn,
-    meta: S3ObjectMeta,
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    manifest: Seq<S3CompletePartSpec>,
-    final_etag: Seq<u8>,
-    last_modified_us: i64,
-    cond: S3WriteCond,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-    decode_meta: spec_fn(Value) -> Option<S3ObjectMeta>,
-    decode_upload: spec_fn(Value) -> Option<S3UploadRow>,
-    decode_part: spec_fn(Value) -> Option<S3PartRow>,
-    snapshot: Timestamp,
-    commit_ts: Timestamp,
-)
-    requires
-        s3_bucket_wf(b),
-        forall|m: S3ObjectMeta| s3_meta_in_i64_bounds(m) ==> #[trigger] decode_meta(encode_meta(m)) == Some(m),
-        match validate_complete_parts_manifest(
-            b,
-            upload_id,
-            manifest,
-            scan_range(store_s, s3_parts_range(b, upload_id), snapshot),
-            decode_part,
-        ) {
-            Ok((_, part_sizes, total_size)) => {
-                total_size <= i64::MAX as nat
-                    && forall|k: int| 0 <= k < part_sizes.len() ==> (#[trigger] part_sizes[k]) <= i64::MAX as nat
-            }
-            Err(_) => true,
-        },
-        store_wf(store_s),
-        store_wf(store_tau),
-        store_last_ts(store_s) <= snapshot,
-        store_tau.events == store_s.events + later,
-        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
-        snapshot <= commit_ts,
-        commit_ts > store_last_ts(store_tau),
-        lower_s3_complete_multipart(
-            store_s,
-            b,
-            key,
-            upload_id,
-            manifest,
-            final_etag,
-            last_modified_us,
-            cond,
-            encode_meta,
-            decode_meta,
-            decode_part,
-            snapshot,
-        ) == Ok((txn, meta)),
-        eval_txn(txn, store_tau, commit_ts) == (TxnExecResult::Committed {
-            store: after,
-            succeeded: true,
-            responses,
-        }),
-    ensures
-        s3_complete_multipart_spec(
-            store_tau,
-            b,
-            key,
-            upload_id,
-            manifest,
-            final_etag,
-            last_modified_us,
-            cond,
-            encode_meta,
-            decode_meta,
-            decode_part,
-            commit_ts,
-        ) == Ok((after, meta)),
-        observe_multipart_lifecycle(
-            after,
-            b,
-            key,
-            upload_id,
-            decode_upload,
-            decode_meta,
-            commit_ts,
-        ) == S3MultipartLifecycle::Completed(meta),
-{
-    let dk = description_key(b.tenant, b.objects_id);
-    let uk = s3_upload_row_key(b, key, upload_id);
-    let obj_rk = s3_object_row_key(b, key, 0);
-    let pr = s3_parts_range(b, upload_id);
-    let staged = scan_range(store_s, pr, snapshot);
-    let cur_live = match visible_record(store_s, obj_rk, snapshot) {
-        None => None,
-        Some(r) => match decode_meta(r.value) {
-            Some(m) => if m.is_delete_marker { None } else { Some(m) },
-            None => None,
-        },
-    };
-    assert(s3_meta_in_i64_bounds(meta));
-    assert(decode_meta(encode_meta(meta)) == Some(meta));
-    let idx_k = s3_latest_key_index(b, key);
-    let is_if_match = cond matches S3WriteCond::IfMatchEtag(_);
-    let is_cond = !(cond matches S3WriteCond::Unconditional);
-    let old_mod: Timestamp = match visible_record(store_s, obj_rk, snapshot) {
-        Some(r) => r.mod_ts,
-        None => 0,
-    };
-    lemma_s3_diagnostic_failure_outcome(
-        dk, obj_rk, idx_k, Some(uk), old_mod, is_if_match, is_cond, txn, store_tau, commit_ts,
-    );
-    lemma_s3_staged_parts_scan_wf(store_s, b, upload_id, snapshot);
-    lemma_s3_complete_write_ops_effect(
-        b, key, upload_id, cur_live, staged, meta, encode_meta, decode_meta, decode_upload,
-        store_tau, commit_ts,
-    );
-    lemma_metadata_compare_never_refuses(txn.compares[0], store_tau, commit_ts);
-    lemma_metadata_compare_never_refuses(txn.compares[1], store_tau, commit_ts);
-    lemma_metadata_compare_never_refuses(txn.compares[3], store_tau, commit_ts);
-    lemma_s3_complete_txn_commits_unchanged(
-        store_s, later, store_tau, after, responses, txn, b, key, upload_id, cur_live, meta,
-        encode_meta, txn.compares[0], txn.compares[1], txn.compares[3], snapshot, commit_ts,
-    );
-    lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-    lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, uk, snapshot, commit_ts);
-    lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, obj_rk, snapshot, commit_ts);
 }
 
 /// Refinement and state-transition theorem for `CompleteMultipartUpload`: refines atomic `s3_complete_multipart_spec` at `commit_ts`, atomically transitions `(key, upload_id)` from `InProgress` to `Completed(meta)`, and classifies conditional failure races (`NoSuchBucket`, `NoSuchUpload`, retry `None`, `409` and `404`).
@@ -3828,314 +3377,130 @@ pub proof fn lemma_s3_complete_multipart_refines(
         }),
 {
     if let Ok((txn, meta)) = lower_s3_complete_multipart(
-        store_s,
-        b,
-        key,
-        upload_id,
-        manifest,
-        final_etag,
-        last_modified_us,
-        cond,
-        encode_meta,
-        decode_meta,
-        decode_part,
-        snapshot,
+        store_s, b, key, upload_id, manifest, final_etag, last_modified_us, cond, encode_meta,
+        decode_meta, decode_part, snapshot,
     ) {
         let dk = description_key(b.tenant, b.objects_id);
         let uk = s3_upload_row_key(b, key, upload_id);
         let obj_rk = s3_object_row_key(b, key, 0);
         let idx_k = s3_latest_key_index(b, key);
+        let pr = s3_parts_range(b, upload_id);
         let is_if_match = cond matches S3WriteCond::IfMatchEtag(_);
         let is_cond = !(cond matches S3WriteCond::Unconditional);
         let old_mod: Timestamp = match visible_record(store_s, obj_rk, snapshot) {
             Some(r) => r.mod_ts,
             None => 0,
         };
-        match eval_txn(txn, store_tau, commit_ts) {
-            TxnExecResult::Committed { store: after, succeeded: true, responses } => {
-                lemma_s3_complete_committed_true_refines(
-                    store_s, later, store_tau, after, responses, txn, meta, b, key, upload_id,
-                    manifest, final_etag, last_modified_us, cond, encode_meta, decode_meta,
-                    decode_upload, decode_part, snapshot, commit_ts,
-                );
-            }
-            _ => {
-                lemma_s3_diagnostic_failure_outcome(
-                    dk, obj_rk, idx_k, Some(uk), old_mod, is_if_match, is_cond, txn, store_tau,
-                    commit_ts,
-                );
-            }
+        lemma_s3_diagnostic_failure_outcome(
+            dk, obj_rk, idx_k, Some(uk), old_mod, is_if_match, is_cond, txn, store_tau, commit_ts,
+        );
+        if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts) {
+            let cur_live = match visible_record(store_s, obj_rk, snapshot) {
+                None => None,
+                Some(r) => match decode_meta(r.value) {
+                    Some(m) => if m.is_delete_marker { None } else { Some(m) },
+                    None => None,
+                },
+            };
+            let k_pre = seq![dk, uk];
+            let k_post = seq![obj_rk];
+            let g_pre = mod_version_guard_compares(store_s, k_pre, snapshot);
+            let g_post = mod_version_guard_compares(store_s, k_post, snapshot);
+            let from_scan = |entries: Seq<(RawKey, LiveRecord)>| (
+                s3_complete_write_ops(b, key, upload_id, cur_live, entries, meta, encode_meta),
+                meta,
+            );
+            assert(s3_meta_in_i64_bounds(meta));
+            assert(decode_meta(encode_meta(meta)) == Some(meta));
+            assert(txn.compares =~= g_pre + seq![Compare::UnchangedSince { range: pr, snapshot }] + g_post);
+            lemma_s3_staged_parts_scan_wf(store_s, b, upload_id, snapshot);
+            lemma_s3_complete_write_ops_effect(
+                b, key, upload_id, cur_live, scan_range(store_s, pr, snapshot), meta, encode_meta,
+                decode_meta, decode_upload, store_tau, commit_ts,
+            );
+            lemma_mod_version_guards_hold(store_s, later, store_tau, k_pre, snapshot, commit_ts);
+            lemma_mod_version_guards_hold(store_s, later, store_tau, k_post, snapshot, commit_ts);
+            lemma_guarded_range_scan_write_refines(
+                pr, from_scan, g_pre, g_post, txn, store_s, later, store_tau, snapshot, commit_ts,
+            );
+            assert(k_pre[0] == dk && k_pre[1] == uk && k_post[0] == obj_rk);
         }
     }
 }
 
-/// Isolated helper: applying `AbortMultipartUpload`'s two success ops (`DeleteKey(uk)` + `DeleteRange(pr)`) leaves `uk` absent at `commit_ts >= t_first`.
-proof fn lemma_s3_abort_ops_delete_uk(
+/// Shared post-state helper for `AbortMultipartUpload`'s two success ops (`DeleteKey(uk)` + `DeleteRange(pr)`).
+proof fn lemma_s3_abort_ops_effect(
     uk: RawKey,
     pr: KeyRange,
-    store_before_first: Store,
-    t_first: Timestamp,
-    commit_ts: Timestamp,
+    target_pk: RawKey,
+    other_pk: RawKey,
+    store: Store,
+    ts: Timestamp,
+    query_ts: Timestamp,
 )
     requires
-        t_first < commit_ts,
+        ts <= query_ts,
         !key_in_range(uk, pr),
+        key_in_range(target_pk, pr),
+        !key_in_range(other_pk, pr),
+        other_pk != uk,
     ensures
-        visible_record(
-            apply_ops(seq![Op::DeleteKey { key: uk }, Op::DeleteRange { range: pr }], store_before_first, t_first).0,
-            uk,
-            commit_ts,
-        ).is_none(),
+        ({
+            let after = apply_ops(
+                seq![Op::DeleteKey { key: uk }, Op::DeleteRange { range: pr }],
+                store,
+                ts,
+            ).0;
+            visible_record(after, uk, query_ts).is_none()
+                && visible_record(after, target_pk, query_ts).is_none()
+                && visible_record(after, other_pk, query_ts) == visible_record(store, other_pk, query_ts)
+        }),
 {
     let o0 = Op::DeleteKey { key: uk };
     let o1 = Op::DeleteRange { range: pr };
-    let ops = seq![o0, o1];
-    assert(ops =~= seq![o0] + seq![o1]);
-    let mid = apply_single_op(o0, store_before_first, t_first).0;
-    let after = apply_single_op(o1, mid, t_first).0;
-    lemma_apply_ops_concat(seq![o0], seq![o1], store_before_first, t_first);
-    lemma_apply_ops_single(o0, store_before_first, t_first);
-    lemma_apply_ops_single(o1, mid, t_first);
-    assert(apply_ops(ops, store_before_first, t_first).0 == after);
-    assert(mid.events.drop_last() =~= store_before_first.events);
-    assert(after.events.drop_last() =~= mid.events);
-    assert(visible_record(mid, uk, commit_ts).is_none());
+    assert(seq![o0, o1] =~= seq![o0] + seq![o1]);
+    let mid = apply_single_op(o0, store, ts).0;
+    let after = apply_single_op(o1, mid, ts).0;
+    lemma_apply_ops_concat(seq![o0], seq![o1], store, ts);
+    lemma_apply_ops_single(o0, store, ts);
+    lemma_apply_ops_single(o1, mid, ts);
+    assert(mid.events.drop_last() =~= store.events && after.events.drop_last() =~= mid.events);
+    assert(visible_record(mid, uk, query_ts).is_none());
+    assert(visible_record(mid, other_pk, query_ts) == visible_record(store, other_pk, query_ts));
 }
 
-/// Helper: Direction 1 of Abort/Complete mutual exclusion (Abort commits first ==> Complete fails).
-proof fn lemma_s3_abort_first_blocks_complete(
-    store_before_first: Store,
-    abort_txn: Txn,
-    complete_txn: Txn,
-    meta: S3ObjectMeta,
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    manifest: Seq<S3CompletePartSpec>,
-    final_etag: Seq<u8>,
-    last_modified_us: i64,
-    cond: S3WriteCond,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-    decode_meta: spec_fn(Value) -> Option<S3ObjectMeta>,
-    decode_part: spec_fn(Value) -> Option<S3PartRow>,
-    store_s: Store,
-    snapshot: Timestamp,
-    t_first: Timestamp,
-    commit_ts: Timestamp,
-)
-    requires
-        s3_bucket_wf(b),
-        store_wf(store_s),
-        store_wf(store_before_first),
-        snapshot < t_first,
-        t_first < commit_ts,
-        t_first > store_last_ts(store_before_first),
-        lower_s3_abort_multipart(store_s, b, key, upload_id, snapshot) == Ok(abort_txn),
-        lower_s3_complete_multipart(
-            store_s,
-            b,
-            key,
-            upload_id,
-            manifest,
-            final_etag,
-            last_modified_us,
-            cond,
-            encode_meta,
-            decode_meta,
-            decode_part,
-            snapshot,
-        ) == Ok((complete_txn, meta)),
-    ensures
-        match eval_txn(abort_txn, store_before_first, t_first) {
-            TxnExecResult::Committed { store: store_after_abort, succeeded: true, .. } => {
-                match eval_txn(complete_txn, store_after_abort, commit_ts) {
-                    TxnExecResult::Committed { store: final_store, succeeded, .. } => {
-                        !succeeded && final_store == store_after_abort
-                    }
-                    TxnExecResult::Refused { store: final_store, .. } => {
-                        final_store == store_after_abort
-                    }
-                }
-            }
-            _ => true,
-        },
-{
-    let uk = s3_upload_row_key(b, key, upload_id);
-    let urec = visible_record(store_s, uk, snapshot).unwrap();
-    lemma_visible_record_wf(store_s.events, uk, snapshot);
-    assert(urec.mod_ts > 0);
-    assert(complete_txn.compares.len() == 4);
-    assert(complete_txn.compares[1] == Compare::Point {
-        key: uk,
-        target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: urec.mod_ts },
-    });
-    assert forall|i: int| 0 <= i < complete_txn.failure.len() implies match #[trigger] complete_txn.failure[i] {
-        Op::RangeRead { .. } => true,
-        _ => false,
-    } by {}
-
-    if let TxnExecResult::Committed { store: store_after_abort, succeeded: true, .. } =
-        eval_txn(abort_txn, store_before_first, t_first)
-    {
-        lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, 1, upload_id);
-        lemma_s3_abort_ops_delete_uk(
-            uk,
-            s3_parts_range(b, upload_id),
-            store_before_first,
-            t_first,
-            commit_ts,
-        );
-        assert(visible_record(store_after_abort, uk, commit_ts).is_none());
-        lemma_range_reads_preserve_store(complete_txn.failure, store_after_abort, commit_ts);
-        lemma_second_compare_false_leaves_store_unchanged(
-            complete_txn,
-            store_after_abort,
-            commit_ts,
-        );
-    }
-}
-
-/// Key absence after `apply_ops` at `t_first` persists at any `commit_ts >= t_first`.
-proof fn lemma_apply_ops_record_persists_to_later_ts(
-    ops: Seq<Op>,
-    store_before: Store,
+/// Shared second-commit blocker when `uk` has been deleted at `t_first < commit_ts`.
+proof fn lemma_deleted_uk_blocks_second_txn(
+    second_txn: Txn,
+    store_after_first: Store,
     uk: RawKey,
-    t_first: Timestamp,
+    expected_mod: Timestamp,
     commit_ts: Timestamp,
 )
     requires
-        store_wf(store_before),
-        t_first > store_last_ts(store_before),
-        t_first <= commit_ts,
+        expected_mod > 0,
+        second_txn.compares.len() >= 2,
+        second_txn.compares[1] == (Compare::Point {
+            key: uk,
+            target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: expected_mod },
+        }),
+        visible_record(store_after_first, uk, commit_ts).is_none(),
+        forall|i: int| 0 <= i < second_txn.failure.len() ==> match #[trigger] second_txn.failure[i] {
+            Op::RangeRead { .. } => true,
+            _ => false,
+        },
     ensures
-        visible_record(apply_ops(ops, store_before, t_first).0, uk, commit_ts)
-            == visible_record(apply_ops(ops, store_before, t_first).0, uk, t_first),
-{
-    let store_after = apply_ops(ops, store_before, t_first).0;
-    crate::txn::lemma_apply_ops_wf_and_ts(ops, store_before, t_first);
-    let added = choose|added: Seq<StoreEvent>|
-        store_after.events == store_before.events + added
-            && forall|i: int| 0 <= i < added.len() ==> (#[trigger] added[i]).ts == t_first;
-    assert(store_after.events.len() == 0 || store_after.events.last().ts <= t_first) by {
-        if store_after.events.len() > 0 {
-            if added.len() > 0 {
-                assert(store_after.events.last() == added[added.len() - 1]);
-            } else {
-                assert(store_after.events =~= store_before.events);
+        match eval_txn(second_txn, store_after_first, commit_ts) {
+            TxnExecResult::Committed { store: final_store, succeeded, .. } => {
+                !succeeded && final_store == store_after_first
             }
-        }
-    }
-    crate::completeness::lemma_visible_at_capped_at_last_ts(
-        store_after.events,
-        uk,
-        t_first,
-        commit_ts,
-    );
-}
-
-/// Helper: Direction 2 of Abort/Complete mutual exclusion (Complete commits first ==> Abort fails).
-proof fn lemma_s3_complete_first_blocks_abort(
-    store_before_first: Store,
-    abort_txn: Txn,
-    complete_txn: Txn,
-    meta: S3ObjectMeta,
-    b: S3Bucket,
-    key: Seq<u8>,
-    upload_id: Seq<u8>,
-    manifest: Seq<S3CompletePartSpec>,
-    final_etag: Seq<u8>,
-    last_modified_us: i64,
-    cond: S3WriteCond,
-    encode_meta: spec_fn(S3ObjectMeta) -> Value,
-    decode_meta: spec_fn(Value) -> Option<S3ObjectMeta>,
-    decode_part: spec_fn(Value) -> Option<S3PartRow>,
-    store_s: Store,
-    snapshot: Timestamp,
-    t_first: Timestamp,
-    commit_ts: Timestamp,
-)
-    requires
-        s3_bucket_wf(b),
-        store_wf(store_s),
-        store_wf(store_before_first),
-        snapshot < t_first,
-        t_first < commit_ts,
-        t_first > store_last_ts(store_before_first),
-        lower_s3_abort_multipart(store_s, b, key, upload_id, snapshot) == Ok(abort_txn),
-        lower_s3_complete_multipart(
-            store_s,
-            b,
-            key,
-            upload_id,
-            manifest,
-            final_etag,
-            last_modified_us,
-            cond,
-            encode_meta,
-            decode_meta,
-            decode_part,
-            snapshot,
-        ) == Ok((complete_txn, meta)),
-    ensures
-        match eval_txn(complete_txn, store_before_first, t_first) {
-            TxnExecResult::Committed { store: store_after_complete, succeeded: true, .. } => {
-                match eval_txn(abort_txn, store_after_complete, commit_ts) {
-                    TxnExecResult::Committed { store: final_store, succeeded, .. } => {
-                        !succeeded && final_store == store_after_complete
-                    }
-                    TxnExecResult::Refused { store: final_store, .. } => {
-                        final_store == store_after_complete
-                    }
-                }
+            TxnExecResult::Refused { store: final_store, .. } => {
+                final_store == store_after_first
             }
-            _ => true,
         },
 {
-    let uk = s3_upload_row_key(b, key, upload_id);
-    let obj_rk = s3_object_row_key(b, key, 0);
-    let urec = visible_record(store_s, uk, snapshot).unwrap();
-    lemma_visible_record_wf(store_s.events, uk, snapshot);
-    assert(urec.mod_ts > 0);
-    assert(abort_txn.compares.len() == 2);
-    assert(abort_txn.compares[1] == Compare::Point {
-        key: uk,
-        target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: urec.mod_ts },
-    });
-    assert(abort_txn.failure == Seq::<Op>::empty());
-
-    if let TxnExecResult::Committed { store: store_after_complete, succeeded: true, .. } =
-        eval_txn(complete_txn, store_before_first, t_first)
-    {
-        let staged = scan_range(store_s, s3_parts_range(b, upload_id), snapshot);
-        let cur_live = match visible_record(store_s, obj_rk, snapshot) {
-            None => None,
-            Some(r) => match decode_meta(r.value) {
-                Some(m) => if m.is_delete_marker { None } else { Some(m) },
-                None => None,
-            },
-        };
-        lemma_s3_staged_parts_scan_wf(store_s, b, upload_id, snapshot);
-        let ghost id_dec: spec_fn(Value) -> Option<S3ObjectMeta> = |_v: Value| Some(meta);
-        let ghost dummy_upl: spec_fn(Value) -> Option<S3UploadRow> = |_v: Value| None;
-        lemma_s3_complete_write_ops_effect(
-            b, key, upload_id, cur_live, staged, meta, encode_meta, id_dec, dummy_upl,
-            store_before_first, t_first,
-        );
-        lemma_apply_ops_record_persists_to_later_ts(
-            complete_txn.success,
-            store_before_first,
-            uk,
-            t_first,
-            commit_ts,
-        );
-        assert(visible_record(store_after_complete, uk, commit_ts).is_none());
-        lemma_empty_branch_valid(store_after_complete, commit_ts);
-        lemma_second_compare_false_leaves_store_unchanged(
-            abort_txn,
-            store_after_complete,
-            commit_ts,
-        );
-    }
+    lemma_range_reads_preserve_store(second_txn.failure, store_after_first, commit_ts);
+    lemma_second_compare_false_leaves_store_unchanged(second_txn, store_after_first, commit_ts);
 }
 
 /// Mutual-exclusion theorem (`spec/19` Multipart property): `AbortMultipartUpload` and `CompleteMultipartUpload` planned from the same snapshot are mutually exclusive in both commit orders (if `Abort` commits first, `Complete` fails without writing, and if `Complete` commits first, `Abort` fails without running `DeleteRange` on the completed object's parts).
@@ -4209,16 +3574,47 @@ pub proof fn lemma_s3_abort_and_complete_mutually_exclusive(
             _ => true,
         },
 {
-    lemma_s3_abort_first_blocks_complete(
-        store_before_first, abort_txn, complete_txn, meta, b, key, upload_id, manifest,
-        final_etag, last_modified_us, cond, encode_meta, decode_meta, decode_part, store_s,
-        snapshot, t_first, commit_ts,
-    );
-    lemma_s3_complete_first_blocks_abort(
-        store_before_first, abort_txn, complete_txn, meta, b, key, upload_id, manifest,
-        final_etag, last_modified_us, cond, encode_meta, decode_meta, decode_part, store_s,
-        snapshot, t_first, commit_ts,
-    );
+    let uk = s3_upload_row_key(b, key, upload_id);
+    let obj_rk = s3_object_row_key(b, key, 0);
+    let pr = s3_parts_range(b, upload_id);
+    let urec = visible_record(store_s, uk, snapshot).unwrap();
+    lemma_visible_record_wf(store_s.events, uk, snapshot);
+    assert forall|i: int| 0 <= i < complete_txn.failure.len() implies match #[trigger] complete_txn.failure[i] {
+        Op::RangeRead { .. } => true,
+        _ => false,
+    } by {}
+
+    if let TxnExecResult::Committed { store: store_after_abort, succeeded: true, .. } =
+        eval_txn(abort_txn, store_before_first, t_first)
+    {
+        let p1 = s3_part_row_key(b, upload_id, 1);
+        lemma_s3_three_dataset_keys_disjoint(b, key, 0, upload_id, 1, upload_id);
+        lemma_s3_part_in_parts_range_iff(b, upload_id, 1, upload_id);
+        lemma_objects_keys_outside_parts_range(b, key, upload_id, upload_id);
+        lemma_s3_abort_ops_effect(uk, pr, p1, obj_rk, store_before_first, t_first, commit_ts);
+        lemma_deleted_uk_blocks_second_txn(complete_txn, store_after_abort, uk, urec.mod_ts, commit_ts);
+    }
+
+    if let TxnExecResult::Committed { store: store_after_complete, succeeded: true, .. } =
+        eval_txn(complete_txn, store_before_first, t_first)
+    {
+        let cur_live = match visible_record(store_s, obj_rk, snapshot) {
+            None => None,
+            Some(r) => match decode_meta(r.value) {
+                Some(m) => if m.is_delete_marker { None } else { Some(m) },
+                None => None,
+            },
+        };
+        lemma_s3_staged_parts_scan_wf(store_s, b, upload_id, snapshot);
+        let ghost id_dec: spec_fn(Value) -> Option<S3ObjectMeta> = |_v: Value| Some(meta);
+        let ghost dummy_upl: spec_fn(Value) -> Option<S3UploadRow> = |_v: Value| None;
+        lemma_s3_complete_write_ops_effect(
+            b, key, upload_id, cur_live, scan_range(store_s, pr, snapshot), meta, encode_meta,
+            id_dec, dummy_upl, store_before_first, t_first,
+        );
+        lemma_apply_ops_persists_to_later_ts(complete_txn.success, store_before_first, uk, t_first, commit_ts);
+        lemma_deleted_uk_blocks_second_txn(abort_txn, store_after_complete, uk, urec.mod_ts, commit_ts);
+    }
 }
 
 /// Whether `part_numbers` equals the consecutive sequence `[1, 2, ..., part_numbers.len()]` (`spec/19` line 301).

@@ -182,53 +182,12 @@ pub proof fn lemma_pow10_add(a: nat, b: nat)
     }
 }
 
-/// Powers of two are strictly increasing in the exponent.
-pub proof fn lemma_pow2_strictly_increasing(a: nat, b: nat)
-    requires
-        a < b,
-    ensures
-        pow2(a) < pow2(b),
-    decreases b - a,
-{
-    if b == a + 1 {
-        lemma_pow2_positive(a);
-    } else {
-        lemma_pow2_strictly_increasing(a, (b - 1) as nat);
-        lemma_pow2_positive((b - 1) as nat);
-    }
-}
-
-/// Powers of ten are strictly increasing in the exponent.
-pub proof fn lemma_pow10_strictly_increasing(a: nat, b: nat)
-    requires
-        a < b,
-    ensures
-        pow10(a) < pow10(b),
-    decreases b - a,
-{
-    if b == a + 1 {
-        lemma_pow10_positive(a);
-    } else {
-        lemma_pow10_strictly_increasing(a, (b - 1) as nat);
-        lemma_pow10_positive((b - 1) as nat);
-    }
-}
-
 /// Concrete evaluation of `2^52` matching the IEEE 754 binary64 significand scale.
 pub proof fn lemma_pow2_52()
     ensures
         pow2(52) == 4503599627370496int,
 {
     reveal_with_fuel(pow2, 53);
-}
-
-/// Concrete evaluation of `2^53` matching the exact integer boundary of binary64.
-pub proof fn lemma_pow2_53()
-    ensures
-        pow2(53) == 9007199254740992int,
-{
-    lemma_pow2_52();
-    assert(pow2(53) == 2int * pow2(52));
 }
 
 /// Exact comparison of two rational numbers with positive denominators.
@@ -671,19 +630,6 @@ pub proof fn lemma_bytes_lt_trichotomy(a: Seq<u8>, b: Seq<u8>)
 pub open spec fn map_keys_sorted(entries: Seq<(Seq<u8>, Value)>) -> bool {
     forall|i: int, j: int|
         0 <= i < j < entries.len() ==> bytes_lt(entries[i].0, entries[j].0)
-}
-
-/// Structural well-formedness of a core value (every map keeps its keys strictly sorted).
-pub open spec fn value_wf(v: Value) -> bool
-    decreases v,
-{
-    match v {
-        Value::List(items) => forall|i: int|
-            0 <= i < items.len() ==> #[trigger] value_wf(items[i]),
-        Value::Map(entries) => map_keys_sorted(entries) && forall|i: int|
-            0 <= i < entries.len() ==> #[trigger] value_wf(entries[i].1),
-        _ => true,
-    }
 }
 
 /// Lookup a single key inside a map's entry sequence.

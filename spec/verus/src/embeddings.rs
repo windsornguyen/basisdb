@@ -4,8 +4,8 @@
 //===----------------------------------------------------------------------===//
 
 //! Dialect type embeddings from specification 07 and the SQL, Key-Value,
-//! Objects and Documents specifications, with machine-checked injectivity,
-//! key-order preservation and counterexample theorems.
+//! Objects and Documents specifications, with machine-checked injectivity and
+//! key-order preservation theorems.
 
 use crate::keys::{
     bytes_strictly_diverge_lt, decimal_is_canonical, encode_component_spec, encode_seq_with,
@@ -560,16 +560,6 @@ pub proof fn lemma_sql_array_embedding_injective(
     }
 }
 
-/// Counterexample: embedding SQL ENUM as Str is injective but NOT order-preserving for declaration order.
-pub proof fn lemma_sql_enum_str_embedding_not_order_preserving()
-    ensures
-        // Enum declaration order has 'sad' (0) < 'happy' (2), yet core Str order reverses them.
-        0int < 2int,
-        bytes_lt(seq![b'h', b'a', b'p', b'p', b'y'], seq![b's', b'a', b'd']),
-        !bytes_lt(seq![b's', b'a', b'd'], seq![b'h', b'a', b'p', b'p', b'y']),
-{
-}
-
 // ============================================================================
 // 2. DynamoDB / Key-Value Dialect Embeddings (spec/07 and spec/21-key-value.md)
 // ============================================================================
@@ -646,28 +636,6 @@ pub open spec fn embed_ddb_spec07(v: DdbValue) -> Value
         ),
         DdbValue::BS(xs) => Value::List(Seq::new(xs.len(), |i: int| Value::Bytes(xs[i]))),
     }
-}
-
-/// Counterexample (Finding 1): specification 07's DynamoDB embedding into 9-variant Value is NOT injective.
-pub proof fn lemma_spec07_dynamodb_embedding_not_injective()
-    ensures
-        exists|a: DdbValue, b: DdbValue|
-            ddb_wf(a) && ddb_wf(b) && a != b && embed_ddb_spec07(a) == embed_ddb_spec07(b),
-{
-    reveal_with_fuel(ddb_wf, 2);
-    reveal_with_fuel(embed_ddb_spec07, 2);
-    let s = seq![b'a'];
-    let a = DdbValue::L(seq![DdbValue::S(s)]);
-    let b = DdbValue::SS(seq![s]);
-    assert(ddb_wf(DdbValue::S(s)));
-    assert(ddb_wf(a));
-    assert(ddb_wf(b));
-    assert(a != b);
-    let la = match embed_ddb_spec07(a) { Value::List(l) => l, _ => Seq::empty() };
-    let lb = match embed_ddb_spec07(b) { Value::List(l) => l, _ => Seq::empty() };
-    assert(la =~= seq![Value::Str(s)]);
-    assert(lb =~= seq![Value::Str(s)]);
-    assert(embed_ddb_spec07(a) == embed_ddb_spec07(b));
 }
 
 /// Extended core value adding the `Set` variant proposed by specification 21.
@@ -1012,71 +980,6 @@ pub enum BsonValue {
     MaxKey,
 }
 
-/// Specification 07 embedding table for MongoDB scalar types (`int32`/`int64`/`date` -> Int, `binData`/`objectId` -> Bytes).
-pub open spec fn embed_bson_spec07(v: BsonValue) -> Value
-    decreases v,
-{
-    match v {
-        BsonValue::Document(entries) => Value::Map(
-            Seq::new(
-                entries.len(),
-                |i: int|
-                    if 0 <= i < entries.len() {
-                        (entries[i].0, embed_bson_spec07(entries[i].1))
-                    } else {
-                        arbitrary()
-                    },
-            ),
-        ),
-        BsonValue::Array(xs) => Value::List(
-            Seq::new(
-                xs.len(),
-                |i: int| if 0 <= i < xs.len() { embed_bson_spec07(xs[i]) } else { arbitrary() },
-            ),
-        ),
-        BsonValue::String(s) => Value::Str(s),
-        BsonValue::Bool(b) => Value::Bool(b),
-        BsonValue::Null => Value::Null,
-        BsonValue::Double(bits) => Value::Float(FloatBits { bits }),
-        BsonValue::Int32(n) => Value::Int(n as i64),
-        BsonValue::Int64(n) => Value::Int(n),
-        BsonValue::Decimal128(d) => Value::Decimal(d),
-        BsonValue::BinGeneric(b) => Value::Bytes(b),
-        BsonValue::BinTyped { subtype: _, data } => Value::Bytes(data),
-        BsonValue::ObjectId(oid) => Value::Bytes(oid),
-        BsonValue::UtcDatetime(ms) => Value::Int(ms),
-        BsonValue::Timestamp { t, i } => Value::Map(
-            seq![
-                (seq![b'i'], Value::Int(i)),
-                (seq![b't'], Value::Int(t)),
-            ],
-        ),
-        BsonValue::RegExp { pattern, options } => Value::Map(
-            seq![
-                (seq![b'$', b'o', b'p', b't', b'i', b'o', b'n', b's'], Value::Str(options)),
-                (seq![b'$', b'r', b'e', b'g', b'e', b'x'], Value::Str(pattern)),
-            ],
-        ),
-        BsonValue::MinKey => Value::Map(seq![(seq![b'$', b'm', b'i', b'n', b'K', b'e', b'y'], Value::Int(1))]),
-        BsonValue::MaxKey => Value::Map(seq![(seq![b'$', b'm', b'a', b'x', b'K', b'e', b'y'], Value::Int(1))]),
-    }
-}
-
-/// Counterexamples (Findings 2a and 2b): specification 07's MongoDB table collapses Int32, Int64 and Date, and collapses BinData and ObjectId.
-pub proof fn lemma_spec07_mongodb_embedding_not_injective()
-    ensures
-        BsonValue::Int32(0) != BsonValue::Int64(0),
-        BsonValue::Int64(0) != BsonValue::UtcDatetime(0),
-        embed_bson_spec07(BsonValue::Int32(0)) == embed_bson_spec07(BsonValue::Int64(0)),
-        embed_bson_spec07(BsonValue::Int64(0)) == embed_bson_spec07(BsonValue::UtcDatetime(0)),
-        BsonValue::BinGeneric(Seq::new(12, |_i: int| 0u8)) != BsonValue::ObjectId(
-            Seq::new(12, |_i: int| 0u8),
-        ),
-        embed_bson_spec07(BsonValue::BinGeneric(Seq::new(12, |_i: int| 0u8)))
-            == embed_bson_spec07(BsonValue::ObjectId(Seq::new(12, |_i: int| 0u8))),
-{
-}
-
 /// Reserved `$`-wrapper key names from specification 18.
 pub open spec fn key_dollar_binary() -> Seq<u8> {
     seq![b'$', b'b', b'i', b'n', b'a', b'r', b'y']
@@ -1179,14 +1082,6 @@ pub open spec fn embed_bson_spec18(v: BsonValue) -> Value
         BsonValue::MinKey => Value::Map(seq![(key_dollar_minkey(), Value::Int(1))]),
         BsonValue::MaxKey => Value::Map(seq![(key_dollar_maxkey(), Value::Int(1))]),
     }
-}
-
-/// Counterexample (Finding 2c): specification 18 still collapses BSON Int32 and Int64 on values in i32 range.
-pub proof fn lemma_spec18_mongodb_int32_int64_collision()
-    ensures
-        BsonValue::Int32(0) != BsonValue::Int64(0),
-        embed_bson_spec18(BsonValue::Int32(0)) == embed_bson_spec18(BsonValue::Int64(0)),
-{
 }
 
 /// Well-formedness of a BSON value under specification 18 when Int32 is normalized into Int64.

@@ -618,7 +618,7 @@ proof fn lemma_adaptive_trace_replay<Out>(
 }
 
 // ============================================================================
-// 3. Narrower ModVersion Completeness and VersionCount ABA Counterexample
+// 3. Narrower ModVersion Completeness
 // ============================================================================
 
 /// Pinning `ModVersion == expected_mod` (0 if absent, `rec.mod_ts` if live at `snapshot`) guarantees the exact same `Option<LiveRecord>` at `commit_ts`.
@@ -733,84 +733,95 @@ proof fn lemma_no_later_touch_when_mod_ts_at_most_snapshot(
     }
 }
 
-/// Counterexample: pinning `VersionCount` (`Target::Version`) instead of `ModVersion` suffers an ABA anomaly across Delete + Put (`version_count` resets to 1).
-pub proof fn lemma_version_count_compare_aba_counterexample()
-    ensures
-        exists|store_s: Store, later: Seq<StoreEvent>, store_tau: Store, key: RawKey|
-            #![auto]
-            store_wf(store_s) && store_wf(store_tau)
-                && store_tau.events == store_s.events + later
-                && (forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > 1nat)
-                && visible_value(store_s, key, 1) == Some(Value::Int(100))
-                && visible_value(store_tau, key, 4) == Some(Value::Int(5000))
-                && eval_single_compare(
-                    Compare::Point {
-                        key,
-                        target: CompareTarget::VersionCount {
-                            op: CompareOp::Equal,
-                            expected_count: 1,
-                        },
-                    },
-                    store_tau,
-                    4,
-                ) == ComparesEval::AllTrue
-                && eval_single_compare(
-                    Compare::Point {
-                        key,
-                        target: CompareTarget::ModVersion {
-                            op: CompareOp::Equal,
-                            expected_ts: 1,
-                        },
-                    },
-                    store_tau,
-                    4,
-                ) == ComparesEval::SomeFalse,
-{
-    let key: RawKey = seq![b'a', b'c', b'c', b't'];
-    let store_s = apply_put_event(Store { events: Seq::empty(), watermark: 0 }, key, Value::Int(100), 1);
-    let after_del = apply_single_op(Op::DeleteKey { key }, store_s, 2).0;
-    let store_tau = apply_put_event(after_del, key, Value::Int(5000), 3);
-    let later = seq![after_del.events.last(), store_tau.events.last()];
+/// Build `ModVersion == current_or_0` point compares for each key in `keys` at `(store_s, snapshot)`.
+pub open spec fn mod_version_guard_compares(
+    store_s: Store,
+    keys: Seq<RawKey>,
+    snapshot: Timestamp,
+) -> Seq<Compare> {
+    Seq::new(
+        keys.len(),
+        |i: int| Compare::Point {
+            key: keys[i],
+            target: CompareTarget::ModVersion {
+                op: CompareOp::Equal,
+                expected_ts: match visible_record(store_s, keys[i], snapshot) {
+                    Some(rec) => rec.mod_ts,
+                    None => 0nat,
+                },
+            },
+        },
+    )
+}
 
-    reveal_with_fuel(visible_at, 4);
-    assert(store_s.events.drop_last() =~= Seq::<StoreEvent>::empty());
-    assert(after_del.events.drop_last() =~= store_s.events);
-    assert(store_tau.events.drop_last() =~= after_del.events);
-    assert(store_tau.events =~= store_s.events + later);
-    assert(store_wf(store_s));
-    assert(store_wf(store_tau)) by {
-        assert forall|i: int| 0 <= i < store_tau.events.len() implies (#[trigger] store_tau.events[i]).ts > 0 by {}
-        assert forall|i: int, j: int|
-            0 <= i < j < store_tau.events.len() implies (#[trigger] store_tau.events[i]).ts
-            <= (#[trigger] store_tau.events[j]).ts by {}
-        assert forall|i: int|
-            0 <= i < store_tau.events.len() implies match (#[trigger] store_tau.events[i]).kind {
-            StoreEventKind::Put { key: _, record } => {
-                record.mod_ts == store_tau.events[i].ts && record.create_ts > 0
-                    && record.create_ts <= store_tau.events[i].ts && record.version_count >= 1
-            }
-            _ => true,
-        } by {}
+/// Every `ModVersion` compare in `mod_version_guard_compares` never refuses, and when held at `commit_ts` preserves each key's snapshot `LiveRecord`.
+pub proof fn lemma_mod_version_guards_hold(
+    store_s: Store,
+    later: Seq<StoreEvent>,
+    store_tau: Store,
+    keys: Seq<RawKey>,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+)
+    requires
+        store_wf(store_s),
+        store_wf(store_tau),
+        store_last_ts(store_s) <= snapshot,
+        store_tau.events == store_s.events + later,
+        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
+        snapshot <= commit_ts,
+    ensures
+        ({
+            let guards = mod_version_guard_compares(store_s, keys, snapshot);
+            (forall|i: int|
+                0 <= i < guards.len()
+                    ==> !(eval_single_compare(#[trigger] guards[i], store_tau, commit_ts)
+                        matches ComparesEval::Refused(_)))
+                && (forall|i: int|
+                    0 <= i < keys.len()
+                        && eval_single_compare(guards[i], store_tau, commit_ts)
+                            == ComparesEval::AllTrue
+                        ==> visible_record(store_tau, #[trigger] keys[i], commit_ts)
+                            == visible_record(store_s, keys[i], snapshot))
+                && (eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue
+                    ==> forall|i: int|
+                        0 <= i < keys.len()
+                            ==> visible_record(store_tau, #[trigger] keys[i], commit_ts)
+                                == visible_record(store_s, keys[i], snapshot))
+        }),
+{
+    let guards = mod_version_guard_compares(store_s, keys, snapshot);
+    assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
+        #[trigger] guards[i],
+        store_tau,
+        commit_ts,
+    ) matches ComparesEval::Refused(_)) by {
+        lemma_metadata_compare_never_refuses(guards[i], store_tau, commit_ts);
     }
-    assert forall|i: int| 0 <= i < later.len() implies (#[trigger] later[i]).ts > 1nat by {}
-    assert(visible_value(store_s, key, 1) == Some(Value::Int(100)));
-    assert(visible_record(store_tau, key, 4) == Some(LiveRecord {
-        value: Value::Int(5000),
-        create_ts: 3,
-        mod_ts: 3,
-        version_count: 1,
-    }));
-    assert(visible_value(store_tau, key, 4) == Some(Value::Int(5000)));
-    let cmp_vc = Compare::Point {
-        key,
-        target: CompareTarget::VersionCount { op: CompareOp::Equal, expected_count: 1 },
-    };
-    let cmp_mod = Compare::Point {
-        key,
-        target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: 1 },
-    };
-    assert(eval_single_compare(cmp_vc, store_tau, 4) == ComparesEval::AllTrue);
-    assert(eval_single_compare(cmp_mod, store_tau, 4) == ComparesEval::SomeFalse);
+    assert forall|i: int|
+        0 <= i < keys.len()
+            && eval_single_compare(guards[i], store_tau, commit_ts) == ComparesEval::AllTrue
+        implies visible_record(store_tau, #[trigger] keys[i], commit_ts)
+            == visible_record(store_s, keys[i], snapshot) by {
+        lemma_pinned_mod_version_preserves_record(
+            store_s,
+            later,
+            store_tau,
+            keys[i],
+            snapshot,
+            commit_ts,
+        );
+    }
+    lemma_eval_compares_all_true_iff(guards, store_tau, commit_ts);
+    if eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue {
+        assert forall|i: int| 0 <= i < keys.len() implies visible_record(
+            store_tau,
+            #[trigger] keys[i],
+            commit_ts,
+        ) == visible_record(store_s, keys[i], snapshot) by {
+            assert(eval_single_compare(guards[i], store_tau, commit_ts) == ComparesEval::AllTrue);
+        }
+    }
 }
 
 // ============================================================================
@@ -1442,6 +1453,109 @@ proof fn lemma_non_refusing_guards_preserve_refusal(
     }
 }
 
+/// Helper: appending non-refusing `guards_post` preserves any `Refused(r)` from `base_compares`.
+proof fn lemma_non_refusing_suffix_preserves_refusal(
+    base_compares: Seq<Compare>,
+    guards_post: Seq<Compare>,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        !(eval_compares(guards_post, store, commit_ts) matches ComparesEval::Refused(_)),
+    ensures
+        match eval_compares(base_compares + guards_post, store, commit_ts) {
+            ComparesEval::Refused(r) => {
+                eval_compares(base_compares, store, commit_ts) == ComparesEval::Refused(r)
+            }
+            _ => !(eval_compares(base_compares, store, commit_ts) matches ComparesEval::Refused(_)),
+        },
+    decreases base_compares.len(),
+{
+    if base_compares.len() == 0 {
+        assert(base_compares + guards_post =~= guards_post);
+    } else {
+        let b_tail = base_compares.subrange(1, base_compares.len() as int);
+        assert((base_compares + guards_post)[0] == base_compares[0]);
+        assert((base_compares + guards_post).subrange(1, (base_compares + guards_post).len() as int)
+            =~= b_tail + guards_post);
+        lemma_non_refusing_suffix_preserves_refusal(b_tail, guards_post, store, commit_ts);
+    }
+}
+
+/// Two-sided framing lemma for guarded class transactions: surrounding `base.compares` with non-refusing `guards_pre` and `guards_post` and adding a read-only `txn.failure` reduces `eval_txn(txn, ...)` directly to `eval_txn(base, ...)`.
+pub proof fn lemma_bracketed_txn_refines(
+    guards_pre: Seq<Compare>,
+    base: Txn,
+    guards_post: Seq<Compare>,
+    txn: Txn,
+    store: Store,
+    commit_ts: Timestamp,
+)
+    requires
+        base.failure == Seq::<Op>::empty(),
+        txn.compares == guards_pre + base.compares + guards_post,
+        txn.success == base.success,
+        check_unique_branch_writes(txn.failure).is_none(),
+        check_atomic_targets(txn.failure, store, commit_ts).is_none(),
+        apply_ops(txn.failure, store, commit_ts).0 == store,
+        forall|i: int|
+            0 <= i < guards_pre.len()
+                ==> !(eval_single_compare(#[trigger] guards_pre[i], store, commit_ts)
+                    matches ComparesEval::Refused(_)),
+        forall|i: int|
+            0 <= i < guards_post.len()
+                ==> !(eval_single_compare(#[trigger] guards_post[i], store, commit_ts)
+                    matches ComparesEval::Refused(_)),
+    ensures
+        match eval_txn(txn, store, commit_ts) {
+            TxnExecResult::Committed { store: after, succeeded: true, responses } => {
+                eval_compares(guards_pre, store, commit_ts) == ComparesEval::AllTrue
+                    && eval_compares(guards_post, store, commit_ts) == ComparesEval::AllTrue
+                    && (forall|i: int|
+                        0 <= i < guards_pre.len()
+                            ==> eval_single_compare(#[trigger] guards_pre[i], store, commit_ts)
+                                == ComparesEval::AllTrue)
+                    && (forall|i: int|
+                        0 <= i < guards_post.len()
+                            ==> eval_single_compare(#[trigger] guards_post[i], store, commit_ts)
+                                == ComparesEval::AllTrue)
+                    && eval_txn(base, store, commit_ts)
+                        == (TxnExecResult::Committed {
+                            store: after,
+                            succeeded: true,
+                            responses,
+                        })
+            }
+            TxnExecResult::Committed { store: after, succeeded: false, responses } => {
+                after == store
+                    && responses == apply_ops(txn.failure, store, commit_ts).1
+                    && !(eval_compares(guards_pre, store, commit_ts) == ComparesEval::AllTrue
+                        && eval_compares(guards_post, store, commit_ts) == ComparesEval::AllTrue
+                        && (eval_txn(base, store, commit_ts)
+                            matches TxnExecResult::Committed { succeeded: true, .. }))
+            }
+            TxnExecResult::Refused { store: after, reason } => {
+                after == store
+                    && eval_txn(base, store, commit_ts)
+                        == (TxnExecResult::Refused { store, reason })
+            }
+        },
+{
+    assert(txn.compares =~= guards_pre + (base.compares + guards_post));
+    lemma_empty_branch_valid(store, commit_ts);
+    lemma_eval_compares_all_true_iff(guards_pre, store, commit_ts);
+    lemma_eval_compares_all_true_iff(guards_post, store, commit_ts);
+    lemma_eval_compares_concat(base.compares, guards_post, store, commit_ts);
+    lemma_eval_compares_concat(guards_pre, base.compares + guards_post, store, commit_ts);
+    lemma_non_refusing_suffix_preserves_refusal(base.compares, guards_post, store, commit_ts);
+    lemma_non_refusing_guards_preserve_refusal(
+        guards_pre,
+        base.compares + guards_post,
+        store,
+        commit_ts,
+    );
+}
+
 /// Framing lemma for guarded class transactions: prepending non-refusing `guards` (such as catalog/description `ModVersion` checks) and an optional read-only failure branch `txn.failure` reduces `eval_txn(txn, ...)` directly to `eval_txn(base, ...)`.
 pub proof fn lemma_guarded_txn_refines(
     guards: Seq<Compare>,
@@ -1490,10 +1604,206 @@ pub proof fn lemma_guarded_txn_refines(
             }
         },
 {
-    lemma_empty_branch_valid(store, commit_ts);
-    lemma_eval_compares_all_true_iff(guards, store, commit_ts);
-    lemma_eval_compares_concat(guards, base.compares, store, commit_ts);
-    lemma_non_refusing_guards_preserve_refusal(guards, base.compares, store, commit_ts);
+    assert(txn.compares =~= guards + base.compares + Seq::<Compare>::empty());
+    lemma_bracketed_txn_refines(guards, base, Seq::empty(), txn, store, commit_ts);
+}
+
+/// Build a `StoreOp<()>` emitting pre-computed `writes` (guarded at commit by point/metadata compares).
+pub open spec fn const_write_store_op(writes: Seq<Op>) -> StoreOp<()> {
+    StoreOp { reads: Seq::empty(), compute: |_vals: Seq<ReadVal>| (writes, ()) }
+}
+
+/// Class 7 corollary for guarded multi-op/blind writes whose read set is protected by non-refusing `txn.compares`.
+pub proof fn lemma_guarded_const_write_refines(
+    txn: Txn,
+    store_s: Store,
+    later: Seq<StoreEvent>,
+    store_tau: Store,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+)
+    requires
+        store_wf(store_tau),
+        store_tau.events == store_s.events + later,
+        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
+        snapshot <= commit_ts,
+        check_unique_branch_writes(txn.success).is_none(),
+        check_atomic_targets(txn.success, store_tau, commit_ts).is_none(),
+        check_unique_branch_writes(txn.failure).is_none(),
+        check_atomic_targets(txn.failure, store_tau, commit_ts).is_none(),
+        apply_ops(txn.failure, store_tau, commit_ts).0 == store_tau,
+        forall|i: int|
+            0 <= i < txn.compares.len()
+                ==> !(eval_single_compare(#[trigger] txn.compares[i], store_tau, commit_ts)
+                    matches ComparesEval::Refused(_)),
+    ensures
+        match eval_txn(txn, store_tau, commit_ts) {
+            TxnExecResult::Committed { store: after, succeeded, responses } => {
+                (succeeded <==> eval_compares(txn.compares, store_tau, commit_ts)
+                    == ComparesEval::AllTrue)
+                    && (succeeded <==> forall|i: int|
+                        0 <= i < txn.compares.len()
+                            ==> eval_single_compare(#[trigger] txn.compares[i], store_tau, commit_ts)
+                                == ComparesEval::AllTrue)
+                    && (succeeded ==> (
+                        after == apply_ops(txn.success, store_tau, commit_ts).0
+                            && (TxnExecResult::Committed { store: after, succeeded: true, responses }, ())
+                                == run_op_atomically(
+                                    const_write_store_op(txn.success),
+                                    store_tau,
+                                    commit_ts,
+                                )
+                    ))
+                    && (!succeeded ==> (
+                        after == store_tau
+                            && responses == apply_ops(txn.failure, store_tau, commit_ts).1
+                    ))
+            }
+            TxnExecResult::Refused { .. } => false,
+        },
+{
+    let op = const_write_store_op(txn.success);
+    let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
+    assert(txn.compares =~= txn.compares + base.compares);
+    lemma_eval_compares_all_true_iff(txn.compares, store_tau, commit_ts);
+    lemma_guarded_txn_refines(txn.compares, base, txn, store_tau, commit_ts);
+    lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
+    if eval_compares(txn.compares, store_tau, commit_ts) == ComparesEval::AllTrue {
+        assert(eval_compares(Seq::empty(), store_tau, commit_ts) == ComparesEval::AllTrue);
+    }
+}
+
+/// Build a single-range Class 7 `StoreOp<Out>` scanning `range`.
+pub open spec fn range_scan_store_op<Out>(
+    range: KeyRange,
+    from_scan: spec_fn(Seq<(RawKey, LiveRecord)>) -> (Seq<Op>, Out),
+) -> StoreOp<Out> {
+    StoreOp {
+        reads: seq![ReadReq::Range(range)],
+        compute: |vals: Seq<ReadVal>|
+            match vals[0] {
+                ReadVal::Range(entries) => from_scan(entries),
+                _ => (Seq::empty(), arbitrary()),
+            },
+    }
+}
+
+/// Class 7 corollary for single-range scan writes surrounded by non-refusing `guards_pre` and `guards_post`.
+pub proof fn lemma_guarded_range_scan_write_refines<Out>(
+    range: KeyRange,
+    from_scan: spec_fn(Seq<(RawKey, LiveRecord)>) -> (Seq<Op>, Out),
+    guards_pre: Seq<Compare>,
+    guards_post: Seq<Compare>,
+    txn: Txn,
+    store_s: Store,
+    later: Seq<StoreEvent>,
+    store_tau: Store,
+    snapshot: Timestamp,
+    commit_ts: Timestamp,
+)
+    requires
+        store_wf(store_tau),
+        store_tau.events == store_s.events + later,
+        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
+        snapshot <= commit_ts,
+        txn.compares == guards_pre + seq![Compare::UnchangedSince { range, snapshot }] + guards_post,
+        txn.success == from_scan(scan_range(store_s, range, snapshot)).0,
+        check_unique_branch_writes(txn.failure).is_none(),
+        check_atomic_targets(txn.failure, store_tau, commit_ts).is_none(),
+        apply_ops(txn.failure, store_tau, commit_ts).0 == store_tau,
+        forall|i: int|
+            0 <= i < guards_pre.len()
+                ==> !(eval_single_compare(#[trigger] guards_pre[i], store_tau, commit_ts)
+                    matches ComparesEval::Refused(_)),
+        forall|i: int|
+            0 <= i < guards_post.len()
+                ==> !(eval_single_compare(#[trigger] guards_post[i], store_tau, commit_ts)
+                    matches ComparesEval::Refused(_)),
+    ensures
+        ({
+            let op = range_scan_store_op(range, from_scan);
+            let out_s = from_scan(scan_range(store_s, range, snapshot)).1;
+            match eval_txn(txn, store_tau, commit_ts) {
+                TxnExecResult::Committed { store: after, succeeded: true, responses } => {
+                    eval_compares(guards_pre, store_tau, commit_ts) == ComparesEval::AllTrue
+                        && eval_compares(guards_post, store_tau, commit_ts) == ComparesEval::AllTrue
+                        && (forall|i: int|
+                            0 <= i < guards_pre.len()
+                                ==> eval_single_compare(
+                                    #[trigger] guards_pre[i],
+                                    store_tau,
+                                    commit_ts,
+                                ) == ComparesEval::AllTrue)
+                        && (forall|i: int|
+                            0 <= i < guards_post.len()
+                                ==> eval_single_compare(
+                                    #[trigger] guards_post[i],
+                                    store_tau,
+                                    commit_ts,
+                                ) == ComparesEval::AllTrue)
+                        && scan_range(store_tau, range, commit_ts)
+                            == scan_range(store_s, range, snapshot)
+                        && after == apply_ops(txn.success, store_tau, commit_ts).0
+                        && (TxnExecResult::Committed { store: after, succeeded: true, responses }, out_s)
+                            == run_op_atomically(op, store_tau, commit_ts)
+                }
+                TxnExecResult::Committed { store: after, succeeded: false, responses } => {
+                    after == store_tau && responses == apply_ops(txn.failure, store_tau, commit_ts).1
+                }
+                TxnExecResult::Refused { store: after, .. } => after == store_tau,
+            }
+        }),
+{
+    let op = range_scan_store_op(range, from_scan);
+    let empty_reqs = Seq::<ReadReq>::empty();
+    assert(op.reads.subrange(1, 1) =~= empty_reqs);
+    assert(unchanged_compares_for_reads(empty_reqs, snapshot) == Seq::<Compare>::empty());
+    assert(eval_read_reqs(empty_reqs, store_s, snapshot) == Seq::<ReadVal>::empty());
+    assert(eval_read_reqs(empty_reqs, store_tau, commit_ts) == Seq::<ReadVal>::empty());
+    assert(unchanged_compares_for_reads(op.reads, snapshot)
+        =~= seq![Compare::UnchangedSince { range, snapshot }]);
+    assert(eval_read_reqs(op.reads, store_s, snapshot)
+        =~= seq![ReadVal::Range(scan_range(store_s, range, snapshot))]);
+    assert(eval_read_reqs(op.reads, store_tau, commit_ts)
+        =~= seq![ReadVal::Range(scan_range(store_tau, range, commit_ts))]);
+    let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
+    lemma_bracketed_txn_refines(guards_pre, base, guards_post, txn, store_tau, commit_ts);
+    lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
+    if let TxnExecResult::Committed { succeeded: true, .. } = eval_txn(txn, store_tau, commit_ts) {
+        assert(eval_read_reqs(op.reads, store_tau, commit_ts)[0]
+            == eval_read_reqs(op.reads, store_s, snapshot)[0]);
+    }
+}
+
+/// Every record written or preserved by `apply_ops` at `t1` persists unchanged to any `t2 >= t1` before further writes.
+pub proof fn lemma_apply_ops_persists_to_later_ts(
+    ops: Seq<Op>,
+    store: Store,
+    key: RawKey,
+    t1: Timestamp,
+    t2: Timestamp,
+)
+    requires
+        store_wf(store),
+        t1 > store_last_ts(store),
+        t1 <= t2,
+    ensures
+        visible_record(apply_ops(ops, store, t1).0, key, t2)
+            == visible_record(apply_ops(ops, store, t1).0, key, t1),
+{
+    let after = apply_ops(ops, store, t1).0;
+    crate::txn::lemma_apply_ops_wf_and_ts(ops, store, t1);
+    let added = choose|added: Seq<StoreEvent>|
+        after.events == store.events + added
+            && forall|i: int| 0 <= i < added.len() ==> (#[trigger] added[i]).ts == t1;
+    if after.events.len() > 0 {
+        if added.len() > 0 {
+            assert(after.events.last() == added[added.len() - 1]);
+        } else {
+            assert(after.events =~= store.events);
+        }
+    }
+    lemma_visible_at_capped_at_last_ts(after.events, key, t1, t2);
 }
 
 // ============================================================================
@@ -1953,18 +2263,7 @@ pub proof fn lemma_buffered_point_write_overlay_value_equivalence(
     lemma_apply_unique_buffer_matches_overlay(combined_buf, store, commit_ts, probe);
 
     crate::txn::lemma_apply_ops_wf_and_ts(buffer_to_ops(buf_f), store, t1);
-    let added_f = choose|added_f: Seq<StoreEvent>|
-        store_after_f.events == store.events + added_f
-            && forall|i: int| 0 <= i < added_f.len() ==> (#[trigger] added_f[i]).ts == t1;
-    if store_after_f.events.len() > 0 {
-        if added_f.len() > 0 {
-            assert(store_after_f.events.last() == added_f.last());
-            assert(added_f[added_f.len() - 1].ts == t1);
-        } else {
-            assert(store_after_f.events =~= store.events);
-        }
-    }
-    lemma_visible_at_capped_at_last_ts(store_after_f.events, probe, t1, t2);
+    lemma_apply_ops_persists_to_later_ts(buffer_to_ops(buf_f), store, probe, t1, t2);
 
     let buf_g_seq = merge_writes(empty, wg);
     lemma_merge_writes_spec(empty, wg, probe);

@@ -385,25 +385,6 @@ pub proof fn lemma_strictly_diverge_prepend(p: Seq<u8>, a: Seq<u8>, b: Seq<u8>)
     assert(bytes_strictly_diverge_lt(pa, pb));
 }
 
-/// Prepending an equal prefix preserves bytewise less-than.
-pub proof fn lemma_bytes_lt_prepend(p: Seq<u8>, a: Seq<u8>, b: Seq<u8>)
-    requires
-        bytes_lt(a, b),
-    ensures
-        bytes_lt(p + a, p + b),
-    decreases p.len(),
-{
-    if p.len() == 0 {
-        assert(p + a =~= a);
-        assert(p + b =~= b);
-    } else {
-        let pt = p.subrange(1, p.len() as int);
-        assert((p + a).subrange(1, (p + a).len() as int) =~= pt + a);
-        assert((p + b).subrange(1, (p + b).len() as int) =~= pt + b);
-        lemma_bytes_lt_prepend(pt, a, b);
-    }
-}
-
 /// Two strictly diverging byte sequences cannot both match prefixes of `bytes` starting at `pos`.
 pub proof fn lemma_strictly_diverge_disjoint_at(
     bytes: Seq<u8>,
@@ -508,23 +489,6 @@ pub proof fn lemma_bytes_equal_len_concat_iff(
         if bytes_strictly_diverge_lt(p1, p2) {
             lemma_strictly_diverge_implies_bytes_lt(p1, p2);
         }
-    }
-}
-
-/// Appending a non-empty suffix produces a strictly greater byte sequence.
-pub proof fn lemma_bytes_lt_proper_prefix(p: Seq<u8>, s: Seq<u8>)
-    requires
-        s.len() > 0,
-    ensures
-        bytes_lt(p, p + s),
-    decreases p.len(),
-{
-    if p.len() == 0 {
-        assert(p + s =~= s);
-    } else {
-        let pt = p.subrange(1, p.len() as int);
-        assert((p + s).subrange(1, (p + s).len() as int) =~= pt + s);
-        lemma_bytes_lt_proper_prefix(pt, s);
     }
 }
 
@@ -3767,26 +3731,6 @@ pub proof fn lemma_tuple_equiv_same_encoding(a: Seq<KeyValueSpec>, b: Seq<KeyVal
     }
 }
 
-/// Forward monotonicity: `tuple_lt(a, b)` implies `bytes_lt(encode_tuple_spec(a), encode_tuple_spec(b))`.
-pub proof fn lemma_encode_tuple_monotone_fwd(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>)
-    requires
-        tuple_valid(a),
-        tuple_valid(b),
-        tuple_lt(a, b),
-    ensures
-        bytes_lt(encode_tuple_spec(a), encode_tuple_spec(b)),
-{
-    lemma_key_value_tuple_codec_bridge(a, b);
-    lemma_self_delimiting_tuple_codec(
-        |k: KeyValueSpec| key_value_valid(k),
-        |x: KeyValueSpec, y: KeyValueSpec| key_value_equiv(x, y),
-        |x: KeyValueSpec, y: KeyValueSpec| key_value_lt(x, y),
-        |k: KeyValueSpec| encode_component_spec(k),
-        a,
-        b,
-    );
-}
-
 /// Tuple order is trichotomous on valid tuples of mixed kinds.
 pub proof fn lemma_tuple_trichotomy(a: Seq<KeyValueSpec>, b: Seq<KeyValueSpec>)
     requires
@@ -4096,7 +4040,7 @@ pub proof fn lemma_tenant_and_cluster_key_isolation(
     let k1 = seq![KeyValueSpec::Int(t1)] + rest1;
     let k2 = seq![KeyValueSpec::Int(t2)] + rest2;
     assert(tuple_lt(k1, k2));
-    lemma_encode_tuple_monotone_fwd(k1, k2);
+    lemma_encode_tuple_strictly_monotone(k1, k2);
     lemma_tenant_key_before_cluster_key(t1, rest1, cluster_rest);
     lemma_tenant_key_before_cluster_key(t2, rest2, cluster_rest);
 }

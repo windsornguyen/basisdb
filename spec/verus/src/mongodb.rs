@@ -8,11 +8,10 @@
 //! `updateOne`, `updateMany`, `deleteOne` and `deleteMany`) from specification 18.
 
 use crate::completeness::{
-    eval_read_reqs, identity_txn, lemma_class_create, lemma_class_point_read,
-    lemma_class_range_read, lemma_class_read_dependent_write, lemma_empty_branch_valid,
-    lemma_functor_identity, lemma_guarded_txn_refines, lemma_pinned_mod_version_preserves_record,
-    schema_create, schema_read_dependent_write, unchanged_compares_for_reads, ReadReq, ReadVal,
-    StoreOp,
+    identity_txn, lemma_class_create, lemma_class_point_read, lemma_class_range_read,
+    lemma_empty_branch_valid, lemma_functor_identity, lemma_guarded_range_scan_write_refines,
+    lemma_guarded_txn_refines, lemma_mod_version_guards_hold, mod_version_guard_compares,
+    schema_create,
 };
 use crate::embeddings::{
     bson_key_rank, bson_scalar_key_lt, bson_scalar_key_wf, embed_bson_key_tuple,
@@ -25,16 +24,13 @@ use crate::keys::{
     tuple_valid, KeyValueSpec,
 };
 use crate::txn::{
-    apply_ops, apply_put_event, eval_compares, eval_single_compare, eval_txn, half_open_range,
-    key_in_range, lemma_metadata_compare_never_refuses, lemma_scan_lookup_none_when_missing,
+    apply_ops, apply_put_event, eval_single_compare, eval_txn, half_open_range, key_in_range,
+    lemma_metadata_compare_never_refuses, lemma_scan_lookup_none_when_missing,
     lemma_visible_record_wf, scan_entries_lookup, scan_range, store_last_ts, store_wf,
     visible_record, visible_value, Compare, CompareTarget, ComparesEval, LiveRecord, Op, RawKey,
     Store, StoreEvent, Timestamp, Txn, TxnExecResult,
 };
-use crate::value::{
-    bytes_lt, compare_at_path, float_is_nan, map_keys_sorted, CompareOp, CompareOutcome, FloatBits,
-    PathSeg, Value, ValueKind, CANONICAL_NAN_BITS,
-};
+use crate::value::{bytes_lt, map_keys_sorted, CompareOp, Value};
 use vstd::prelude::*;
 
 verus! {
@@ -367,88 +363,6 @@ pub open spec fn eval_mongo_nor(list: Seq<MongoMatch>, doc: FlatDoc) -> bool
     } else {
         !eval_mongo_match(list[0], doc) && eval_mongo_nor(list.subrange(1, list.len() as int), doc)
     }
-}
-
-/// Counterexample: specification 07 lines 170-174 lowers MongoDB `updateOne({_id: 7, qty: {$gte: 5}}, ...)` directly to core `Compare(field(k, .qty) >= 5)`, which disagrees with MongoDB on both `NaN` (`True` vs `false`) and `Str` (`Refused` error vs clean `false` non-match), vindicating specification 18 line 177!
-pub proof fn lemma_spec07_mongodb_field_compare_mismatch_counterexample()
-    ensures
-        // 1. On `qty = Double(NaN)`, core `compare_at_path(..., GreaterEqual, Int(5))` is `True` (NaN > +Inf > 5), whereas MongoDB `$gte: 5` is `false` because ordering predicates against non-`NaN` return `false` on `NaN`.
-        ({
-            let qty_field: Seq<u8> = seq![b'q', b't', b'y'];
-            let core_nan_doc = Value::Map(seq![(
-                qty_field,
-                Value::Float(FloatBits { bits: CANONICAL_NAN_BITS }),
-            )]);
-            let mongo_nan_doc: FlatDoc = seq![
-                (mongo_id_field(), BsonScalarKey::FiniteNum(crate::keys::KeyDecimalSpec::NonZero { neg: false, exp: 0, digits: seq![7u8] })),
-                (qty_field, BsonScalarKey::NaN),
-            ];
-            let target_five = BsonScalarKey::FiniteNum(crate::keys::KeyDecimalSpec::NonZero {
-                neg: false,
-                exp: 0,
-                digits: seq![5u8],
-            });
-            compare_at_path(
-                core_nan_doc,
-                seq![PathSeg::Key(qty_field)],
-                CompareOp::GreaterEqual,
-                Value::Int(5),
-            ) == CompareOutcome::True
-                && !eval_mongo_match(
-                    MongoMatch::Ge { field: qty_field, target: target_five },
-                    mongo_nan_doc,
-                )
-        }),
-        // 2. On `qty = String("abc")`, core `compare_at_path(..., GreaterEqual, Int(5))` refuses with `UnorderedCompare { Str, Int }`, whereas MongoDB `$gte: 5` evaluates cleanly to `false` (matched 0)!
-        ({
-            let qty_field: Seq<u8> = seq![b'q', b't', b'y'];
-            let core_str_doc = Value::Map(seq![(qty_field, Value::Str(seq![b'a']))]);
-            let mongo_str_doc: FlatDoc = seq![
-                (mongo_id_field(), BsonScalarKey::FiniteNum(crate::keys::KeyDecimalSpec::NonZero { neg: false, exp: 0, digits: seq![7u8] })),
-                (qty_field, BsonScalarKey::String(seq![b'a'])),
-            ];
-            let target_five = BsonScalarKey::FiniteNum(crate::keys::KeyDecimalSpec::NonZero {
-                neg: false,
-                exp: 0,
-                digits: seq![5u8],
-            });
-            compare_at_path(
-                core_str_doc,
-                seq![PathSeg::Key(qty_field)],
-                CompareOp::GreaterEqual,
-                Value::Int(5),
-            ) == (CompareOutcome::Refused { left: ValueKind::Str, right: ValueKind::Int })
-                && !eval_mongo_match(
-                    MongoMatch::Ge { field: qty_field, target: target_five },
-                    mongo_str_doc,
-                )
-        }),
-{
-    let qty_field: Seq<u8> = seq![b'q', b't', b'y'];
-    let path = seq![PathSeg::Key(qty_field)];
-    reveal_with_fuel(crate::value::resolve_path, 2);
-    reveal_with_fuel(crate::value::map_lookup, 2);
-    assert(path.subrange(1, 1) =~= Seq::<PathSeg>::empty());
-
-    assert((CANONICAL_NAN_BITS >> 52u64) & 0x7ffu64 == 0x7ffu64) by (bit_vector);
-    assert((CANONICAL_NAN_BITS & 0x000f_ffff_ffff_ffffu64) != 0u64) by (bit_vector);
-    assert(float_is_nan(CANONICAL_NAN_BITS));
-    crate::value::lemma_nan_greater_than_finite(CANONICAL_NAN_BITS, Value::Int(5));
-
-    let id_pair = (
-        mongo_id_field(),
-        BsonScalarKey::FiniteNum(crate::keys::KeyDecimalSpec::NonZero {
-            neg: false,
-            exp: 0,
-            digits: seq![7u8],
-        }),
-    );
-    let mongo_nan_doc: FlatDoc = seq![id_pair, (qty_field, BsonScalarKey::NaN)];
-    let mongo_str_doc: FlatDoc = seq![id_pair, (qty_field, BsonScalarKey::String(seq![b'a']))];
-    reveal_with_fuel(flat_doc_lookup, 3);
-    assert(mongo_id_field()[0] != qty_field[0]);
-    assert(mongo_nan_doc.subrange(1, 2) =~= seq![(qty_field, BsonScalarKey::NaN)]);
-    assert(mongo_str_doc.subrange(1, 2) =~= seq![(qty_field, BsonScalarKey::String(seq![b'a']))]);
 }
 
 // ============================================================================
@@ -863,74 +777,13 @@ pub open spec fn lower_mongo_insert_one(
     }
 }
 
-/// Build catalog + description `ModVersion` guards for a MongoDB collection.
-spec fn mongo_collection_version_compares(
-    col: MongoCollection,
-    c_mod: Timestamp,
-    d_mod: Timestamp,
-) -> Seq<Compare> {
+/// Catalog and description raw keys pinned by every MongoDB collection write.
+spec fn mongo_collection_keys(col: MongoCollection) -> Seq<RawKey> {
     let pub_schema: Seq<u8> = seq![b'p', b'u', b'b', b'l', b'i', b'c'];
     seq![
-        Compare::Point {
-            key: catalog_key(col.tenant, col.database, pub_schema, col.collection_name),
-            target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: c_mod },
-        },
-        Compare::Point {
-            key: description_key(col.tenant, col.dataset_id),
-            target: CompareTarget::ModVersion { op: CompareOp::Equal, expected_ts: d_mod },
-        },
+        catalog_key(col.tenant, col.database, pub_schema, col.collection_name),
+        description_key(col.tenant, col.dataset_id),
     ]
-}
-
-/// Collection-metadata `ModVersion` guards never refuse, and when both hold at `commit_ts`, `col` still exists with `(c_mod, d_mod)` at `commit_ts`.
-proof fn lemma_mongo_collection_guards_hold(
-    store_s: Store,
-    later: Seq<StoreEvent>,
-    store_tau: Store,
-    col: MongoCollection,
-    c_mod: Timestamp,
-    d_mod: Timestamp,
-    snapshot: Timestamp,
-    commit_ts: Timestamp,
-)
-    requires
-        store_wf(store_s),
-        store_wf(store_tau),
-        store_last_ts(store_s) <= snapshot,
-        store_tau.events == store_s.events + later,
-        forall|i: int| 0 <= i < later.len() ==> (#[trigger] later[i]).ts > snapshot,
-        snapshot <= commit_ts,
-        read_mongo_collection_versions(store_s, col, snapshot) == Some((c_mod, d_mod)),
-    ensures
-        ({
-            let guards = mongo_collection_version_compares(col, c_mod, d_mod);
-            (forall|i: int|
-                0 <= i < guards.len()
-                    ==> !(eval_single_compare(#[trigger] guards[i], store_tau, commit_ts)
-                        matches ComparesEval::Refused(_)))
-                && (eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue
-                    ==> read_mongo_collection_versions(store_tau, col, commit_ts)
-                        == Some((c_mod, d_mod)))
-        }),
-{
-    let guards = mongo_collection_version_compares(col, c_mod, d_mod);
-    assert forall|i: int| 0 <= i < guards.len() implies !(eval_single_compare(
-        #[trigger] guards[i],
-        store_tau,
-        commit_ts,
-    ) matches ComparesEval::Refused(_)) by {
-        lemma_metadata_compare_never_refuses(guards[i], store_tau, commit_ts);
-    }
-    crate::txn::lemma_eval_compares_all_true_iff(guards, store_tau, commit_ts);
-    if eval_compares(guards, store_tau, commit_ts) == ComparesEval::AllTrue {
-        let pub_schema: Seq<u8> = seq![b'p', b'u', b'b', b'l', b'i', b'c'];
-        let ck = catalog_key(col.tenant, col.database, pub_schema, col.collection_name);
-        let dk = description_key(col.tenant, col.dataset_id);
-        assert(eval_single_compare(guards[0], store_tau, commit_ts) == ComparesEval::AllTrue);
-        assert(eval_single_compare(guards[1], store_tau, commit_ts) == ComparesEval::AllTrue);
-        lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, ck, snapshot, commit_ts);
-        lemma_pinned_mod_version_preserves_record(store_s, later, store_tau, dk, snapshot, commit_ts);
-    }
 }
 
 /// Refinement theorem for `insertOne`: pre-existing `_id` returns `DuplicateKey`, and committed writes refine `mongo_insert_one_spec` at `commit_ts` (while racing inserts leave `store_tau` unchanged for `WriteConflict`).
@@ -969,21 +822,20 @@ pub proof fn lemma_mongo_insert_one_refines(
         },
 {
     if let Ok(txn) = lower_mongo_insert_one(store_s, col, doc, encode_doc, snapshot) {
-        let (c_mod, d_mod) = read_mongo_collection_versions(store_s, col, snapshot).unwrap();
         let id = flat_doc_lookup(doc, mongo_id_field()).unwrap();
         lemma_flat_doc_lookup_wf(doc, mongo_id_field());
         lemma_mongodb_key_encoding_injective_and_ordered(id, id);
-        lemma_mongo_doc_key_in_collection_range(col, id);
         let rk = mongo_doc_row_key(col, id);
-        let guards = mongo_collection_version_compares(col, c_mod, d_mod);
+        let ckeys = mongo_collection_keys(col);
+        let guards = mod_version_guard_compares(store_s, ckeys, snapshot);
         let base = schema_create(rk, encode_doc(doc));
         assert(txn.compares =~= guards + base.compares);
-        lemma_mongo_collection_guards_hold(
-            store_s, later, store_tau, col, c_mod, d_mod, snapshot, commit_ts,
-        );
+        lemma_mod_version_guards_hold(store_s, later, store_tau, ckeys, snapshot, commit_ts);
         lemma_empty_branch_valid(store_tau, commit_ts);
         lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
         lemma_class_create(store_tau, rk, encode_doc(doc), commit_ts, rk);
+        assert(ckeys[0] == catalog_key(col.tenant, col.database, seq![b'p', b'u', b'b', b'l', b'i', b'c'], col.collection_name)
+            && ckeys[1] == description_key(col.tenant, col.dataset_id));
     }
 }
 
@@ -1383,59 +1235,6 @@ proof fn lemma_missing_collection_txn_refines(
     }
 }
 
-/// Build the Class 7 `StoreOp<nat>` for a collection-scan write over `mongo_collection_row_range(col)`.
-spec fn mongo_scan_store_op(
-    col: MongoCollection,
-    from_scan: spec_fn(Seq<(RawKey, LiveRecord)>) -> (Seq<Op>, nat),
-) -> StoreOp<nat> {
-    StoreOp {
-        reads: seq![ReadReq::Range(mongo_collection_row_range(col))],
-        compute: |vals: Seq<ReadVal>|
-            match vals[0] {
-                ReadVal::Range(entries) => from_scan(entries),
-                _ => (Seq::empty(), 0nat),
-            },
-    }
-}
-
-/// Unfold the single-range `StoreOp<nat>` read request and `UnchangedSince` compare without fuel or subrange boilerplate in callers.
-proof fn lemma_mongo_scan_store_op_unfold(
-    col: MongoCollection,
-    from_scan: spec_fn(Seq<(RawKey, LiveRecord)>) -> (Seq<Op>, nat),
-    store_s: Store,
-    snapshot: Timestamp,
-    store_tau: Store,
-    commit_ts: Timestamp,
-)
-    ensures
-        ({
-            let range = mongo_collection_row_range(col);
-            let op = mongo_scan_store_op(col, from_scan);
-            let (base, out) = schema_read_dependent_write(op, store_s, snapshot);
-            base.compares == seq![Compare::UnchangedSince { range, snapshot }]
-                && (base.success, out) == from_scan(scan_range(store_s, range, snapshot))
-                && base.failure == Seq::<Op>::empty()
-                && eval_read_reqs(op.reads, store_s, snapshot)
-                    == seq![ReadVal::Range(scan_range(store_s, range, snapshot))]
-                && eval_read_reqs(op.reads, store_tau, commit_ts)
-                    == seq![ReadVal::Range(scan_range(store_tau, range, commit_ts))]
-        }),
-{
-    let range = mongo_collection_row_range(col);
-    let op = mongo_scan_store_op(col, from_scan);
-    let empty_reqs = Seq::<ReadReq>::empty();
-    assert(op.reads.subrange(1, 1) =~= empty_reqs);
-    assert(unchanged_compares_for_reads(empty_reqs, snapshot) == Seq::<Compare>::empty());
-    assert(eval_read_reqs(empty_reqs, store_s, snapshot) == Seq::<ReadVal>::empty());
-    assert(eval_read_reqs(empty_reqs, store_tau, commit_ts) == Seq::<ReadVal>::empty());
-    assert(unchanged_compares_for_reads(op.reads, snapshot)
-        =~= seq![Compare::UnchangedSince { range, snapshot }]);
-    assert(eval_read_reqs(op.reads, store_s, snapshot)
-        =~= seq![ReadVal::Range(scan_range(store_s, range, snapshot))]);
-    assert(eval_read_reqs(op.reads, store_tau, commit_ts)
-        =~= seq![ReadVal::Range(scan_range(store_tau, range, commit_ts))]);
-}
-
 /// Compute `replaceOne` write operations and modified count from matched documents.
 spec fn build_mongo_replace_one_ops(
     matched: Seq<(RawKey, FlatDoc, Timestamp)>,
@@ -1535,20 +1334,15 @@ pub proof fn lemma_mongo_update_refines(
         }),
 {
     lemma_mongodb_key_encoding_injective_and_ordered(BsonScalarKey::MinKey, BsonScalarKey::MaxKey);
-    if let Ok((txn, _count)) = lower_mongo_update(
-        store_s,
-        col,
-        pred,
-        updates,
-        limit_one,
-        encode_doc,
-        decode_doc,
-        snapshot,
-    ) {
+    if let Ok((txn, _)) =
+        lower_mongo_update(store_s, col, pred, updates, limit_one, encode_doc, decode_doc, snapshot)
+    {
         if read_mongo_collection_versions(store_s, col, snapshot).is_none() {
             lemma_missing_collection_txn_refines(store_s, col, store_tau, snapshot, commit_ts);
         } else {
-            let (c_mod, d_mod) = read_mongo_collection_versions(store_s, col, snapshot).unwrap();
+            let ckeys = mongo_collection_keys(col);
+            let guards = mod_version_guard_compares(store_s, ckeys, snapshot);
+            let range = mongo_collection_row_range(col);
             let from_scan = |scanned: Seq<(RawKey, LiveRecord)>|
                 unwrap_ok(build_mongo_update_ops(
                     filter_matching_docs(scanned, pred, decode_doc),
@@ -1556,23 +1350,14 @@ pub proof fn lemma_mongo_update_refines(
                     encode_doc,
                     limit_one,
                 ));
-            let op = mongo_scan_store_op(col, from_scan);
-            let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-            let guards = mongo_collection_version_compares(col, c_mod, d_mod);
-            lemma_mongo_scan_store_op_unfold(col, from_scan, store_s, snapshot, store_tau, commit_ts);
-            assert(txn.compares =~= guards + base.compares);
-            lemma_mongo_collection_guards_hold(
-                store_s, later, store_tau, col, c_mod, d_mod, snapshot, commit_ts,
-            );
+            assert(txn.compares =~= guards + seq![Compare::UnchangedSince { range, snapshot }] + Seq::<Compare>::empty());
+            lemma_mod_version_guards_hold(store_s, later, store_tau, ckeys, snapshot, commit_ts);
             lemma_empty_branch_valid(store_tau, commit_ts);
-            lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
-            lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-            if let TxnExecResult::Committed { succeeded: true, .. } =
-                eval_txn(txn, store_tau, commit_ts)
-            {
-                assert(eval_read_reqs(op.reads, store_tau, commit_ts)[0]
-                    == eval_read_reqs(op.reads, store_s, snapshot)[0]);
-            }
+            lemma_guarded_range_scan_write_refines(
+                range, from_scan, guards, Seq::empty(), txn, store_s, later, store_tau, snapshot, commit_ts,
+            );
+            assert(ckeys[0] == catalog_key(col.tenant, col.database, seq![b'p', b'u', b'b', b'l', b'i', b'c'], col.collection_name)
+                && ckeys[1] == description_key(col.tenant, col.dataset_id));
         }
     }
 }
@@ -1615,32 +1400,23 @@ pub proof fn lemma_mongo_delete_refines(
         },
 {
     lemma_mongodb_key_encoding_injective_and_ordered(BsonScalarKey::MinKey, BsonScalarKey::MaxKey);
-    if let Ok((txn, _count)) =
-        lower_mongo_delete(store_s, col, pred, limit_one, decode_doc, snapshot)
-    {
+    if let Ok((txn, _)) = lower_mongo_delete(store_s, col, pred, limit_one, decode_doc, snapshot) {
         if read_mongo_collection_versions(store_s, col, snapshot).is_none() {
             lemma_missing_collection_txn_refines(store_s, col, store_tau, snapshot, commit_ts);
         } else {
-            let (c_mod, d_mod) = read_mongo_collection_versions(store_s, col, snapshot).unwrap();
+            let ckeys = mongo_collection_keys(col);
+            let guards = mod_version_guard_compares(store_s, ckeys, snapshot);
+            let range = mongo_collection_row_range(col);
             let from_scan = |scanned: Seq<(RawKey, LiveRecord)>|
                 build_mongo_delete_ops(filter_matching_docs(scanned, pred, decode_doc), limit_one);
-            let op = mongo_scan_store_op(col, from_scan);
-            let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-            let guards = mongo_collection_version_compares(col, c_mod, d_mod);
-            lemma_mongo_scan_store_op_unfold(col, from_scan, store_s, snapshot, store_tau, commit_ts);
-            assert(txn.compares =~= guards + base.compares);
-            lemma_mongo_collection_guards_hold(
-                store_s, later, store_tau, col, c_mod, d_mod, snapshot, commit_ts,
-            );
+            assert(txn.compares =~= guards + seq![Compare::UnchangedSince { range, snapshot }] + Seq::<Compare>::empty());
+            lemma_mod_version_guards_hold(store_s, later, store_tau, ckeys, snapshot, commit_ts);
             lemma_empty_branch_valid(store_tau, commit_ts);
-            lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
-            lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-            if let TxnExecResult::Committed { succeeded: true, .. } =
-                eval_txn(txn, store_tau, commit_ts)
-            {
-                assert(eval_read_reqs(op.reads, store_tau, commit_ts)[0]
-                    == eval_read_reqs(op.reads, store_s, snapshot)[0]);
-            }
+            lemma_guarded_range_scan_write_refines(
+                range, from_scan, guards, Seq::empty(), txn, store_s, later, store_tau, snapshot, commit_ts,
+            );
+            assert(ckeys[0] == catalog_key(col.tenant, col.database, seq![b'p', b'u', b'b', b'l', b'i', b'c'], col.collection_name)
+                && ckeys[1] == description_key(col.tenant, col.dataset_id));
         }
     }
 }
@@ -1706,43 +1482,29 @@ pub proof fn lemma_mongo_replace_one_refines(
         },
 {
     lemma_mongodb_key_encoding_injective_and_ordered(BsonScalarKey::MinKey, BsonScalarKey::MaxKey);
-    if let Ok((txn, _count)) = lower_mongo_replace_one(
-        store_s,
-        col,
-        pred,
-        replacement,
-        encode_doc,
-        decode_doc,
-        snapshot,
+    if let Ok((txn, _)) = lower_mongo_replace_one(
+        store_s, col, pred, replacement, encode_doc, decode_doc, snapshot,
     ) {
         if read_mongo_collection_versions(store_s, col, snapshot).is_none() {
             lemma_missing_collection_txn_refines(store_s, col, store_tau, snapshot, commit_ts);
         } else {
-            let (c_mod, d_mod) = read_mongo_collection_versions(store_s, col, snapshot).unwrap();
+            let ckeys = mongo_collection_keys(col);
+            let guards = mod_version_guard_compares(store_s, ckeys, snapshot);
+            let range = mongo_collection_row_range(col);
             let from_scan = |scanned: Seq<(RawKey, LiveRecord)>|
                 unwrap_ok(build_mongo_replace_one_ops(
                     filter_matching_docs(scanned, pred, decode_doc),
                     replacement,
                     encode_doc,
                 ));
-            let op = mongo_scan_store_op(col, from_scan);
-            let (base, _) = schema_read_dependent_write(op, store_s, snapshot);
-            let guards = mongo_collection_version_compares(col, c_mod, d_mod);
-            lemma_mongo_scan_store_op_unfold(col, from_scan, store_s, snapshot, store_tau, commit_ts);
-            assert(txn.compares =~= guards + base.compares);
-            lemma_mongo_collection_guards_hold(
-                store_s, later, store_tau, col, c_mod, d_mod, snapshot, commit_ts,
-            );
+            assert(txn.compares =~= guards + seq![Compare::UnchangedSince { range, snapshot }] + Seq::<Compare>::empty());
+            lemma_mod_version_guards_hold(store_s, later, store_tau, ckeys, snapshot, commit_ts);
             lemma_empty_branch_valid(store_tau, commit_ts);
-            lemma_guarded_txn_refines(guards, base, txn, store_tau, commit_ts);
-            lemma_class_read_dependent_write(op, store_s, later, store_tau, snapshot, commit_ts);
-            if let TxnExecResult::Committed { succeeded: true, .. } =
-                eval_txn(txn, store_tau, commit_ts)
-            {
-                assert(eval_read_reqs(op.reads, store_tau, commit_ts)[0]
-                    == eval_read_reqs(op.reads, store_s, snapshot)[0]);
-                lemma_empty_branch_valid(store_tau, commit_ts);
-            }
+            lemma_guarded_range_scan_write_refines(
+                range, from_scan, guards, Seq::empty(), txn, store_s, later, store_tau, snapshot, commit_ts,
+            );
+            assert(ckeys[0] == catalog_key(col.tenant, col.database, seq![b'p', b'u', b'b', b'l', b'i', b'c'], col.collection_name)
+                && ckeys[1] == description_key(col.tenant, col.dataset_id));
         }
     }
 }
