@@ -14,5 +14,6 @@ pub mod indexes;
 pub mod keys;
 pub mod mongodb;
 pub mod s3;
+pub mod statements;
 pub mod txn;
 pub mod value;

@@ -12,10 +12,15 @@ Every theorem in this crate verifies with zero `axiom`, `assume`, `admit` or
 or contradictory across branches, the counterexample is machine-checked as a
 theorem and recorded in [FINDINGS.md](FINDINGS.md) without weakening any lemma.
 
+Start at [GUIDE.md](GUIDE.md) and [`src/statements.rs`](src/statements.rs).
+`src/statements.rs` states every top-level claim in one file, with each proof
+body delegating to a single lemma call.
+
 ## Modules
 
 | File | Scope | Key Proved Theorems |
 | --- | --- | --- |
+| `src/statements.rs` | Single-file audit surface for `spec/07` and dialect refinements | 89 `theorem_*` wrappers covering compare rules 1 through 5, ordered tuple keys and tenant isolation, SQL/DynamoDB/S3/MongoDB embeddings, three-way transaction semantics and determinism, optimistic completeness and the seven operation classes, catalog keyspaces, derived index views, Lowering Invariant 6, and DynamoDB, S3 and MongoDB refinements |
 | `src/value.rs` | Nine-variant core `Value` (`Null`, `Bool`, `Int`, `Float`, `Str`, `Bytes`, `Decimal`, `List`, `Map`), exact rational and extended-real arithmetic, path lookup and compare rules 1 through 5 | Total preorder across `Int`, `Float` and `Decimal` (`lemma_numeric_order_total_preorder`), `-0.0 == +0.0`, `NaN == NaN > +Infinity`, `i64` above `2^53` never rounded through `f64`, scale-preserving `Decimal` equivalence (`1.00 == 1`), `Equal` equivalence relation on recursive `List` and `Map`, `NotEqual` negation, cross-type non-numeric inequality and ordering refusal, absent path fails every compare and differs from `Null`, and exact equivalence between IEEE 754 binary64 sort-key bits and extended-real order (`lemma_float_sort_key_matches_extended_real`) |
 | `src/keys.rs` | Executable typed tuple encoder and decoder (`encode_tuple`, `decode_tuple`, `encode_component`, `decode_component`, `encode_varint`, `decode_varint`, `encode_escaped`, `decode_escaped`, `encode_float`, `decode_float`, `encode_decimal`, `decode_decimal`) across all seven keyable tags (`01` Int varint, `02` Str, `03` Bool, `04` Bytes, `05` Float, `06` Decimal, `FF` Null) | Varint length bounds (1 byte for `0..=109`, at most 9 bytes for any `i64`), executable round-trip (`decode_tuple(&encode_tuple(t))` recovers `t` up to canonical form and literally for canonical tuples), tuple injectivity (`lemma_encode_tuple_injective`), bidirectional strict monotonicity for mixed-kind tuples (`lemma_encode_tuple_strictly_monotone`), prefix-relation equivalence for range-scan soundness (`lemma_encode_tuple_prefix_iff`), and tenant-to-tenant and tenant-to-cluster key isolation (`lemma_tenant_key_before_cluster_key`, `lemma_tenant_and_cluster_key_isolation`) |
 | `src/embeddings.rs` | Dialect type embeddings for SQL (`spec/07`, `spec/16-sql.md`), DynamoDB (`spec/07`, `spec/21-key-value.md`), S3 (`spec/07`, `spec/19-objects.md`) and MongoDB (`spec/07`, `spec/18-documents.md`) | Injectivity and key-order preservation for SQL scalars, both SQL UUID representations (16-byte `Bytes` and 36-char lowercase `Str`), SQL `INTERVAL` and arrays, DynamoDB key types (`S`, `N`, `B`), DynamoDB full ten-type embedding under `spec/21`'s `Set` variant, S3 metadata and composite object/version/part keys, MongoDB `$`-wrapper embedding (with unified integer width) and MongoDB `(rank, value)` BSON key order, plus counterexamples for `spec/07` and `spec/18` collisions |
@@ -27,6 +32,15 @@ theorem and recorded in [FINDINGS.md](FINDINGS.md) without weakening any lemma.
 | `src/mongodb.rs` | Formal reference semantics and lowering refinement for MongoDB CRUD (`insertOne`, `find`, `findOne`, `replaceOne`, `updateOne`, `updateMany`, `deleteOne`, `deleteMany`) with `$match` and BSON type bracketing over flat documents (`spec/18-documents.md`) | Collection `_id` range membership (`lemma_mongo_doc_key_in_collection_range`), Planner Rule 1 equivalence between `_id` point seek and collection scan (`lemma_mongo_find_by_id_matches_collection_scan`), refinement of `insertOne` (`lemma_mongo_insert_one_refines`), `updateOne`/`updateMany` with `$set`/`$unset` and `ImmutableField` checks (`lemma_mongo_update_refines`), `deleteOne`/`deleteMany` (`lemma_mongo_delete_refines`) and `replaceOne` (`lemma_mongo_replace_one_refines`), plus counterexamples showing `spec/07`'s MongoDB field-compare derivation fails on `NaN` and cross-type fields (`lemma_spec07_mongodb_field_compare_mismatch_counterexample`) |
 
 ## Running Verification
+
+Run the repository proof audit from the repository root (audits `spec/verus` for
+`assume`, `admit`, `external_body`, `axiom`, `uninterp`, `unsafe` and
+uncommented `verifier::rlimit` attributes, and runs `cargo verus verify` when
+Verus is installed):
+
+```bash
+bash ci/check-proofs.sh
+```
 
 Install a Linux Verus release binary (verified with Verus `0.2026.11.29.f823b28`
 and Rust `1.100.0`) and run from `spec/verus`:
