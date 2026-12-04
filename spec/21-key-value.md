@@ -63,7 +63,8 @@ Empty sets or input sets with duplicate elements (after `N` normalization)
 return `ValidationException`, and a `DELETE` update removing the last element
 deletes the attribute. Empty `S` and `B` values are allowed in
 non-key attributes and refused in primary, LSI and GSI key attributes with
-`ValidationException`. Out-of-range numbers, `NaN`, infinities and malformed
+`ValidationException` (or `TransactionCanceledException` `ValidationError` in
+`TransactGetItems` and `TransactWriteItems`). Out-of-range numbers, `NaN`, infinities and malformed
 input return `ValidationException`.
 
 **Cross-dialect reads and writes.**
@@ -72,7 +73,7 @@ input return `ValidationException`.
   declared primary key columns (`S` as `TEXT`, `N` as `NUMERIC`, `B` as
   `BYTEA`), so SQL's planner rule 1 scans primary keys while planner rule 2
   skips sparse `kv` and TTL indexes. SQL adds one `JSONB` column, `data`,
-  holding the non-key attributes, and refuses binding with SQLSTATE `0A000` if
+  holding the non-primary-key attributes, and refuses binding with SQLSTATE `0A000` if
   a primary key column is named `data`. Inside `data`, `SS` and `NS` read as
   sorted JSON arrays, and reading `data` on an item with a `B` or `BS`
   value anywhere inside `data` (including nested inside `L` or `M`) returns
@@ -90,7 +91,7 @@ input return `ValidationException`.
   row keys. On a foreign `int` key column, a non-integer or out-of-`i64` `N`
   key matches no row on equality, and a `Query` sort-key bound narrows to the
   matching `i64` range. Any other `table` key shape, a `documents` dataset
-  without fixed `S`/`N`/`B` keys or holding a top-level `List`, an empty `S`
+  without one or two fixed `S`/`N`/`B` keys or holding a top-level `List`, an empty `S`
   or `B` key, or a non-finite, over-precision or out-of-range `Float` or
   `Decimal` returns `ValidationException`.
 - **Shared dataset-write path.** Every insert, update or delete lowers through
@@ -160,7 +161,7 @@ evaluates `UpdateExpression` in its logical level, so no operation uses
 | `GetItem`, `BatchGetItem`, `TransactGetItems` | `Point read` | None | None |
 | `Query`, `Scan`, `GetRecords` | `Range read` | None | None |
 | `PutItem` with `attribute_not_exists` on primary key | `Create` | Row key absent (`create_version = 0`), plus foreign-dataset unique-index absence and referenced-parent compares | Row and its new index entries |
-| `PutItem` | `Replace` | Row key at the version read, absent included, when a condition, `ReturnValues`, index, stream or foreign constraint applies, plus foreign-dataset unique-index and parent/child foreign-key compares | Row, added or updated index entries and vacated index-entry deletes, or nothing when the row read equals the written item |
+| `PutItem` | `Replace` | Row key at the version read, absent included, on a foreign dataset or when a condition, `ReturnValues`, index or stream applies, plus foreign-dataset unique-index and parent/child foreign-key compares | Row, added or updated index entries and vacated index-entry deletes, or nothing when the row key is compared and the row read equals the written item |
 | `UpdateItem` | `Read-dependent write` | Row key at the version read, absent included, plus foreign-dataset unique-index and parent/child foreign-key compares | Resulting row, added or updated index entries and vacated index-entry deletes, or nothing when the row read equals the resulting row or an absent key receives only `REMOVE` or `DELETE` |
 | `DeleteItem` | `Delete` | Row key at the version read, absent included, plus foreign-dataset referencing-child range compares | Deletes row and its index entries when present at the snapshot, or nothing when absent |
 | `BatchWriteItem` (`PutRequest`) | `Replace` | Per item as unconditional `PutItem`, after up-front validation of all tables and items | Per item as unconditional `PutItem` |
@@ -192,13 +193,13 @@ with elided index tombstones
 | Outcome | DynamoDB error | HTTP |
 |---|---|---|
 | Single-item `ConditionExpression` fails | `ConditionalCheckFailedException` | 400 |
-| `TransactWriteItems` fails a condition, an action's item-level validation against the stored item (path or type mismatch, update over 400 KiB or LSI or GSI key violation) or retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
+| `TransactWriteItems` or `TransactGetItems` fails a per-action key or item check (primary, LSI or GSI key presence, type, non-emptiness or 1,280-byte tuple cap, item over 400 KiB, nesting limit or `UpdateExpression` path, type or overflow), or `TransactWriteItems` fails a condition or loses retries at deadline | `TransactionCanceledException` (`CancellationReasons`) | 400 |
 | Single-item write loses serialization retries at deadline | `TransactionConflictException` | 400 |
 | Concurrent request with the same `ClientRequestToken` is in flight | `TransactionInProgressException` | 400 |
 | Repeated `ClientRequestToken` carries different parameters | `IdempotentParameterMismatchException` | 400 |
 | Table or stream does not exist, or `UpdateTable` deletes a missing GSI | `ResourceNotFoundException` | 400 |
 | `CreateTable` names a taken table, or a table transition is active | `ResourceInUseException` | 400 |
-| Invalid expression, type, key, unknown or non-`Readable` `IndexName` on `Query` or `Scan`, duplicate batch or `TransactWriteItems` key, item over 400 KiB, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
+| Invalid expression, malformed attribute value, non-transactional key or item check, unknown or non-`Readable` LSI or GSI `IndexName` on `Query` or `Scan`, duplicate batch or `TransactWriteItems` key, `ConsistentRead: true` on a GSI, foreign constraint violation or unsupported parameter | `ValidationException` | 400 |
 | Operation outside the core | `UnknownOperationException` | 400 |
 | Transaction exceeds one log entry before intents land | `LimitExceededException` | 400 |
 | Stream position fell below retention | `TrimmedDataAccessException` | 400 |
@@ -267,10 +268,11 @@ functions (`attribute_exists`, `attribute_not_exists`, `attribute_type`,
   reading the prior visible version at `revision - 1` never hits `Compacted`,
   while any stream on the dataset is `ENABLED` or within its 24-hour `DISABLED`
   window. Each range covering `t/<tenant>/d/<id>/r/` is one shard. A split
-  closes the parent shard and opens two child shards naming `ParentShardId`,
-  and ranges covering `t/<tenant>/d/<id>/r/` do not merge while any `ENABLED`
-  or unexpired `DISABLED` stream exists so every child shard has at most one
-  parent. Sequence numbers encode `(revision, key_ordinal)` in fixed-width
+  closes the parent shard and opens a child shard naming `ParentShardId` for
+  each child range still covering `t/<tenant>/d/<id>/r/` (two when the split
+  falls inside that prefix), and ranges covering `t/<tenant>/d/<id>/r/` do not
+  merge while any `ENABLED` or unexpired `DISABLED` stream exists so every
+  child shard has at most one parent. Sequence numbers encode `(revision, key_ordinal)` in fixed-width
   decimal (21 to 40 digits). `INSERT`, `MODIFY` and `REMOVE` records read the
   version at `revision` and the prior visible version below `revision` per
   `StreamViewType` within the stream descriptor's `[start_revision,
@@ -315,9 +317,8 @@ under interval time ([02-timestamps.md](02-timestamps.md#commit-wait)).
   condition now fails or a conflict error if the deadline passes.
   `TransactGetItems` runs as one multi-range snapshot read and never aborts on
   contention. `ClientRequestToken` lowers to a leased idempotency record
-  (`t/<tenant>/s/<token>`, [02-timestamps.md](02-timestamps.md),
-  [06-sharding-partitioning.md](06-sharding-partitioning.md#ownership-and-fencing))
-  written in the same transaction for 10 minutes. An identical retry returns the
+  (`t/<tenant>/s/<token>`, [02-timestamps.md](02-timestamps.md)) written in the
+  same transaction for 10 minutes. An identical retry returns the
   recorded outcome, a differing retry returns
   `IdempotentParameterMismatchException`, and an overlapping in-flight request
   with the same token returns `TransactionInProgressException`.
@@ -344,7 +345,9 @@ Limits follow DynamoDB: 400 KiB per item, 1 MiB per `Query` or `Scan` page, 16
 MiB and 100 keys per `BatchGetItem`, 16 MiB and 25 writes per `BatchWriteItem`,
 and 4 MiB and 100 actions per `TransactGetItems` or `TransactWriteItems`. A key
 whose encoded tuple exceeds the 1,280-byte user-key cap of
-[14-storage.md](14-storage.md#keys) returns `ValidationException`.
+[14-storage.md](14-storage.md#keys) returns `ValidationException` (or
+`TransactionCanceledException` `ValidationError` in `TransactGetItems` and
+`TransactWriteItems`).
 `CreateTable` and `UpdateTable` accept `BillingMode: "PAY_PER_REQUEST"` and
 validate `ProvisionedThroughput` shape when supplied without metering capacity.
 
