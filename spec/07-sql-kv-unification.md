@@ -113,24 +113,51 @@ Every dialect obeys these invariants. Each has a property that checks it
 
 ## The Catalog
 
-The catalog maps a database, a schema and a name to a dataset:
+Every tenant key is a typed tuple that starts with its `Int` tenant id. Its
+first byte is `01`. Keys use the key encoding below. Within a tenant, the
+catalog maps a database, a schema, and a name to a dataset. Cluster keys
+prepend byte `FF` to a typed tuple. They sort after every tenant and never
+collide with tenant keys. A single-tenant deployment uses tenant 0. A
+tenant transaction reads and writes only its own tenant's keys. Only cluster
+transactions, such as creating a tenant, read and write cluster keys.
 
-| Key | Holds |
-|---|---|
-| `c/<database>/<schema>/<name>` | `{ id: Int }`, the dataset's id |
-| `c/next` | The next dataset id to allocate |
-| `d/<id>/c` | The dataset's description |
-| `d/<id>/r/<primary key>` | One row or document |
-| `d/<id>/i/<index id>/<index key>` | One index entry |
+Putting the tenant first keeps each tenant's catalog, rows, and indexes
+contiguous. Small tenants share a range in key order. Size splits spread
+them like any other keys. A tenant that grows or runs hot gets ranges of its
+own. Size splits prefer a nearby tenant boundary. A load split cuts at the
+boundary that isolates the busiest tenant
+([06-sharding-partitioning.md](06-sharding-partitioning.md)). Placement can
+give those ranges dedicated nodes. A range that holds one tenant seals its
+files under that tenant's key. Erasing a tenant splits it into ranges of its
+own before destroying its key
+([14-storage.md](14-storage.md#encryption-at-rest)).
 
-`<database>`, `<schema>` and `<name>` use the text encoding below, so any
-identifier is one segment. `<id>` and `<index id>` are big-endian `u64`s.
-Creating a dataset reads `c/next`, writes the incremented value and the
-catalog entry, and compares that `c/next` and the entry are unchanged. Ids
-are never reused, so dropping a dataset and creating another under its name
-never mixes their histories, and renaming a dataset changes only its catalog
-entry. A dataset's description, rows and indexes share one prefix, so a write
-that checks its description usually stays in one range.
+| Notation | Tuple | Holds |
+|---|---|---|
+| `t/<tenant>/next` | `(tenant, 0)` | The tenant's next dataset id |
+| `t/<tenant>/c/<database>` | `(tenant, 1, database)` | `{}`, the database exists |
+| `t/<tenant>/c/<database>/<schema>` | `(tenant, 1, database, schema)` | `{}`, the schema exists |
+| `t/<tenant>/c/<database>/<schema>/<name>` | `(tenant, 1, database, schema, name)` | `{ id: Int }`, the dataset's id |
+| `t/<tenant>/d/<id>` | `(tenant, 2, id)` | The dataset's description |
+| `t/<tenant>/d/<id>/r/<primary key>` | `(tenant, 2, id, 0, primary key...)` | One row or document |
+| `t/<tenant>/d/<id>/i/<index id>/<index key>` | `(tenant, 2, id, index id, index key...)` | One index entry, with index ids from 1 |
+| `sys/tenants/next` | `FF`, then `(0)` | The next tenant id |
+| `sys/tenants/<name>` | `FF`, then `(1, name)` | `{ id: Int }`, a tenant's id |
+
+Docs, logs, and debug output print the notation. Storage writes the tuple.
+In each tuple, `tenant`, `id`, and `index id` are `Int`s. The values `0`,
+`1`, and `2` are `Int`s naming the key kind. Names are `Str`s.
+
+Each database and schema has its own entry, so an empty database or schema
+exists. Dataset creation requires an existing schema. Creating a dataset
+reads the tenant's next id and writes the incremented value and the catalog
+entry. That transaction compares that the next id, the catalog entry, and
+the schema entry are unchanged. A concurrent `DROP SCHEMA` and
+`CREATE TABLE` cannot both commit. Ids are never reused, so dropping a
+dataset and creating another under its name never mixes their histories, and
+renaming a dataset changes only its catalog entry. A dataset's description,
+rows and indexes share one prefix, so a write that checks its description
+usually stays in one range.
 
 A description is a `Map`:
 
@@ -170,7 +197,7 @@ components:
 
 | Tag | Value | Encoding |
 |---|---|---|
-| `01` | `Int` | Sign bit flipped, big-endian |
+| `01` | `Int` | One header byte that orders by sign and length, then the fewest big-endian bytes. Values 0 to 109 take the header byte alone. Any `i64` takes at most 9 bytes. |
 | `02` | `Str` | Bytes with each NUL escaped as `00 FF`, then `00 01` |
 | `03` | `Bool` | One byte |
 | `04` | `Bytes` | As `Str` |
@@ -225,6 +252,27 @@ needs its own cross-dialect property.
 dataset's keys to one dialect and to its current name. A rename then
 rewrites every key, and a dropped table's history mixes with a new table of
 the same name. A numeric dataset id under a neutral catalog avoids both.
+
+**Readable key prefixes.** BasisDB stores keys as typed tuples. Docs and
+debug output keep the readable notation. String prefixes such as
+`t/<tenant>/d/<id>/r/` with fixed 8-byte ids cost about 27 bytes before the
+primary key. That overhead doubles a small key in memory, in the log, and on
+the wire. A typed tuple uses one encoding rule for the whole key. Small
+integers take 2 bytes each, so a row prefix costs about 8 bytes. Sorted
+files compress shared prefixes, so memory and the log capture most of the
+savings.
+
+**Fixed-width integers in keys.** Keys use variable-length integers that
+keep byte order equal to numeric order, like CockroachDB's ordered varints.
+Fixed 8-byte integers keep the encoding trivial. They spend 7 extra bytes
+per integer on the tenant, dataset, and index ids every key carries, and on
+most integer primary keys.
+
+**A tenant inside the catalog instead of first in the key.** BasisDB places
+the tenant first in every tenant key. Putting the tenant inside the catalog
+interleaves a tenant's rows with every other tenant's rows. A hot tenant
+cannot get ranges of its own. No range holds one tenant's data alone, so a
+range cannot seal that data under the tenant's key.
 
 **Variant order for compares.** One order for everything is simpler, but it
 answers `100 > 10.0` with false. The derived order stays for in-memory use,

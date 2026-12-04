@@ -103,7 +103,7 @@ changed table.
 
 | Statement | Compares, besides the catalog entry and description | Writes |
 |---|---|---|
-| `CREATE TABLE` | The catalog entry does not exist, and `c/next` is unchanged | Catalog entry, `c/next` and description |
+| `CREATE TABLE` | The catalog entry does not exist. The tenant's next id and the schema entry are unchanged. | Catalog entry, next id, and description |
 | `DROP TABLE` | None | Deletes the catalog entry and the dataset's prefix |
 | `INSERT` | Each new row's key does not exist | Each row |
 | `UPDATE`, `DELETE` with a pinned primary key | Each pinned key at the version read, absent included, and each new primary key outside the matched keys does not exist | Each resulting row, and deletes each vacated primary key |
