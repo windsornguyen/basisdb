@@ -63,7 +63,7 @@ enum codes, and `LowCardinality` hint. A row is a `Map` from each column's
 | `Int8`..`Int64`, `UInt8`..`UInt32` | `Int`, write checks width and sign range | `int` |
 | `UInt64` | `Decimal`, scale 0, write checks `[0, 2^64 - 1]` | `decimal` |
 | `Float64`, `Float32` | `Float`, write rounds `Float32` to IEEE 754 binary32 (`±Infinity` on overflow) | `float` |
-| `Decimal(P, S)`, `Decimal32/64/128(S)` | `Decimal`, write truncates toward zero to scale `S` and checks precision (`0 <= S <= P`, `1 <= P <= 38`) | `decimal` |
+| `Decimal(P, S)`, `Decimal32/64/128(S)` | `Decimal`, truncated toward zero to scale `S`, then precision checked (`0 <= S <= P`, `1 <= P <= 38`) | `decimal` |
 | `Bool` | `Bool` | `bool` |
 | `String`, `LowCardinality(String)`, `LowCardinality(Nullable(String))`, `Enum8`, `Enum16` | `Str`, write checks valid UTF-8 and enum labels | `text` |
 | `FixedString(N)` | `Bytes`, write checks length `<= N` and zero-pads to `N` | `bytes` |
@@ -153,8 +153,7 @@ dialects address the same tables through one catalog layout. Analytics maps
   `48` (`NOT_IMPLEMENTED`). Reading a SQL `date` outside
   `[1900-01-01, 2299-12-31]` or `timestamp` outside
   `[1900-01-01 00:00:00, 2299-12-31 23:59:59.999999]` UTC returns `321`
-  (`VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE`). Two-part names address only tables in
-  `public`. Addressing a table outside `public` returns `60` (`UNKNOWN_TABLE`).
+  (`VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE`). Tables outside `public` are not addressable by two-part names and return `60` (`UNKNOWN_TABLE`).
 - **Analytics reading `documents`.** A `documents` dataset binds as a table with
   one `JSON` column named `data`. That column holds each document `Map` whole,
   including its key fields such as `data._id`. Scanning a document that is not a
@@ -166,8 +165,7 @@ dialects address the same tables through one catalog layout. Analytics maps
 
 ## Statements
 
-Every analytical statement lowers to a typed core transaction with explicit
-compares. Every `table` write routes through the shared dataset-write path
+ Every `table` write routes through the shared dataset-write path
 ([07-sql-kv-unification.md](07-sql-kv-unification.md#the-lowering-contract)).
 Shared lowering enforces SQL `type`, `not_null`, `dialect`, `CHECK`,
 unique-index, and foreign-key rules on analytics inserts into SQL tables. It
@@ -268,8 +266,7 @@ When `clustering_key` is empty or absent, it keys each row by
 
 ## Plans
 
-Every `SELECT` binds to an analytical plan and runs at one snapshot `s` across
-every range it touches
+Every query runs at one snapshot `s` across every range it touches
 ([01-mvcc.md](01-mvcc.md#snapshots-across-ranges-and-engines)). Columnar
 segments materialize from each range's Raft log with commit timestamps and
 delete marks ([14-storage.md](14-storage.md#engines)). A columnar scan at `s`
@@ -367,9 +364,7 @@ every guarantee those modes permit.
 
 ## Protocol
 
-BasisDB serves ClickHouse's HTTP interface and native TCP binary protocol over
-the shared catalog. Both transports use the same formats, DDL rules, and system
-views.
+BasisDB serves ClickHouse's HTTP interface and native TCP binary protocol over the shared catalog.
 
 ### HTTP and Authentication
 
