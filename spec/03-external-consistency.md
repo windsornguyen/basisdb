@@ -75,8 +75,9 @@ A read-only transaction reads every range at one timestamp, once each range
 has resolved it: closed it, with no pending transaction below it on the keys
 read ([01-mvcc.md](01-mvcc.md#resolved-timestamps)). Under interval time, a
 current read takes `now().latest` as its timestamp and returns only after
-`now().earliest` passes it. In local mode, it uses the revision floor `R` and
-skips wall-clock commit-wait ([02-timestamps.md](02-timestamps.md#local-mode)).
+`now().earliest` passes it. In local mode, it takes
+`s = max(R, revision(local_utc))`, raises `R` to at least `s`, and skips
+wall-clock commit-wait ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 Any replica that has resolved the timestamp may serve the read. Replica
 proximity alone is insufficient.

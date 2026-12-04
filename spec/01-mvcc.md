@@ -312,8 +312,10 @@ the smallest of:
 **Protected timestamps.** A read that may outlive the retention, such as a
 backup, a long transaction or a change stream, registers its snapshot through
 the range's log before it starts and removes the registration when it ends.
-Each registration carries an expiry in bounded time, so a crashed holder
-releases it. A read within the retention needs no registration.
+Each registration carries an expiry in bounded time (or against
+`max(R >> 11, local_utc)` in local mode,
+[02-timestamps.md](02-timestamps.md#local-mode)), so a crashed holder releases
+it. A read within the retention needs no registration.
 
 **Retention pressure.** The range reports the age and stored bytes its oldest
 protection holds back. When stored history passes policy, the range refuses
