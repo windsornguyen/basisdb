@@ -196,7 +196,8 @@ Exit tests:
 
 Add document and object semantics without routing them through relational
 compatibility layers. [18-documents.md](18-documents.md) sets the levels and
-exits for the documents dialect.
+exits for the documents dialect. [19-objects.md](19-objects.md) sets the
+object dialect's levels, lowering and exits.
 
 Deliver:
 
@@ -237,6 +238,13 @@ Exit tests:
 - projection recovery and rebuild;
 - optimizer equivalence;
 - named analytical benchmarks with full configuration.
+
+### Vector Search
+
+Build vector search on SQL and the derived-projection freshness machinery,
+exposing pgvector-compatible SQL and a native RPC API.
+[22-vectors.md](22-vectors.md) sets the levels, conformance checks and recall
+reporting.
 
 ## Phase 10: Planetary Operations
 
