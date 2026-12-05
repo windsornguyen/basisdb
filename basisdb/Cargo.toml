@@ -36,6 +36,7 @@ toml = { workspace = true }
 [dev-dependencies]
 fs-err = { workspace = true }
 hegeltest = { workspace = true }
+rcgen = "0.14.7"
 tempfile = { workspace = true }
 
 # dist-workspace.toml distributes no package unless it opts in.

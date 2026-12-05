@@ -266,6 +266,11 @@ fn parse_node_config(contents: &str) -> Result<NodeConfig> {
 
 fn parse_node_config_at(contents: &str, base: &Path) -> Result<NodeConfig> {
     let config: ConfigFile = toml::from_str(contents).into_diagnostic()?;
+    if config.tls.is_some() && config.node.sql_port.is_some() {
+        return Err(miette::miette!(
+            "node.sql_port serves SQL without TLS, so a node with [tls] cannot set it"
+        ));
+    }
     let tls = config
         .tls
         .as_ref()
@@ -499,6 +504,27 @@ mod tests {
         let error = load_node_config(&path).unwrap_err();
         let expected = dir.path().join("certificate.pem").display().to_string();
         assert!(error.chain().any(|cause| cause.to_string().contains(&expected)), "{error:?}");
+    }
+
+    /// Invariant: a node that requires mutual TLS never also serves SQL, which
+    /// has no TLS. Witness: a configuration whose TLS files load is refused
+    /// once it sets `sql_port`, and the refusal names both settings.
+    #[test]
+    fn invariant_tls_refuses_a_sql_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        fs_err::write(dir.path().join("node.crt"), identity.cert.pem()).unwrap();
+        fs_err::write(dir.path().join("node.key"), identity.signing_key.serialize_pem()).unwrap();
+        let tls = format!(
+            "{}\n[tls]\ncertificate = \"node.crt\"\nprivate_key = \"node.key\"\npeer_ca = \"node.crt\"\nclient_ca = \"node.crt\"\n",
+            include_str!("../../basisdb.example.toml")
+        );
+        parse_node_config_at(&tls, dir.path()).unwrap();
+
+        let sql = tls.replacen("raft_port = 19091\n", "raft_port = 19091\nsql_port = 5433\n", 1);
+        let error = parse_node_config_at(&sql, dir.path()).map(|_| ()).unwrap_err().to_string();
+
+        assert!(error.contains("node.sql_port") && error.contains("[tls]"), "{error}");
     }
 
     #[test]

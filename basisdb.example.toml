@@ -24,6 +24,7 @@ disk = "stable"
 
 # Enable mutual TLS on both HTTP ports. Paths are relative to this file.
 # Node certificates need serverAuth and clientAuth, and IP SANs for advertised addresses.
+# SQL has no TLS, so a node with [tls] cannot set sql_port.
 # [tls]
 # certificate = "certs/node.crt"
 # private_key = "certs/node.key"

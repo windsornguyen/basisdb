@@ -99,6 +99,8 @@ the driver generates separate test peer and client CAs, node identities, and
 a client identity. Python and Jepsen verify node names and present the client
 certificate. All certificate material belongs to the test volume and is
 removed with the run. These CAs and identities are for isolated tests only.
+SQL has no TLS, so `start-node` drops `sql_port` from a node whose knobs
+enable `[tls]`.
 
 ## SQL
 

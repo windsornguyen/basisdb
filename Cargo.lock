@@ -404,6 +404,7 @@ dependencies = [
  "fs-err",
  "hegeltest",
  "miette",
+ "rcgen",
  "serde",
  "tempfile",
  "tokio",

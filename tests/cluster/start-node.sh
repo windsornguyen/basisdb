@@ -13,6 +13,12 @@ readonly KNOBS=/knobs/node-$BASISDB_NODE.toml
 readonly CONFIG=/tmp/basisdb.toml
 
 until [ -s "$KNOBS" ]; do sleep 0.1; done
+# SQL has no TLS, so a node whose knobs enable [tls] serves no SQL.
+if grep -q '^\[tls\]' "$KNOBS"; then
+  grep -v '^sql_port' /etc/basisdb.toml > "$CONFIG"
+else
+  cat /etc/basisdb.toml > "$CONFIG"
+fi
 # The base config ends in its [storage] table, so these keys extend it.
-cat /etc/basisdb.toml "$KNOBS" > "$CONFIG"
+cat "$KNOBS" >> "$CONFIG"
 exec bdb start --config "$CONFIG"
