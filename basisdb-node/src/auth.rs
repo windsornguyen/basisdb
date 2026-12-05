@@ -38,6 +38,7 @@ impl RaftKey {
 }
 
 /// An HMAC over a Raft body, fed one piece at a time.
+#[derive(Clone)]
 pub(crate) struct RaftSigner(HmacSha256);
 
 impl RaftSigner {

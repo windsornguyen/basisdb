@@ -40,11 +40,13 @@ message SnapshotChunk {
   // address and term the transfer runs under.
   bytes header = 1;
 
-  // The next bytes of the leader's snapshot file.
+  // The next bytes of the leader's snapshot file. The first chunk carries none.
   bytes data = 2;
 
-  // Last chunk only: HMAC-SHA256, in lowercase hex, of every chunk's header
-  // then data, in order, under the cluster's Raft key.
+  // HMAC-SHA256 under the cluster's Raft key, in lowercase hex. On the first
+  // chunk it covers the header alone, so the receiver authenticates the
+  // sender before it writes anything. On the last chunk it covers every
+  // chunk's header then data, in order.
   string signature = 3;
 }
 

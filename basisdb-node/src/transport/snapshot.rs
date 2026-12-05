@@ -7,7 +7,8 @@
 //! one JSON line naming the range, the sender, its advertised Raft address and
 //! its term. The chunks' data are the
 //! bytes of the leader's `snapshot/current`, so the receiver installs exactly
-//! the file that was sent. The last chunk carries the signature over both.
+//! the file that was sent. The first chunk carries the signature over its
+//! header, and the last chunk carries the signature over the header and data.
 
 use std::io;
 use std::net::SocketAddr;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use basisdb_proto::generated::basisdb::raft::v1::SnapshotChunk;
+use basisdb_proto::generated::basisdb::raft::v1::{SnapshotChunk, SnapshotChunkView};
 use connectrpc::{ConnectError, ErrorCode, InboundStream};
 use dedalus_raft::raft::{InstallSnapshotRequest, Message, Payload};
 use dedalus_raft::{NodeId, SnapshotOutcome, Term};
@@ -69,7 +70,7 @@ enum IncomingError {
     InvalidEnvelope(#[source] serde_json::Error),
     #[error("snapshot is for range {range}, which this node does not host")]
     UnknownRange { range: RangeId },
-    #[error("snapshot stream carries a chunk after its signature or a second header")]
+    #[error("snapshot stream carries a chunk out of order")]
     Misordered,
     #[error("invalid Raft signature")]
     InvalidSignature,
@@ -163,7 +164,9 @@ async fn post_snapshot(
     let (chunks, mut body) = mpsc::channel(1);
     let upload = async move {
         signer.update(&header);
-        offer(&chunks, SnapshotChunk { header, ..Default::default() }).await?;
+        // The header's own signature lets the receiver refuse a stranger before it writes.
+        let opening = signer.clone().finish();
+        offer(&chunks, SnapshotChunk { header, signature: opening, ..Default::default() }).await?;
         let mut piece = vec![0; READ_CHUNK_BYTES];
         loop {
             let read = file.read(&mut piece).await.context("reading snapshot")?;
@@ -200,16 +203,14 @@ pub(super) async fn receive(
     ranges: &Ranges,
     mut chunks: InboundStream<SnapshotChunk>,
 ) -> Result<(), ConnectError> {
-    // The first header names the range; the signature over it is checked with the rest.
     let first = chunks.next().await.ok_or(IncomingError::MissingEnvelope)?;
     let first = first.map_err(IncomingError::Stream)?;
-    let range = parse_envelope(first.view().header)?.range;
+    let (envelope, signer) = open(&ranges.transport().key, first.view())?;
+    let range = envelope.range;
     let runtime = &ranges.get(range).ok_or(IncomingError::UnknownRange { range })?.runtime;
     let dir = snapshot::create_dir(&runtime.config().snapshot_dir()).map_err(internal)?;
     let incoming = runtime.incoming(&dir);
-    let signer = runtime.config().raft_key.signer().ok_or(IncomingError::Signer)?;
-    let chunks = futures_util::stream::iter([Ok(first)]).chain(chunks);
-    let envelope = stream_incoming(signer, chunks, incoming.path()).await?;
+    stream_incoming(signer, chunks, incoming.path()).await?;
     let meta = snapshot::read_meta(incoming.path()).map_err(|error| {
         ConnectError::invalid_argument(format!("{:#}", anyhow::Error::new(error)))
     })?;
@@ -225,36 +226,46 @@ pub(super) async fn receive(
     runtime.install_snapshot(message, incoming).await.map_err(internal)
 }
 
-/// Write the chunks' data to `path`, verifying the signature over every header and data.
+/// Verify the first chunk's header against the signature beside it, so a
+/// sender without the cluster's key is refused before the receive touches the
+/// disk. The returned signer has taken the header and goes on over the data.
+fn open(
+    key: &RaftKey,
+    chunk: &SnapshotChunkView<'_>,
+) -> Result<(Envelope, RaftSigner), IncomingError> {
+    if !chunk.data.is_empty() {
+        return Err(IncomingError::Misordered);
+    }
+    let mut signer = key.signer().ok_or(IncomingError::Signer)?;
+    signer.update(chunk.header);
+    if !signer.clone().verify(chunk.signature) {
+        return Err(IncomingError::InvalidSignature);
+    }
+    Ok((parse_envelope(chunk.header)?, signer))
+}
+
+/// Write the data of the chunks after the header to `path`, verifying the
+/// signature over the header and every data.
 /// Figure 5.3 steps 2 to 4 as one stream: Raft sees the request, and checks its term
 /// (step 1), only after the whole file is on disk.
 async fn stream_incoming(
     mut signer: RaftSigner,
     mut chunks: impl Stream<Item = Result<InboundChunk, ConnectError>> + Unpin,
     path: &Path,
-) -> Result<Envelope, IncomingError> {
+) -> Result<(), IncomingError> {
     let mut file = File::create(path).await?;
-    let mut envelope = None;
     let mut signature = None;
     let mut received = 0_u64;
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(IncomingError::Stream)?;
         let chunk = chunk.view();
-        if signature.is_some() {
+        if signature.is_some() || !chunk.header.is_empty() {
             return Err(IncomingError::Misordered);
         }
-        let bytes = chunk.header.len() + chunk.data.len();
-        received += u64::try_from(bytes).map_err(|_| IncomingError::TooLarge)?;
+        received += u64::try_from(chunk.data.len()).map_err(|_| IncomingError::TooLarge)?;
         if received > MAX_SNAPSHOT_BYTES {
             return Err(IncomingError::TooLarge);
         }
-        match (&envelope, chunk.header.is_empty()) {
-            (None, false) => envelope = Some(parse_envelope(chunk.header)?),
-            (None, true) => return Err(IncomingError::MissingEnvelope),
-            (Some(_), false) => return Err(IncomingError::Misordered),
-            (Some(_), true) => {}
-        }
-        signer.update(chunk.header);
         signer.update(chunk.data);
         file.write_all(chunk.data).await?;
         if !chunk.signature.is_empty() {
@@ -264,10 +275,9 @@ async fn stream_incoming(
     if !signer.verify(signature.as_deref().unwrap_or_default()) {
         return Err(IncomingError::InvalidSignature);
     }
-    let envelope = envelope.ok_or(IncomingError::MissingEnvelope)?;
     file.flush().await?;
     file.sync_all().await?;
-    Ok(envelope)
+    Ok(())
 }
 
 /// The header is one JSON line. Its newline keeps it from running into the data under the signature.
