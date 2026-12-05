@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+import { recordRead } from './handoff'
+import { ReadRequestView } from './ReadRequestView'
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Code2, Copy, FileText, KeyRound, Save, Trash2, X } from 'lucide-react'
-import { api, errorMessage, formatBytes, writer } from './api'
+import { nodeOrigin, api, errorMessage, formatBytes, writer } from './api'
 import { convertValue, encodeValue, type Encoding } from './value'
 import { initialDraft, reduceDraft } from './draft'
 import { ErrorState, IconButton } from './ui'
@@ -164,6 +166,7 @@ export function RecordPanel({
             </div>
           </dl>
         )}
+        {!creating && base && <ReadRequestView request={recordRead(nodeOrigin, namespace, key)} />}
         {record.isError && <ErrorState error={record.error} retry={() => void record.refetch()} />}
         {base && record.data && base.etag !== record.data.etag && (
           <div className="revision-conflict" role="status">

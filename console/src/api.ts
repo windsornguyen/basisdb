@@ -15,6 +15,10 @@ const transport = createConnectTransport({
   defaultTimeoutMs: 10_000,
 })
 
+export const nodeOrigin: string = import.meta.env.DEV
+  ? import.meta.env.BASISDB_API_ORIGIN
+  : window.location.origin
+
 export const api = createClient(KvService, transport)
 export const readMembership = createClient(AdminService, transport).membership
 

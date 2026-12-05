@@ -6,6 +6,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Clipboard, Database, Play } from 'lucide-react'
+import { sqlCommand } from './handoff'
 import { listTables } from './catalog'
 import { TableCatalog } from './TableCatalog'
 import { sqlPath, type SqlReply, type SqlResult } from './sql'
@@ -74,10 +75,12 @@ export function QueryView({ active }: { active: boolean }) {
           ]
         : []),
     ].join('\n')
+    const command = enabled ? sqlCommand(import.meta.env.BASISDB_SQL_PORT, sql) : undefined
+    const sections = [prompt]
+    if (sql.trim()) sections.push(`Current draft\n${sql}`)
+    if (command) sections.push(`Run on the console host after review\n${command}`)
     try {
-      await navigator.clipboard.writeText(
-        sql.trim() ? `${prompt}\n\nCurrent draft\n${sql}` : prompt,
-      )
+      await navigator.clipboard.writeText(sections.join('\n\n'))
       setCopy('copied')
     } catch {
       setCopy('failed')

@@ -37,7 +37,13 @@ export default defineConfig(({ command, mode }) => {
   return {
     base: './',
     plugins,
-    define: { 'import.meta.env.BASISDB_SQL_ENABLED': JSON.stringify(sqlPort !== undefined) },
+    define: {
+      'import.meta.env.BASISDB_SQL_ENABLED': JSON.stringify(sqlPort !== undefined),
+      'import.meta.env.BASISDB_SQL_PORT': JSON.stringify(
+        sqlPort === undefined ? null : Number(sqlPort),
+      ),
+      'import.meta.env.BASISDB_API_ORIGIN': JSON.stringify(backend.origin),
+    },
     server: {
       port: 4173,
       strictPort: true,

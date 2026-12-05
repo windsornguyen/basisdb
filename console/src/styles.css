@@ -149,3 +149,9 @@ h1 { margin: 0; font-size: 27px; font-weight: 620; line-height: 1.2; letter-spac
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .sidebar-search:focus-within, .prefix-search:focus-within { border-color: var(--accent); }
+
+.api-request { padding: 10px 12px; border-top: 1px solid var(--line); min-width: 0; }
+.api-request summary { cursor: pointer; color: var(--basis-blue-light); font-size: 12px; }
+.api-request pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+.api-request > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.api-request p, .api-request [role=status] { color: var(--muted); font-size: 12px; }
