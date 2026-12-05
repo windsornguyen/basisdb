@@ -195,7 +195,8 @@ Exit tests:
 ## Phase 8: Document and Object Dialects
 
 Add document and object semantics without routing them through relational
-compatibility layers.
+compatibility layers. [19-objects.md](19-objects.md) sets the object dialect's
+levels, lowering and exits.
 
 Deliver:
 
@@ -216,7 +217,9 @@ Exit tests:
 
 ## Phase 9: Analytical Dialect
 
-Add locality-optimized analytical execution.
+Add ClickHouse-modeled analytical SQL over columnar projections with snapshot
+consistency against transactional writes. [20-analytics.md](20-analytics.md)
+sets the levels and their exits.
 
 Deliver:
 
@@ -234,6 +237,13 @@ Exit tests:
 - projection recovery and rebuild;
 - optimizer equivalence;
 - named analytical benchmarks with full configuration.
+
+### Vector Search
+
+Build vector search on SQL and the derived-projection freshness machinery,
+exposing pgvector-compatible SQL and a native RPC API.
+[22-vectors.md](22-vectors.md) sets the levels, conformance checks and recall
+reporting.
 
 ## Phase 10: Planetary Operations
 

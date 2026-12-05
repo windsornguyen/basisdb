@@ -1,0 +1,17 @@
+[package]
+name = "basisdb-verus"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+vstd = "=0.0.0-2026-11-29-0413"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(verus_only)',
+] }

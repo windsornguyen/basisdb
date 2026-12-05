@@ -66,7 +66,13 @@ Raft orders operations within a range. It does not provide atomicity across
 ranges. The transaction protocol owns that boundary.
 
 Local mode uses a one-replica Raft group. It may commit without network I/O but
-still uses the durable log and application order.
+still uses the durable log and application order. Before recovery, the process
+acquires an exclusive lock on its data directory and holds it until shutdown,
+refusing startup when another process holds it. Without the rollback durability
+mode of [14-storage.md](14-storage.md#machines-that-roll-back), local mode
+requires a disk that does not roll back. With that mode enabled, a rolled-back
+one-replica group restarts its sole voter without proof and refuses service
+until explicitly recovered.
 
 ## Linearizable Reads
 

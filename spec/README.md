@@ -45,8 +45,12 @@ Interval time starts only with a healthy, approved bounded-time provider. The
 first production backend is AWS ClockBound on supported Linux EC2 hardware.
 BasisDB does not substitute a Hybrid Logical Clock when that provider fails.
 
-Local mode has no bounded-time hardware requirement. It does not claim
-hardware-backed interval time or cross-machine external consistency.
+Local mode runs one process under an exclusive directory lock on a disk that
+does not roll back. It orders every read and write through a process-wide
+monotonic revision floor recovered from its range manifests and logs, so it is
+externally consistent on one machine without clock hardware. A cluster claims
+external consistency across machines only while a bounded-time provider is
+healthy.
 
 See [02-timestamps.md](02-timestamps.md),
 [03-external-consistency.md](03-external-consistency.md), and
@@ -81,6 +85,7 @@ correctness contract.
 16. [Range runtime](15-range-runtime.md)
 17. [SQL](16-sql.md)
 18. [Answered questions](17-answered-questions.md)
+19. [Analytics](20-analytics.md)
 
 ## Specification Map
 
@@ -104,6 +109,9 @@ correctness contract.
 | [15-range-runtime.md](15-range-runtime.md) | One Ready loop per range on its own thread, joined to the WAL writer, applier and image writer by channels |
 | [16-sql.md](16-sql.md) | PostgreSQL compatibility levels, types, plans and protocol, measured against reference applications' queries |
 | [17-answered-questions.md](17-answered-questions.md) | The primitives, and how each hard design question is answered by them or by prior art |
+| [19-objects.md](19-objects.md) | Full S3 object API levels, types, operations, conditional requests, GetPart, tagging, multipart uploads and versioning |
+| [20-analytics.md](20-analytics.md) | ClickHouse-modeled analytical SQL over columnar projections, insert-only ingest and snapshot consistency |
+| [22-vectors.md](22-vectors.md) | Vector types, distance operators, exact and HNSW search, freshness gating, pgvector-compatible SQL and native API |
 
 ## Performance Claims
 
