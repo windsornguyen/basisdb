@@ -135,10 +135,49 @@ impl Wal {
 
     /// Append a record and return its LSN.
     pub fn append(&mut self, kind: RecordKind, payload: impl AsRef<[u8]>) -> Result<Lsn> {
+        let mut pending = Vec::new();
+        let lsn = self.stage(kind, payload.as_ref(), &mut pending)?;
+        self.write_pending(&mut pending)?;
+        if self.options.sync_on_append {
+            self.sync()?;
+        }
+        Ok(lsn)
+    }
+
+    /// Append records in order with one write per segment, and return their LSNs.
+    pub fn append_all<P: AsRef<[u8]>>(
+        &mut self,
+        kind: RecordKind,
+        payloads: &[P],
+    ) -> Result<Vec<Lsn>> {
         if self.poisoned {
             return Err(WalError::Poisoned);
         }
-        let payload = payload.as_ref();
+        let mut pending = Vec::new();
+        let mut lsns = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            match self.stage(kind, payload.as_ref(), &mut pending) {
+                Ok(lsn) => lsns.push(lsn),
+                Err(error) => {
+                    // Flush records already staged into `active_len` so the file cursor matches it.
+                    self.write_pending(&mut pending)?;
+                    return Err(error);
+                }
+            }
+        }
+        self.write_pending(&mut pending)?;
+        if !lsns.is_empty() && self.options.sync_on_append {
+            self.sync()?;
+        }
+        Ok(lsns)
+    }
+
+    /// Account for one record and encode it into `pending`, writing what `pending` holds first
+    /// when the record rotates to a new segment.
+    fn stage(&mut self, kind: RecordKind, payload: &[u8], pending: &mut Vec<u8>) -> Result<Lsn> {
+        if self.poisoned {
+            return Err(WalError::Poisoned);
+        }
         let record_len = format::encoded_len(payload.len())?;
         let record_bytes = u64::try_from(record_len)
             .map_err(|_| WalError::PayloadTooLarge { len: payload.len() })?;
@@ -146,19 +185,34 @@ impl Wal {
         if next_total > self.options.max_size {
             return Err(WalError::WalFull { len: next_total, max_size: self.options.max_size });
         }
+        if self.rotates(record_bytes) {
+            self.write_pending(pending)?;
+        }
         self.make_room(record_len)?;
         let encoded = format::encode_record(kind, payload, self.synced)?;
         let lsn = Lsn { segment_id: self.active_id, offset: self.active_len };
         let next_len = checked_add_len(self.active_len, encoded.len())?;
         self.allocate(next_len)?;
-        write_record(&mut self.active, &encoded, &mut self.poisoned).map_err(|source| {
+        pending.extend_from_slice(&encoded);
+        self.active_len = next_len;
+        Ok(lsn)
+    }
+
+    fn write_pending(&mut self, pending: &mut Vec<u8>) -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        write_record(&mut self.active, pending, &mut self.poisoned).map_err(|source| {
             WalError::io(segment::segment_path(&self.dir, self.active_id), source)
         })?;
-        self.active_len = next_len;
-        if self.options.sync_on_append {
-            self.sync()?;
-        }
-        Ok(lsn)
+        pending.clear();
+        Ok(())
+    }
+
+    /// Whether a record of `record_len` bytes starts a new segment.
+    fn rotates(&self, record_len: u64) -> bool {
+        self.active_len != 0
+            && self.active_len.saturating_add(record_len) > self.options.segment_size
     }
 
     /// Force pending bytes to stable storage. `sync_data` skips only timestamps, which nothing reads.
@@ -218,11 +272,7 @@ impl Wal {
                 segment_size: self.options.segment_size,
             });
         }
-        let next_len = self.active_len.checked_add(record_len).ok_or(WalError::RecordTooLarge {
-            len: u64::MAX,
-            segment_size: self.options.segment_size,
-        })?;
-        if self.active_len != 0 && next_len > self.options.segment_size {
+        if self.rotates(record_len) {
             // A sealed segment ends at its records, so recovery reads any zeros inside it as damage.
             if let Err(source) = self.active.set_len(self.active_len) {
                 self.poisoned = true;

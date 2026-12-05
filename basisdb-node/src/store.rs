@@ -219,16 +219,19 @@ impl RaftWal {
             None => None,
         };
         let mut compacted = None;
+        let mut tops = Vec::new();
+        let mut deltas = Vec::new();
         for Record { compaction, delta } in records {
             if let Some(compaction) = compaction {
+                self.append_deltas(&mut tops, &mut deltas)?;
                 let encoded = postcard::to_stdvec(compaction).map_err(StoreError::Encode)?;
                 let lsn = self.wal.append(self.compaction_kind, encoded)?;
                 compacted = Some((compaction.index, lsn.segment_id));
             }
-            let encoded = postcard::to_stdvec(delta).map_err(StoreError::Encode)?;
-            let lsn = self.wal.append(self.delta_kind, encoded)?;
-            self.note(lsn.segment_id, delta);
+            deltas.push(postcard::to_stdvec(delta).map_err(StoreError::Encode)?);
+            tops.push(delta.entries.last().map_or(0, |entry| entry.index));
         }
+        self.append_deltas(&mut tops, &mut deltas)?;
         #[cfg(test)]
         if let Some(error) = sync_error {
             return Err(error.into());
@@ -240,10 +243,22 @@ impl RaftWal {
         Ok(())
     }
 
-    fn note(&mut self, segment: u64, delta: &PersistentDelta) {
-        let top = delta.entries.last().map_or(0, |entry| entry.index);
-        let highest = self.highest.entry(segment).or_default();
-        *highest = (*highest).max(top);
+    fn append_deltas(
+        &mut self,
+        tops: &mut Vec<LogIndex>,
+        deltas: &mut Vec<Vec<u8>>,
+    ) -> Result<(), StoreError> {
+        if deltas.is_empty() {
+            return Ok(());
+        }
+        // One write per segment for the whole run, then one sync at the end of the group.
+        let lsns = self.wal.append_all(self.delta_kind, deltas)?;
+        for (lsn, top) in lsns.into_iter().zip(tops.drain(..)) {
+            let highest = self.highest.entry(lsn.segment_id).or_default();
+            *highest = (*highest).max(top);
+        }
+        deltas.clear();
+        Ok(())
     }
 
     /// Delete the oldest segments, up to the one holding the compaction, whose entries the
