@@ -113,12 +113,27 @@ impl View {
         at: Revision,
         limit: usize,
     ) -> Result<Page, Error> {
+        let mut unbounded = usize::MAX;
+        self.scan_within(span, at, limit, &mut unbounded).await
+    }
+
+    /// `scan`, cut at the first key-value that `budget` cannot pay for. The
+    /// page's bytes leave the budget.
+    pub(crate) async fn scan_within(
+        &self,
+        span: &Span,
+        at: Revision,
+        limit: usize,
+        budget: &mut usize,
+    ) -> Result<Page, Error> {
         let mut merged = Merged::new(self, span, at);
         let mut kvs = Vec::new();
         while let Some(kv) = self.next_visible(&mut merged, at).await? {
-            if kvs.len() == limit {
+            let bytes = kv.result_bytes();
+            if kvs.len() == limit || bytes > *budget {
                 return Ok(Page { kvs, more: true });
             }
+            *budget -= bytes;
             kvs.push(kv);
         }
         Ok(Page { kvs, more: false })

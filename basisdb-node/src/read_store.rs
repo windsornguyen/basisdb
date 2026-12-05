@@ -95,7 +95,37 @@ impl Snapshot for ReadPin<'_> {
     }
 }
 
+/// Keys per read of `scan_within`.
+const PAGE_KEYS: usize = 128;
+
 impl ReadPin<'_> {
+    /// The key-values of `keys`, or `None` once they cost more than
+    /// `budget`. It reads a page at a time, so a range past the budget is
+    /// given up after one page and never held whole.
+    pub(crate) async fn scan_within(
+        &self,
+        mut keys: KeyRange,
+        budget: &mut usize,
+    ) -> Result<Option<Vec<KeyValue>>, Error> {
+        let mut kvs = Vec::new();
+        loop {
+            let page = self.scan(&keys, PAGE_KEYS).await?;
+            for kv in &page.kvs {
+                let Some(left) = budget.checked_sub(kv.result_bytes()) else {
+                    return Ok(None);
+                };
+                *budget = left;
+            }
+            if let Some(last) = page.kvs.last() {
+                keys.0 = Bound::Excluded(last.key.clone());
+            }
+            kvs.extend(page.kvs);
+            if !page.more {
+                return Ok(Some(kvs));
+            }
+        }
+    }
+
     /// Visit the visible records in key order using the MVCC export shape.
     pub(crate) async fn visit(
         &self,
@@ -106,7 +136,7 @@ impl ReadPin<'_> {
         }
         let mut keys = (Bound::Unbounded, Bound::Unbounded);
         loop {
-            let page = self.scan(&keys, 128).await.map_err(storage_error)?;
+            let page = self.scan(&keys, PAGE_KEYS).await.map_err(storage_error)?;
             for KeyValue { key, mod_revision, record } in page.kvs {
                 keys.0 = Bound::Excluded(key.clone());
                 visit(Exported { key, version: mod_revision, record: Some(record) })?;

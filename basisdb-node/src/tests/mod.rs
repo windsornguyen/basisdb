@@ -41,6 +41,7 @@ mod listener;
 mod ranges;
 mod ready;
 mod recover;
+mod result_budget;
 mod retention;
 mod retention_model;
 mod rollback_ranges;

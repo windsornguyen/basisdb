@@ -15,8 +15,8 @@ use std::ops::Bound;
 use basisdb_mvcc::json_update::{JsonCheck, JsonMaximum, JsonUpdate};
 use basisdb_mvcc::txn::{ValuePatch, check_refs};
 use basisdb_mvcc::{
-    Compare, CompareResult, KeyRange, KeyRef, MAX_VALUE_BYTES, Mutation, Op, Response, Target, Txn,
-    Value,
+    Compare, CompareResult, KeyRange, KeyRef, KeyValue, MAX_RESULT_BYTES, MAX_VALUE_BYTES,
+    Mutation, Op, Response, Target, Txn, Value,
 };
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::compare::TargetUnion;
 use basisdb_proto::generated::basisdb::kv::v1::__buffa::oneof::op::Request;
@@ -31,6 +31,7 @@ use dedalus_raft::LogIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvCommand, KvState, conflict_error, storage_error};
+use crate::read_store::ReadStore;
 use crate::service::{KvApi, admit_puts};
 use crate::session::{MutationRequest, MutationResult};
 use crate::v1::{validate_mutation_request, validate_value};
@@ -387,30 +388,23 @@ impl KvState {
         let TxnCommand { txn, success, failure } = command;
         let store = self.read_store();
         let before = store.applied();
-        let previous =
-            [previous_keys(&txn.success, &success), previous_keys(&txn.failure, &failure)];
+        // Both branches are read before the first write, so a transaction
+        // refused for the size of its previous key-values changes nothing.
+        let held = previous(&store, before, &txn.success, &success).await?;
+        let failed = previous(&store, before, &txn.failure, &failure).await?;
         let outcome = self.apply_operations(index, txn, engine).await?;
         let (reports, previous) =
-            if outcome.succeeded { (success, &previous[0]) } else { (failure, &previous[1]) };
+            if outcome.succeeded { (success, held) } else { (failure, failed) };
         let mut responses = Vec::with_capacity(reports.len());
-        for ((response, report), keys) in outcome.responses.into_iter().zip(reports).zip(previous) {
-            let generated = match &response {
-                Response::PutRef(key) if report.prev_kv => {
-                    Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
+        for ((response, report), read) in outcome.responses.into_iter().zip(reports).zip(previous) {
+            let prev = match (read, &response) {
+                (Some(kvs), _) => kvs,
+                // The branch computed this key, so it is read only now.
+                (None, Response::PutRef(key)) if report.prev_kv => {
+                    let pin = store.pin(before).map_err(storage_error)?;
+                    pin.get(key).await.map_err(storage_error)?.into_iter().collect()
                 }
-                _ => None,
-            };
-            let prev = match keys.as_ref().or(generated.as_ref()) {
-                Some(keys) => {
-                    store
-                        .pin(before)
-                        .map_err(storage_error)?
-                        .scan(keys, usize::MAX)
-                        .await
-                        .map_err(storage_error)?
-                        .kvs
-                }
-                None => Vec::new(),
+                (None, _) => Vec::new(),
             };
             responses.push(op_result(index, response, report, prev));
         }
@@ -433,19 +427,37 @@ impl KvState {
     }
 }
 
-/// For each op whose result reports previous key-values, the keys to read
-/// before the transaction writes.
-fn previous_keys(ops: &[Op], reports: &[Report]) -> Vec<Option<KeyRange>> {
-    ops.iter()
-        .zip(reports)
-        .map(|(op, report)| match op {
+/// For each op whose result reports previous key-values, what the store
+/// holds at `before` under the keys it replaces. Only such an op pins `before`.
+/// A delete replaces a range, so a branch's deletes share the result budget.
+async fn previous(
+    store: &ReadStore,
+    before: LogIndex,
+    ops: &[Op],
+    reports: &[Report],
+) -> Result<Vec<Option<Vec<KeyValue>>>, ConnectError> {
+    let pin = || store.pin(before).map_err(storage_error);
+    let mut budget = MAX_RESULT_BYTES;
+    let mut previous = Vec::with_capacity(ops.len());
+    for (op, report) in ops.iter().zip(reports) {
+        previous.push(match op {
             Op::Put { key, .. } if report.prev_kv => {
-                Some((Bound::Included(key.clone()), Bound::Included(key.clone())))
+                Some(pin()?.get(key).await.map_err(storage_error)?.into_iter().collect())
             }
-            Op::DeleteRange { keys } if report.prev_kv => Some(keys.clone()),
+            Op::DeleteRange { keys } if report.prev_kv => {
+                let read = pin()?.scan_within(keys.clone(), &mut budget).await;
+                let kvs = read.map_err(storage_error)?;
+                Some(kvs.ok_or_else(|| {
+                    ConnectError::resource_exhausted(format!(
+                        "the previous key-values of the transaction's deletes exceed \
+                         {MAX_RESULT_BYTES} bytes; delete smaller ranges or leave out prev_kv"
+                    ))
+                })?)
+            }
             _ => None,
-        })
-        .collect()
+        });
+    }
+    Ok(previous)
 }
 
 fn op_result(

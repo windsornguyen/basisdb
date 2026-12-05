@@ -48,7 +48,24 @@ pub struct KeyValue {
     pub record: Record,
 }
 
-/// Live keys in key order, and whether the limit cut off more.
+/// The key-value bytes one transaction's ranges return, about the largest
+/// value for each op of a full transaction. A range past it is cut and
+/// reports `more`. Without it one entry could make every replica that
+/// applies it hold as many copies of the store as the entry has ranges.
+pub const MAX_RESULT_BYTES: usize = 64 * 1024 * 1024;
+
+/// What one key-value costs a result besides its key and value.
+const KEY_VALUE_BYTES: usize = 64;
+
+impl KeyValue {
+    /// The bytes the key-value takes in a result.
+    pub fn result_bytes(&self) -> usize {
+        KEY_VALUE_BYTES + self.key.len() + self.record.value.result_bytes()
+    }
+}
+
+/// Live keys in key order, and whether the limit or the result budget cut
+/// off more.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Page {
     pub kvs: Vec<KeyValue>,
@@ -176,10 +193,11 @@ impl Store {
             Events::Skip => None,
         };
         let mut replies = replies.into_iter();
+        let mut budget = MAX_RESULT_BYTES;
         let responses = ops
             .into_iter()
             .map(|op| {
-                let response = self.execute(op, version, &mut events);
+                let response = self.execute(op, version, &mut events, &mut budget);
                 replies.next().flatten().unwrap_or(response)
             })
             .collect();
@@ -216,7 +234,13 @@ impl Store {
         if matched { Ok(held) } else { compare.holds(None) }
     }
 
-    fn execute(&self, op: Op, version: Version, events: &mut Option<Vec<Event>>) -> Response {
+    fn execute(
+        &self,
+        op: Op,
+        version: Version,
+        events: &mut Option<Vec<Event>>,
+        budget: &mut usize,
+    ) -> Response {
         match op {
             Op::Put { key, value } => {
                 self.write(key, value, version, events);
@@ -251,7 +275,9 @@ impl Store {
                 }
                 Response::DeleteRange { deleted: live.len() as u64 }
             }
-            Op::Range { keys, limit } => Response::Range(self.scan_at(&keys, version, limit)),
+            Op::Range { keys, limit } => {
+                Response::Range(self.scan_within(&keys, version, limit, budget))
+            }
         }
     }
 
@@ -401,12 +427,27 @@ impl Store {
         at: Version,
         limit: usize,
     ) -> Page {
+        let mut unbounded = usize::MAX;
+        self.scan_within(keys, at, limit, &mut unbounded)
+    }
+
+    /// `scan_at`, cut at the first key-value that `budget` cannot pay for.
+    /// The page's bytes leave the budget.
+    fn scan_within(
+        &self,
+        keys: &impl RangeBounds<Vec<u8>>,
+        at: Version,
+        limit: usize,
+        budget: &mut usize,
+    ) -> Page {
         let mut kvs = Vec::new();
         for entry in self.newest(versioned(keys), at) {
             let Some(kv) = key_value(&entry) else { continue };
-            if kvs.len() == limit {
+            let bytes = kv.result_bytes();
+            if kvs.len() == limit || bytes > *budget {
                 return Page { kvs, more: true };
             }
+            *budget -= bytes;
             kvs.push(kv);
         }
         Page { kvs, more: false }

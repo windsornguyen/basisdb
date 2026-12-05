@@ -693,12 +693,17 @@ most 1,024 compares, and at most 262,144 bytes of keys, range ends and values ac
 and both branches. A transaction that fits those limits but whose log entry would not fit one Raft
 message, such as a thousand compares on long single keys, is refused too.
 
+A result is bounded as well. The ranges of the branch that runs return at most 64 MiB of keys and
+values between them: a range past that is cut and sets `more`, as if its `limit` had been reached.
+The deletes of one branch may report at most 64 MiB of previous key-values between them. A
+transaction with a branch past that is refused before it writes, whichever branch would run.
+
 | Code | When |
 |---|---|
 | `invalid_argument` | A key is empty or too long, a compare or op is malformed, an atomic op names no mutation, a branch writes a key twice, a range in it has a nonzero `revision`, it passes a limit (`transaction has 1025 ops; the limit is 1024`), or its log entry is too large (`the request encodes to a 2171175-byte log entry, over the limit of 1523712 bytes`). |
 | `failed_precondition` | The node is not the leader, or an atomic op's key holds a document. |
 | `aborted` | `sequence` is stale or reused for a different request. |
-| `resource_exhausted` | A value is larger than 65,536 bytes, or its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
+| `resource_exhausted` | A value is larger than 65,536 bytes, its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`), or the previous key-values of its deletes pass 64 MiB. |
 | `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |
 
 ### Range
