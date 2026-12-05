@@ -240,10 +240,11 @@ most once per configured close interval while followers serve reads. An idle
 range with no waiters appends nothing.
 
 **Closing the future.** A leader may close a timestamp ahead of its clock when
-a reader asks for it, up to `now().latest` (or `max(R >> 11, local_utc)` in
-local mode) plus the configured maximum skew. It refuses a request beyond that
-with a typed error. Under interval time, a write proposed after a future close
-takes a timestamp above it, and so waits longer in commit-wait.
+a reader asks for it, up to `now().latest` plus the configured maximum skew
+under interval time, or up to `max(R, revision(local_utc + skew))` in local
+mode, where `skew` is the configured maximum skew. It refuses a request beyond
+that with a typed error. Under interval time, a write proposed after a future
+close takes a timestamp above it, and so waits longer in commit-wait.
 
 **What closed does not promise.** A closed timestamp fixes the set of writes
 at or below it. It does not mean they are applied. A cross-range transaction
@@ -253,14 +254,15 @@ condition.
 
 ## Commit-Wait
 
-BasisDB acknowledges a write at timestamp `t` only after:
+Under interval time, BasisDB acknowledges a write at timestamp `t` only after:
 
 ```text
 now().earliest > (t >> 11) microseconds
 ```
 
-A read at snapshot `s` returns only after `now().earliest` passes the instant
-of `s` the same way. Below, `now().earliest > t` means this comparison.
+Under interval time, a read at snapshot `s` returns only after `now().earliest`
+passes the instant of `s` the same way. Below, `now().earliest > t` means this
+comparison.
 
 The order of a write is:
 
@@ -320,13 +322,24 @@ consistency in standalone local mode assume a disk that does not roll back
 Local mode keeps the same revision type, range rules and closed timestamps, so
 a local database promotes to a cluster without rewriting its versions. Instead
 of interval bounds and commit-wait, the process keeps one monotonic revision
-floor `R`. At startup, after every range has replayed its log through its
-recovered end and before proposing new range entries or serving reads or
-writes, it seeds `R` from the greatest `last` or `pending` timestamp across all
-of its ranges ([08-transactions.md](08-transactions.md#range-state)). It uses
-`max(R >> 11, local_utc)` as its UTC instant for skew and retention bounds,
-and fails closed with a typed time-source error if `local_utc` falls outside
-`[0, 2^52)` microseconds or a candidate revision reaches `2^63`.
+floor `R`. At startup, before proposing new range entries or serving reads or
+writes, each range loads its manifest and replays any committed entries through
+its recovered commit index. Without applying uncommitted entries to its state
+machine, each range then scans any remaining unapplied entries through its
+recovered log end under the deterministic admission and transaction-state rules
+of [08-transactions.md](08-transactions.md#admission) (`closed`, `watermark`,
+`pending` and `decided`) to compute `last` and every transaction timestamp that
+would be in `pending`. The process seeds `R` from the greatest `last` or
+resulting `pending` timestamp across all of its ranges
+([08-transactions.md](08-transactions.md#range-state)). It uses
+`max(R >> 11, local_utc)` as its UTC instant for retention bounds, and caps
+reader-requested future closes and snapshot reads at
+`max(R, revision(local_utc + skew))` for the configured maximum `skew`.
+Closing an admitted cross-range transaction's timestamp is bounded instead by
+the maximum admission lead, checked when the transaction was admitted
+([08-transactions.md](08-transactions.md#admission)). It fails closed with a typed time-source error
+if `local_utc` falls outside `[0, 2^52)` microseconds or a candidate revision
+reaches `2^63`.
 
 Every range proposal atomically assigns `entry.timestamp` at or above
 `max(last + 1, R + 1, revision(local_utc))` and at or above any timestamp it
@@ -335,19 +348,21 @@ admission entries in that range's log, and raises `R` to at least
 `entry.timestamp`. Every current read takes
 `s = max(R, revision(local_utc))` and raises `R` to at least `s`. A
 cross-range coordinator picks `t` above `max(R, revision(local_utc))` within
-the maximum admission lead (and above every reported `closed` on retry),
-participants close `t` without waiting on the wall clock, and any coordinator
-or status query raises `R` to at least `t` before reporting a commit. One
-exclusively locked process therefore orders every read and write in real time
-across its ranges and across restarts even when `local_utc` steps backward.
+the maximum admission lead (and above every reported `closed` on retry). Any
+wall-clock admission lead anchors to `local_utc`, not `R`, so sustained
+cross-range writes do not ratchet `R` ahead of wall time. Participants close
+`t` without waiting on the wall clock, and any coordinator or status query
+raises `R` to at least `t` before reporting a commit. One exclusively locked
+process therefore orders every read and write in real time across its ranges
+and across restarts even when `local_utc` steps backward.
 
-Promoting a local database to interval time replays every range's log through
-its recovered end, seeds `R` the same way, and waits until
+Promoting a local database to interval time seeds `R` the same way from every
+range's manifest and recovered log without applying uncommitted entries. When
+`R >> 11` lies within `now().latest` plus configured skew, startup waits until
 `now().earliest > (R >> 11)` before proposing new range entries or admitting
-interval-time reads or writes when `R >> 11` lies within `now().latest` plus
-configured skew. Beyond that skew bound, startup fails closed with a typed
-time-source error. Once promoted, the cluster claims external consistency
-across machines only with a bounded-time provider.
+interval-time reads or writes. Beyond that skew bound, startup fails closed
+with a typed time-source error. Once promoted, the cluster claims external
+consistency across machines only with a bounded-time provider.
 
 ## Logical Clocks
 
@@ -373,8 +388,9 @@ not change consistency mode.
 ## Separate Clocks
 
 Elapsed time uses a monotonic clock. This covers retries, election timers,
-lease durations and close intervals. Transaction timestamps use bounded UTC.
-Mixing the two domains is an error.
+lease durations and close intervals. Transaction timestamps use bounded UTC
+under interval time, or the revision floor in local mode. Mixing the two
+domains is an error.
 
 ## Rationale and Rejected Alternatives
 
@@ -434,7 +450,7 @@ at once.
 | Order within a range | Random proposals across leader changes give strictly increasing entry timestamps in every applied log, including 3,000 commits in one microsecond, which carry into the next microsecond at logical 2,047. A mutant that drops `last + 1` must fail. | Kill the leader between proposal and commit, with a new leader whose clock lags by the full uncertainty. `always("entry timestamps increase")`. | None. |
 | Closed is final | Random admissions at random timestamps against a model of `closed`. A mutant that checks admission at proposal instead of at apply must admit below `closed`. | Partition the leader after it proposes an empty entry. `always("no admission at or below a committed closed")` and `sometimes("late refusal")`. | Elle list-append across ranges finds no G-single or G2 cycle. |
 | Uniqueness | Two coordinators pick one timestamp for overlapping ranges, and at most one is admitted per range. A leader proposing a write while an admission entry is unapplied in its log skips that admission's transaction timestamp, including after a leader change. | `sometimes("duplicate timestamp refused")` under a coordinator clock fault that repeats timestamps. | Elle finds no G0 write cycle. |
-| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip `parse` and `format` for random revisions and logical 0000 and 2047, check that sorting text forms sorts the integers, and decode `revision >> 11` to Unix microseconds. A revision whose top bit is set is refused. Local-mode tests step the wall clock backward during single-range and cross-range operations, restart after log truncation and after pending admissions in the manifest and in the log to verify recovery of `R`, and reject promotion when `R >> 11` exceeds `now().latest` plus skew. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. In local mode, step the host clock backward live and across restarts while running single-range and cross-range reads and writes. | Elle with real-time edges finds no strict-serializability anomaly. |
+| Commit-wait | Boundary tests at `earliest` equal to the instant of `t`, one microsecond past it, and a stale interval. Encoding tests round-trip `parse` and `format` for random revisions and logical 0000 and 2047, check that sorting text forms sorts the integers, and decode `revision >> 11` to Unix microseconds. A revision whose top bit is set is refused. Local-mode tests step the wall clock backward during single-range and cross-range operations, restart after log truncation and after committed or uncommitted pending admissions in the manifest and in the log to verify recovery of `R` without applying uncommitted entries, verify that repeated future snapshot reads cannot ratchet `R` past `max(R, revision(local_utc + skew))`, and reject promotion when `R >> 11` exceeds `now().latest` plus skew. | Skew within the uncertainty bound. `always("ack only after earliest > t")` and `always("read returns only after earliest > s")`. In local mode, step the host clock backward live and across restarts while running single-range and cross-range reads and writes. | Elle with real-time edges finds no strict-serializability anomaly. |
 | No silent mode change | Startup without the provider fails. Losing it at run time fails every bounded-time operation with the typed error. | Kill the provider daemon mid-run. `always("no write acknowledged without a healthy interval")`. | None. |
 
 ## References

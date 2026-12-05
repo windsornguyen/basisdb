@@ -390,10 +390,14 @@ outcome after a configured recovery delay:
    `Compacted` is also a final refusal to a resolver that still holds `T` in
    `pending`, since no participant can have forgotten `T` yet, and remains
    ambiguous to a client.
-   `NotAdmitted` with `closed < t` is not yet an answer. That participant
-   closes `t`, appending an empty entry once its clock has passed `t` under
-   interval time or immediately without waiting on the wall clock in local
-   mode, and answers again. If the admission reaches its log first, it answers
+   `NotAdmitted` with `closed < t` is not yet an answer. Under interval
+   time, that participant closes `t`, appending an empty entry once its clock
+   has passed `t`, and answers again. In local mode it closes `t` immediately,
+   without waiting on the wall clock, only when `t` belongs to a transaction
+   admitted on a participant in the process or when
+   `t <= max(R, revision(local_utc + skew))`. Otherwise it refuses with a typed
+   error and advances neither `closed` nor `R`, so a `Status` call cannot push
+   the process's timestamps into the future. If the admission reaches its log first, it answers
    `Admitted` instead.
 4. With every answer final, the resolver computes the outcome and sends
    `Decide` to every participant.
@@ -501,9 +505,9 @@ execution in timestamp order.
 until `now().earliest > t`, and every later transaction takes a timestamp at or
 above a later `now().latest` ([02-timestamps.md](02-timestamps.md#commit-wait)).
 In local mode, one exclusively locked process raises its monotonic revision
-floor `R` to at least `t` before reporting a commit, and every later read or
-write takes a timestamp at or above `R`
-([02-timestamps.md](02-timestamps.md#local-mode)).
+floor `R` to at least `t` before reporting a commit. Every later current read
+takes a timestamp at or above `R`, and every later write takes one strictly
+above `R` ([02-timestamps.md](02-timestamps.md#local-mode)).
 
 **Progress.** Waits point to lower timestamps only. A transaction blocks
 indefinitely only while one of its participants has no quorum, and then only

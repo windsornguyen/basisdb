@@ -239,6 +239,13 @@ Exit tests:
 - optimizer equivalence;
 - named analytical benchmarks with full configuration.
 
+### Vector Search
+
+Build vector search on SQL and the derived-projection freshness machinery,
+exposing pgvector-compatible SQL and a native RPC API.
+[22-vectors.md](22-vectors.md) sets the levels, conformance checks and recall
+reporting.
+
 ## Phase 10: Planetary Operations
 
 Make placement and failure domains first-class.

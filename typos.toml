@@ -71,6 +71,10 @@ writeable = "writeable"
 [type.rust]
 extend-glob = ["*.rs"]
 
+[type.rust.extend-identifiers]
+# MongoDB's not-in operator in the query proof model
+Nin = "Nin"
+
 [type.markdown]
 extend-glob = ["*.md"]
 
