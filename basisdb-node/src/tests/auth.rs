@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use super::{request_with, test_config, wait_for_runtime_leader};
 use crate::range::Ranges;
@@ -206,11 +207,13 @@ async fn serve(
     let sql = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addrs = (http.local_addr()?, sql.local_addr()?);
     let login = config.auth.sql_login();
+    // One slot per login the test makes, since a closed login may still hold its slot.
+    let slots = Arc::new(Semaphore::new(2));
     let app = kv_app(api.clone());
     let tasks = vec![
         tokio::spawn(async move { drop(driver.await) }),
         tokio::spawn(async move { drop(axum::serve(http, app).await) }),
-        tokio::spawn(async move { drop(basisdb_sql::serve::serve(sql, api, login).await) }),
+        tokio::spawn(async move { drop(basisdb_sql::serve::serve(sql, slots, api, login).await) }),
     ];
     Ok((addrs.0, addrs.1, tasks))
 }

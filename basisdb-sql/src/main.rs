@@ -21,6 +21,7 @@ use basisdb_sql::serve::{Catalog, CatalogError, Login, serve};
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 #[derive(Parser)]
 #[command(name = "bdb-sql", about = "Serve SQL over the Postgres wire protocol")]
@@ -83,7 +84,8 @@ async fn main() -> Result<()> {
     let segments = read_table(&data, None).into_diagnostic()?;
     let listener = TcpListener::bind(listen).await.into_diagnostic()?;
     eprintln!("bdb-sql listening on {listen}");
-    serve(listener, Arc::new(Directory { segments, tables: Memory::new() }), Login::Trust)
-        .await
-        .into_diagnostic()
+    // The segments are read before serving, so only the open-file limit bounds connections.
+    let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+    let db = Arc::new(Directory { segments, tables: Memory::new() });
+    serve(listener, slots, db, Login::Trust).await.into_diagnostic()
 }
