@@ -578,8 +578,6 @@ fn proposal_verdict(node: &RaftNode, term: Term, index: LogIndex) -> ProposalVer
     // Past entries are gone, so only term monotonicity bounds can decide without guessing.
     if term > snapshot_term {
         ProposalVerdict::Superseded
-    } else if snapshot_term == 1 && term == 1 {
-        ProposalVerdict::Committed
     } else {
         ProposalVerdict::Compacted { snapshot_index, snapshot_term }
     }

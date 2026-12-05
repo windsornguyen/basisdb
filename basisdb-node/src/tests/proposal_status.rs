@@ -202,7 +202,7 @@ async fn invariant_proposal_status_handles_pending_compacted_and_validation() ->
         query_proposal_state(new_leader_addr, 1, snap_term + 1, 1).await?
     );
 
-    // Below snapshot_index with term <= snapshot_term (and snapshot_term >= 2) is Compacted.
+    // Below snapshot_index with term <= snapshot_term is Compacted.
     let compacted_req = serde_json::json!({
         "rangeId": "1",
         "term": "1",
