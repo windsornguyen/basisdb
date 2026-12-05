@@ -32,6 +32,11 @@ pub fn all() -> KeyRange {
     (Bound::Included(b"sql/".to_vec()), Bound::Excluded(b"sql0".to_vec()))
 }
 
+/// Every table description, in name order.
+pub(crate) fn descriptors() -> KeyRange {
+    (Bound::Included(DESCRIPTORS.to_vec()), Bound::Excluded(b"sql/c0".to_vec()))
+}
+
 pub fn descriptor(table: &str) -> Vec<u8> {
     [DESCRIPTORS, table.as_bytes()].concat()
 }

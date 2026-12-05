@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! HTTP routes for tables: ingest NDJSON with no schema, and count rows.
+//! HTTP routes for tables: ingest NDJSON with no schema, count rows, and read the catalog.
 //!
 //! An ingest is all or nothing. Every line must be a JSON object, or the
 //! request fails naming the first bad line and nothing is proposed. Like a
@@ -17,6 +17,9 @@ use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use basisdb_columnar::segment::{InvalidLines, Segment};
+use basisdb_sql::catalog::{self, CatalogTable};
+use basisdb_sql::kv::KvError;
+use basisdb_sql::serve::{CatalogError, ServeError};
 use connectrpc::ConnectError;
 use dedalus_raft::LogIndex;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
@@ -50,6 +53,17 @@ pub(crate) struct Ingested {
 #[derive(Serialize)]
 pub(crate) struct Count {
     rows: usize,
+}
+
+/// `GET /v1/tables`: the SQL catalog visible to the connected node.
+pub(crate) async fn list(
+    State(api): State<Arc<KvApi>>,
+) -> Result<Json<Vec<CatalogTable>>, ConnectError> {
+    catalog::list(&*api).await.map(Json).map_err(|error| match error {
+        ServeError::Catalog(CatalogError::Unavailable(message))
+        | ServeError::Kv(KvError::Unavailable(message)) => ConnectError::unavailable(message),
+        error => ConnectError::internal(error.to_string()),
+    })
 }
 
 /// `POST /v1/tables/{name}/ingest`: append the body's lines to the table.

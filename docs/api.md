@@ -842,6 +842,12 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 
 ## Tables
 
+`GET /v1/tables` lists tables in name order with their SQL columns. A `rows`
+table lists its declared columns and a `documents` table has one `data` column
+of type `json`. If a document table and a row table share a name, the catalog
+shows the document table, as SELECT resolves it. The request reads both
+catalogs and requires a node that can serve both reads.
+
 The table routes are plain HTTP on the same `client_port`, with the client token. A table holds
 JSON documents with no schema. [JSON in, SQL out](quickstart.md#json-in-sql-out) shows how to query
 one.

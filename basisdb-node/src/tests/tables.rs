@@ -100,6 +100,39 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     Ok(())
 }
 
+/// The catalog describes what SELECT resolves, including a document table
+/// shadowing a row table with the same name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_catalog_matches_select_name_resolution() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cluster = Cluster::start(dir.path(), 8192).await?;
+    let nodes = [0, 1, 2];
+    let leader = wait_for_cluster_leader(&cluster.runtimes, &nodes).await?;
+    let api = &*cluster.apis[leader];
+    for statement in parse(
+        "CREATE TABLE docs (id bigint PRIMARY KEY); CREATE TABLE ledger (id bigint PRIMARY KEY, label text);",
+    )? {
+        execute(api, &statement).await?;
+    }
+    let client_id = register_session(&cluster, &nodes).await?;
+    let (_, status, body) =
+        deliver(&cluster, &nodes, "POST", &ingest_path(client_id, 1), "{}").await?;
+    assert_eq!(200, status, "{body}");
+
+    let (_, status, body) = deliver(&cluster, &nodes, "GET", "/v1/tables", "").await?;
+    assert_eq!(200, status, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!([
+            {"name": "docs", "kind": "documents", "columns": [{"name": "data", "data_type": "json"}]},
+            {"name": "ledger", "kind": "rows", "columns": [
+                {"name": "id", "data_type": "bigint"}, {"name": "label", "data_type": "text"}
+            ]}
+        ]),
+    );
+    Ok(())
+}
+
 /// The invariant: an ingest applies once per session sequence (§6.3). The
 /// witness is the count after the committed request is sent again with its
 /// sequence, which must replay the first reply and add no rows. The same
