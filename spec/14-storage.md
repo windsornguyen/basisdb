@@ -18,7 +18,7 @@ object storage. Apart from the Raft log, local disk and RAM hold only caches.
 4. **Manifest before truncation.** A replica truncates its log through index
    `i` only after a durable manifest has applied `i`.
 5. **Immutable files.** A file never changes once a manifest names it. A
-   shared object's name is the SHA-256 of its content.
+   shared object's name is the SHA-256 of its stored bytes.
 6. **Reachable files stay.** A file or blob is deleted only when no live
    manifest, snapshot, backup or unapplied log entry can name it.
 7. **Fencing by path.** A replica writes only under a path that names its
@@ -41,7 +41,7 @@ writes rarely may log to object storage with conditional appends instead.
 
 A value larger than the blob threshold, 32 KiB until benchmarks set it, never
 enters the log. The proposer uploads it as a content-addressed blob first,
-and the entry carries its SHA-256 and length.
+and the entry carries its SHA-256, its 16-byte file id and its length.
 
 ## Engines
 
@@ -139,7 +139,7 @@ A stored value starts with a reserved zero byte, then depends on the kind:
   revision (8 bytes, uninverted big-endian) and the version count (unsigned
   LEB128), or nothing for relative metadata. A payload tag and the payload
   follow. The tag selects inline bytes, an encoded document, or a blob pointer
-  of a 32-byte SHA-256 and an unsigned LEB128 length.
+  of a 32-byte SHA-256, a 16-byte file id and an unsigned LEB128 length.
 - A **tombstone** holds nothing after the reserved byte.
 - A **delta** holds the mutation, the width, the operand, and the number of
   writes it folds, an unsigned LEB128 that is 1 for a single delta.
@@ -264,6 +264,8 @@ struct Manifest {
 struct FileRef {
     /// A path under this replica, or a shared object's SHA-256.
     location: Location,
+    /// The random id sealed into the file's header and frames.
+    id: [u8; 16],
     bytes: u64,
     sha256: [u8; 32],
     level: u8,
@@ -295,7 +297,7 @@ child's span, so a split copies no data.
 A snapshot at index `i` is a manifest at applied index `i` whose files are all
 shared objects.
 
-1. The leader publishes its private runs as shared objects by content and
+1. The leader publishes its private runs as shared objects by stored bytes and
    writes a snapshot manifest under the range's `snapshots/` path.
 2. `InstallSnapshot` carries the snapshot manifest's location and SHA-256,
    never file bytes.
@@ -437,6 +439,138 @@ diverge.
   compaction and flushes are always admitted, so a full store can recover.
 - A read or change stream below the watermark fails with `Compacted`.
 
+## Encryption at Rest
+
+Encryption is on by default. An attacker who copies a data directory, a
+backup or an object store bucket learns file sizes, paths and access
+patterns, never contents, and one who changes a byte is detected when it is
+read.
+
+**Keys.** Every immutable file, every log segment and every write of a store
+header or incarnation object has its own fresh 256-bit data key. One cluster
+key-encryption key wraps every data key. Every wrapped data key, frame header
+and segment header carries a key-identifier field. Every key identifier names
+the cluster's key-encryption key today, so another key-encryption key can be
+added later without a format change. Each object's header records the format
+version, the key identifier, its own random 128-bit id and the wrapped data
+key. The cluster's key-encryption key comes from one of three sources:
+
+| Source | Use | Derivation |
+|---|---|---|
+| Key file | The default. `bdb init` writes 32 random bytes with mode `0600`, outside the data and run directories | None |
+| Passphrase | Local and in-process databases, opened like a password-protected file | Argon2id (RFC 9106) with a 16-byte random salt, 19 MiB, two passes and one lane, stored in the store header and in every replica, snapshot and backup manifest header, bounded before open and preserved across rewrites and restores, run once at open |
+| Key service | Clusters whose key-encryption key lives in a key management service | The service wraps and unwraps data keys in its own authenticated format with the same associated data below, and the key never reaches the node |
+
+With any key source, a wrapped data key carries the key identifier, and the
+wrap's associated data is the format version, the key identifier, the object's
+kind, the id of the object that holds it, and any Argon2id parameters in its
+header. With a key file or passphrase,
+every wrapped data key also carries its own random 256-bit salt, and
+HKDF-SHA-256 of the key-encryption key and that salt, with a fixed domain
+label, gives a one-time wrapping key. AES-256-GCM under that key, with a zero
+nonce, wraps the data key with that associated data. A one-time key makes the
+fixed nonce safe and puts no limit on how many keys one key-encryption key
+protects. Each write of the store header or an incarnation object draws a fresh
+data key, wrapped under a fresh salt or by the key service, and seals its
+payload as a single frame under that data key. A wrong key or passphrase
+therefore fails at open, before any data is read, and rewriting a store header
+or incarnation object never reuses a key and nonce. `encryption = "off"` turns
+encryption off explicitly, and a store written under one setting refuses to
+open under another.
+
+**File identity.** Every file, log segment, store header and incarnation object
+gets a random 128-bit id before it is written, stored in its header and sealed
+with the format version and object kind (data file, replica manifest, snapshot
+manifest, backup manifest, incarnation object, store header or log segment)
+into every frame's or record's associated data. A `FileRef` or blob pointer
+records the id of the file it names, and a reader passes the kind and id it
+expects, so a file swapped for another valid file fails authentication. Objects
+that no `FileRef` names also seal their own position: a store header,
+incarnation object and log segment each seal their node's slot, a store header
+or log segment that belongs to one range also seals the range's id, a replica
+manifest seals its range's id, slot, incarnation and sequence, a snapshot
+manifest seals its range's id, index and term, and a backup manifest seals its
+backup id and records the id and SHA-256 of each snapshot manifest it pins.
+Forging one from a data file or moving one to another kind, range, slot or
+position therefore fails authentication, while renaming its directory changes
+nothing it sealed. A shared object's name is the SHA-256 of its encrypted
+bytes, so publishing a private run copies its bytes unchanged, and two writers
+of one object still write identical bytes.
+
+**Frames.** Every object other than a log segment is a sequence of frames, each
+sealed with AES-256-GCM under its data key, and a zero-byte file writes one
+empty final frame. Each frame header carries the key identifier. The nonce is
+the frame's index, which never repeats because a data key seals one object.
+Along with the identity fields listed above, the associated data seals the key
+identifier, the frame's index and whether the frame is the last, so swapping,
+reordering, truncating or substituting across object kinds fails
+authentication. Each frame costs a 16-byte tag, and a read decrypts only the
+frames it needs.
+
+**Log segments.** A log segment grows one record at a time and has its own
+data key, generated fresh and never reused. Each segment header carries the
+format version, the key identifier, the segment's random 128-bit id and its
+wrapped data key. Its records are sealed with a segment-wide counter as the
+nonce and the format version, the log-segment kind, the key identifier, the
+node's slot, the range's id when the log belongs to one range, the segment's id
+and the counter as associated data, so dropping, reordering, splicing or moving
+records across nodes or ranges fails authentication. A log shared by ranges
+records each entry's range id inside the sealed record.
+Initializing a store syncs the first segment's initial record before writing
+and syncing the store header with that segment's id. Every later segment seals
+its predecessor's id and final record count in its first record. Once a new
+oldest segment has at least one synced record, the store header is rewritten
+atomically and synced with its id before older segments are truncated, so
+recovery deletes any leftover segments older than that id and checks an
+unbroken chain from that segment to the newest. Recovery never appends to an
+existing segment: it cuts back only an unsynced torn write at the end of the
+newest segment, discards a newest segment after the oldest if that leaves no
+complete record, syncs the kept prefix of the newest remaining segment, and
+opens a new segment with a new key, so a crash cannot reuse a nonce. Any
+authentication failure in a synced record or a closed segment, or a missing or
+empty oldest retained segment, is corruption, fatal to that replica
+([10-consensus.md](10-consensus.md)).
+
+**Quantum computers.** Data is sealed only with AES-256, which a quantum
+computer weakens at most to the strength of a 128-bit key (Grover's
+algorithm). RSA and elliptic curves fall to Shor's algorithm, so no data or
+data key is ever sealed with them. Asymmetric cryptography appears only where
+a connection crosses machines: node to node, client to node, and node to a
+key service. Every such TLS connection requires the hybrid key exchange
+X25519MLKEM768, so a recorded session stays secret while either the curve or
+the lattice problem behind ML-KEM holds, which also hedges against
+cryptanalytic advances on either alone. Certificates still sign with
+classical algorithms until post-quantum signatures (ML-DSA, FIPS 204) are
+available from certificate authorities, so the hybrid exchange protects
+against recording now and decrypting later, not against an attacker who can
+already break signatures on a live connection.
+
+**Cost.** No operation waits on cryptography for more than a millisecond
+except opening a passphrase store and a key service's wrap or first unwrap of
+a data key:
+
+| Operation | Cost |
+|---|---|
+| Seal or open a 64 KiB frame with AES-256-GCM | about 10 microseconds on a core with AES instructions, faster than the disk |
+| Wrap or unwrap a data key | a few microseconds with a key file or passphrase. With a key service, one round trip per data key to wrap it and one to unwrap it, then cached for as long as the file or segment stays open |
+| X25519MLKEM768 key exchange | about 100 microseconds of computation, and 1,184 bytes more in the client's hello and 1,088 in the server's, once per connection |
+| Argon2id at passphrase open | about 50 milliseconds, once per process |
+
+Argon2id is slow on purpose, so a stolen store resists passphrase guessing,
+and a passphrase store is only as strong as its passphrase.
+
+**Not covered.** An attacker who replaces the whole store, manifest included,
+with an older copy, cuts an open log segment back to an earlier record, or
+drops trailing log segments produces a valid older state. Quorum and
+incarnations fence those instead
+([Machines That Roll Back](#machines-that-roll-back)). Keys in process memory,
+swap, core dumps and diagnostic logs need the host's protection.
+
+**Deferred.** Per-tenant key-encryption keys and tenant erasure are a separate
+design. The key identifier in every wrapped data key, frame header and segment
+header above is the format hook for them, so adding another key-encryption key
+later needs no format change.
+
 ## Rationale and Rejected Alternatives
 
 **An engine with its own write-ahead log.** Two durability points, two
@@ -474,6 +608,20 @@ timestamp before the key breaks scans. Uninverted timestamps make a point
 read seek past every newer version. Variable-width timestamps break byte
 order. A separate intent keyspace costs a second lookup on every read.
 
+**Encryption off by default.** Most deployments would never turn it on,
+and a store cannot be encrypted in place later.
+
+**Unauthenticated encryption such as AES-CTR.** Hides data but lets a changed
+byte decrypt into a different valid-looking value. A checksum detects
+accidents, not an attacker who recomputes it.
+
+**RSA or elliptic curves for data or data keys.** A quantum computer recovers
+the private key and with it every wrapped data key ever stored.
+
+**A pure post-quantum key exchange.** One new assumption guards every
+connection. The hybrid exchange costs a few dozen bytes more than pure ML-KEM
+and needs both assumptions to fail.
+
 ## Tests
 
 | Invariant | Model test | Fault injection | History check |
@@ -493,6 +641,23 @@ order. A separate intent keyspace costs a second lookup on every read.
 
 ## References
 
+- NIST, "Module-Lattice-Based Key-Encapsulation Mechanism Standard",
+  FIPS 203, 2024.
+- NIST, "Transition to Post-Quantum Cryptography Standards", IR 8547, 2024.
+- NIST, "Recommendation for Block Cipher Modes of Operation: Galois/Counter
+  Mode (GCM) and GMAC", SP 800-38D, 2007.
+- H. Krawczyk and P. Eronen, "HMAC-based Extract-and-Expand Key Derivation
+  Function (HKDF)", RFC 5869, 2010.
+- A. Biryukov, D. Dinu, D. Khovratovich and S. Josefsson, "Argon2 Memory-Hard
+  Function for Password Hashing and Proof-of-Work Applications", RFC 9106,
+  2021.
+- D. McGrew and J. Viega, "The Galois/Counter Mode of Operation (GCM)", 2004.
+- K. Kwiatkowski, B. Westerbaan et al., "Post-quantum hybrid ECDHE-MLKEM key
+  agreement for TLS 1.3", IETF draft-ietf-tls-ecdhe-mlkem.
+- NSA, "Immediate Actions to Push Toward Post-Quantum", PP-26-4956, 2026.
+- Cloudflare, "Post-quantum cryptography is still safe", 2026,
+  <https://blog.cloudflare.com/pq-is-still-safe/>.
+- Zetetic, "SQLCipher Design", <https://www.zetetic.net/sqlcipher/design/>.
 - P. O'Neil, E. Cheng, D. Gawlick and E. O'Neil, "The Log-Structured
   Merge-Tree (LSM-Tree)", Acta Informatica 33(4), 1996.
 - L. Lu, T. S. Pillai, A. C. Arpaci-Dusseau and R. H. Arpaci-Dusseau,

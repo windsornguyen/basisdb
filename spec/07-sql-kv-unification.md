@@ -390,9 +390,8 @@ them like any other keys. A tenant that grows or runs hot gets ranges of its
 own. Size splits prefer a nearby tenant boundary. A load split cuts at the
 boundary that isolates the busiest tenant
 ([06-sharding-partitioning.md](06-sharding-partitioning.md)). Placement can
-give those ranges dedicated nodes. A range that holds one tenant seals its
-files under that tenant's key. Erasing a tenant splits it into ranges of its
-own before destroying its key
+give those ranges dedicated nodes. Keeping a tenant's data in ranges of its own is also what
+per-tenant keys will build on, which are deferred
 ([14-storage.md](14-storage.md#encryption-at-rest)).
 
 | Notation | Tuple | Holds |
@@ -544,7 +543,7 @@ most integer primary keys.
 the tenant first in every tenant key. Putting the tenant inside the catalog
 interleaves a tenant's rows with every other tenant's rows. A hot tenant
 cannot get ranges of its own. No range holds one tenant's data alone, so a
-range cannot seal that data under the tenant's key.
+later per-tenant key could not cover a range.
 
 **Enforcing constraints in the SQL dialect alone.** One shared write path keeps
 both the open key-value API and SQL's guarantees. If the SQL dialect enforces
