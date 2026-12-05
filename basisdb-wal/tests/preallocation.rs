@@ -126,3 +126,48 @@ fn invariant_full_wal_reopens() -> anyhow::Result<()> {
     assert_eq!(payloads(&wal)?, accepted);
     Ok(())
 }
+
+/// Invariant: `append_all` writes exactly the bytes and LSNs that one `append` per record would.
+/// Witness: forty records of growing sizes across two segment rotations, each way.
+#[test]
+fn append_all_matches_appending_one_at_a_time() -> anyhow::Result<()> {
+    let payloads: Vec<Vec<u8>> = (0..40_u8).map(|i| vec![i; usize::from(i) * 7]).collect();
+    let options = WalOptions { segment_size: 4096, ..WalOptions::default() };
+    let (one, all) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let mut wal = Wal::open(one.path(), options.clone())?;
+    let singly: Vec<_> = payloads.iter().map(|p| wal.append(kind()?, p)).collect::<Result<_>>()?;
+    wal.sync()?;
+    drop(wal);
+    let mut wal = Wal::open(all.path(), options)?;
+    let batched = wal.append_all(kind()?, &payloads)?;
+    wal.sync()?;
+    drop(wal);
+    assert_eq!(singly, batched);
+    assert!(batched.last().is_some_and(|lsn| lsn.segment_id >= 1));
+    for id in 0..=batched.last().map_or(0, |lsn| lsn.segment_id) {
+        assert_eq!(fs::read(segment(one.path(), id))?, fs::read(segment(all.path(), id))?);
+    }
+    Ok(())
+}
+
+/// Invariant: when `append_all` hits `WalFull` midway, the records staged before the limit
+/// still reach disk and the WAL stays openable with them intact.
+/// Witness: a batch larger than `max_size` fails with `WalFull`, yet a sync and reopen recover
+/// every record that fit before the limit.
+#[test]
+fn invariant_partial_append_all_on_full_wal_reopens() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let options = WalOptions { segment_size: 250, max_size: 400, ..WalOptions::default() };
+    let mut wal = Wal::open(dir.path(), options.clone())?;
+    let batch: Vec<Vec<u8>> = (0..10_u8).map(|value| vec![value; 60]).collect();
+    let result = wal.append_all(kind()?, &batch);
+    assert!(matches!(result, Err(WalError::WalFull { .. })), "{result:?}");
+    wal.sync()?;
+    drop(wal);
+
+    let wal = Wal::open(dir.path(), options)?;
+    let recovered = payloads(&wal)?;
+    assert!(!recovered.is_empty(), "records staged before WalFull reached disk");
+    assert_eq!(recovered, batch[..recovered.len()]);
+    Ok(())
+}
