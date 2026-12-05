@@ -3,23 +3,71 @@
 /* SPDX-License-Identifier: MIT */
 /*===----------------------------------------------------------------------===*/
 
-.range-map { height: clamp(285px, 48dvh, 500px); background: #17181d; }
+.cluster-navigation,
+.cluster-navigation nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cluster-navigation {
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.cluster-navigation button,
+.cluster-navigation select {
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.cluster-navigation button:hover,
+.cluster-navigation button[aria-pressed=true] {
+  background: var(--accent-surface);
+  color: var(--accent);
+}
+.cluster-navigation label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.cluster-navigation select { border-color: var(--line); color: inherit; background: var(--surface); }
+.cluster-panel, .cluster-table {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.cluster-panel .cluster-table { border: 0; border-radius: 0; }
+.cluster-table { overflow-x: auto; }
+.cluster-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 32px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.cluster-panel-header > div { display: grid; gap: 6px; }
+.cluster-panel-header span,
+.cluster-note { color: var(--muted); font-size: 11px; }
+.cluster-panel-header strong { font-size: 15px; font-weight: 550; overflow-wrap: anywhere; }
+.cluster-note { margin: 0; padding: 12px 16px; }
+.range-map { height: clamp(285px, 48dvh, 500px); background: var(--basis-dark-page); }
 .range-map .react-flow { background: transparent; }
 .range-map .react-flow__node {
   width: 152px;
   height: 74px;
   display: grid;
   place-items: center;
-  background: #25252d;
-  color: #eeedf1;
-  border: 1px solid #484556;
+  background: var(--basis-graphite);
+  color: var(--basis-dark-text);
+  border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 13px;
 }
 .range-map .react-flow__handle { opacity: 0; }
-.range-map .range-map-root { background: #302a46; border-color: #77699a; }
-.range-map .range-map-local { border-color: #9b8ec8; }
+.range-map .range-map-root { background: var(--accent-surface); border-color: var(--basis-yellow-deep); }
+.range-map .range-map-local { border-color: var(--basis-blue-light); }
 .range-map-label { display: grid; place-items: center; gap: 4px; }
 .range-map-label svg { color: var(--accent); }
+.range-map-local .range-map-label svg { color: var(--basis-blue-light); }
 .range-map-label span { color: var(--muted); font-size: 11px; }
-.range-map .react-flow__controls-button { background: #272830; color: #eeedf1; border-color: #373740; }
+.range-map .react-flow__controls-button { background: var(--basis-graphite-soft); color: var(--basis-dark-text); border-color: var(--line); }

@@ -1,0 +1,28 @@
+/*===----------------------------------------------------------------------===*/
+/* Copyright (c) 2026 Dedalus Labs, Inc. and its contributors */
+/* SPDX-License-Identifier: MIT */
+/*===----------------------------------------------------------------------===*/
+
+:root {
+  --basis-blue: #1d4f91;
+  --basis-blue-light: #8fb3e8;
+  --basis-blue-deep: #163c6f;
+  --basis-blue-muted: rgba(29, 79, 145, 0.1);
+  --basis-yellow: #f2c230;
+  --basis-yellow-deep: #d9a90f;
+  --basis-yellow-soft: rgba(242, 194, 48, 0.18);
+  --basis-graphite: #24262b;
+  --basis-graphite-soft: #2f3238;
+  --basis-paper: #faf8f1;
+  --basis-page: #fdfcf8;
+  --basis-ink: #1b1d22;
+  --basis-text: #26282d;
+  --basis-gray: #6b6f76;
+  --basis-code: #f2efe4;
+  --basis-border: #e4e0d2;
+  --basis-dark-page: #17181b;
+  --basis-dark-surface: #202227;
+  --basis-dark-text: #f1f1ee;
+  --basis-dark-muted: #a3a6ab;
+  --basis-dark-border: #35383f;
+}

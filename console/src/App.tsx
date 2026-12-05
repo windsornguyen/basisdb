@@ -9,7 +9,6 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
-  Database,
   ExternalLink,
   KeyRound,
   Menu,
@@ -21,6 +20,7 @@ import {
   Table2,
   X,
 } from 'lucide-react'
+import logo from '../../docs/assets/logo.svg'
 import { api } from './api'
 import { DataView } from './DataView'
 import { NodeView } from './NodeView'
@@ -29,7 +29,7 @@ import { RecordPanel } from './RecordPanel'
 import { ErrorState, IconButton } from './ui'
 
 type Location = { view: 'data' | 'query' | 'node'; namespace: string }
-const viewNames = { data: 'Data', query: 'Query', node: 'Node' }
+const viewNames = { data: 'Data', query: 'Query', node: 'Cluster' }
 function location(): Location {
   const params = new URLSearchParams(window.location.hash.slice(1))
   const view = params.get('view')
@@ -86,6 +86,7 @@ export function App() {
 
   return (
     <div className="console">
+      <link rel="icon" type="image/svg+xml" href={logo} />
       <a
         className="skip-link"
         href="#main"
@@ -98,7 +99,7 @@ export function App() {
       </a>
       <header className="topbar">
         <div className="brand">
-          <Database size={20} strokeWidth={1.6} />
+          <img src={logo} width={26} height={26} alt="" />
           <strong>BasisDB</strong>
         </div>
         <div className="breadcrumbs">
@@ -151,7 +152,7 @@ export function App() {
             aria-current={route.view === 'node' ? 'page' : undefined}
           >
             <Server size={16} />
-            Node
+            Cluster
           </a>
         </nav>
         {route.view === 'data' && (

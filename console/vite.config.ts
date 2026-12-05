@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type PluginOption } from 'vite'
 import { fromLocalOrigin } from './src/localOrigin.ts'
@@ -40,6 +41,12 @@ export default defineConfig(({ command, mode }) => {
     server: {
       port: 4173,
       strictPort: true,
+      fs: {
+        allow: [
+          fileURLToPath(new URL('./', import.meta.url)),
+          fileURLToPath(new URL('../docs/assets/', import.meta.url)),
+        ],
+      },
       proxy: {
         '/basisdb.kv.v1.KvService/': { target: backend.origin, changeOrigin: true, headers },
         ...(mode !== 'preview' && {
