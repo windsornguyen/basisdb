@@ -12,10 +12,14 @@
 // follower is sent again to the leader it names.
 //
 // A write whose outcome is unknown, because the node stopped answering or
-// leadership changed before it committed, returns an *OutcomeUnknownError
-// and is never sent again by the client. A write in a session, or a
-// transaction whose compares make it idempotent, is safe for the caller to
-// retry.
+// leadership changed after the proposal entered the log, returns an
+// *OutcomeUnknownError and is never sent again by the client. When
+// OutcomeUnknownError.Pending is non-nil, the proposal reached a leader's Raft
+// log at that (RangeId, Term, Index), and Client.ProposalStatus resolves
+// whether it committed or was superseded. A server-returned unavailable error
+// without ProposalPending happens only for real unavailability where the write
+// never reached a log. A write in a session, or a transaction whose compares
+// make it idempotent, is also safe for the caller to retry.
 package basisdb
 
 import (
@@ -37,8 +41,12 @@ import (
 var ErrNoNodes = errors.New("basisdb: no node URLs configured")
 
 // OutcomeUnknownError is a write that may or may not have committed.
+// When Pending is non-nil, the leader appended the proposal at that log
+// position before failing to finish applying it, so Client.ProposalStatus
+// resolves whether it committed or was superseded.
 type OutcomeUnknownError struct {
-	Err error
+	Pending *kvv1.ProposalPending
+	Err     error
 }
 
 func (e *OutcomeUnknownError) Error() string {
@@ -222,7 +230,11 @@ func call[T any](ctx context.Context, c *Client, key []byte, write bool, fn func
 			return nil, fmt.Errorf("basisdb: %w", err)
 		}
 		if write {
-			return nil, &OutcomeUnknownError{Err: err}
+			pending := ProposalPending(err)
+			if pending != nil {
+				c.follow(id, url, "")
+			}
+			return nil, &OutcomeUnknownError{Pending: pending, Err: err}
 		}
 		c.follow(id, url, "")
 	}
@@ -257,6 +269,44 @@ func notLeader(err error) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ProposalPending returns the typed ProposalPending detail carried by an
+// unavailable write error, or nil when the error carries none.
+func ProposalPending(err error) *kvv1.ProposalPending {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) || connectErr.Code() != connect.CodeUnavailable {
+		return nil
+	}
+	for _, detail := range connectErr.Details() {
+		value, err := detail.Value()
+		if err != nil {
+			continue
+		}
+		if pending, ok := value.(*kvv1.ProposalPending); ok {
+			return pending
+		}
+	}
+	return nil
+}
+
+// Compacted returns the typed Compacted detail carried by a ProposalStatus
+// out_of_range error, or nil when the error carries none.
+func Compacted(err error) *kvv1.Compacted {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) || connectErr.Code() != connect.CodeOutOfRange {
+		return nil
+	}
+	for _, detail := range connectErr.Details() {
+		value, err := detail.Value()
+		if err != nil {
+			continue
+		}
+		if compacted, ok := value.(*kvv1.Compacted); ok {
+			return compacted
+		}
+	}
+	return nil
 }
 
 // storeKey is the key a namespace and key name, as the node stores them.

@@ -16,9 +16,10 @@ use basisdb_proto::generated::basisdb::admin::v1::AdminServiceExt;
 use basisdb_proto::generated::basisdb::kv::v1::{
     CompactRequest, CompactResponse, DeleteRequest, DeleteResponse, GetRequest, GetResponse,
     HeadRequest, HeadResponse, KvService, KvServiceExt, ListNamespacesRequest,
-    ListNamespacesResponse, ListRequest, ListResponse, PutRequest, PutResponse, RangeRequest,
-    RangeResponse, RangeStatus, RegisterSessionRequest, RegisterSessionResponse, StatusRequest,
-    StatusResponse, TxnRequest, TxnResponse, WatchRequest, WatchResponse,
+    ListNamespacesResponse, ListRequest, ListResponse, ProposalStatusRequest,
+    ProposalStatusResponse, PutRequest, PutResponse, RangeRequest, RangeResponse, RangeStatus,
+    RegisterSessionRequest, RegisterSessionResponse, StatusRequest, StatusResponse, TxnRequest,
+    TxnResponse, WatchRequest, WatchResponse,
 };
 use basisdb_storage::Snapshot;
 use connectrpc::{
@@ -387,6 +388,19 @@ impl KvService for KvApi {
         request: ServiceRequest<'_, CompactRequest>,
     ) -> ServiceResult<CompactResponse> {
         Response::ok(self.compact_below(request.to_owned_message()).await?)
+    }
+
+    async fn proposal_status(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, ProposalStatusRequest>,
+    ) -> ServiceResult<ProposalStatusResponse> {
+        if request.term == 0 || request.index == 0 {
+            return Err(ConnectError::invalid_argument("term and index must be positive"));
+        }
+        let range = self.ranges.select(request.range_id)?;
+        let state = range.runtime.proposal_status(request.term, request.index).await?;
+        Response::ok(ProposalStatusResponse { state: state.into(), ..Default::default() })
     }
 }
 

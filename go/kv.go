@@ -95,12 +95,33 @@ func (c *Client) Compact(ctx context.Context, id, revision uint64) (*kvv1.Compac
 	})
 }
 
+// ProposalStatus resolves the Raft fate of a proposal in range id at
+// (term, index), read linearizably under ReadIndex. Passing id 0 selects the
+// first range.
+func (c *Client) ProposalStatus(ctx context.Context, id, term, index uint64) (kvv1.ProposalStatusResponse_State, error) {
+	request := &kvv1.ProposalStatusRequest{RangeId: id, Term: term, Index: index}
+	key, err := c.startOf(ctx, id)
+	if err != nil {
+		return kvv1.ProposalStatusResponse_STATE_UNSPECIFIED, err
+	}
+	response, err := call(ctx, c, key, false, func(kv kvv1connect.KvServiceClient) (*connect.Response[kvv1.ProposalStatusResponse], error) {
+		return kv.ProposalStatus(ctx, connect.NewRequest(request))
+	})
+	if err != nil {
+		return kvv1.ProposalStatusResponse_STATE_UNSPECIFIED, err
+	}
+	return response.GetState(), nil
+}
+
 func (c *Client) startOf(ctx context.Context, id uint64) ([]byte, error) {
 	if _, err := c.rangeOf(ctx, nil); err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if id == 0 && len(c.spans) > 0 {
+		return c.spans[0].start, nil
+	}
 	for _, s := range c.spans {
 		if s.id == id {
 			return s.start, nil

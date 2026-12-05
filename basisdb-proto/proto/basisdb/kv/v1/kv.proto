@@ -64,6 +64,10 @@ service KvService {
   // with OUT_OF_RANGE. The newest version of each key at or below the revision
   // is kept.
   rpc Compact(CompactRequest) returns (CompactResponse);
+
+  // ProposalStatus returns the Raft fate of a proposal identified by its
+  // range, term and log index, read linearizably under ReadIndex.
+  rpc ProposalStatus(ProposalStatusRequest) returns (ProposalStatusResponse);
 }
 
 message RegisterSessionRequest {
@@ -459,3 +463,42 @@ message ValuePatch {
 
 // An existing-object check failed, before the transaction wrote anything.
 message JsonGuardFailed {}
+
+message ProposalStatusRequest {
+  // The range whose log holds the proposal, or 0 for the first.
+  uint64 range_id = 1;
+  uint64 term = 2;
+  uint64 index = 3;
+}
+
+message ProposalStatusResponse {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_PENDING = 1;
+    STATE_COMMITTED = 2;
+    STATE_SUPERSEDED = 3;
+  }
+  State state = 1;
+}
+
+// The error detail of a proposal that reached the leader's Raft log before the
+// call returned unavailable, such as after leadership changed. Resolve its
+// fate with ProposalStatus.
+message ProposalPending {
+  uint64 term = 1;
+  uint64 index = 2;
+  // The range whose log holds the entry.
+  uint64 range_id = 3;
+}
+
+// The error detail of a ProposalStatus call whose index was compacted away
+// before the snapshot point and whose fate cannot be decided from the
+// snapshot's last included term and index alone.
+message Compacted {
+  // The last log index covered by the snapshot.
+  uint64 snapshot_index = 1;
+  // The term of the last log entry covered by the snapshot.
+  uint64 snapshot_term = 2;
+  // The range whose log was compacted.
+  uint64 range_id = 3;
+}

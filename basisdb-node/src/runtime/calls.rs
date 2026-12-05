@@ -6,17 +6,18 @@
 //! Every request async code makes of a range: a send onto the Ready loop, then a wait for its
 //! answer, which becomes a client error when the loop refuses.
 
-use basisdb_proto::generated::basisdb::kv::v1::NotLeader;
+use basisdb_proto::generated::basisdb::kv::v1::proposal_status_response::State as ProposalState;
+use basisdb_proto::generated::basisdb::kv::v1::{Compacted, NotLeader, ProposalPending};
 use connectrpc::{ConnectError, ErrorDetail};
 use dedalus_raft::raft::Message;
 use dedalus_raft::{
-    Command, ConfigChange, ConfigChangeError, LogIndex, Members, NodeId, ProposeError,
+    Command, ConfigChange, ConfigChangeError, LogIndex, Members, NodeId, ProposeError, Term,
     TransferError,
 };
 use tokio::sync::oneshot;
 use tokio::time::{Duration, timeout};
 
-use super::inputs::{Input, Refusal, Reply};
+use super::inputs::{Input, ProposalTicket, ProposalVerdict, Refusal, Reply};
 use super::{RaftRuntime, RuntimeError};
 use crate::command::{KvApplyResult, KvCommand, KvEntry};
 use crate::incarnation::MemberId;
@@ -28,6 +29,10 @@ const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(5);
 const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(20);
 /// The Connect type name of the detail on every not-leader refusal.
 const NOT_LEADER_TYPE: &str = "basisdb.kv.v1.NotLeader";
+/// The Connect type name of the detail on an appended-but-unapplied proposal.
+const PROPOSAL_PENDING_TYPE: &str = "basisdb.kv.v1.ProposalPending";
+/// The Connect type name of the detail on a compacted proposal-status query.
+const COMPACTED_TYPE: &str = "basisdb.kv.v1.Compacted";
 
 impl RaftRuntime {
     pub(crate) fn step(&self, message: Message) -> Result<(), RuntimeError> {
@@ -74,12 +79,47 @@ impl RaftRuntime {
                 command.0.len()
             )));
         }
-        let proposed = |reply| Input::Propose(command, reply);
-        let result = self.call(proposed, PROPOSAL_TIMEOUT, "Raft proposal timed out").await;
+        let ticket = ProposalTicket::new();
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Propose(command, reply, Some(ticket.clone())))
+            .map_err(|error| runtime_error(&error))?;
+        let result = match timeout(PROPOSAL_TIMEOUT, answer).await {
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(refusal))) => Err(self.refused(refusal)),
+            Ok(Err(_)) => Err(match ticket.take_appended().await {
+                Some((term, index)) => self.proposal_pending("Raft runtime failed", term, index),
+                None => runtime_error(&RuntimeError::Failed),
+            }),
+            Err(_) => Err(match ticket.take_appended().await {
+                Some((term, index)) => {
+                    self.proposal_pending("Raft proposal timed out", term, index)
+                }
+                None => ConnectError::unavailable("Raft proposal timed out"),
+            }),
+        };
         if result.is_ok() {
             self.proposals.observe(started.elapsed().as_secs_f64());
         }
         result
+    }
+
+    /// Resolve whether the entry at `(term, index)` committed or was superseded,
+    /// linearizably under `ReadIndex`.
+    pub(crate) async fn proposal_status(
+        &self,
+        term: Term,
+        index: LogIndex,
+    ) -> Result<ProposalState, ConnectError> {
+        let query = |reply| Input::ProposalStatus(term, index, reply);
+        let verdict = self.call(query, PROPOSAL_TIMEOUT, "proposal status timed out").await?;
+        match verdict {
+            ProposalVerdict::Pending => Ok(ProposalState::STATE_PENDING),
+            ProposalVerdict::Committed => Ok(ProposalState::STATE_COMMITTED),
+            ProposalVerdict::Superseded => Ok(ProposalState::STATE_SUPERSEDED),
+            ProposalVerdict::Compacted { snapshot_index, snapshot_term } => {
+                Err(self.compacted(index, snapshot_index, snapshot_term))
+            }
+        }
     }
 
     /// Wait until a read on this leader is linearizable (§6.4): a quorum has confirmed
@@ -138,7 +178,9 @@ impl RaftRuntime {
             Refusal::ConfigChange(error) => config_change_error(&error),
             Refusal::Transfer(error) => transfer_error(&error),
             Refusal::Superseded => ConnectError::aborted("Raft proposal was superseded"),
-            Refusal::LeadershipChanged => ConnectError::unavailable("leadership changed; retry"),
+            Refusal::LeadershipChanged { term, index } => {
+                self.proposal_pending("leadership changed; retry", term, index)
+            }
             Refusal::Applied(error) => error,
         }
     }
@@ -169,6 +211,34 @@ impl RaftRuntime {
         let mut error_detail = ErrorDetail::from_message(NOT_LEADER_TYPE, &detail);
         error_detail.debug = serde_json::to_value(&detail).ok();
         ConnectError::failed_precondition(message).with_detail(error_detail)
+    }
+
+    fn proposal_pending(&self, message: &str, term: Term, index: LogIndex) -> ConnectError {
+        let detail =
+            ProposalPending { term, index, range_id: self.shared.range.0, ..Default::default() };
+        let mut error_detail = ErrorDetail::from_message(PROPOSAL_PENDING_TYPE, &detail);
+        error_detail.debug = serde_json::to_value(&detail).ok();
+        ConnectError::unavailable(message).with_detail(error_detail)
+    }
+
+    fn compacted(
+        &self,
+        index: LogIndex,
+        snapshot_index: LogIndex,
+        snapshot_term: Term,
+    ) -> ConnectError {
+        let detail = Compacted {
+            snapshot_index,
+            snapshot_term,
+            range_id: self.shared.range.0,
+            ..Default::default()
+        };
+        let mut error_detail = ErrorDetail::from_message(COMPACTED_TYPE, &detail);
+        error_detail.debug = serde_json::to_value(&detail).ok();
+        ConnectError::out_of_range(format!(
+            "log entry at index {index} was compacted; the snapshot covers through index {snapshot_index} at term {snapshot_term}"
+        ))
+        .with_detail(error_detail)
     }
 }
 

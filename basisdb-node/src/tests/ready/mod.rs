@@ -369,7 +369,7 @@ impl Cluster {
         let command = Command(command);
         let (reply, _answer) = tokio::sync::oneshot::channel();
         if let Some(replica) = self.replicas[slot].as_mut() {
-            replica.ready.input(Input::Propose(command, reply));
+            replica.ready.input(Input::Propose(command, reply, None));
         }
         self.turn(slot)
     }

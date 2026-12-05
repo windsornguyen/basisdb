@@ -28,7 +28,9 @@ from knobs import draw_nodes
 from kv import (
     ADMIN,
     TRANSIENT_CODES,
+    Compacted,
     MissingKey,
+    ProposalPending,
     Refused,
     Replica,
     Unavailable,
@@ -75,6 +77,14 @@ class AcknowledgedWrite(NamedTuple):
     key: str
     body: str
     writer: int
+
+
+class PendingWrite(NamedTuple):
+    key: str
+    body: str
+    range_id: int
+    term: int
+    index: int
 
 
 class AbandonedSession(NamedTuple):
@@ -209,6 +219,7 @@ class Workload(
         self.lock = Lock()
         self.keys = count()
         self.acknowledged: deque[AcknowledgedWrite] = deque(maxlen=256)
+        self.pending_writes: deque[PendingWrite] = deque(maxlen=256)
         self.last_reconfigure = 0.0
         self.abandoned: deque[AbandonedSession] = deque()
         self.tables = Tables()
@@ -230,13 +241,108 @@ class Workload(
             key = f"generated/{next(self.keys)}"
         first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
         try:
-            acknowledged = write(leader(first_replica, REGISTERS), key, value)
+            replica = leader(first_replica, REGISTERS)
+            client_id = rpc(replica.url, "RegisterSession", SESSION_RANGE)["clientId"]
+            body = base64.b64encode(str(value).encode()).decode()
+            try:
+                rpc(
+                    replica.url,
+                    "Put",
+                    {
+                        "clientId": client_id,
+                        "sequence": "1",
+                        "namespace": NAMESPACE,
+                        "key": key,
+                        "body": body,
+                        "ifNoneMatch": True,
+                    },
+                )
+            except ProposalPending as pending:
+                with self.lock:
+                    self.pending_writes.append(
+                        PendingWrite(key, body, pending.range_id, pending.term, pending.index)
+                    )
+                return
+            acknowledged = AcknowledgedWrite(key, body, replica.node_id)
         except Unavailable:
             # An ambiguous write may land. The key is never reused.
             return
         with self.lock:
             self.acknowledged.append(acknowledged)
         properties.reachable("A Put is acknowledged")
+
+    @hegel.rule(weight=2)
+    def resolve_pending(self, case: hegel.TestCase) -> None:
+        """Resolve a ProposalPending write via ProposalStatus and assert that
+        SUPERSEDED is never visible and COMMITTED is always visible."""
+        with self.lock:
+            pending_list = list(self.pending_writes)
+        if not pending_list:
+            return
+        pending = case.draw(generators.sampled_from(pending_list))
+        first_replica = case.draw(generators.integers(0, len(replicas()) - 1))
+        try:
+            replica = leader(first_replica, REGISTERS)
+            response = rpc(
+                replica.url,
+                "ProposalStatus",
+                {
+                    "rangeId": str(pending.range_id),
+                    "term": str(pending.term),
+                    "index": str(pending.index),
+                },
+            )
+            state = response.get("state", "")
+            if state == "STATE_PENDING":
+                return
+            actual = read(leader(first_replica, REGISTERS), pending.key)
+        except Compacted as compacted_err:
+            with self.lock:
+                if pending in self.pending_writes:
+                    self.pending_writes.remove(pending)
+            properties.reachable(
+                "A ProposalPending write was compacted before resolution",
+                {
+                    "key": pending.key,
+                    "range_id": pending.range_id,
+                    "term": pending.term,
+                    "index": pending.index,
+                    "snapshot_index": compacted_err.snapshot_index,
+                    "snapshot_term": compacted_err.snapshot_term,
+                },
+            )
+            return
+        except Unavailable:
+            return
+        details = {
+            "key": pending.key,
+            "expected": pending.body,
+            "actual": actual,
+            "range_id": pending.range_id,
+            "term": pending.term,
+            "index": pending.index,
+            "state": state,
+        }
+        if state == "STATE_COMMITTED":
+            properties.always(
+                actual == pending.body,
+                "A committed ProposalPending write is visible",
+                details,
+            )
+            properties.reachable("A ProposalPending write resolves as committed", details)
+        elif state == "STATE_SUPERSEDED":
+            properties.always(
+                actual is None,
+                "A superseded ProposalPending write is not visible",
+                details,
+            )
+            properties.reachable("A ProposalPending write resolves as superseded", details)
+        else:
+            properties.unreachable("ProposalStatus returns an unexpected state", details)
+            return
+        with self.lock:
+            if pending in self.pending_writes:
+                self.pending_writes.remove(pending)
 
     @hegel.rule(weight=2)
     def ingest_documents(self, case: hegel.TestCase) -> None:

@@ -17,7 +17,7 @@ use dedalus_raft::raft::{Effects, EntryPayload, Message, Persistent};
 use dedalus_raft::{Command, Configuration, LogIndex, NodeId, RaftNode, SnapshotMeta, Term};
 
 use super::RuntimeError;
-use super::inputs::{Input, Received, Refusal, Reply};
+use super::inputs::{Input, ProposalTicket, ProposalVerdict, Received, Refusal, Reply};
 use crate::command::KvState;
 use crate::store::{Record, Staged};
 
@@ -33,6 +33,8 @@ pub(crate) struct Status {
     pub(crate) commit: LogIndex,
     pub(crate) applied: LogIndex,
     pub(crate) last_index: LogIndex,
+    pub(crate) snapshot_index: LogIndex,
+    pub(crate) snapshot_term: Term,
     pub(crate) configuration: Configuration,
 }
 
@@ -45,7 +47,9 @@ impl Status {
             _ => "follower",
         };
         let (leader, term, commit) = (node.leader(), node.term(), node.commit_index());
-        let (applied, last_index) = (node.last_applied(), node.persistent().log.last_index());
+        let log = &node.persistent().log;
+        let (applied, last_index) = (node.last_applied(), log.last_index());
+        let (snapshot_index, snapshot_term) = (log.snapshot_index(), log.snapshot_term());
         Self {
             leader,
             role,
@@ -53,6 +57,8 @@ impl Status {
             commit,
             applied,
             last_index,
+            snapshot_index,
+            snapshot_term,
             configuration: node.configuration(),
         }
     }
@@ -101,11 +107,48 @@ struct Outbox {
     snapshots: Vec<NodeId>,
 }
 
+enum ReadWaiter {
+    Barrier(Reply<()>),
+    ProposalStatus { term: Term, index: LogIndex, reply: Reply<ProposalVerdict> },
+}
+
+impl ReadWaiter {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Barrier(reply) => reply.is_closed(),
+            Self::ProposalStatus { reply, .. } => reply.is_closed(),
+        }
+    }
+
+    fn complete(&mut self, node: &RaftNode) {
+        match self {
+            Self::Barrier(reply) => {
+                let _ = std::mem::replace(reply, closed()).send(Ok(()));
+            }
+            Self::ProposalStatus { term, index, reply } => {
+                let verdict = proposal_verdict(node, *term, *index);
+                let _ = std::mem::replace(reply, closed()).send(Ok(verdict));
+            }
+        }
+    }
+
+    fn refuse(&mut self, leader: Option<NodeId>) {
+        match self {
+            Self::Barrier(reply) => {
+                let _ = std::mem::replace(reply, closed()).send(Err(Refusal::NotLeader(leader)));
+            }
+            Self::ProposalStatus { reply, .. } => {
+                let _ = std::mem::replace(reply, closed()).send(Err(Refusal::NotLeader(leader)));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Waiting {
-    proposals: Vec<(Command, Reply<crate::command::KvApplyResult>)>,
-    reads: Vec<Reply<()>>,
-    rounds: Vec<(dedalus_raft::ReadIndex, Reply<()>)>,
+    proposals: Vec<(Command, Reply<crate::command::KvApplyResult>, Option<ProposalTicket>)>,
+    reads: Vec<ReadWaiter>,
+    rounds: Vec<(dedalus_raft::ReadIndex, ReadWaiter)>,
     commits: Vec<(LogIndex, Reply<LogIndex>)>,
     transfers: Vec<Reply<Option<NodeId>>>,
     catch_ups: Vec<(NodeId, LogIndex, Reply<()>)>,
@@ -207,11 +250,16 @@ impl<I: Io> Ready<I> {
     /// Step one input. Effects join the outboxes, and requests join the waiters.
     pub(crate) fn input(&mut self, input: Input) {
         match input {
-            Input::Propose(command, reply) => self.waiting.proposals.push((command, reply)),
+            Input::Propose(command, reply, ticket) => {
+                self.waiting.proposals.push((command, reply, ticket));
+            }
             Input::Message(message) => self.step(message),
             Input::Install(received) => self.install(received),
             Input::SnapshotReport(to, outcome) => self.node.report_snapshot(to, outcome),
-            Input::ReadIndex(reply) => self.waiting.reads.push(reply),
+            Input::ReadIndex(reply) => self.waiting.reads.push(ReadWaiter::Barrier(reply)),
+            Input::ProposalStatus(term, index, reply) => {
+                self.waiting.reads.push(ReadWaiter::ProposalStatus { term, index, reply });
+            }
             Input::Configure(change, reply) => self.configure(&change, reply),
             Input::Transfer(target, reply) => self.transfer(target, reply),
             Input::CaughtUp(learner, reply) => {
@@ -338,18 +386,35 @@ impl<I: Io> Ready<I> {
         if self.waiting.proposals.is_empty() {
             return;
         }
-        let (commands, replies): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.waiting.proposals).into_iter().unzip();
+        let mut commands = Vec::new();
+        let mut replies = Vec::new();
+        for (command, reply, ticket) in std::mem::take(&mut self.waiting.proposals) {
+            if ticket.as_ref().is_some_and(|ticket| !ticket.claim()) {
+                continue;
+            }
+            commands.push(command);
+            replies.push((reply, ticket));
+        }
+        if commands.is_empty() {
+            return;
+        }
         let was_leader = self.node.is_leader();
         match self.node.propose_batch(commands) {
             Ok((first, effects)) => {
                 let term = self.node.term();
-                self.waits
-                    .extend((first..).zip(replies).map(|(index, reply)| (index, term, reply)));
+                for (index, (reply, ticket)) in (first..).zip(replies) {
+                    if let Some(ticket) = ticket {
+                        ticket.record_appended(term, index);
+                    }
+                    self.waits.push((index, term, reply));
+                }
                 self.route(effects, was_leader);
             }
             Err(error) => {
-                for reply in replies {
+                for (reply, ticket) in replies {
+                    if let Some(ticket) = ticket {
+                        ticket.record_refused();
+                    }
                     let _ = reply.send(Err(Refusal::Propose(error.clone())));
                 }
             }
@@ -423,20 +488,20 @@ impl<I: Io> Ready<I> {
     }
 
     fn start_reads(&mut self) {
-        for reply in std::mem::take(&mut self.waiting.reads) {
+        for mut waiter in std::mem::take(&mut self.waiting.reads) {
             match self.node.request_read_index() {
                 Ok((read, effects)) => {
                     self.route(effects, true);
-                    self.waiting.rounds.push((read, reply));
+                    self.waiting.rounds.push((read, waiter));
                 }
                 // A round in flight began before this read, and a new leader waits for its no-op
                 // (§6.4 step 1). Either way the read starts a round of its own on a later turn.
                 Err(
                     dedalus_raft::ReadIndexError::ReadInProgress { .. }
                     | dedalus_raft::ReadIndexError::CurrentTermNotCommitted,
-                ) => self.waiting.reads.push(reply),
+                ) => self.waiting.reads.push(waiter),
                 Err(dedalus_raft::ReadIndexError::NotLeader { leader_hint }) => {
-                    let _ = reply.send(Err(Refusal::NotLeader(leader_hint)));
+                    waiter.refuse(leader_hint);
                 }
             }
         }
@@ -448,9 +513,20 @@ impl<I: Io> Ready<I> {
         let leader = node.leader();
         let refused = !node.is_leader();
         let waiting = &mut self.waiting;
-        waiting.reads.retain(|reply| !reply.is_closed());
-        waiting.rounds.retain_mut(|(read, reply)| {
-            settle(reply, refused, leader, node.read_index_ready(*read).then_some(()))
+        waiting.reads.retain(|waiter| !waiter.is_closed());
+        waiting.rounds.retain_mut(|(read, waiter)| {
+            if waiter.is_closed() {
+                return false;
+            }
+            if node.read_index_ready(*read) {
+                waiter.complete(node);
+                return false;
+            }
+            if refused {
+                waiter.refuse(leader);
+                return false;
+            }
+            true
         });
         waiting.commits.retain_mut(|(index, reply)| {
             settle(reply, refused, leader, (node.commit_index() >= *index).then_some(*index))
@@ -467,6 +543,43 @@ impl<I: Io> Ready<I> {
                 matched.is_some_and(|m| m >= *commit).then_some(()),
             )
         });
+    }
+}
+
+/// Decide a proposal's fate from the leader's confirmed state after `ReadIndex`.
+fn proposal_verdict(node: &RaftNode, term: Term, index: LogIndex) -> ProposalVerdict {
+    let commit = node.commit_index();
+    let log = &node.persistent().log;
+    let leader_term = node.term();
+    if index > commit {
+        // Under ReadIndex the leader has committed an entry of its own term, so every future
+        // committed entry past commit has term at least leader_term.
+        if term < leader_term {
+            return ProposalVerdict::Superseded;
+        }
+        return ProposalVerdict::Pending;
+    }
+    let snapshot_index = log.snapshot_index();
+    let snapshot_term = log.snapshot_term();
+    if index > snapshot_index {
+        return if log.term_at(index) == term {
+            ProposalVerdict::Committed
+        } else {
+            ProposalVerdict::Superseded
+        };
+    }
+    if index == snapshot_index {
+        return if snapshot_term == term {
+            ProposalVerdict::Committed
+        } else {
+            ProposalVerdict::Superseded
+        };
+    }
+    // Past entries are gone, so only term monotonicity bounds can decide without guessing.
+    if term > snapshot_term {
+        ProposalVerdict::Superseded
+    } else {
+        ProposalVerdict::Compacted { snapshot_index, snapshot_term }
     }
 }
 
