@@ -35,6 +35,8 @@ pub enum SqlError {
     InvalidName(String),
     #[error("Column {column} is of type {expected} but the expression is of type {found}.")]
     DatatypeMismatch { column: String, expected: LType, found: LType },
+    #[error("The statement nests too deeply: one path into it holds more than {limit} tokens.")]
+    TooDeep { limit: usize },
 }
 
 impl SqlError {
@@ -51,6 +53,7 @@ impl SqlError {
             Self::DuplicateColumn(_) => "42701",
             Self::InvalidTableDefinition(_) => "42P16",
             Self::InvalidName(_) => "42602",
+            Self::TooDeep { .. } => "54001",
         }
     }
 }
