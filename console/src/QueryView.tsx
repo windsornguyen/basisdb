@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Clipboard, Database, Play } from 'lucide-react'
+import { listTables } from './api'
+import { TableCatalog } from './TableCatalog'
 import { sqlPath, type SqlReply, type SqlResult } from './sql'
 import { ErrorState } from './ui'
 import './query.css'
@@ -26,6 +28,10 @@ async function runSql(sql: string) {
 
 export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) => void }) {
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const [tableName, setTableName] = useState('')
+  const catalog = useQuery({ queryKey: ['tables'], queryFn: ({ signal }) => listTables(signal) })
+  const selected = catalog.data?.find((table) => table.name === tableName)
   const client = useQueryClient()
   const run = useMutation({
     mutationFn: runSql,
@@ -44,6 +50,15 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
       "Draft a query for BasisDB's PostgreSQL dialect for me to review and run.",
       'Ask me which table or document fields to use if that information is missing.',
       `[BasisDB SQL guide](${sqlDocs})`,
+      ...(selected
+        ? [
+            '',
+            `Selected table ${JSON.stringify(selected.name)}`,
+            ...selected.columns.map(
+              ({ name, data_type }) => `- ${JSON.stringify(name)} (${data_type})`,
+            ),
+          ]
+        : []),
     ].join('\n')
     try {
       await navigator.clipboard.writeText(
@@ -57,93 +72,114 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
 
   return (
     <div className="query-view">
-      <form
-        className="query-editor"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (canRun) run.mutate(sql)
+      <TableCatalog
+        catalog={catalog}
+        selected={selected}
+        hasDraft={Boolean(sql.trim())}
+        disabled={run.isPending}
+        onSelect={(table) => {
+          setTableName(table.name)
+          setCopy('idle')
         }}
-      >
-        <div className="query-toolbar">
-          <label htmlFor="sql-draft">SQL</label>
-          <span className="query-dialect">PostgreSQL dialect</span>
-          <button type="button" className="button query-copy" onClick={() => void copyForAgent()}>
-            {copy === 'copied' ? <Check size={14} /> : <Clipboard size={14} />}
-            {copy === 'copied' ? 'Copied for agent' : 'Copy for agent'}
-          </button>
-          <button
-            className="button primary"
-            type="submit"
-            disabled={!canRun}
-            aria-keyshortcuts="Control+Enter Meta+Enter"
-          >
-            <Play size={14} />
-            Run
-            <kbd aria-hidden="true">{shortcut} Enter</kbd>
-          </button>
-        </div>
-        {copy === 'failed' && <ErrorState error={new Error('Clipboard unavailable')} />}
-        <div className="query-input">
-          <textarea
-            id="sql-draft"
-            className="mono"
-            placeholder="SELECT * FROM events LIMIT 10;"
-            value={sql}
-            readOnly={run.isPending}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            onChange={(event) => {
-              setSql(event.target.value)
-              setCopy('idle')
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault()
-                event.currentTarget.form?.requestSubmit()
-              }
-            }}
-          />
-        </div>
-      </form>
+        onDraft={(table) => {
+          const identifier = '"' + table.name.replaceAll('"', '""') + '"'
+          setSql(`SELECT *
+FROM ${identifier}
+LIMIT 20;`)
+          editor.current?.focus()
+          setCopy('idle')
+        }}
+      />
+      <div className="query-workbench">
+        <form
+          className="query-editor"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (canRun) run.mutate(sql)
+          }}
+        >
+          <div className="query-toolbar">
+            <label htmlFor="sql-draft">SQL</label>
+            <span className="query-dialect">PostgreSQL dialect</span>
+            <button type="button" className="button query-copy" onClick={() => void copyForAgent()}>
+              {copy === 'copied' ? <Check size={14} /> : <Clipboard size={14} />}
+              {copy === 'copied' ? 'Copied for agent' : 'Copy for agent'}
+            </button>
+            <button
+              className="button primary"
+              type="submit"
+              disabled={!canRun}
+              aria-keyshortcuts="Control+Enter Meta+Enter"
+            >
+              <Play size={14} />
+              Run
+              <kbd aria-hidden="true">{shortcut} Enter</kbd>
+            </button>
+          </div>
+          {copy === 'failed' && <ErrorState error={new Error('Clipboard unavailable')} />}
+          <div className="query-input">
+            <textarea
+              id="sql-draft"
+              ref={editor}
+              className="mono"
+              placeholder="Write a query or draft a SELECT from Tables."
+              value={sql}
+              readOnly={run.isPending}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoComplete="off"
+              onChange={(event) => {
+                setSql(event.target.value)
+                setCopy('idle')
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault()
+                  event.currentTarget.form?.requestSubmit()
+                }
+              }}
+            />
+          </div>
+        </form>
 
-      <section
-        className="query-results"
-        aria-labelledby="query-results-title"
-        aria-busy={run.isPending}
-      >
-        <div className="query-results-heading">
-          <h2 id="query-results-title">Results</h2>
-          {run.data && run.variables !== sql && <span>Previous run</span>}
-        </div>
-        {!enabled ? (
-          <div className="query-empty">
-            <Database size={20} strokeWidth={1.5} />
-            <p>
-              {preview
-                ? 'Connect a live node to run SQL.'
-                : 'The console needs a local SQL listener.'}
-            </p>
-            <a href={sqlDocs} target="_blank" rel="noreferrer">
-              SQL setup guide
-            </a>
-            {import.meta.env.DEV && <code>BASISDB_SQL_PORT=5433 npm run dev</code>}
+        <section
+          className="query-results"
+          aria-labelledby="query-results-title"
+          aria-busy={run.isPending}
+        >
+          <div className="query-results-heading">
+            <h2 id="query-results-title">Results</h2>
+            {run.data && run.variables !== sql && <span>Previous run</span>}
           </div>
-        ) : run.isPending ? (
-          <div className="query-empty" role="status">
-            Running query…
-          </div>
-        ) : run.isError ? (
-          <ErrorState error={run.error} />
-        ) : run.data ? (
-          run.data.map((result, index) => <Result key={index} result={result} />)
-        ) : (
-          <div className="query-empty">
-            <Database size={20} strokeWidth={1.5} />
-            <p>Run a query to see results here.</p>
-          </div>
-        )}
-      </section>
+          {!enabled ? (
+            <div className="query-empty">
+              <Database size={20} strokeWidth={1.5} />
+              <p>
+                {preview
+                  ? 'Connect a live node to run SQL.'
+                  : 'The console needs a local SQL listener.'}
+              </p>
+              <a href={sqlDocs} target="_blank" rel="noreferrer">
+                SQL setup guide
+              </a>
+              {import.meta.env.DEV && <code>BASISDB_SQL_PORT=5433 npm run dev</code>}
+            </div>
+          ) : run.isPending ? (
+            <div className="query-empty" role="status">
+              Running query…
+            </div>
+          ) : run.isError ? (
+            <ErrorState error={run.error} />
+          ) : run.data ? (
+            run.data.map((result, index) => <Result key={index} result={result} />)
+          ) : (
+            <div className="query-empty">
+              <Database size={20} strokeWidth={1.5} />
+              <p>Run a query to see results here.</p>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   )
 }
