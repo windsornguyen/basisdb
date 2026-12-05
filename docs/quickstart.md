@@ -432,8 +432,9 @@ Invalid or incomplete TLS configuration fails startup without using plaintext.
 Without `[tls]`, the HTTP listeners retain their plaintext behavior.
 
 Certificates and trust bundles load at startup; restart nodes to replace them.
-This setting covers the HTTP client and peer ports. The optional Postgres wire
-listener has separate transport requirements and is not covered by this setting.
+This setting covers the HTTP client and peer ports. The Postgres wire listener
+does not support TLS, so a node with `[tls]` refuses to start if it also sets
+`sql_port`.
 
 The Go client accepts a configured `http.Client` through `NewWithHTTPClient`.
 Set its transport's `tls.Config.RootCAs` and `tls.Config.Certificates` to verify
