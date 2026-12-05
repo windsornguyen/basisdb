@@ -1,0 +1,2 @@
+engine,mode,connections,batch_size,run,transactions,rows,seconds,transactions_per_s,rows_per_s,cpu_user_s,cpu_sys_s,cpu_us_per_transaction,hardware_threads,restarts,p50_ms,p99_ms,p999_ms,max_ms,disk_writes,disk_mb,disk_ms_per_write,checkpoints,checkpoint_p50_ms,checkpoint_max_ms
+sqlite,immediate,16,100,1,145252,14525200,30.000,4841.73,484173.33,10.037,5.362,106.02,8,0,0.206,0.244,0.319,29748.627,483896,6667.8,0.042,34,8.40,18.54

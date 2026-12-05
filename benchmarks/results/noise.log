@@ -1,0 +1,537 @@
+04:00:42 start w3 run=1 turso connections=1 |  04:00:42 up 22 min,  1 user,  load average: 4.27, 5.97, 3.68
+04:01:18 end   w3 run=1 turso connections=1 |  04:01:18 up 23 min,  1 user,  load average: 3.12, 5.50, 3.60
+04:01:21 start w3 run=1 turso-wal connections=1 |  04:01:21 up 23 min,  1 user,  load average: 2.87, 5.41, 3.58
+04:01:54 end   w3 run=1 turso-wal connections=1 |  04:01:54 up 24 min,  1 user,  load average: 2.34, 5.03, 3.51
+04:01:57 start w3 run=1 sqlite connections=1 |  04:01:57 up 24 min,  1 user,  load average: 2.15, 4.95, 3.50
+04:02:31 end   w3 run=1 sqlite connections=1 |  04:02:31 up 24 min,  1 user,  load average: 1.77, 4.54, 3.41
+04:02:34 start w3 run=1 postgres connections=1 |  04:02:34 up 24 min,  1 user,  load average: 1.77, 4.54, 3.41
+04:03:09 end   w3 run=1 postgres connections=1 |  04:03:09 up 25 min,  1 user,  load average: 1.56, 4.18, 3.33
+04:03:12 start w3 run=1 basisdb nodes=1 connections=1 |  04:03:12 up 25 min,  1 user,  load average: 1.44, 4.11, 3.31
+04:03:46 end   w3 run=1 basisdb nodes=1 connections=1 |  04:03:46 up 26 min,  1 user,  load average: 1.41, 3.84, 3.25
+04:03:49 start w3 run=1 basisdb nodes=3 connections=1 |  04:03:49 up 26 min,  1 user,  load average: 1.29, 3.78, 3.23
+04:04:22 end   w3 run=1 basisdb nodes=3 connections=1 |  04:04:22 up 26 min,  1 user,  load average: 1.68, 3.60, 3.19
+04:04:25 start w3 run=1 etcd nodes=1 connections=1 |  04:04:25 up 26 min,  1 user,  load average: 1.68, 3.60, 3.19
+04:04:59 end   w3 run=1 etcd nodes=1 connections=1 |  04:04:59 up 27 min,  1 user,  load average: 2.00, 3.46, 3.16
+04:05:02 start w3 run=1 etcd nodes=3 connections=1 |  04:05:02 up 27 min,  1 user,  load average: 1.84, 3.40, 3.14
+04:05:37 end   w3 run=1 etcd nodes=3 connections=1 |  04:05:37 up 27 min,  1 user,  load average: 2.56, 3.42, 3.16
+04:05:40 start w3 run=1 turso connections=2 |  04:05:40 up 27 min,  1 user,  load average: 2.56, 3.42, 3.16
+04:06:19 end   w3 run=1 turso connections=2 |  04:06:19 up 28 min,  1 user,  load average: 2.68, 3.34, 3.14
+04:06:22 start w3 run=1 turso-wal connections=2 |  04:06:22 up 28 min,  1 user,  load average: 2.46, 3.29, 3.13
+04:06:55 end   w3 run=1 turso-wal connections=2 |  04:06:55 up 29 min,  1 user,  load average: 2.16, 3.13, 3.08
+04:06:58 start w3 run=1 sqlite connections=2 |  04:06:58 up 29 min,  1 user,  load average: 1.99, 3.08, 3.06
+04:07:32 end   w3 run=1 sqlite connections=2 |  04:07:32 up 29 min,  1 user,  load average: 1.59, 2.86, 2.99
+04:07:35 start w3 run=1 postgres connections=2 |  04:07:35 up 29 min,  1 user,  load average: 1.59, 2.86, 2.99
+04:08:09 end   w3 run=1 postgres connections=2 |  04:08:09 up 30 min,  1 user,  load average: 2.06, 2.85, 2.98
+04:08:12 start w3 run=1 basisdb nodes=1 connections=2 |  04:08:12 up 30 min,  1 user,  load average: 1.89, 2.80, 2.96
+04:08:46 end   w3 run=1 basisdb nodes=1 connections=2 |  04:08:46 up 31 min,  1 user,  load average: 1.75, 2.68, 2.92
+04:08:49 start w3 run=1 basisdb nodes=3 connections=2 |  04:08:49 up 31 min,  1 user,  load average: 1.61, 2.63, 2.90
+04:09:26 end   w3 run=1 basisdb nodes=3 connections=2 |  04:09:26 up 31 min,  1 user,  load average: 2.87, 2.84, 2.96
+04:09:29 start w3 run=1 etcd nodes=1 connections=2 |  04:09:29 up 31 min,  1 user,  load average: 2.64, 2.80, 2.95
+04:10:03 end   w3 run=1 etcd nodes=1 connections=2 |  04:10:03 up 32 min,  1 user,  load average: 2.94, 2.85, 2.96
+04:10:06 start w3 run=1 etcd nodes=3 connections=2 |  04:10:06 up 32 min,  1 user,  load average: 2.71, 2.81, 2.94
+04:10:40 end   w3 run=1 etcd nodes=3 connections=2 |  04:10:40 up 32 min,  1 user,  load average: 4.75, 3.31, 3.11
+04:10:43 start w3 run=1 turso connections=4 |  04:10:43 up 32 min,  1 user,  load average: 4.37, 3.26, 3.09
+04:11:26 end   w3 run=1 turso connections=4 |  04:11:26 up 33 min,  1 user,  load average: 4.25, 3.38, 3.14
+04:11:29 start w3 run=1 turso-wal connections=4 |  04:11:29 up 33 min,  1 user,  load average: 3.91, 3.32, 3.13
+04:12:03 end   w3 run=1 turso-wal connections=4 |  04:12:03 up 34 min,  1 user,  load average: 4.02, 3.42, 3.17
+04:12:06 start w3 run=1 sqlite connections=4 |  04:12:06 up 34 min,  1 user,  load average: 4.02, 3.42, 3.17
+04:12:39 end   w3 run=1 sqlite connections=4 |  04:12:39 up 34 min,  1 user,  load average: 2.81, 3.18, 3.09
+04:12:42 start w3 run=1 postgres connections=4 |  04:12:42 up 34 min,  1 user,  load average: 2.59, 3.13, 3.08
+04:13:17 end   w3 run=1 postgres connections=4 |  04:13:17 up 35 min,  1 user,  load average: 3.38, 3.28, 3.13
+04:13:20 start w3 run=1 basisdb nodes=1 connections=4 |  04:13:20 up 35 min,  1 user,  load average: 3.38, 3.28, 3.13
+04:13:56 end   w3 run=1 basisdb nodes=1 connections=4 |  04:13:56 up 36 min,  1 user,  load average: 3.41, 3.29, 3.14
+04:13:59 start w3 run=1 basisdb nodes=3 connections=4 |  04:13:59 up 36 min,  1 user,  load average: 3.14, 3.23, 3.12
+04:14:35 end   w3 run=1 basisdb nodes=3 connections=4 |  04:14:35 up 36 min,  1 user,  load average: 4.12, 3.47, 3.21
+04:14:38 start w3 run=1 etcd nodes=1 connections=4 |  04:14:38 up 36 min,  1 user,  load average: 3.79, 3.42, 3.19
+04:15:13 end   w3 run=1 etcd nodes=1 connections=4 |  04:15:13 up 37 min,  1 user,  load average: 4.45, 3.64, 3.27
+04:15:16 start w3 run=1 etcd nodes=3 connections=4 |  04:15:16 up 37 min,  1 user,  load average: 4.45, 3.64, 3.27
+04:15:50 end   w3 run=1 etcd nodes=3 connections=4 |  04:15:50 up 38 min,  1 user,  load average: 6.41, 4.16, 3.46
+04:15:53 start w3 run=1 turso connections=8 |  04:15:53 up 38 min,  1 user,  load average: 5.89, 4.10, 3.44
+04:16:39 end   w3 run=1 turso connections=8 |  04:16:39 up 38 min,  1 user,  load average: 6.17, 4.47, 3.60
+04:16:42 start w3 run=1 turso-wal connections=8 |  04:16:42 up 38 min,  1 user,  load average: 5.68, 4.40, 3.58
+04:17:15 end   w3 run=1 turso-wal connections=8 |  04:17:15 up 39 min,  1 user,  load average: 6.60, 4.75, 3.73
+04:17:18 start w3 run=1 sqlite connections=8 |  04:17:18 up 39 min,  1 user,  load average: 6.07, 4.67, 3.71
+04:17:52 end   w3 run=1 sqlite connections=8 |  04:17:52 up 40 min,  1 user,  load average: 3.99, 4.31, 3.62
+04:17:55 start w3 run=1 postgres connections=8 |  04:17:55 up 40 min,  1 user,  load average: 3.99, 4.31, 3.62
+04:18:30 end   w3 run=1 postgres connections=8 |  04:18:30 up 40 min,  1 user,  load average: 7.68, 5.19, 3.94
+04:18:33 start w3 run=1 basisdb nodes=1 connections=8 |  04:18:33 up 40 min,  1 user,  load average: 7.07, 5.10, 3.92
+04:19:08 end   w3 run=1 basisdb nodes=1 connections=8 |  04:19:08 up 41 min,  1 user,  load average: 4.73, 4.75, 3.85
+04:19:11 start w3 run=1 basisdb nodes=3 connections=8 |  04:19:11 up 41 min,  1 user,  load average: 4.73, 4.75, 3.85
+04:19:49 end   w3 run=1 basisdb nodes=3 connections=8 |  04:19:49 up 42 min,  1 user,  load average: 7.54, 5.50, 4.14
+04:19:52 start w3 run=1 etcd nodes=1 connections=8 |  04:19:52 up 42 min,  1 user,  load average: 6.93, 5.41, 4.12
+04:20:26 end   w3 run=1 etcd nodes=1 connections=8 |  04:20:26 up 42 min,  1 user,  load average: 5.12, 5.14, 4.07
+04:20:29 start w3 run=1 etcd nodes=3 connections=8 |  04:20:29 up 42 min,  1 user,  load average: 5.12, 5.14, 4.07
+04:21:03 end   w3 run=1 etcd nodes=3 connections=8 |  04:21:03 up 43 min,  1 user,  load average: 8.11, 5.85, 4.35
+04:21:06 start w3 run=1 turso connections=16 |  04:21:06 up 43 min,  1 user,  load average: 7.46, 5.75, 4.33
+04:21:50 end   w3 run=1 turso connections=16 |  04:21:50 up 44 min,  1 user,  load average: 7.75, 6.15, 4.53
+04:21:53 start w3 run=1 turso-wal connections=16 |  04:21:53 up 44 min,  1 user,  load average: 7.13, 6.04, 4.50
+04:22:27 end   w3 run=1 turso-wal connections=16 |  04:22:27 up 44 min,  1 user,  load average: 10.69, 7.05, 4.90
+04:22:30 start w3 run=1 sqlite connections=16 |  04:22:30 up 44 min,  1 user,  load average: 10.69, 7.05, 4.90
+04:23:05 end   w3 run=1 sqlite connections=16 |  04:23:05 up 45 min,  1 user,  load average: 6.47, 6.40, 4.76
+04:23:08 start w3 run=1 postgres connections=16 |  04:23:08 up 45 min,  1 user,  load average: 5.96, 6.29, 4.73
+04:23:43 end   w3 run=1 postgres connections=16 |  04:23:43 up 45 min,  1 user,  load average: 11.73, 7.75, 5.28
+04:23:46 start w3 run=1 basisdb nodes=1 connections=16 |  04:23:46 up 46 min,  1 user,  load average: 11.73, 7.75, 5.28
+04:24:21 end   w3 run=1 basisdb nodes=1 connections=16 |  04:24:21 up 46 min,  1 user,  load average: 8.90, 7.50, 5.29
+04:24:24 start w3 run=1 basisdb nodes=3 connections=16 |  04:24:24 up 46 min,  1 user,  load average: 8.19, 7.38, 5.26
+04:25:01 end   w3 run=1 basisdb nodes=3 connections=16 |  04:25:01 up 47 min,  1 user,  load average: 6.87, 7.16, 5.27
+04:25:04 start w3 run=1 etcd nodes=1 connections=16 |  04:25:04 up 47 min,  1 user,  load average: 6.32, 7.04, 5.24
+04:25:38 end   w3 run=1 etcd nodes=1 connections=16 |  04:25:38 up 47 min,  1 user,  load average: 5.25, 6.69, 5.19
+04:25:41 start w3 run=1 etcd nodes=3 connections=16 |  04:25:41 up 47 min,  1 user,  load average: 5.25, 6.69, 5.19
+04:26:15 end   w3 run=1 etcd nodes=3 connections=16 |  04:26:15 up 48 min,  1 user,  load average: 7.63, 7.11, 5.38
+04:26:18 start w3 run=1 turso connections=32 |  04:26:18 up 48 min,  1 user,  load average: 7.02, 6.99, 5.35
+04:27:08 end   w3 run=1 turso connections=32 |  04:27:08 up 49 min,  1 user,  load average: 8.66, 7.67, 5.68
+04:27:11 start w3 run=1 turso-wal connections=32 |  04:27:11 up 49 min,  1 user,  load average: 8.66, 7.67, 5.68
+04:27:46 end   w3 run=1 turso-wal connections=32 |  04:27:46 up 50 min,  1 user,  load average: 18.73, 10.30, 6.64
+04:27:49 start w3 run=1 sqlite connections=32 |  04:27:49 up 50 min,  1 user,  load average: 17.23, 10.13, 6.60
+04:28:23 end   w3 run=1 sqlite connections=32 |  04:28:23 up 50 min,  1 user,  load average: 10.26, 9.17, 6.41
+04:28:26 start w3 run=1 postgres connections=32 |  04:28:26 up 50 min,  1 user,  load average: 10.26, 9.17, 6.41
+04:29:01 end   w3 run=1 postgres connections=32 |  04:29:01 up 51 min,  1 user,  load average: 20.11, 11.64, 7.33
+04:29:04 start w3 run=1 basisdb nodes=1 connections=32 |  04:29:04 up 51 min,  1 user,  load average: 18.50, 11.45, 7.29
+04:29:39 end   w3 run=1 basisdb nodes=1 connections=32 |  04:29:39 up 51 min,  1 user,  load average: 10.93, 10.34, 7.07
+04:29:42 start w3 run=1 basisdb nodes=3 connections=32 |  04:29:42 up 51 min,  1 user,  load average: 10.05, 10.17, 7.04
+04:30:19 end   w3 run=1 basisdb nodes=3 connections=32 |  04:30:19 up 52 min,  1 user,  load average: 9.84, 10.16, 7.16
+04:30:22 start w3 run=1 etcd nodes=1 connections=32 |  04:30:22 up 52 min,  1 user,  load average: 9.05, 10.00, 7.12
+04:30:57 end   w3 run=1 etcd nodes=1 connections=32 |  04:30:57 up 53 min,  1 user,  load average: 6.75, 9.34, 7.00
+04:31:00 start w3 run=1 etcd nodes=3 connections=32 |  04:31:00 up 53 min,  1 user,  load average: 6.75, 9.34, 7.00
+04:31:34 end   w3 run=1 etcd nodes=3 connections=32 |  04:31:34 up 53 min,  1 user,  load average: 9.65, 9.75, 7.23
+04:31:37 start w3 run=1 turso connections=64 |  04:31:37 up 53 min,  1 user,  load average: 8.87, 9.59, 7.19
+04:32:28 end   w3 run=1 turso connections=64 |  04:32:28 up 54 min,  1 user,  load average: 5.71, 8.67, 7.00
+04:32:31 start w3 run=1 turso-wal connections=64 |  04:32:31 up 54 min,  1 user,  load average: 5.71, 8.67, 7.00
+04:33:09 end   w3 run=1 turso-wal connections=64 |  04:33:09 up 55 min,  1 user,  load average: 29.29, 14.26, 8.95
+04:33:12 start w3 run=1 sqlite connections=64 |  04:33:12 up 55 min,  1 user,  load average: 26.94, 14.02, 8.90
+04:33:46 end   w3 run=1 sqlite connections=64 |  04:33:46 up 56 min,  1 user,  load average: 16.92, 12.82, 8.66
+04:33:49 start w3 run=1 postgres connections=64 |  04:33:49 up 56 min,  1 user,  load average: 15.57, 12.61, 8.62
+04:34:24 end   w3 run=1 postgres connections=64 |  04:34:24 up 56 min,  1 user,  load average: 33.58, 17.39, 10.36
+04:34:27 start w3 run=1 basisdb nodes=1 connections=64 |  04:34:27 up 56 min,  1 user,  load average: 30.89, 17.10, 10.31
+04:35:02 end   w3 run=1 basisdb nodes=1 connections=64 |  04:35:02 up 57 min,  1 user,  load average: 18.97, 15.64, 10.07
+04:35:05 start w3 run=1 basisdb nodes=3 connections=64 |  04:35:05 up 57 min,  1 user,  load average: 18.97, 15.64, 10.07
+04:35:42 end   w3 run=1 basisdb nodes=3 connections=64 |  04:35:42 up 57 min,  1 user,  load average: 12.41, 14.40, 9.89
+04:35:45 start w3 run=1 etcd nodes=1 connections=64 |  04:35:45 up 57 min,  1 user,  load average: 12.41, 14.40, 9.89
+04:36:20 end   w3 run=1 etcd nodes=1 connections=64 |  04:36:20 up 58 min,  1 user,  load average: 8.78, 13.25, 9.67
+04:36:23 start w3 run=1 etcd nodes=3 connections=64 |  04:36:23 up 58 min,  1 user,  load average: 8.07, 13.03, 9.62
+04:36:57 end   w3 run=1 etcd nodes=3 connections=64 |  04:36:57 up 59 min,  1 user,  load average: 8.66, 12.67, 9.62
+04:37:00 start w3 run=2 turso connections=64 |  04:37:00 up 59 min,  1 user,  load average: 8.66, 12.67, 9.62
+04:37:52 end   w3 run=2 turso connections=64 |  04:37:52 up  1:00,  1 user,  load average: 11.28, 13.11, 9.97
+04:37:55 start w3 run=2 turso-wal connections=64 |  04:37:55 up  1:00,  1 user,  load average: 11.28, 13.11, 9.97
+04:38:32 end   w3 run=2 turso-wal connections=64 |  04:38:32 up  1:00,  1 user,  load average: 32.01, 18.45, 11.91
+04:38:35 start w3 run=2 sqlite connections=64 |  04:38:35 up  1:00,  1 user,  load average: 32.01, 18.45, 11.91
+04:39:10 end   w3 run=2 sqlite connections=64 |  04:39:10 up  1:01,  1 user,  load average: 18.48, 16.56, 11.52
+04:39:13 start w3 run=2 postgres connections=64 |  04:39:13 up  1:01,  1 user,  load average: 17.00, 16.29, 11.46
+04:39:48 end   w3 run=2 postgres connections=64 |  04:39:48 up  1:02,  1 user,  load average: 33.43, 20.74, 13.14
+04:39:51 start w3 run=2 basisdb nodes=1 connections=64 |  04:39:51 up  1:02,  1 user,  load average: 33.43, 20.74, 13.14
+04:40:26 end   w3 run=2 basisdb nodes=1 connections=64 |  04:40:26 up  1:02,  1 user,  load average: 19.96, 18.79, 12.77
+04:40:29 start w3 run=2 basisdb nodes=3 connections=64 |  04:40:29 up  1:02,  1 user,  load average: 18.36, 18.48, 12.70
+04:41:06 end   w3 run=2 basisdb nodes=3 connections=64 |  04:41:06 up  1:03,  1 user,  load average: 13.42, 17.28, 12.52
+04:41:09 start w3 run=2 etcd nodes=1 connections=64 |  04:41:09 up  1:03,  1 user,  load average: 12.34, 16.99, 12.45
+04:41:43 end   w3 run=2 etcd nodes=1 connections=64 |  04:41:43 up  1:03,  1 user,  load average: 9.23, 15.71, 12.19
+04:41:46 start w3 run=2 etcd nodes=3 connections=64 |  04:41:46 up  1:04,  1 user,  load average: 9.23, 15.71, 12.19
+04:42:22 end   w3 run=2 etcd nodes=3 connections=64 |  04:42:22 up  1:04,  1 user,  load average: 8.56, 14.76, 12.02
+04:42:25 start w3 run=2 turso connections=32 |  04:42:25 up  1:04,  1 user,  load average: 8.56, 14.76, 12.02
+04:43:16 end   w3 run=2 turso connections=32 |  04:43:16 up  1:05,  1 user,  load average: 9.43, 14.17, 11.97
+04:43:19 start w3 run=2 turso-wal connections=32 |  04:43:19 up  1:05,  1 user,  load average: 8.67, 13.93, 11.90
+04:43:53 end   w3 run=2 turso-wal connections=32 |  04:43:53 up  1:06,  1 user,  load average: 18.86, 15.90, 12.64
+04:43:56 start w3 run=2 sqlite connections=32 |  04:43:56 up  1:06,  1 user,  load average: 18.86, 15.90, 12.64
+04:44:31 end   w3 run=2 sqlite connections=32 |  04:44:31 up  1:06,  1 user,  load average: 11.22, 14.32, 12.22
+04:44:34 start w3 run=2 postgres connections=32 |  04:44:34 up  1:06,  1 user,  load average: 10.32, 14.08, 12.16
+04:45:09 end   w3 run=2 postgres connections=32 |  04:45:09 up  1:07,  1 user,  load average: 24.13, 17.12, 13.25
+04:45:12 start w3 run=2 basisdb nodes=1 connections=32 |  04:45:12 up  1:07,  1 user,  load average: 22.20, 16.83, 13.18
+04:45:47 end   w3 run=2 basisdb nodes=1 connections=32 |  04:45:47 up  1:08,  1 user,  load average: 14.66, 15.50, 12.85
+04:45:50 start w3 run=2 basisdb nodes=3 connections=32 |  04:45:50 up  1:08,  1 user,  load average: 13.48, 15.24, 12.78
+04:46:27 end   w3 run=2 basisdb nodes=3 connections=32 |  04:46:27 up  1:08,  1 user,  load average: 9.46, 13.97, 12.45
+04:46:30 start w3 run=2 etcd nodes=1 connections=32 |  04:46:30 up  1:08,  1 user,  load average: 9.46, 13.97, 12.45
+04:47:04 end   w3 run=2 etcd nodes=1 connections=32 |  04:47:04 up  1:09,  1 user,  load average: 6.63, 12.79, 12.11
+04:47:07 start w3 run=2 etcd nodes=3 connections=32 |  04:47:07 up  1:09,  1 user,  load average: 6.10, 12.57, 12.05
+04:47:42 end   w3 run=2 etcd nodes=3 connections=32 |  04:47:42 up  1:09,  1 user,  load average: 7.21, 12.22, 11.94
+04:47:45 start w3 run=2 turso connections=16 |  04:47:45 up  1:09,  1 user,  load average: 6.71, 12.03, 11.89
+04:48:29 end   w3 run=2 turso connections=16 |  04:48:29 up  1:10,  1 user,  load average: 6.50, 11.32, 11.66
+04:48:32 start w3 run=2 turso-wal connections=16 |  04:48:32 up  1:10,  1 user,  load average: 5.98, 11.13, 11.59
+04:49:06 end   w3 run=2 turso-wal connections=16 |  04:49:06 up  1:11,  1 user,  load average: 9.72, 11.55, 11.72
+04:49:09 start w3 run=2 sqlite connections=16 |  04:49:09 up  1:11,  1 user,  load average: 8.94, 11.36, 11.66
+04:49:42 end   w3 run=2 sqlite connections=16 |  04:49:42 up  1:11,  1 user,  load average: 5.68, 10.27, 11.28
+04:49:45 start w3 run=2 postgres connections=16 |  04:49:45 up  1:12,  1 user,  load average: 5.68, 10.27, 11.28
+04:50:20 end   w3 run=2 postgres connections=16 |  04:50:20 up  1:12,  1 user,  load average: 13.78, 11.78, 11.75
+04:50:23 start w3 run=2 basisdb nodes=1 connections=16 |  04:50:23 up  1:12,  1 user,  load average: 12.68, 11.58, 11.68
+04:50:58 end   w3 run=2 basisdb nodes=1 connections=16 |  04:50:58 up  1:13,  1 user,  load average: 7.81, 10.50, 11.32
+04:51:01 start w3 run=2 basisdb nodes=3 connections=16 |  04:51:01 up  1:13,  1 user,  load average: 7.81, 10.50, 11.32
+04:51:38 end   w3 run=2 basisdb nodes=3 connections=16 |  04:51:38 up  1:13,  1 user,  load average: 8.58, 10.39, 11.24
+04:51:41 start w3 run=2 etcd nodes=1 connections=16 |  04:51:41 up  1:13,  1 user,  load average: 8.58, 10.39, 11.24
+04:52:16 end   w3 run=2 etcd nodes=1 connections=16 |  04:52:16 up  1:14,  1 user,  load average: 5.84, 9.49, 10.91
+04:52:19 start w3 run=2 etcd nodes=3 connections=16 |  04:52:19 up  1:14,  1 user,  load average: 5.37, 9.33, 10.85
+04:52:55 end   w3 run=2 etcd nodes=3 connections=16 |  04:52:55 up  1:15,  1 user,  load average: 7.85, 9.51, 10.85
+04:52:58 start w3 run=2 turso connections=8 |  04:52:58 up  1:15,  1 user,  load average: 7.22, 9.35, 10.79
+04:53:43 end   w3 run=2 turso connections=8 |  04:53:43 up  1:15,  1 user,  load average: 5.87, 8.74, 10.52
+04:53:46 start w3 run=2 turso-wal connections=8 |  04:53:46 up  1:16,  1 user,  load average: 5.87, 8.74, 10.52
+04:54:19 end   w3 run=2 turso-wal connections=8 |  04:54:19 up  1:16,  1 user,  load average: 6.83, 8.66, 10.43
+04:54:22 start w3 run=2 sqlite connections=8 |  04:54:22 up  1:16,  1 user,  load average: 6.28, 8.52, 10.37
+04:54:56 end   w3 run=2 sqlite connections=8 |  04:54:56 up  1:17,  1 user,  load average: 4.27, 7.81, 10.08
+04:54:59 start w3 run=2 postgres connections=8 |  04:54:59 up  1:17,  1 user,  load average: 3.93, 7.68, 10.02
+04:55:34 end   w3 run=2 postgres connections=8 |  04:55:34 up  1:17,  1 user,  load average: 6.10, 7.83, 9.98
+04:55:37 start w3 run=2 basisdb nodes=1 connections=8 |  04:55:37 up  1:17,  1 user,  load average: 5.61, 7.69, 9.93
+04:56:12 end   w3 run=2 basisdb nodes=1 connections=8 |  04:56:12 up  1:18,  1 user,  load average: 4.27, 7.13, 9.65
+04:56:15 start w3 run=2 basisdb nodes=3 connections=8 |  04:56:15 up  1:18,  1 user,  load average: 4.27, 7.13, 9.65
+04:56:49 end   w3 run=2 basisdb nodes=3 connections=8 |  04:56:49 up  1:19,  1 user,  load average: 5.18, 7.02, 9.52
+04:56:52 start w3 run=2 etcd nodes=1 connections=8 |  04:56:52 up  1:19,  1 user,  load average: 4.77, 6.90, 9.47
+04:57:27 end   w3 run=2 etcd nodes=1 connections=8 |  04:57:27 up  1:19,  1 user,  load average: 4.60, 6.67, 9.31
+04:57:30 start w3 run=2 etcd nodes=3 connections=8 |  04:57:30 up  1:19,  1 user,  load average: 4.23, 6.56, 9.26
+04:58:04 end   w3 run=2 etcd nodes=3 connections=8 |  04:58:04 up  1:20,  1 user,  load average: 6.07, 6.78, 9.24
+04:58:07 start w3 run=2 turso connections=4 |  04:58:07 up  1:20,  1 user,  load average: 5.58, 6.67, 9.19
+04:58:50 end   w3 run=2 turso connections=4 |  04:58:50 up  1:21,  1 user,  load average: 4.70, 6.32, 8.97
+04:58:53 start w3 run=2 turso-wal connections=4 |  04:58:53 up  1:21,  1 user,  load average: 4.33, 6.22, 8.92
+04:59:26 end   w3 run=2 turso-wal connections=4 |  04:59:26 up  1:21,  1 user,  load average: 4.12, 5.99, 8.75
+04:59:29 start w3 run=2 sqlite connections=4 |  04:59:29 up  1:21,  1 user,  load average: 3.79, 5.89, 8.71
+05:00:03 end   w3 run=2 sqlite connections=4 |  05:00:03 up  1:22,  1 user,  load average: 2.75, 5.39, 8.44
+05:00:06 start w3 run=2 postgres connections=4 |  05:00:06 up  1:22,  1 user,  load average: 2.75, 5.39, 8.44
+05:00:41 end   w3 run=2 postgres connections=4 |  05:00:41 up  1:22,  1 user,  load average: 4.28, 5.48, 8.35
+05:00:44 start w3 run=2 basisdb nodes=1 connections=4 |  05:00:44 up  1:22,  1 user,  load average: 3.93, 5.39, 8.30
+05:01:19 end   w3 run=2 basisdb nodes=1 connections=4 |  05:01:19 up  1:23,  1 user,  load average: 2.79, 4.95, 8.05
+05:01:22 start w3 run=2 basisdb nodes=3 connections=4 |  05:01:22 up  1:23,  1 user,  load average: 2.57, 4.86, 8.00
+05:01:59 end   w3 run=2 basisdb nodes=3 connections=4 |  05:01:59 up  1:24,  1 user,  load average: 3.59, 4.85, 7.88
+05:02:02 start w3 run=2 etcd nodes=1 connections=4 |  05:02:02 up  1:24,  1 user,  load average: 3.30, 4.77, 7.84
+05:02:36 end   w3 run=2 etcd nodes=1 connections=4 |  05:02:36 up  1:24,  1 user,  load average: 3.78, 4.73, 7.73
+05:02:39 start w3 run=2 etcd nodes=3 connections=4 |  05:02:39 up  1:24,  1 user,  load average: 3.48, 4.65, 7.69
+05:03:13 end   w3 run=2 etcd nodes=3 connections=4 |  05:03:13 up  1:25,  1 user,  load average: 6.05, 5.17, 7.75
+05:03:16 start w3 run=2 turso connections=2 |  05:03:16 up  1:25,  1 user,  load average: 6.05, 5.17, 7.75
+05:03:57 end   w3 run=2 turso connections=2 |  05:03:57 up  1:26,  1 user,  load average: 4.20, 4.81, 7.50
+05:04:00 start w3 run=2 turso-wal connections=2 |  05:04:00 up  1:26,  1 user,  load average: 4.20, 4.81, 7.50
+05:04:34 end   w3 run=2 turso-wal connections=2 |  05:04:34 up  1:26,  1 user,  load average: 3.22, 4.50, 7.30
+05:04:37 start w3 run=2 sqlite connections=2 |  05:04:37 up  1:26,  1 user,  load average: 2.97, 4.42, 7.26
+05:05:11 end   w3 run=2 sqlite connections=2 |  05:05:11 up  1:27,  1 user,  load average: 2.33, 4.13, 7.07
+05:05:14 start w3 run=2 postgres connections=2 |  05:05:14 up  1:27,  1 user,  load average: 2.14, 4.06, 7.03
+05:05:49 end   w3 run=2 postgres connections=2 |  05:05:49 up  1:28,  1 user,  load average: 2.64, 3.97, 6.89
+05:05:52 start w3 run=2 basisdb nodes=1 connections=2 |  05:05:52 up  1:28,  1 user,  load average: 2.64, 3.97, 6.89
+05:06:26 end   w3 run=2 basisdb nodes=1 connections=2 |  05:06:26 up  1:28,  1 user,  load average: 2.05, 3.67, 6.68
+05:06:29 start w3 run=2 basisdb nodes=3 connections=2 |  05:06:29 up  1:28,  1 user,  load average: 1.88, 3.61, 6.64
+05:07:03 end   w3 run=2 basisdb nodes=3 connections=2 |  05:07:03 up  1:29,  1 user,  load average: 2.87, 3.66, 6.55
+05:07:06 start w3 run=2 etcd nodes=1 connections=2 |  05:07:06 up  1:29,  1 user,  load average: 2.87, 3.66, 6.55
+05:07:40 end   w3 run=2 etcd nodes=1 connections=2 |  05:07:40 up  1:29,  1 user,  load average: 3.29, 3.67, 6.44
+05:07:43 start w3 run=2 etcd nodes=3 connections=2 |  05:07:43 up  1:29,  1 user,  load average: 3.02, 3.60, 6.40
+05:08:17 end   w3 run=2 etcd nodes=3 connections=2 |  05:08:17 up  1:30,  1 user,  load average: 4.93, 4.05, 6.45
+05:08:20 start w3 run=2 turso connections=1 |  05:08:20 up  1:30,  1 user,  load average: 4.93, 4.05, 6.45
+05:08:56 end   w3 run=2 turso connections=1 |  05:08:56 up  1:31,  1 user,  load average: 3.43, 3.78, 6.27
+05:08:59 start w3 run=2 turso-wal connections=1 |  05:08:59 up  1:31,  1 user,  load average: 3.16, 3.71, 6.24
+05:09:32 end   w3 run=2 turso-wal connections=1 |  05:09:32 up  1:31,  1 user,  load average: 2.32, 3.44, 6.05
+05:09:35 start w3 run=2 sqlite connections=1 |  05:09:35 up  1:31,  1 user,  load average: 2.32, 3.44, 6.05
+05:10:09 end   w3 run=2 sqlite connections=1 |  05:10:09 up  1:32,  1 user,  load average: 1.87, 3.20, 5.87
+05:10:12 start w3 run=2 postgres connections=1 |  05:10:12 up  1:32,  1 user,  load average: 1.87, 3.20, 5.87
+05:10:46 end   w3 run=2 postgres connections=1 |  05:10:46 up  1:33,  1 user,  load average: 1.63, 2.99, 5.70
+05:10:49 start w3 run=2 basisdb nodes=1 connections=1 |  05:10:49 up  1:33,  1 user,  load average: 1.50, 2.94, 5.67
+05:11:23 end   w3 run=2 basisdb nodes=1 connections=1 |  05:11:23 up  1:33,  1 user,  load average: 1.50, 2.79, 5.52
+05:11:26 start w3 run=2 basisdb nodes=3 connections=1 |  05:11:26 up  1:33,  1 user,  load average: 1.50, 2.79, 5.52
+05:12:00 end   w3 run=2 basisdb nodes=3 connections=1 |  05:12:00 up  1:34,  1 user,  load average: 2.04, 2.79, 5.42
+05:12:03 start w3 run=2 etcd nodes=1 connections=1 |  05:12:03 up  1:34,  1 user,  load average: 1.88, 2.74, 5.39
+05:12:37 end   w3 run=2 etcd nodes=1 connections=1 |  05:12:37 up  1:34,  1 user,  load average: 1.77, 2.64, 5.27
+05:12:40 start w3 run=2 etcd nodes=3 connections=1 |  05:12:40 up  1:34,  1 user,  load average: 1.63, 2.59, 5.24
+05:13:15 end   w3 run=2 etcd nodes=3 connections=1 |  05:13:15 up  1:35,  1 user,  load average: 2.51, 2.72, 5.18
+05:13:18 start w3 run=3 turso connections=1 |  05:13:18 up  1:35,  1 user,  load average: 2.31, 2.67, 5.15
+05:13:55 end   w3 run=3 turso connections=1 |  05:13:55 up  1:36,  1 user,  load average: 2.01, 2.56, 5.02
+05:13:58 start w3 run=3 turso-wal connections=1 |  05:13:58 up  1:36,  1 user,  load average: 1.85, 2.52, 5.00
+05:14:31 end   w3 run=3 turso-wal connections=1 |  05:14:31 up  1:36,  1 user,  load average: 1.72, 2.42, 4.88
+05:14:34 start w3 run=3 sqlite connections=1 |  05:14:34 up  1:36,  1 user,  load average: 1.58, 2.38, 4.86
+05:15:07 end   w3 run=3 sqlite connections=1 |  05:15:07 up  1:37,  1 user,  load average: 1.42, 2.26, 4.72
+05:15:10 start w3 run=3 postgres connections=1 |  05:15:10 up  1:37,  1 user,  load average: 1.42, 2.26, 4.72
+05:15:45 end   w3 run=3 postgres connections=1 |  05:15:45 up  1:37,  1 user,  load average: 1.44, 2.16, 4.60
+05:15:48 start w3 run=3 basisdb nodes=1 connections=1 |  05:15:48 up  1:38,  1 user,  load average: 1.32, 2.13, 4.58
+05:16:22 end   w3 run=3 basisdb nodes=1 connections=1 |  05:16:22 up  1:38,  1 user,  load average: 1.37, 2.07, 4.48
+05:16:25 start w3 run=3 basisdb nodes=3 connections=1 |  05:16:25 up  1:38,  1 user,  load average: 1.26, 2.03, 4.45
+05:16:58 end   w3 run=3 basisdb nodes=3 connections=1 |  05:16:59 up  1:39,  1 user,  load average: 1.61, 2.04, 4.37
+05:17:02 start w3 run=3 etcd nodes=1 connections=1 |  05:17:02 up  1:39,  1 user,  load average: 1.61, 2.04, 4.37
+05:17:35 end   w3 run=3 etcd nodes=1 connections=1 |  05:17:35 up  1:39,  1 user,  load average: 2.03, 2.09, 4.29
+05:17:38 start w3 run=3 etcd nodes=3 connections=1 |  05:17:38 up  1:39,  1 user,  load average: 1.87, 2.05, 4.27
+05:18:12 end   w3 run=3 etcd nodes=3 connections=1 |  05:18:12 up  1:40,  1 user,  load average: 2.67, 2.22, 4.24
+05:18:15 start w3 run=3 turso connections=2 |  05:18:15 up  1:40,  1 user,  load average: 2.67, 2.22, 4.24
+05:18:55 end   w3 run=3 turso connections=2 |  05:18:55 up  1:41,  1 user,  load average: 2.74, 2.30, 4.18
+05:18:58 start w3 run=3 turso-wal connections=2 |  05:18:58 up  1:41,  1 user,  load average: 2.52, 2.26, 4.16
+05:19:32 end   w3 run=3 turso-wal connections=2 |  05:19:32 up  1:41,  1 user,  load average: 2.13, 2.20, 4.07
+05:19:35 start w3 run=3 sqlite connections=2 |  05:19:35 up  1:41,  1 user,  load average: 2.13, 2.20, 4.07
+05:20:09 end   w3 run=3 sqlite connections=2 |  05:20:09 up  1:42,  1 user,  load average: 1.63, 2.07, 3.95
+05:20:12 start w3 run=3 postgres connections=2 |  05:20:12 up  1:42,  1 user,  load average: 1.63, 2.07, 3.95
+05:20:47 end   w3 run=3 postgres connections=2 |  05:20:47 up  1:43,  1 user,  load average: 1.88, 2.08, 3.88
+05:20:50 start w3 run=3 basisdb nodes=1 connections=2 |  05:20:50 up  1:43,  1 user,  load average: 1.73, 2.04, 3.86
+05:21:23 end   w3 run=3 basisdb nodes=1 connections=2 |  05:21:23 up  1:43,  1 user,  load average: 2.08, 2.10, 3.81
+05:21:26 start w3 run=3 basisdb nodes=3 connections=2 |  05:21:26 up  1:43,  1 user,  load average: 2.08, 2.10, 3.81
+05:22:02 end   w3 run=3 basisdb nodes=3 connections=2 |  05:22:02 up  1:44,  1 user,  load average: 2.94, 2.33, 3.82
+05:22:05 start w3 run=3 etcd nodes=1 connections=2 |  05:22:05 up  1:44,  1 user,  load average: 2.94, 2.33, 3.82
+05:22:40 end   w3 run=3 etcd nodes=1 connections=2 |  05:22:40 up  1:44,  1 user,  load average: 3.20, 2.45, 3.80
+05:22:43 start w3 run=3 etcd nodes=3 connections=2 |  05:22:43 up  1:44,  1 user,  load average: 2.94, 2.40, 3.78
+05:23:17 end   w3 run=3 etcd nodes=3 connections=2 |  05:23:17 up  1:45,  1 user,  load average: 4.52, 2.84, 3.88
+05:23:20 start w3 run=3 turso connections=4 |  05:23:20 up  1:45,  1 user,  load average: 4.16, 2.80, 3.86
+05:24:02 end   w3 run=3 turso connections=4 |  05:24:02 up  1:46,  1 user,  load average: 4.01, 2.98, 3.88
+05:24:05 start w3 run=3 turso-wal connections=4 |  05:24:05 up  1:46,  1 user,  load average: 4.01, 2.98, 3.88
+05:24:39 end   w3 run=3 turso-wal connections=4 |  05:24:39 up  1:46,  1 user,  load average: 3.93, 3.07, 3.88
+05:24:42 start w3 run=3 sqlite connections=4 |  05:24:42 up  1:46,  1 user,  load average: 3.93, 3.07, 3.88
+05:25:15 end   w3 run=3 sqlite connections=4 |  05:25:15 up  1:47,  1 user,  load average: 2.78, 2.87, 3.78
+05:25:18 start w3 run=3 postgres connections=4 |  05:25:18 up  1:47,  1 user,  load average: 2.56, 2.83, 3.76
+05:25:53 end   w3 run=3 postgres connections=4 |  05:25:53 up  1:48,  1 user,  load average: 3.28, 2.99, 3.78
+05:25:56 start w3 run=3 basisdb nodes=1 connections=4 |  05:25:56 up  1:48,  1 user,  load average: 3.28, 2.99, 3.78
+05:26:31 end   w3 run=3 basisdb nodes=1 connections=4 |  05:26:31 up  1:48,  1 user,  load average: 3.57, 3.08, 3.78
+05:26:34 start w3 run=3 basisdb nodes=3 connections=4 |  05:26:34 up  1:48,  1 user,  load average: 3.28, 3.03, 3.76
+05:27:11 end   w3 run=3 basisdb nodes=3 connections=4 |  05:27:11 up  1:49,  1 user,  load average: 4.60, 3.39, 3.86
+05:27:14 start w3 run=3 etcd nodes=1 connections=4 |  05:27:14 up  1:49,  1 user,  load average: 4.23, 3.34, 3.83
+05:27:48 end   w3 run=3 etcd nodes=1 connections=4 |  05:27:48 up  1:50,  1 user,  load average: 4.77, 3.56, 3.89
+05:27:51 start w3 run=3 etcd nodes=3 connections=4 |  05:27:51 up  1:50,  1 user,  load average: 4.77, 3.56, 3.89
+05:28:25 end   w3 run=3 etcd nodes=3 connections=4 |  05:28:25 up  1:50,  1 user,  load average: 6.46, 4.11, 4.06
+05:28:28 start w3 run=3 turso connections=8 |  05:28:28 up  1:50,  1 user,  load average: 5.94, 4.04, 4.04
+05:29:15 end   w3 run=3 turso connections=8 |  05:29:15 up  1:51,  1 user,  load average: 5.13, 4.15, 4.08
+05:29:18 start w3 run=3 turso-wal connections=8 |  05:29:18 up  1:51,  1 user,  load average: 4.72, 4.08, 4.06
+05:29:52 end   w3 run=3 turso-wal connections=8 |  05:29:52 up  1:52,  1 user,  load average: 5.39, 4.35, 4.15
+05:29:55 start w3 run=3 sqlite connections=8 |  05:29:55 up  1:52,  1 user,  load average: 5.39, 4.35, 4.15
+05:30:29 end   w3 run=3 sqlite connections=8 |  05:30:29 up  1:52,  1 user,  load average: 3.69, 4.04, 4.06
+05:30:32 start w3 run=3 postgres connections=8 |  05:30:32 up  1:52,  1 user,  load average: 3.69, 4.04, 4.06
+05:31:07 end   w3 run=3 postgres connections=8 |  05:31:07 up  1:53,  1 user,  load average: 5.35, 4.37, 4.16
+05:31:10 start w3 run=3 basisdb nodes=1 connections=8 |  05:31:10 up  1:53,  1 user,  load average: 4.92, 4.29, 4.14
+05:31:45 end   w3 run=3 basisdb nodes=1 connections=8 |  05:31:45 up  1:53,  1 user,  load average: 3.47, 4.01, 4.05
+05:31:48 start w3 run=3 basisdb nodes=3 connections=8 |  05:31:48 up  1:54,  1 user,  load average: 3.19, 3.94, 4.02
+05:32:26 end   w3 run=3 basisdb nodes=3 connections=8 |  05:32:26 up  1:54,  1 user,  load average: 4.53, 4.21, 4.11
+05:32:29 start w3 run=3 etcd nodes=1 connections=8 |  05:32:29 up  1:54,  1 user,  load average: 4.17, 4.14, 4.09
+05:33:04 end   w3 run=3 etcd nodes=1 connections=8 |  05:33:04 up  1:55,  1 user,  load average: 4.32, 4.16, 4.10
+05:33:07 start w3 run=3 etcd nodes=3 connections=8 |  05:33:07 up  1:55,  1 user,  load average: 4.32, 4.16, 4.10
+05:33:41 end   w3 run=3 etcd nodes=3 connections=8 |  05:33:41 up  1:55,  1 user,  load average: 5.61, 4.48, 4.21
+05:33:44 start w3 run=3 turso connections=16 |  05:33:44 up  1:55,  1 user,  load average: 5.16, 4.41, 4.19
+05:34:28 end   w3 run=3 turso connections=16 |  05:34:28 up  1:56,  1 user,  load average: 6.77, 5.03, 4.41
+05:34:31 start w3 run=3 turso-wal connections=16 |  05:34:31 up  1:56,  1 user,  load average: 6.77, 5.03, 4.41
+05:35:05 end   w3 run=3 turso-wal connections=16 |  05:35:05 up  1:57,  1 user,  load average: 10.53, 6.16, 4.82
+05:35:08 start w3 run=3 sqlite connections=16 |  05:35:08 up  1:57,  1 user,  load average: 9.69, 6.06, 4.79
+05:35:42 end   w3 run=3 sqlite connections=16 |  05:35:42 up  1:57,  1 user,  load average: 6.60, 5.66, 4.69
+05:35:45 start w3 run=3 postgres connections=16 |  05:35:45 up  1:57,  1 user,  load average: 6.07, 5.56, 4.67
+05:36:20 end   w3 run=3 postgres connections=16 |  05:36:20 up  1:58,  1 user,  load average: 12.77, 7.30, 5.28
+05:36:23 start w3 run=3 basisdb nodes=1 connections=16 |  05:36:23 up  1:58,  1 user,  load average: 11.74, 7.18, 5.26
+05:36:57 end   w3 run=3 basisdb nodes=1 connections=16 |  05:36:57 up  1:59,  1 user,  load average: 8.25, 6.81, 5.20
+05:37:00 start w3 run=3 basisdb nodes=3 connections=16 |  05:37:00 up  1:59,  1 user,  load average: 8.25, 6.81, 5.20
+05:37:37 end   w3 run=3 basisdb nodes=3 connections=16 |  05:37:37 up  1:59,  1 user,  load average: 7.07, 6.68, 5.22
+05:37:40 start w3 run=3 etcd nodes=1 connections=16 |  05:37:40 up  1:59,  1 user,  load average: 6.50, 6.57, 5.19
+05:38:15 end   w3 run=3 etcd nodes=1 connections=16 |  05:38:15 up  2:00,  1 user,  load average: 5.21, 6.27, 5.14
+05:38:18 start w3 run=3 etcd nodes=3 connections=16 |  05:38:18 up  2:00,  1 user,  load average: 4.80, 6.16, 5.11
+05:38:52 end   w3 run=3 etcd nodes=3 connections=16 |  05:38:52 up  2:01,  1 user,  load average: 5.85, 6.31, 5.20
+05:38:55 start w3 run=3 turso connections=32 |  05:38:55 up  2:01,  1 user,  load average: 5.85, 6.31, 5.20
+05:39:44 end   w3 run=3 turso connections=32 |  05:39:44 up  2:01,  1 user,  load average: 10.15, 7.54, 5.69
+05:39:47 start w3 run=3 turso-wal connections=32 |  05:39:47 up  2:02,  1 user,  load average: 10.15, 7.54, 5.69
+05:40:22 end   w3 run=3 turso-wal connections=32 |  05:40:22 up  2:02,  1 user,  load average: 19.63, 10.20, 6.65
+05:40:25 start w3 run=3 sqlite connections=32 |  05:40:25 up  2:02,  1 user,  load average: 18.06, 10.03, 6.61
+05:40:59 end   w3 run=3 sqlite connections=32 |  05:40:59 up  2:03,  1 user,  load average: 10.69, 9.08, 6.42
+05:41:02 start w3 run=3 postgres connections=32 |  05:41:02 up  2:03,  1 user,  load average: 10.69, 9.08, 6.42
+05:41:37 end   w3 run=3 postgres connections=32 |  05:41:37 up  2:03,  1 user,  load average: 21.66, 11.85, 7.43
+05:41:40 start w3 run=3 basisdb nodes=1 connections=32 |  05:41:40 up  2:03,  1 user,  load average: 19.93, 11.65, 7.39
+05:42:15 end   w3 run=3 basisdb nodes=1 connections=32 |  05:42:15 up  2:04,  1 user,  load average: 11.78, 10.53, 7.18
+05:42:18 start w3 run=3 basisdb nodes=3 connections=32 |  05:42:18 up  2:04,  1 user,  load average: 10.84, 10.36, 7.14
+05:42:54 end   w3 run=3 basisdb nodes=3 connections=32 |  05:42:54 up  2:05,  1 user,  load average: 10.06, 10.23, 7.22
+05:42:57 start w3 run=3 etcd nodes=1 connections=32 |  05:42:57 up  2:05,  1 user,  load average: 9.25, 10.06, 7.18
+05:43:32 end   w3 run=3 etcd nodes=1 connections=32 |  05:43:32 up  2:05,  1 user,  load average: 7.87, 9.64, 7.13
+05:43:35 start w3 run=3 etcd nodes=3 connections=32 |  05:43:35 up  2:05,  1 user,  load average: 7.24, 9.48, 7.09
+05:44:11 end   w3 run=3 etcd nodes=3 connections=32 |  05:44:11 up  2:06,  1 user,  load average: 8.92, 9.65, 7.24
+05:44:14 start w3 run=3 turso connections=64 |  05:44:14 up  2:06,  1 user,  load average: 8.21, 9.49, 7.20
+05:45:06 end   w3 run=3 turso connections=64 |  05:45:06 up  2:07,  1 user,  load average: 14.31, 11.42, 8.00
+05:45:09 start w3 run=3 turso-wal connections=64 |  05:45:09 up  2:07,  1 user,  load average: 13.17, 11.23, 7.96
+05:45:46 end   w3 run=3 turso-wal connections=64 |  05:45:46 up  2:08,  1 user,  load average: 35.30, 16.98, 10.00
+05:45:49 start w3 run=3 sqlite connections=64 |  05:45:49 up  2:08,  1 user,  load average: 32.47, 16.69, 9.95
+05:46:24 end   w3 run=3 sqlite connections=64 |  05:46:24 up  2:08,  1 user,  load average: 18.46, 14.94, 9.61
+05:46:27 start w3 run=3 postgres connections=64 |  05:46:27 up  2:08,  1 user,  load average: 18.46, 14.94, 9.61
+05:47:02 end   w3 run=3 postgres connections=64 |  05:47:02 up  2:09,  2 users,  load average: 32.04, 18.54, 11.00
+05:47:05 start w3 run=3 basisdb nodes=1 connections=64 |  05:47:05 up  2:09,  2 users,  load average: 29.47, 18.23, 10.94
+05:47:40 end   w3 run=3 basisdb nodes=1 connections=64 |  05:47:40 up  2:09,  2 users,  load average: 17.16, 16.40, 10.60
+05:47:43 start w3 run=3 basisdb nodes=3 connections=64 |  05:47:43 up  2:09,  2 users,  load average: 15.79, 16.13, 10.54
+05:48:20 end   w3 run=3 basisdb nodes=3 connections=64 |  05:48:20 up  2:10,  2 users,  load average: 12.55, 15.32, 10.48
+05:48:23 start w3 run=3 etcd nodes=1 connections=64 |  05:48:23 up  2:10,  2 users,  load average: 11.54, 15.07, 10.43
+05:48:57 end   w3 run=3 etcd nodes=1 connections=64 |  05:48:57 up  2:11,  2 users,  load average: 8.83, 14.07, 10.24
+05:49:00 start w3 run=3 etcd nodes=3 connections=64 |  05:49:00 up  2:11,  2 users,  load average: 8.12, 13.84, 10.19
+05:49:34 end   w3 run=3 etcd nodes=3 connections=64 |  05:49:34 up  2:11,  2 users,  load average: 9.09, 13.46, 10.20
+05:57:38 start w5 run=1 basisdb nodes=3 |  05:57:38 up  2:19,  2 users,  load average: 8.11, 8.76, 9.01
+05:58:12 start w2 run=1 turso attempts=2 |  05:58:12 up  2:20,  2 users,  load average: 7.30, 8.54, 8.94
+05:58:18 end   w2 run=1 turso attempts=2 |  05:58:18 up  2:20,  2 users,  load average: 6.40, 8.31, 8.86
+05:58:21 start w2 run=1 turso-wal attempts=2 |  05:58:21 up  2:20,  2 users,  load average: 6.40, 8.31, 8.86
+05:58:34 end   w2 run=1 turso-wal attempts=2 |  05:58:34 up  2:20,  2 users,  load average: 5.29, 7.97, 8.73
+05:58:37 start w2 run=1 sqlite attempts=2 |  05:58:37 up  2:20,  2 users,  load average: 5.29, 7.97, 8.73
+05:58:49 end   w2 run=1 sqlite attempts=2 |  05:58:49 up  2:21,  2 users,  load average: 4.11, 7.58, 8.59
+05:58:52 start w2 run=1 postgres attempts=2 |  05:58:52 up  2:21,  2 users,  load average: 4.11, 7.58, 8.59
+05:58:57 end   w2 run=1 postgres attempts=2 |  05:58:57 up  2:21,  2 users,  load average: 3.87, 7.47, 8.55
+05:59:00 start w2 run=1 basisdb attempts=2 |  05:59:00 up  2:21,  2 users,  load average: 3.56, 7.34, 8.51
+05:59:30 end   w2 run=1 basisdb attempts=2 |  05:59:30 up  2:21,  2 users,  load average: 2.66, 6.77, 8.28
+05:59:33 start w2 run=1 etcd attempts=2 |  05:59:33 up  2:21,  2 users,  load average: 2.45, 6.66, 8.23
+05:59:42 end   w2 run=1 etcd attempts=2 |  05:59:42 up  2:21,  2 users,  load average: 2.41, 6.58, 8.20
+05:59:45 start w2 run=1 turso attempts=8 |  05:59:45 up  2:22,  2 users,  load average: 2.22, 6.47, 8.15
+05:59:48 end   w2 run=1 turso attempts=8 |  05:59:48 up  2:22,  2 users,  load average: 2.60, 6.48, 8.15
+05:59:51 start w2 run=1 turso-wal attempts=8 |  05:59:51 up  2:22,  2 users,  load average: 2.60, 6.48, 8.15
+06:00:21 end   w2 run=1 turso-wal attempts=8 |  06:00:21 up  2:22,  2 users,  load average: 2.77, 6.13, 7.98
+06:00:24 start w2 run=1 sqlite attempts=8 |  06:00:24 up  2:22,  2 users,  load average: 2.55, 6.03, 7.93
+06:00:48 end   w2 run=1 sqlite attempts=8 |  06:00:48 up  2:23,  2 users,  load average: 1.68, 5.54, 7.72
+06:00:51 start w2 run=1 postgres attempts=8 |  06:00:51 up  2:23,  2 users,  load average: 1.68, 5.54, 7.72
+06:00:54 end   w2 run=1 postgres attempts=8 |  06:00:54 up  2:23,  2 users,  load average: 2.18, 5.58, 7.72
+06:00:57 start w2 run=1 basisdb attempts=8 |  06:00:57 up  2:23,  2 users,  load average: 2.18, 5.58, 7.72
+06:01:05 end   w2 run=1 basisdb attempts=8 |  06:01:05 up  2:23,  2 users,  load average: 2.08, 5.45, 7.66
+06:01:08 start w2 run=1 etcd attempts=8 |  06:01:08 up  2:23,  2 users,  load average: 1.91, 5.36, 7.62
+06:01:11 end   w2 run=1 etcd attempts=8 |  06:01:11 up  2:23,  2 users,  load average: 1.91, 5.36, 7.62
+06:01:14 start w2 run=2 turso attempts=2 |  06:01:14 up  2:23,  2 users,  load average: 1.76, 5.27, 7.57
+06:01:20 end   w2 run=2 turso attempts=2 |  06:01:20 up  2:23,  2 users,  load average: 1.86, 5.23, 7.55
+06:01:23 start w2 run=2 turso-wal attempts=2 |  06:01:23 up  2:23,  2 users,  load average: 1.71, 5.14, 7.51
+06:01:36 end   w2 run=2 turso-wal attempts=2 |  06:01:36 up  2:23,  2 users,  load average: 1.60, 5.01, 7.44
+06:01:39 start w2 run=2 sqlite attempts=2 |  06:01:39 up  2:23,  2 users,  load average: 1.47, 4.92, 7.40
+06:01:51 end   w2 run=2 sqlite attempts=2 |  06:01:51 up  2:24,  2 users,  load average: 1.39, 4.79, 7.33
+06:01:54 start w2 run=2 postgres attempts=2 |  06:01:54 up  2:24,  2 users,  load average: 1.28, 4.71, 7.29
+06:01:59 end   w2 run=2 postgres attempts=2 |  06:01:59 up  2:24,  2 users,  load average: 1.26, 4.65, 7.26
+06:02:02 start w2 run=2 basisdb attempts=2 |  06:02:02 up  2:24,  2 users,  load average: 1.26, 4.65, 7.26
+06:02:33 end   w2 run=2 basisdb attempts=2 |  06:02:33 up  2:24,  2 users,  load average: 1.33, 4.35, 7.07
+06:02:36 start w2 run=2 etcd attempts=2 |  06:02:36 up  2:24,  2 users,  load average: 1.23, 4.28, 7.03
+06:02:45 end   w2 run=2 etcd attempts=2 |  06:02:45 up  2:24,  2 users,  load average: 1.59, 4.25, 6.99
+06:02:48 start w2 run=2 turso attempts=8 |  06:02:48 up  2:25,  2 users,  load average: 1.46, 4.18, 6.96
+06:02:50 end   w2 run=2 turso attempts=8 |  06:02:50 up  2:25,  2 users,  load average: 1.46, 4.18, 6.96
+06:02:53 start w2 run=2 turso-wal attempts=8 |  06:02:53 up  2:25,  2 users,  load average: 1.34, 4.11, 6.92
+06:03:23 end   w2 run=2 turso-wal attempts=8 |  06:03:23 up  2:25,  2 users,  load average: 1.84, 3.97, 6.78
+06:03:26 start w2 run=2 sqlite attempts=8 |  06:03:26 up  2:25,  2 users,  load average: 1.84, 3.97, 6.78
+06:03:50 end   w2 run=2 sqlite attempts=8 |  06:03:50 up  2:26,  2 users,  load average: 1.21, 3.65, 6.60
+06:03:53 start w2 run=2 postgres attempts=8 |  06:03:53 up  2:26,  2 users,  load average: 1.11, 3.59, 6.56
+06:03:55 end   w2 run=2 postgres attempts=8 |  06:03:55 up  2:26,  2 users,  load average: 1.11, 3.59, 6.56
+06:03:58 start w2 run=2 basisdb attempts=8 |  06:03:58 up  2:26,  2 users,  load average: 1.02, 3.53, 6.53
+06:04:07 end   w2 run=2 basisdb attempts=8 |  06:04:07 up  2:26,  2 users,  load average: 1.02, 3.49, 6.50
+06:04:10 start w2 run=2 etcd attempts=8 |  06:04:10 up  2:26,  2 users,  load average: 0.94, 3.43, 6.46
+06:04:13 end   w2 run=2 etcd attempts=8 |  06:04:13 up  2:26,  2 users,  load average: 1.10, 3.42, 6.45
+06:04:16 start w2 run=3 turso attempts=2 |  06:04:16 up  2:26,  2 users,  load average: 1.10, 3.42, 6.45
+06:04:23 end   w2 run=3 turso attempts=2 |  06:04:23 up  2:26,  2 users,  load average: 1.24, 3.37, 6.40
+06:04:26 start w2 run=3 turso-wal attempts=2 |  06:04:26 up  2:26,  2 users,  load average: 1.24, 3.37, 6.40
+06:04:39 end   w2 run=3 turso-wal attempts=2 |  06:04:39 up  2:26,  2 users,  load average: 1.19, 3.26, 6.31
+06:04:42 start w2 run=3 sqlite attempts=2 |  06:04:42 up  2:26,  2 users,  load average: 1.19, 3.26, 6.31
+06:04:54 end   w2 run=3 sqlite attempts=2 |  06:04:54 up  2:27,  2 users,  load average: 0.92, 3.10, 6.21
+06:04:57 start w2 run=3 postgres attempts=2 |  06:04:57 up  2:27,  2 users,  load average: 0.92, 3.10, 6.21
+06:05:02 end   w2 run=3 postgres attempts=2 |  06:05:02 up  2:27,  2 users,  load average: 1.01, 3.08, 6.18
+06:05:05 start w2 run=3 basisdb attempts=2 |  06:05:05 up  2:27,  2 users,  load average: 0.93, 3.03, 6.15
+06:05:35 end   w2 run=3 basisdb attempts=2 |  06:05:35 up  2:27,  2 users,  load average: 1.20, 2.89, 6.01
+06:05:38 start w2 run=3 etcd attempts=2 |  06:05:38 up  2:27,  2 users,  load average: 1.10, 2.85, 5.97
+06:05:47 end   w2 run=3 etcd attempts=2 |  06:05:47 up  2:28,  2 users,  load average: 1.42, 2.88, 5.97
+06:05:50 start w2 run=3 turso attempts=8 |  06:05:50 up  2:28,  2 users,  load average: 1.30, 2.83, 5.94
+06:05:53 end   w2 run=3 turso attempts=8 |  06:05:53 up  2:28,  2 users,  load average: 1.68, 2.89, 5.94
+06:05:56 start w2 run=3 turso-wal attempts=8 |  06:05:56 up  2:28,  2 users,  load average: 1.68, 2.89, 5.94
+06:06:26 end   w2 run=3 turso-wal attempts=8 |  06:06:26 up  2:28,  2 users,  load average: 2.03, 2.86, 5.83
+06:06:29 start w2 run=3 sqlite attempts=8 |  06:06:29 up  2:28,  2 users,  load average: 1.87, 2.82, 5.80
+06:06:55 end   w2 run=3 sqlite attempts=8 |  06:06:55 up  2:29,  2 users,  load average: 1.23, 2.59, 5.64
+06:06:58 start w2 run=3 postgres attempts=8 |  06:06:58 up  2:29,  2 users,  load average: 1.13, 2.55, 5.61
+06:07:00 end   w2 run=3 postgres attempts=8 |  06:07:00 up  2:29,  2 users,  load average: 1.13, 2.55, 5.61
+06:07:03 start w2 run=3 basisdb attempts=8 |  06:07:03 up  2:29,  2 users,  load average: 1.04, 2.50, 5.58
+06:07:12 end   w2 run=3 basisdb attempts=8 |  06:07:12 up  2:29,  2 users,  load average: 1.04, 2.48, 5.56
+06:07:15 start w2 run=3 etcd attempts=8 |  06:07:15 up  2:29,  2 users,  load average: 0.95, 2.44, 5.53
+06:07:18 end   w2 run=3 etcd attempts=8 |  06:07:18 up  2:29,  2 users,  load average: 0.96, 2.41, 5.50
+06:07:21 start w1 run=1 turso keys=1000 theta=0.6 clients=1 |  06:07:21 up  2:29,  2 users,  load average: 0.96, 2.41, 5.50
+06:07:54 end   w1 run=1 turso keys=1000 theta=0.6 clients=1 |  06:07:54 up  2:30,  2 users,  load average: 1.28, 2.33, 5.36
+06:07:57 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=1 |  06:07:57 up  2:30,  2 users,  load average: 1.28, 2.33, 5.36
+06:08:30 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=1 |  06:08:30 up  2:30,  2 users,  load average: 1.21, 2.20, 5.20
+06:08:33 start w1 run=1 sqlite keys=1000 theta=0.6 clients=1 |  06:08:33 up  2:30,  2 users,  load average: 1.11, 2.16, 5.18
+06:09:06 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=1 |  06:09:06 up  2:31,  2 users,  load average: 1.07, 2.05, 5.04
+06:09:09 start w1 run=1 postgres keys=1000 theta=0.6 clients=1 |  06:09:09 up  2:31,  2 users,  load average: 0.98, 2.02, 5.01
+06:09:43 end   w1 run=1 postgres keys=1000 theta=0.6 clients=1 |  06:09:43 up  2:31,  2 users,  load average: 1.04, 1.92, 4.87
+06:09:46 start w1 run=1 basisdb keys=1000 theta=0.6 clients=1 |  06:09:46 up  2:32,  2 users,  load average: 1.04, 1.92, 4.87
+06:10:19 end   w1 run=1 basisdb keys=1000 theta=0.6 clients=1 |  06:10:19 up  2:32,  2 users,  load average: 1.40, 1.91, 4.76
+06:10:22 start w1 run=1 etcd keys=1000 theta=0.6 clients=1 |  06:10:22 up  2:32,  2 users,  load average: 1.40, 1.91, 4.76
+06:10:56 end   w1 run=1 etcd keys=1000 theta=0.6 clients=1 |  06:10:56 up  2:33,  2 users,  load average: 1.65, 1.91, 4.65
+06:10:59 start w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=1 |  06:10:59 up  2:33,  2 users,  load average: 1.51, 1.88, 4.62
+06:11:32 end   w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=1 |  06:11:32 up  2:33,  2 users,  load average: 1.42, 1.82, 4.52
+06:11:35 start w1 run=1 turso keys=1000 theta=0.6 clients=4 |  06:11:35 up  2:33,  2 users,  load average: 1.30, 1.79, 4.49
+06:12:08 end   w1 run=1 turso keys=1000 theta=0.6 clients=4 |  06:12:08 up  2:34,  2 users,  load average: 1.29, 1.74, 4.37
+06:12:11 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=4 |  06:12:11 up  2:34,  2 users,  load average: 1.29, 1.74, 4.37
+06:12:45 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=4 |  06:12:45 up  2:34,  2 users,  load average: 2.39, 1.96, 4.35
+06:12:48 start w1 run=1 sqlite keys=1000 theta=0.6 clients=4 |  06:12:48 up  2:35,  2 users,  load average: 2.39, 1.96, 4.35
+06:13:21 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=4 |  06:13:21 up  2:35,  2 users,  load average: 1.77, 1.85, 4.22
+06:13:24 start w1 run=1 postgres keys=1000 theta=0.6 clients=4 |  06:13:24 up  2:35,  2 users,  load average: 1.63, 1.82, 4.20
+06:13:57 end   w1 run=1 postgres keys=1000 theta=0.6 clients=4 |  06:13:57 up  2:36,  2 users,  load average: 2.71, 2.06, 4.20
+06:14:00 start w1 run=1 basisdb keys=1000 theta=0.6 clients=4 |  06:14:00 up  2:36,  2 users,  load average: 2.50, 2.03, 4.18
+06:14:34 end   w1 run=1 basisdb keys=1000 theta=0.6 clients=4 |  06:14:34 up  2:36,  2 users,  load average: 2.77, 2.12, 4.13
+06:14:37 start w1 run=1 etcd keys=1000 theta=0.6 clients=4 |  06:14:37 up  2:36,  2 users,  load average: 2.77, 2.12, 4.13
+06:15:10 end   w1 run=1 etcd keys=1000 theta=0.6 clients=4 |  06:15:10 up  2:37,  2 users,  load average: 3.24, 2.32, 4.12
+06:15:13 start w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=4 |  06:15:13 up  2:37,  2 users,  load average: 2.98, 2.28, 4.09
+06:15:46 end   w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=4 |  06:15:46 up  2:38,  2 users,  load average: 2.90, 2.33, 4.05
+06:15:49 start w1 run=1 turso keys=1000 theta=0.6 clients=16 |  06:15:49 up  2:38,  2 users,  load average: 2.66, 2.29, 4.03
+06:16:22 end   w1 run=1 turso keys=1000 theta=0.6 clients=16 |  06:16:22 up  2:38,  2 users,  load average: 2.39, 2.26, 3.97
+06:16:25 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=16 |  06:16:25 up  2:38,  2 users,  load average: 2.19, 2.22, 3.94
+06:16:59 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=16 |  06:16:59 up  2:39,  2 users,  load average: 8.06, 3.69, 4.37
+06:17:02 start w1 run=1 sqlite keys=1000 theta=0.6 clients=16 |  06:17:02 up  2:39,  2 users,  load average: 8.06, 3.69, 4.37
+06:17:35 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=16 |  06:17:35 up  2:39,  2 users,  load average: 4.94, 3.39, 4.24
+06:17:38 start w1 run=1 postgres keys=1000 theta=0.6 clients=16 |  06:17:38 up  2:39,  2 users,  load average: 4.54, 3.33, 4.22
+06:18:11 end   w1 run=1 postgres keys=1000 theta=0.6 clients=16 |  06:18:11 up  2:40,  2 users,  load average: 8.73, 4.45, 4.57
+06:18:15 start w1 run=1 basisdb keys=1000 theta=0.6 clients=16 |  06:18:15 up  2:40,  2 users,  load average: 8.03, 4.38, 4.54
+06:18:48 end   w1 run=1 basisdb keys=1000 theta=0.6 clients=16 |  06:18:48 up  2:41,  2 users,  load average: 7.19, 4.57, 4.60
+06:18:51 start w1 run=1 etcd keys=1000 theta=0.6 clients=16 |  06:18:51 up  2:41,  2 users,  load average: 7.19, 4.57, 4.60
+06:19:24 end   w1 run=1 etcd keys=1000 theta=0.6 clients=16 |  06:19:24 up  2:41,  2 users,  load average: 7.67, 4.98, 4.74
+06:19:27 start w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=16 |  06:19:27 up  2:41,  2 users,  load average: 7.67, 4.98, 4.74
+06:20:01 end   w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=16 |  06:20:01 up  2:42,  2 users,  load average: 7.25, 5.20, 4.82
+06:20:04 start w1 run=1 turso keys=1000 theta=0.6 clients=64 |  06:20:04 up  2:42,  2 users,  load average: 6.67, 5.12, 4.80
+06:20:37 end   w1 run=1 turso keys=1000 theta=0.6 clients=64 |  06:20:37 up  2:42,  2 users,  load average: 15.53, 7.36, 5.55
+06:20:40 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=64 |  06:20:40 up  2:42,  2 users,  load average: 14.28, 7.24, 5.52
+06:21:16 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=64 |  06:21:16 up  2:43,  2 users,  load average: 35.97, 13.44, 7.66
+06:21:19 start w1 run=1 sqlite keys=1000 theta=0.6 clients=64 |  06:21:19 up  2:43,  2 users,  load average: 33.09, 13.22, 7.62
+06:21:52 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=64 |  06:21:52 up  2:44,  2 users,  load average: 20.45, 12.05, 7.41
+06:21:55 start w1 run=1 postgres keys=1000 theta=0.6 clients=64 |  06:21:55 up  2:44,  2 users,  load average: 18.81, 11.85, 7.37
+06:22:29 end   w1 run=1 postgres keys=1000 theta=0.6 clients=64 |  06:22:29 up  2:44,  2 users,  load average: 26.18, 14.31, 8.35
+06:22:32 start w1 run=1 basisdb keys=1000 theta=0.6 clients=64 |  06:22:32 up  2:44,  2 users,  load average: 26.18, 14.31, 8.35
+06:23:05 end   w1 run=1 basisdb keys=1000 theta=0.6 clients=64 |  06:23:05 up  2:45,  2 users,  load average: 16.80, 13.28, 8.22
+06:23:09 start w1 run=1 etcd keys=1000 theta=0.6 clients=64 |  06:23:09 up  2:45,  2 users,  load average: 15.45, 13.05, 8.18
+06:23:42 end   w1 run=1 etcd keys=1000 theta=0.6 clients=64 |  06:23:42 up  2:45,  2 users,  load average: 13.02, 12.70, 8.22
+06:23:45 start w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=64 |  06:23:45 up  2:45,  2 users,  load average: 11.98, 12.49, 8.17
+06:24:18 end   w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=64 |  06:24:18 up  2:46,  2 users,  load average: 9.44, 11.79, 8.10
+06:24:21 start w1 run=1 turso keys=1000 theta=0.6 clients=256 |  06:24:21 up  2:46,  2 users,  load average: 9.44, 11.79, 8.10
+06:25:01 end   w1 run=1 turso keys=1000 theta=0.6 clients=256 |  06:25:01 up  2:47,  2 users,  load average: 54.68, 22.77, 11.93
+06:25:04 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=256 |  06:25:04 up  2:47,  2 users,  load average: 50.30, 22.39, 11.86
+06:26:52 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=256 |  06:26:52 up  2:49,  2 users,  load average: 150.62, 73.18, 31.70
+06:26:55 start w1 run=1 sqlite keys=1000 theta=0.6 clients=256 |  06:26:55 up  2:49,  2 users,  load average: 138.56, 71.97, 31.53
+06:27:28 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=256 |  06:27:28 up  2:49,  2 users,  load average: 77.68, 64.12, 30.40
+06:27:31 start w1 run=1 postgres keys=1000 theta=0.6 clients=256 |  06:27:31 up  2:49,  2 users,  load average: 77.68, 64.12, 30.40
+06:27:33 start w4 run=1 turso |  06:27:33 up  2:49,  2 users,  load average: 71.46, 63.06, 30.24
+06:37:35 end   w4 run=1 turso |  06:37:35 up  2:59,  2 users,  load average: 6.82, 18.67, 21.91
+06:37:38 start w4 run=1 basisdb nodes=3 |  06:37:38 up  2:59,  2 users,  load average: 6.28, 18.36, 21.79
+06:47:41 end   w4 run=1 basisdb nodes=3 |  06:47:41 up  3:09,  2 users,  load average: 1.05, 3.27, 11.83
+06:47:44 start w4 run=1 etcd nodes=3 |  06:47:44 up  3:09,  2 users,  load average: 0.96, 3.22, 11.77
+06:57:49 end   w4 run=1 etcd nodes=3 |  06:57:49 up  3:20,  2 users,  load average: 0.86, 1.16, 6.52
+06:57:52 start w4 run=2 turso |  06:57:52 up  3:20,  2 users,  load average: 0.86, 1.16, 6.52
+07:07:54 end   w4 run=2 turso |  07:07:54 up  3:30,  2 users,  load average: 18.44, 14.74, 11.16
+07:07:57 start w4 run=2 basisdb nodes=3 |  07:07:57 up  3:30,  2 users,  load average: 18.44, 14.74, 11.16
+07:18:00 end   w4 run=2 basisdb nodes=3 |  07:18:00 up  3:40,  2 users,  load average: 1.31, 2.92, 6.32
+07:18:03 start w4 run=2 etcd nodes=3 |  07:18:03 up  3:40,  2 users,  load average: 1.31, 2.92, 6.32
+07:28:06 end   w4 run=2 etcd nodes=3 |  07:28:06 up  3:50,  2 users,  load average: 1.60, 1.63, 3.91
+07:28:09 start w4 run=3 turso |  07:28:09 up  3:50,  2 users,  load average: 1.47, 1.61, 3.89
+07:38:11 end   w4 run=3 turso |  07:38:11 up  4:00,  2 users,  load average: 5.32, 10.19, 8.14
+07:38:14 start w4 run=3 basisdb nodes=3 |  07:38:14 up  4:00,  2 users,  load average: 4.89, 10.02, 8.10
+07:48:17 end   w4 run=3 basisdb nodes=3 |  07:48:17 up  4:10,  2 users,  load average: 1.41, 2.25, 4.68
+07:48:20 start w4 run=3 etcd nodes=3 |  07:48:20 up  4:10,  2 users,  load average: 1.29, 2.21, 4.65
+07:58:23 end   w4 run=3 etcd nodes=3 |  07:58:23 up  4:20,  2 users,  load average: 3.48, 1.92, 3.19
+07:58:31 start w5 run=1 basisdb nodes=3 |  07:58:31 up  4:20,  1 user,  load average: 2.95, 1.86, 3.16
+07:59:31 end   w5 run=1 basisdb nodes=3 |  07:59:31 up  4:21,  1 user,  load average: 3.46, 2.33, 3.25
+07:59:34 start w5 run=1 etcd nodes=3 |  07:59:34 up  4:21,  1 user,  load average: 3.18, 2.29, 3.23
+08:00:34 end   w5 run=1 etcd nodes=3 |  08:00:34 up  4:22,  1 user,  load average: 4.77, 3.10, 3.46
+08:00:37 start w5 run=1 turso |  08:00:37 up  4:22,  1 user,  load average: 4.77, 3.10, 3.46
+08:01:04 end   w5 run=1 turso |  08:01:04 up  4:23,  1 user,  load average: 4.42, 3.18, 3.48
+08:01:07 start w5 run=1 sqlite |  08:01:07 up  4:23,  1 user,  load average: 4.07, 3.13, 3.46
+08:01:17 end   w5 run=1 sqlite |  08:01:17 up  4:23,  1 user,  load average: 3.60, 3.05, 3.43
+08:01:20 start w5 run=1 postgres |  08:01:20 up  4:23,  1 user,  load average: 3.31, 3.00, 3.41
+08:01:36 end   w5 run=1 postgres |  08:01:36 up  4:23,  1 user,  load average: 12.40, 5.11, 4.10
+08:01:39 start w5 run=2 basisdb nodes=3 |  08:01:39 up  4:23,  1 user,  load average: 12.40, 5.11, 4.10
+08:02:37 end   w5 run=2 basisdb nodes=3 |  08:02:37 up  4:24,  1 user,  load average: 6.27, 4.79, 4.06
+08:02:40 start w5 run=2 etcd nodes=3 |  08:02:40 up  4:24,  1 user,  load average: 5.77, 4.71, 4.04
+08:03:40 end   w5 run=2 etcd nodes=3 |  08:03:40 up  4:25,  1 user,  load average: 4.12, 4.54, 4.03
+08:03:43 start w5 run=2 turso |  08:03:43 up  4:25,  1 user,  load average: 4.12, 4.54, 4.03
+08:04:10 end   w5 run=2 turso |  08:04:10 up  4:26,  1 user,  load average: 8.17, 5.68, 4.43
+08:04:13 start w5 run=2 sqlite |  08:04:13 up  4:26,  1 user,  load average: 8.17, 5.68, 4.43
+08:04:24 end   w5 run=2 sqlite |  08:04:24 up  4:26,  1 user,  load average: 7.07, 5.52, 4.40
+08:04:27 start w5 run=2 postgres |  08:04:27 up  4:26,  1 user,  load average: 6.50, 5.43, 4.37
+08:04:42 end   w5 run=2 postgres |  08:04:42 up  4:26,  1 user,  load average: 12.55, 6.87, 4.86
+08:04:45 start w5 run=3 basisdb nodes=3 |  08:04:45 up  4:26,  1 user,  load average: 11.54, 6.75, 4.84
+08:05:46 end   w5 run=3 basisdb nodes=3 |  08:05:46 up  4:28,  1 user,  load average: 7.22, 6.58, 4.91
+08:05:49 start w5 run=3 etcd nodes=3 |  08:05:49 up  4:28,  1 user,  load average: 7.22, 6.58, 4.91
+08:06:49 end   w5 run=3 etcd nodes=3 |  08:06:49 up  4:29,  1 user,  load average: 5.54, 6.31, 4.93
+08:06:52 start w5 run=3 turso |  08:06:52 up  4:29,  1 user,  load average: 5.10, 6.21, 4.90
+08:07:18 end   w5 run=3 turso |  08:07:18 up  4:29,  1 user,  load average: 6.41, 6.48, 5.03
+08:07:21 start w5 run=3 sqlite |  08:07:21 up  4:29,  1 user,  load average: 5.90, 6.38, 5.00
+08:07:32 end   w5 run=3 sqlite |  08:07:32 up  4:29,  1 user,  load average: 5.14, 6.20, 4.96
+08:07:35 start w5 run=3 postgres |  08:07:35 up  4:29,  1 user,  load average: 4.73, 6.10, 4.93
+08:07:50 end   w5 run=3 postgres |  08:07:50 up  4:30,  1 user,  load average: 11.69, 7.64, 5.46
+08:07:54 start w1 run=1 turso keys=1000 theta=0.6 clients=1 |  08:07:54 up  4:30,  1 user,  load average: 11.69, 7.64, 5.46
+08:08:27 end   w1 run=1 turso keys=1000 theta=0.6 clients=1 |  08:08:27 up  4:30,  1 user,  load average: 7.21, 6.97, 5.31
+08:08:30 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=1 |  08:08:30 up  4:30,  1 user,  load average: 6.63, 6.85, 5.29
+08:09:03 end   w1 run=1 turso-wal keys=1000 theta=0.6 clients=1 |  08:09:03 up  4:31,  1 user,  load average: 4.61, 6.34, 5.16
+08:09:06 start w1 run=1 sqlite keys=1000 theta=0.6 clients=1 |  08:09:06 up  4:31,  1 user,  load average: 4.24, 6.23, 5.14
+08:09:39 end   w1 run=1 sqlite keys=1000 theta=0.6 clients=1 |  08:09:39 up  4:31,  1 user,  load average: 2.80, 5.65, 4.98
+08:09:42 start w1 run=1 postgres keys=1000 theta=0.6 clients=1 |  08:09:42 up  4:31,  1 user,  load average: 2.80, 5.65, 4.98
+08:10:16 end   w1 run=1 postgres keys=1000 theta=0.6 clients=1 |  08:10:16 up  4:32,  1 user,  load average: 2.14, 5.17, 4.84
+08:10:19 start w1 run=1 basisdb keys=1000 theta=0.6 clients=1 |  08:10:19 up  4:32,  1 user,  load average: 2.14, 5.17, 4.84
+08:10:52 end   w1 run=1 basisdb keys=1000 theta=0.6 clients=1 |  08:10:52 up  4:33,  1 user,  load average: 2.06, 4.82, 4.74
+08:10:55 start w1 run=1 etcd keys=1000 theta=0.6 clients=1 |  08:10:55 up  4:33,  1 user,  load average: 1.90, 4.74, 4.71
+08:11:29 end   w1 run=1 etcd keys=1000 theta=0.6 clients=1 |  08:11:29 up  4:33,  1 user,  load average: 2.14, 4.52, 4.64
+08:11:32 start w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=1 |  08:11:32 up  4:33,  1 user,  load average: 1.96, 4.45, 4.61
+08:12:05 end   w1 run=1 basisdb-atomic keys=1000 theta=0.6 clients=1 |  08:12:05 up  4:34,  1 user,  load average: 1.74, 4.11, 4.49
+08:12:08 start w1 run=1 turso keys=1000 theta=0.6 clients=4 |  08:12:08 up  4:34,  1 user,  load average: 1.74, 4.11, 4.49
+08:12:41 end   w1 run=1 turso keys=1000 theta=0.6 clients=4 |  08:12:41 up  4:34,  1 user,  load average: 2.01, 3.91, 4.41
+08:12:44 start w1 run=1 turso-wal keys=1000 theta=0.6 clients=4 |  08:12:44 up  4:34,  1 user,  load average: 1.85, 3.84, 4.39

@@ -1,0 +1,2 @@
+engine,mode,connections,batch_size,run,transactions,rows,seconds,transactions_per_s,rows_per_s,cpu_user_s,cpu_sys_s,cpu_us_per_transaction,hardware_threads,restarts,p50_ms,p99_ms,p999_ms,max_ms,disk_writes,disk_mb,disk_ms_per_write,checkpoints,checkpoint_p50_ms,checkpoint_max_ms
+turso,immediate,8,100,1,58031,5803100,30.000,1934.37,193436.67,140.315,104.330,4215.76,8,0,0.503,0.604,3.892,23331.183,195267,2523.0,0.034,33,2.86,6.87
