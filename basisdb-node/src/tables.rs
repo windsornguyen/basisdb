@@ -12,8 +12,7 @@
 //! every replica. A scan reads the sealed segments plus one built from the
 //! unsealed tail, sealing any full run first.
 
-use std::collections::BTreeSet;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -22,6 +21,7 @@ use basisdb_columnar::store::{self, SegmentEntry, StoreError};
 use basisdb_sql::serve::{Catalog, CatalogError};
 use connectrpc::{ConnectError, ErrorCode};
 use dedalus_raft::LogIndex;
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
@@ -81,6 +81,48 @@ pub(crate) fn validate_table_name(name: &str) -> Result<(), ConnectError> {
     )))
 }
 
+/// Every line ingested into each table, in log order, and their total bytes.
+/// Decoding recounts the bytes from the lines, so a snapshot holds only the lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "BTreeMap<String, Vec<String>>")]
+pub(crate) struct Tables {
+    lines: BTreeMap<String, Vec<String>>,
+    bytes: u64,
+}
+
+impl From<BTreeMap<String, Vec<String>>> for Tables {
+    fn from(lines: BTreeMap<String, Vec<String>>) -> Self {
+        let bytes = lines.values().flatten().map(|line| line.len() as u64).sum();
+        Self { lines, bytes }
+    }
+}
+
+impl Serialize for Tables {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.lines.serialize(serializer)
+    }
+}
+
+impl Tables {
+    pub(crate) fn get(&self, table: &str) -> Option<&[String]> {
+        self.lines.get(table).map(Vec::as_slice)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.lines.keys()
+    }
+
+    /// The bytes of every line, which the store limit counts.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    fn append(&mut self, table: String, lines: Vec<String>) {
+        self.bytes += lines.iter().map(|line| line.len() as u64).sum::<u64>();
+        self.lines.entry(table).or_default().extend(lines);
+    }
+}
+
 impl KvState {
     /// Append `lines` to `table`, once for each sequence of the session (§6.3).
     pub(crate) fn apply_ingest(
@@ -103,7 +145,7 @@ impl KvState {
             None => {}
         }
         let rows = lines.len();
-        self.tables.entry(table).or_default().extend(lines);
+        self.tables.append(table, lines);
         self.record_result(client_id, sequence, request, MutationResult::Ingest { index, rows })?;
         Ok(KvApplyResult::Ingest { index, rows })
     }
@@ -177,7 +219,7 @@ impl Catalog for KvApi {
             ErrorCode::Internal => CatalogError::Internal(error.to_string()),
             _ => CatalogError::Unavailable(error.to_string()),
         })?;
-        Ok(range.state.read().await.tables.keys().cloned().collect())
+        Ok(range.state.read().await.tables.names().cloned().collect())
     }
 
     async fn scan(&self, table: &str) -> Result<Vec<Segment>, CatalogError> {

@@ -19,6 +19,7 @@ use hegel::generators as gs;
 use crate::command::{KvApplyResult, KvCommand, KvEntry, KvState};
 use crate::incarnation::{MemberId, Slot};
 use crate::snapshot;
+use crate::tables::Tables;
 
 /// Matches `SESSION_TIMEOUT_MS` and `SESSION_SWEEP_INTERVAL_MS` in `command.rs`.
 const SESSION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -127,7 +128,9 @@ impl Model {
     }
 
     fn check_tables(&self) {
-        assert_eq!(self.state.tables, self.tables, "table rows diverged from reference");
+        // Rebuilding from the reference rows also checks the bytes counted at apply.
+        let expected = Tables::from(self.tables.clone());
+        assert_eq!(self.state.tables, expected, "table rows diverged from reference");
     }
 }
 

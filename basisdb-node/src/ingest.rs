@@ -23,7 +23,7 @@ use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{KvApplyResult, KvCommand};
-use crate::service::KvApi;
+use crate::service::{KvApi, admit_puts};
 use crate::tables::validate_table_name;
 use crate::v1::validate_mutation_request;
 
@@ -74,6 +74,7 @@ pub(crate) async fn ingest(
         ))
     })?;
     let lines = read_lines(body).await?;
+    admit_puts(api.table_range(), lines.iter().map(String::len).sum()).await?;
     let command = KvCommand::Ingest { client_id, sequence, table, lines };
     match api.table_range().runtime.propose(command).await? {
         KvApplyResult::Ingest { index, rows } => Ok(Json(Ingested { index, rows })),

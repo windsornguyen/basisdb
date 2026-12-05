@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::incarnation::{MemberId, Slot};
 use crate::read_store::ReadStore;
 use crate::session::SessionState;
+use crate::tables::Tables;
 use crate::txn::TxnCommand;
 use crate::watch::Changes;
 
@@ -125,9 +126,8 @@ pub(crate) struct KvState {
     pub(crate) clients: BTreeMap<Slot, SocketAddr>,
     /// The highest incarnation each slot has been routed to; a lower one is never admitted again.
     pub(crate) incarnations: BTreeMap<Slot, u32>,
-    /// Every line ingested into each table, in log order.
     #[serde(default)]
-    pub(crate) tables: BTreeMap<String, Vec<String>>,
+    pub(crate) tables: Tables,
     /// What each applied entry wrote, for watchers.
     #[serde(skip)]
     pub(crate) changes: Changes,
@@ -142,6 +142,11 @@ impl KvState {
             || ReadStore::Memory(self.store.clone()),
             |reader| ReadStore::Runs(reader.clone()),
         )
+    }
+
+    /// The bytes the store limit counts: every version the store holds and every table row.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.read_store().bytes().saturating_add(self.tables.bytes())
     }
 
     pub(crate) fn new() -> Self {

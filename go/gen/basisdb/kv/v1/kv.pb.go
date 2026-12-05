@@ -959,9 +959,9 @@ type StatusResponse struct {
 	NodeId   uint64                 `protobuf:"varint,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	Mode     string                 `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`
 	KeyCount uint64                 `protobuf:"varint,3,opt,name=key_count,json=keyCount,proto3" json:"key_count,omitempty"`
-	// Key and value bytes of every version the store holds, history included.
+	// Key and value bytes of every version the store holds, history included, plus the bytes of every table row.
 	StoreBytes uint64 `protobuf:"varint,4,opt,name=store_bytes,json=storeBytes,proto3" json:"store_bytes,omitempty"`
-	// The node's `[storage] max_store_bytes`. A leader refuses puts past it.
+	// The node's `[storage] max_store_bytes`. A leader refuses puts and ingests past it.
 	LimitBytes uint64 `protobuf:"varint,5,opt,name=limit_bytes,json=limitBytes,proto3" json:"limit_bytes,omitempty"`
 	// Every range this node hosts, in key order. The other fields but
 	// uptime_ms describe the first.

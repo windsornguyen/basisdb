@@ -143,9 +143,9 @@ message StatusResponse {
   uint64 node_id = 1;
   string mode = 2;
   uint64 key_count = 3;
-  // Key and value bytes of every version the store holds, history included.
+  // Key and value bytes of every version the store holds, history included, plus the bytes of every table row.
   uint64 store_bytes = 4;
-  // The node's `[storage] max_store_bytes`. A leader refuses puts past it.
+  // The node's `[storage] max_store_bytes`. A leader refuses puts and ingests past it.
   uint64 limit_bytes = 5;
   // Every range this node hosts, in key order. The other fields but
   // uptime_ms describe the first.

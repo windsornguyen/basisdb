@@ -429,7 +429,7 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
         end_key: range.span.end.clone().unwrap_or_default(),
         mode,
         leader_slot,
-        store_bytes: store.bytes(),
+        store_bytes: state.bytes(),
         applied_index: state.applied,
         compaction_watermark: state.read_store().watermark(),
         snapshots_installed: state.snapshots_installed,
@@ -444,7 +444,7 @@ async fn range_status(range: &Range) -> Result<RangeStatus, ConnectError> {
     Ok(status)
 }
 
-/// Refuse writes that would put a range's store past its size limit. Only
+/// Refuse writes that would put a range's store and tables past its size limit. Only
 /// the leader admits, and never the applier, so replicas whose limits
 /// differ still apply the same log.
 pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), ConnectError> {
@@ -452,7 +452,7 @@ pub(crate) async fn admit_puts(range: &Range, bytes: usize) -> Result<(), Connec
     if bytes == 0 {
         return Ok(());
     }
-    let used = range.state.read().await.read_store().bytes();
+    let used = range.state.read().await.bytes();
     let limit = range.runtime.config().store.max_bytes;
     if used.saturating_add(bytes as u64) > limit {
         return Err(ConnectError::resource_exhausted(format!(
