@@ -38,6 +38,7 @@ mod image;
 mod incarnation;
 mod leader;
 mod listener;
+mod proposal_status;
 mod ranges;
 mod ready;
 mod recover;

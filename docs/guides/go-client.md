@@ -47,20 +47,33 @@ _, err = client.Txn(ctx, &kvv1.TxnRequest{
 read, err := client.Range(ctx, &kvv1.RangeRequest{Key: []byte("greeting")})
 ```
 
-`Put`, `Get`, `Delete`, `Range`, `Txn`, `Watch` and `Compact` take the
-request types of the [API reference](../api.md). `RegisterSession` takes a key
-of the range the session writes to.
+`Put`, `Get`, `Delete`, `Range`, `Txn`, `Watch`, `Compact` and `ProposalStatus`
+take the request types of the [API reference](../api.md). `RegisterSession`
+takes a key of the range the session writes to.
 
 ## Errors
 
 - **Refused calls.** A refusal is a `*connect.Error`, and `connect.CodeOf(err)`
   is the code the API reference lists. A call whose keys span ranges is
   refused with `CodeInvalidArgument` and a `*kvv1.CrossRange` detail.
-- **Unknown outcomes.** A write the node could not confirm returns an
-  `*basisdb.OutcomeUnknownError`. The client never sends a write twice. Retry
-  it yourself when it carries a session, or when its compares make a second
-  apply harmless.
-- **Reads** move to the next node on their own when one stops answering.
+- **Pending proposals and unknown outcomes.** A write the node could not
+  confirm returns an `*basisdb.OutcomeUnknownError`. The client never sends a
+  write twice.
+  - When `unknown.Pending != nil` (also accessible with
+    `basisdb.ProposalPending(err)`), the leader appended the proposal at
+    `(RangeId, Term, Index)` before failing to finish applying it. Call
+    `client.ProposalStatus(ctx, p.GetRangeId(), p.GetTerm(), p.GetIndex())`
+    until it returns `STATE_COMMITTED` or `STATE_SUPERSEDED` (or fails with
+    `CodeOutOfRange` and `basisdb.Compacted(err)` if a snapshot compacted past
+    that index).
+  - A server-returned `CodeUnavailable` without `ProposalPending` happens only
+    for real unavailability (such as a range stopped after a disk error) where
+    the write never reached a Raft log.
+  - If the error came from a dropped connection or client-side timeout, no
+    server response arrived and `Pending` is nil; retry only when the write
+    carries a session or idempotent compares.
+- **Reads** (including `ProposalStatus`) move to the next node on their own
+  when one stops answering.
 
 [Build an event log](event-log.md) shows transactions, ranges and watches in
 use.

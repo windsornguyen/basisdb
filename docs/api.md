@@ -34,7 +34,7 @@ A failed call returns a non-200 status and a Connect error body:
 | `not_found` | 404 | The key does not exist. |
 | `aborted` | 409 | The request lost a race with another request or a leader change. |
 | `resource_exhausted` | 429 | A limit was reached, such as the value size or the proposal queue. |
-| `unavailable` | 503 | The node could not commit or confirm in time, or a disk error stopped it. The outcome of a write is unknown. |
+| `unavailable` | 503 | When a write error carries a `basisdb.kv.v1.ProposalPending` detail, the proposal reached a leader's log and may still commit; resolve it with `ProposalStatus`. Without `ProposalPending`, the server returned real unavailability (such as a range stopped after a disk error) and the write never reached a log. |
 | `internal` | 500 | A bug. Report it with the node's log. |
 
 ### Tokens
@@ -159,6 +159,42 @@ that exact request returns the stored result without applying it again, so a wri
 `unavailable` is safe to retry with the same `clientId` and `sequence`. An older `sequence`
 returns `aborted`, and so does the latest `sequence` with a different request.
 
+### Pending proposals
+
+When a leader appends a proposal to its Raft log and fails to finish applying it — for example,
+because it loses leadership before the entry commits — the write returns `unavailable` with one
+error detail of type `basisdb.kv.v1.ProposalPending`:
+
+```proto
+message ProposalPending {
+  uint64 term = 1;      // The Raft term the proposal was appended in.
+  uint64 index = 2;     // The Raft log index the proposal was appended at.
+  uint64 range_id = 3;  // The range whose log holds the entry.
+}
+```
+
+The entry may still commit under the next leader, or a new leader may overwrite that index with an
+entry from a later term. To resolve its fate without guessing:
+
+1. Decode `ProposalPending` (`rangeId`, `term`, `index`) from the `unavailable` error's `details`.
+2. Call [`ProposalStatus`](#proposalstatus) on the range's leader with that `rangeId`, `term` and
+   `index`, following any `NotLeader` refusal.
+3. If `ProposalStatus` returns `STATE_PENDING`, the commit index is still below `index`; retry
+   `ProposalStatus` until it returns `STATE_COMMITTED` or `STATE_SUPERSEDED`.
+   - `STATE_COMMITTED` means the entry committed at `(term, index)` and applies on every replica.
+     If the write used a session, retrying with the same `clientId` and `sequence` returns its
+     stored apply result.
+   - `STATE_SUPERSEDED` means the entry at `index` belongs to a different term (or a later term has
+     already committed), so the proposal never applied and will never apply.
+   - `out_of_range` with a `basisdb.kv.v1.Compacted` detail means a snapshot compacted past `index`
+     before `ProposalStatus` ran and the snapshot boundary alone cannot decide the entry's fate.
+
+A server returns `unavailable` **without** a `ProposalPending` detail only for real unavailability
+where the write never reached a Raft log, such as a range stopped after a disk error or a timeout
+before the Ready loop appended the command. (A dropped connection or client-side timeout produces
+no server response, so the client cannot distinguish whether the leader appended the entry before
+the connection failed.)
+
 ## Health
 
 `GET /healthz` returns `ok` once the node serves requests.
@@ -218,7 +254,7 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/RegisterSession \
 |---|---|
 | `failed_precondition` | The node is not the leader. |
 | `resource_exhausted` | The client id space is exhausted. |
-| `unavailable` | The proposal did not commit in time. |
+| `unavailable` | The proposal did not finish applying (with a `ProposalPending` detail if it reached the log), or the range is unavailable and never logged it. |
 
 ### Put
 
@@ -257,7 +293,7 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Put \
 | `failed_precondition` | The node is not the leader, the ETag does not match, or `ifNoneMatch` is set and the key exists. |
 | `aborted` | `sequence` is older than the session's latest (`stale client sequence`), or reuses it for a different request. |
 | `resource_exhausted` | The value is larger than 65,536 bytes, the store would pass `max_store_bytes` (`database is full: <used> of <limit> bytes`), or the node has too many pending proposals. |
-| `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |
+| `unavailable` | The proposal did not finish applying (with a `ProposalPending` detail if it reached the log; resolve with `ProposalStatus` or retry with the same `clientId` and `sequence`), or the range is unavailable and never logged it. |
 
 ### Head
 
@@ -393,6 +429,46 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/Status \
 ```
 
 `Status` has no error cases of its own.
+
+### ProposalStatus
+
+Resolves the Raft fate of a proposal identified by `rangeId` (0 is range 1), `term` and `index`.
+The leader confirms leadership under ReadIndex, reads its commit index linearizably, and compares
+the term of the entry at `index`:
+
+- `STATE_COMMITTED`: the commit index is at least `index` and the entry at `index` has term `term`
+  (or `index` equals the snapshot's last included index and `term` matches its term).
+- `STATE_SUPERSEDED`: the entry at `index` has a different term, or the leader has already
+  committed a higher term past `term`, so `(term, index)` can never commit.
+- `STATE_PENDING`: the commit index is still below `index` and a later term has not ruled the
+  entry out yet.
+
+If `index` was compacted away below the snapshot's last included index and term monotonicity alone
+cannot decide its fate, `ProposalStatus` fails with `out_of_range` and one detail of type
+`basisdb.kv.v1.Compacted`:
+
+```proto
+message Compacted {
+  uint64 snapshot_index = 1;
+  uint64 snapshot_term = 2;
+  uint64 range_id = 3;
+}
+```
+
+```console
+$ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/ProposalStatus \
+    -H "Authorization: Bearer $CLIENT_TOKEN" \
+    -H 'Content-Type: application/json' -d '{"rangeId":"1","term":"1","index":"3"}'
+{"state":"STATE_COMMITTED"}
+```
+
+| Code | When |
+|---|---|
+| `invalid_argument` | `term` or `index` is 0. |
+| `not_found` | This node hosts no range with `rangeId`. |
+| `failed_precondition` | The node is not the leader (`NotLeader` detail). |
+| `out_of_range` | `index` was compacted before the snapshot boundary and cannot be decided (`Compacted` detail). |
+| `unavailable` | The read index was not confirmed in time. |
 
 ## AdminService
 
@@ -699,7 +775,7 @@ message, such as a thousand compares on long single keys, is refused too.
 | `failed_precondition` | The node is not the leader, or an atomic op's key holds a document. |
 | `aborted` | `sequence` is stale or reused for a different request. |
 | `resource_exhausted` | A value is larger than 65,536 bytes, or its puts would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
-| `unavailable` | The proposal did not commit in time. Retry with the same `clientId` and `sequence`. |
+| `unavailable` | The proposal did not finish applying (with a `ProposalPending` detail if it reached the log; resolve with `ProposalStatus` or retry with the same `clientId` and `sequence`), or the range is unavailable and never logged it. |
 
 ### Range
 
@@ -838,7 +914,7 @@ $ perl -e 'print pack("CN/a*", 0, $ARGV[0])' '{"key":"cy9yLw==","rangeEnd":"cy9y
 |---|---|
 | `failed_precondition` | The node is not the leader. |
 | `out_of_range` | `revision` is ahead of what the node applied, or below the current watermark. |
-| `unavailable` | The proposal did not commit in time. |
+| `unavailable` | The proposal did not finish applying (with a `ProposalPending` detail if it reached the log), or the range is unavailable and never logged it. |
 
 ## Tables
 
@@ -880,7 +956,7 @@ $ curl -sS http://127.0.0.1:19090/v1/tables/events/ingest \
 | `failed_precondition` | The node is not the leader. |
 | `aborted` | `sequence` is older than the session's latest (`stale client sequence`), or reuses it for a different body. |
 | `resource_exhausted` | Four ingests are already in flight on this node. |
-| `unavailable` | The proposal did not commit in time. Retry with the same `client_id` and `sequence`. |
+| `unavailable` | The proposal did not finish applying (with a `ProposalPending` detail if it reached the log; resolve with `ProposalStatus` or retry with the same `client_id` and `sequence`), or the range is unavailable and never logged it. |
 
 ### Count
 

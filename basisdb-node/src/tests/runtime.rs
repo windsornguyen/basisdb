@@ -10,10 +10,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use basisdb_core::SharedString;
-use basisdb_proto::generated::basisdb::kv::v1::{RegisterSessionResponse, TxnRequest};
+use basisdb_proto::generated::basisdb::kv::v1::{
+    ProposalPending, RegisterSessionResponse, TxnRequest,
+};
 use basisdb_storage::StorageOptions;
 use basisdb_wal::{Corruption, Lsn, RecordKind, Wal, WalError, WalOptions};
+use buffa::Message as _;
 use connectrpc::ErrorCode;
 use dedalus_raft::raft::{Payload, PreVoteResponse, VoteResponse};
 use fs_err::OpenOptions;
@@ -124,7 +129,23 @@ async fn invariant_deposed_leader_fails_its_proposals_at_once() {
     let Err(refused) = runtime.propose(KvCommand::RegisterSession).await else {
         panic!("a leader no peer acked committed a proposal");
     };
+    assert_eq!(ErrorCode::Unavailable, refused.code);
     assert_eq!(Some("leadership changed; retry"), refused.message.as_deref());
+    let detail = refused
+        .details
+        .iter()
+        .find(|detail| detail.type_url.ends_with("basisdb.kv.v1.ProposalPending"))
+        .expect("deposed leader refusal must carry a ProposalPending detail");
+    let raw = detail
+        .value
+        .as_deref()
+        .expect("ProposalPending detail carries value")
+        .trim_end_matches('=');
+    let pending =
+        ProposalPending::decode_from_slice(&STANDARD_NO_PAD.decode(raw).unwrap()).unwrap();
+    assert_eq!(term, pending.term);
+    assert!(pending.index >= 2, "expected index >= 2, got {}", pending.index);
+    assert_eq!(1, pending.range_id);
     driver.abort();
 }
 
@@ -165,6 +186,19 @@ async fn assert_wal_failure_preserves_acknowledged_write(
         if source.raw_os_error() == Some(errno.raw_os_error()))
     );
     tokio::time::timeout(WAIT_LIMIT, runtime.ended()).await?;
+    // A write to a stopped range never reaches a log, so it returns unavailable without ProposalPending.
+    let stopped_error = api
+        .txn_apply(TxnRequest { success: vec![put(b"after-stop", b"never")], ..Default::default() })
+        .await
+        .expect_err("a stopped range cannot accept writes");
+    assert_eq!(stopped_error.code, ErrorCode::Unavailable);
+    assert!(
+        !stopped_error
+            .details
+            .iter()
+            .any(|detail| detail.type_url.ends_with("basisdb.kv.v1.ProposalPending")),
+        "a write rejected by a stopped range must not carry ProposalPending: {stopped_error:?}"
+    );
     assert_restarted_read(&config).await
 }
 

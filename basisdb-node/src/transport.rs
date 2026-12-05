@@ -13,6 +13,8 @@ mod snapshot;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -103,6 +105,10 @@ pub(crate) struct PeerTransport {
     unrouted: AtomicU64,
     /// Set once the node stops serving, so inbound streams end and the server can drain.
     stopping: watch::Sender<bool>,
+    #[cfg(test)]
+    drop_inbound: AtomicBool,
+    #[cfg(test)]
+    drop_outbound: AtomicBool,
 }
 
 impl PeerTransport {
@@ -122,7 +128,18 @@ impl PeerTransport {
             dropped: AtomicU64::new(0),
             unrouted: AtomicU64::new(0),
             stopping: watch::Sender::new(false),
+            #[cfg(test)]
+            drop_inbound: AtomicBool::new(false),
+            #[cfg(test)]
+            drop_outbound: AtomicBool::new(false),
         }
+    }
+
+    /// Drop inbound or outbound Raft messages to simulate a network partition in tests.
+    #[cfg(test)]
+    pub(crate) fn isolate(&self, inbound: bool, outbound: bool) {
+        self.drop_inbound.store(inbound, Ordering::Release);
+        self.drop_outbound.store(outbound, Ordering::Release);
     }
 
     /// Where `range`'s snapshot transfer outcomes arrive.
@@ -185,6 +202,10 @@ impl PeerTransport {
 
     /// Queue without waiting; Raft treats a dropped message as loss and retries.
     pub(crate) fn send(&self, range: RangeId, message: Message) {
+        #[cfg(test)]
+        if self.drop_outbound.load(Ordering::Acquire) {
+            return;
+        }
         let to = message.to;
         let peers = read_peers(&self.peers);
         let Some(peer) = peers.get(&MemberId::from(to).slot()) else {
@@ -444,6 +465,10 @@ impl RaftServer {
         sender: SocketAddr,
         RangeMessage { range, message }: RangeMessage,
     ) -> Result<(), ConnectError> {
+        #[cfg(test)]
+        if self.ranges.transport().drop_inbound.load(Ordering::Acquire) {
+            return Ok(());
+        }
         // The request is only valid beside the snapshot bytes it describes.
         if matches!(message.payload, Payload::InstallSnapshotRequest(_)) {
             return Err(ConnectError::invalid_argument(

@@ -27,6 +27,8 @@ REQUEST_TIMEOUT_SECONDS = 1
 TRANSIENT_CODES = {"aborted", "canceled", "deadline_exceeded", "resource_exhausted", "unavailable"}
 # The Connect type of the detail a follower attaches when it refuses.
 NOT_LEADER_TYPE = "basisdb.kv.v1.NotLeader"
+PROPOSAL_PENDING_TYPE = "basisdb.kv.v1.ProposalPending"
+COMPACTED_TYPE = "basisdb.kv.v1.Compacted"
 
 
 class Replica(NamedTuple):
@@ -53,6 +55,19 @@ class NotLeader(Unavailable):
         self.client_url = client_url
 
 
+class ProposalPending(Unavailable):
+    """A leader appended a proposal at (range_id, term, index) before failing to
+    finish applying it, such as after losing leadership."""
+
+    def __init__(self, term: int, index: int, range_id: int) -> None:
+        super().__init__(
+            f"proposal pending at range {range_id} term {term} index {index}", "unavailable"
+        )
+        self.term = term
+        self.index = index
+        self.range_id = range_id
+
+
 class MissingKey(Exception):
     """A serving leader reported that the key does not exist."""
 
@@ -64,6 +79,20 @@ class Refused(Exception):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+class Compacted(Refused):
+    """A ProposalStatus query landed below the snapshot boundary and could not
+    be decided without guessing."""
+
+    def __init__(self, snapshot_index: int, snapshot_term: int, range_id: int) -> None:
+        super().__init__(
+            "out_of_range",
+            f"compacted at range {range_id} snapshot ({snapshot_index}, {snapshot_term})",
+        )
+        self.snapshot_index = snapshot_index
+        self.snapshot_term = snapshot_term
+        self.range_id = range_id
 
 
 @cache
@@ -117,6 +146,13 @@ def call(
         except ValueError as undecodable:
             raise Unavailable(f"HTTP {error.code} without a Connect body") from undecodable
         code = details.get("code", "")
+        pending = proposal_pending(details)
+        if code == "unavailable" and pending is not None:
+            properties.reachable(
+                "A deposed leader returns ProposalPending",
+                {"range_id": pending.range_id, "term": pending.term, "index": pending.index},
+            )
+            raise pending from error
         if code in transient:
             raise Unavailable(str(details), code) from error
         refusal = not_leader(details)
@@ -126,6 +162,9 @@ def call(
                 {"slot": refusal.slot, "client_url": refusal.client_url},
             )
             raise refusal from error
+        compacted_detail = compacted(details)
+        if code == "out_of_range" and compacted_detail is not None:
+            raise compacted_detail from error
         if code == "not_found" and method in ("Get", "Count"):
             raise MissingKey(str(details)) from error
         message = details.get("message", "")
@@ -147,6 +186,28 @@ def not_leader(details: dict[str, object]) -> NotLeader | None:
             value = detail.get("value", "")
             fields = protobuf_fields(base64.b64decode(value + "=" * (-len(value) % 4)))
             return NotLeader(int(fields.get(1, 0)), bytes(fields.get(2, b"")).decode())
+    return None
+
+
+def proposal_pending(details: dict[str, object]) -> ProposalPending | None:
+    """The ProposalPending detail of a Connect error body, decoded from its protobuf value."""
+    for detail in details.get("details", []):
+        if detail.get("type") == PROPOSAL_PENDING_TYPE:
+            value = detail.get("value", "")
+            fields = protobuf_fields(base64.b64decode(value + "=" * (-len(value) % 4)))
+            return ProposalPending(
+                int(fields.get(1, 0)), int(fields.get(2, 0)), int(fields.get(3, 0))
+            )
+    return None
+
+
+def compacted(details: dict[str, object]) -> Compacted | None:
+    """The Compacted detail of a Connect error body, decoded from its protobuf value."""
+    for detail in details.get("details", []):
+        if detail.get("type") == COMPACTED_TYPE:
+            value = detail.get("value", "")
+            fields = protobuf_fields(base64.b64decode(value + "=" * (-len(value) % 4)))
+            return Compacted(int(fields.get(1, 0)), int(fields.get(2, 0)), int(fields.get(3, 0)))
     return None
 
 

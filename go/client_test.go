@@ -276,3 +276,43 @@ func TestClientFollowsALeaderThatDies(t *testing.T) {
 		t.Fatal("the client still sends range 2 to the dead node")
 	}
 }
+
+// Witness: ProposalStatus resolves a committed write as STATE_COMMITTED, a
+// wrong term at that index as STATE_SUPERSEDED, and an uncommitted index in
+// the current term as STATE_PENDING, routing each query to its range leader.
+func TestClientResolvesProposalStatus(t *testing.T) {
+	c := startCluster(t)
+	client, err := New([]string{c.followerOf(t, 2)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	committed, err := client.Txn(ctx, &kvv1.TxnRequest{Success: []*kvv1.Op{put("zebra", "striped")}})
+	if err != nil || !committed.GetSucceeded() {
+		t.Fatalf("txn in range 2: %v", err)
+	}
+	index := committed.GetRevision()
+	// Find the term at index (term 1 on a fresh cluster, or probe up to 5 if an early election retried).
+	var term uint64
+	for candidate := uint64(1); candidate <= 5; candidate++ {
+		state, err := client.ProposalStatus(ctx, 2, candidate, index)
+		if err != nil {
+			t.Fatalf("ProposalStatus(2, %d, %d): %v", candidate, index, err)
+		}
+		if state == kvv1.ProposalStatusResponse_STATE_COMMITTED {
+			term = candidate
+			break
+		}
+	}
+	if term == 0 {
+		t.Fatalf("no term in 1..5 reported STATE_COMMITTED for committed revision %d", index)
+	}
+	superseded, err := client.ProposalStatus(ctx, 2, term+1, index)
+	if err != nil || superseded != kvv1.ProposalStatusResponse_STATE_SUPERSEDED {
+		t.Fatalf("want STATE_SUPERSEDED for wrong term, got %v (%v)", superseded, err)
+	}
+	pending, err := client.ProposalStatus(ctx, 2, term, index+1000)
+	if err != nil || pending != kvv1.ProposalStatusResponse_STATE_PENDING {
+		t.Fatalf("want STATE_PENDING past commit, got %v (%v)", pending, err)
+	}
+}

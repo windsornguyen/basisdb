@@ -68,8 +68,8 @@ impl Applier {
     }
 
     fn fail(&mut self, above: LogIndex) {
-        for (_, (_, reply)) in self.waiters.extract_if(|index, _| *index > above) {
-            let _ = reply.send(Err(Refusal::LeadershipChanged));
+        for (index, (term, reply)) in self.waiters.extract_if(|index, _| *index > above) {
+            let _ = reply.send(Err(Refusal::LeadershipChanged { term, index }));
         }
     }
 
@@ -245,8 +245,11 @@ impl Applier {
         // Nothing waits for the result: a refused or lost compaction is retried at the next tenth.
         match encode(KvCommand::Compact { below }) {
             Ok(command) => {
-                let _ =
-                    self.inputs.send(Input::Propose(command, tokio::sync::oneshot::channel().0));
+                let _ = self.inputs.send(Input::Propose(
+                    command,
+                    tokio::sync::oneshot::channel().0,
+                    None,
+                ));
             }
             Err(error) => warn!(%error, below, "could not propose compaction"),
         }

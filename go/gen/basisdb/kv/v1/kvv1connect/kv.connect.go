@@ -64,6 +64,9 @@ const (
 	KvServiceWatchProcedure = "/basisdb.kv.v1.KvService/Watch"
 	// KvServiceCompactProcedure is the fully-qualified name of the KvService's Compact RPC.
 	KvServiceCompactProcedure = "/basisdb.kv.v1.KvService/Compact"
+	// KvServiceProposalStatusProcedure is the fully-qualified name of the KvService's ProposalStatus
+	// RPC.
+	KvServiceProposalStatusProcedure = "/basisdb.kv.v1.KvService/ProposalStatus"
 )
 
 // KvServiceClient is a client for the basisdb.kv.v1.KvService service.
@@ -108,6 +111,9 @@ type KvServiceClient interface {
 	// with OUT_OF_RANGE. The newest version of each key at or below the revision
 	// is kept.
 	Compact(context.Context, *connect.Request[v1.CompactRequest]) (*connect.Response[v1.CompactResponse], error)
+	// ProposalStatus returns the Raft fate of a proposal identified by its
+	// range, term and log index, read linearizably under ReadIndex.
+	ProposalStatus(context.Context, *connect.Request[v1.ProposalStatusRequest]) (*connect.Response[v1.ProposalStatusResponse], error)
 }
 
 // NewKvServiceClient constructs a client for the basisdb.kv.v1.KvService service. By default, it
@@ -193,6 +199,12 @@ func NewKvServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...c
 			connect.WithSchema(kvServiceMethods.ByName("Compact")),
 			connect.WithClientOptions(opts...),
 		),
+		proposalStatus: connect.NewClient[v1.ProposalStatusRequest, v1.ProposalStatusResponse](
+			httpClient,
+			baseURL+KvServiceProposalStatusProcedure,
+			connect.WithSchema(kvServiceMethods.ByName("ProposalStatus")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -210,6 +222,7 @@ type kvServiceClient struct {
 	txn             *connect.Client[v1.TxnRequest, v1.TxnResponse]
 	watch           *connect.Client[v1.WatchRequest, v1.WatchResponse]
 	compact         *connect.Client[v1.CompactRequest, v1.CompactResponse]
+	proposalStatus  *connect.Client[v1.ProposalStatusRequest, v1.ProposalStatusResponse]
 }
 
 // RegisterSession calls basisdb.kv.v1.KvService.RegisterSession.
@@ -272,6 +285,11 @@ func (c *kvServiceClient) Compact(ctx context.Context, req *connect.Request[v1.C
 	return c.compact.CallUnary(ctx, req)
 }
 
+// ProposalStatus calls basisdb.kv.v1.KvService.ProposalStatus.
+func (c *kvServiceClient) ProposalStatus(ctx context.Context, req *connect.Request[v1.ProposalStatusRequest]) (*connect.Response[v1.ProposalStatusResponse], error) {
+	return c.proposalStatus.CallUnary(ctx, req)
+}
+
 // KvServiceHandler is an implementation of the basisdb.kv.v1.KvService service.
 type KvServiceHandler interface {
 	// RegisterSession allocates a client id for idempotent mutating requests.
@@ -314,6 +332,9 @@ type KvServiceHandler interface {
 	// with OUT_OF_RANGE. The newest version of each key at or below the revision
 	// is kept.
 	Compact(context.Context, *connect.Request[v1.CompactRequest]) (*connect.Response[v1.CompactResponse], error)
+	// ProposalStatus returns the Raft fate of a proposal identified by its
+	// range, term and log index, read linearizably under ReadIndex.
+	ProposalStatus(context.Context, *connect.Request[v1.ProposalStatusRequest]) (*connect.Response[v1.ProposalStatusResponse], error)
 }
 
 // NewKvServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -395,6 +416,12 @@ func NewKvServiceHandler(svc KvServiceHandler, opts ...connect.HandlerOption) (s
 		connect.WithSchema(kvServiceMethods.ByName("Compact")),
 		connect.WithHandlerOptions(opts...),
 	)
+	kvServiceProposalStatusHandler := connect.NewUnaryHandler(
+		KvServiceProposalStatusProcedure,
+		svc.ProposalStatus,
+		connect.WithSchema(kvServiceMethods.ByName("ProposalStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/basisdb.kv.v1.KvService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case KvServiceRegisterSessionProcedure:
@@ -421,6 +448,8 @@ func NewKvServiceHandler(svc KvServiceHandler, opts ...connect.HandlerOption) (s
 			kvServiceWatchHandler.ServeHTTP(w, r)
 		case KvServiceCompactProcedure:
 			kvServiceCompactHandler.ServeHTTP(w, r)
+		case KvServiceProposalStatusProcedure:
+			kvServiceProposalStatusHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -476,4 +505,8 @@ func (UnimplementedKvServiceHandler) Watch(context.Context, *connect.Request[v1.
 
 func (UnimplementedKvServiceHandler) Compact(context.Context, *connect.Request[v1.CompactRequest]) (*connect.Response[v1.CompactResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.kv.v1.KvService.Compact is not implemented"))
+}
+
+func (UnimplementedKvServiceHandler) ProposalStatus(context.Context, *connect.Request[v1.ProposalStatusRequest]) (*connect.Response[v1.ProposalStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("basisdb.kv.v1.KvService.ProposalStatus is not implemented"))
 }
