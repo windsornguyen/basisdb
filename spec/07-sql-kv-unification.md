@@ -172,7 +172,10 @@ lower:       t = ( C = [unchanged since s over R],  S = W,  F = [] )
 If `t` commits and takes its success branch at `τ`, nothing in `R` changed
 between `s` and `τ`, so `f(r)` is exactly what `o` computes at `τ`, and `o`
 ran atomically at `τ`. If a compare fails or hits `Compacted`, `o` reruns at a
-new snapshot. This is backward-validated optimistic concurrency, so every
+new snapshot (or, inside an interactive transaction, reports the conflict so the
+client retries,
+[08-transactions.md](08-transactions.md#interactive-transactions)). This is
+backward-validated optimistic concurrency, so every
 serializable operation of every dialect lowers to `Value` and one transaction.
 A transaction past the single-entry limit refuses under contract 3 or uses
 intent mode ([08-transactions.md](08-transactions.md#intents)). A dialect adds
@@ -247,32 +250,41 @@ transaction's own writes, appends the foreign-key compares
 writes from [Indexes are a derived view](#indexes-are-a-derived-view). Raw
 key-value operations act on `k` alone, and raw writes whose key or key range
 overlaps the catalog or any dataset's keys are refused with a typed error.
-Here `absent(k)` means `create_version(k) = 0`, and `delete(k)` is a
-single-key `DeleteRange`. In `Create`, cataloged writes read `k` and any new
-enforced unique-index keys at `s` overlaid with the transaction's own writes
-so a taken key returns the dialect's duplicate or precondition error before
-lowering. In `Replace` and `Delete`, any precondition on `k` (`If-Match`,
-`ConditionExpression`, or an upsert whose filter misses an existing `k`) is
-checked against `s` overlaid with the transaction's own writes and refuses
-before lowering when false. Their `guard` on `k` is empty only for a blind
-unconditional write that does not read `k` (not a `table` dataset, and no
-indexes, foreign keys, dependent part rows, condition, non-upsert match check,
-stream, or old-row or count return). Otherwise `guard` is
-`mod_version(k) = v₀` (`0` when absent), an unmatched non-upsert `Replace`
-emits `S = []`, and an absent or unmatched guarded `Delete` emits `S = []`. A
-dialect spec lowers an operation by naming its class and filling in the
-schema, so reducing a dialect means classifying its operations, never writing
-new transaction logic.
+Here `absent(k)` means `create_version(k) = 0`, `delete(k)` is a single-key
+`DeleteRange`, and `v₀` is `k`'s `mod_version` at snapshot `s` (`0` when `k`
+is absent at `s`). The table gives each class's single-statement lowering on
+`k`. Inside an interactive transaction (`BEGIN` to `COMMIT`), statements check
+constraints and preconditions against `s` overlaid with the transaction's own
+writes, validate every read key and range against `s` (`mod_version(k) = v₀`
+on a key or `unchanged since s`, so a `Create` on a key present at `s` and
+deleted earlier in the same transaction compares `mod_version(k) = v₀` instead
+of `absent(k)`), and coalesce buffered writes to at most one net write per key
+at `COMMIT` ([08-transactions.md](08-transactions.md#interactive-transactions)).
+In `Create`, cataloged writes read `k` and any new enforced unique-index keys
+at `s` overlaid with the transaction's own writes so a taken key returns the
+dialect's duplicate or precondition error before lowering. In `Replace` and
+`Delete`, any precondition on `k` (`If-Match`, `ConditionExpression`, or an
+upsert whose filter misses an existing `k`) is checked against `s` overlaid
+with the transaction's own writes and refuses before lowering when false.
+Their `guard` on `k` is empty only for a blind unconditional write that does
+not read `k` (not a `table` dataset, and no indexes, foreign keys, dependent
+part rows, condition, non-upsert match check, stream, or old-row or count
+return). Otherwise `guard` is `mod_version(k) = v₀`, an unmatched non-upsert
+`Replace` adds no write to `k` (`S = []` as a single statement), and an absent
+or unmatched guarded `Delete` adds no write to `k` (`S = []` as a single
+statement). A dialect spec lowers an operation by naming its class and filling
+in the schema, so reducing a dialect means classifying its operations, never
+writing new transaction logic.
 
 | Class | Schema on `k` | SQL | MongoDB | S3 | DynamoDB |
 |---|---|---|---|---|---|
 | Point read | read `k` at `s` | `SELECT … WHERE pk = v` | `findOne({_id})` | `GetObject` | `GetItem` |
 | Range read | read `[a, b)` at `s` | range or index scan | `find` on an index or `_id` range | `ListObjectsV2` | `Query`, `Scan` |
-| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT … VALUES` (no subquery or `ON CONFLICT`) | `insertOne` | unversioned `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists(pk)` |
-| Replace | `C = [guard on k]`, `S = [put(k, v)]` (or `[]` if unmatched) | `UPDATE` by pinned key (primary key unchanged, no subquery or join, guarded) | `replaceOne({_id})` (guarded) | unversioned `PutObject` (unconditional or `If-Match`) | `PutItem` (unconditional or conditional) |
+| Create | `C = [absent(k)]`, `S = [put(k, v)]` | `INSERT … VALUES` (no subquery or `ON CONFLICT`) | `insertOne` (existing collection) | unversioned `PutObject` with `If-None-Match: *` | `PutItem` with `attribute_not_exists(pk)` |
+| Replace | `C = [guard on k]`, `S = [put(k, v)]` (or `[]` if unmatched) | `UPDATE` by pinned key (primary key unchanged, no subquery or join, guarded) | `replaceOne({_id})` (existing collection, guarded) | unversioned `PutObject` (unconditional or `If-Match`) | `PutItem` (unconditional or conditional) |
 | Mutate | `C = []`, `S = [atomic(k, op, param)]` on raw `Bytes` | none | none | none | none |
 | Delete | `C = [guard on k]`, `S = [delete(k)]` (or `[]` if absent or unmatched) | `DELETE` by pinned key (no subquery or join, guarded) | `deleteOne({_id})` (guarded) | unversioned `DeleteObject` | `DeleteItem` |
-| Read-dependent write | reads `R` at `s`, then `C = [validation over R]`, `S = f(reads)` | `UPDATE` or `DELETE` on a scan, primary-key-changing `UPDATE`, DML with subqueries, joins or `ON CONFLICT`, `INSERT … SELECT`, DDL | `updateOne`, `updateMany`, non-`_id` `replaceOne` or `deleteOne`, `$merge` | `CopyObject`, `CompleteMultipartUpload`, versioned `PutObject` and `DeleteObject` | `UpdateItem`, `TransactWriteItems` |
+| Read-dependent write | reads `R` at `s`, then `C = [validation over R]`, `S = f(reads)` | `UPDATE` or `DELETE` on a scan, primary-key-changing `UPDATE`, DML with subqueries, joins or `ON CONFLICT`, `INSERT … SELECT`, DDL | `updateOne`, `updateMany`, non-`_id` `replaceOne` or `deleteOne`, implicit collection creation, `$merge` | `CopyObject`, `CompleteMultipartUpload`, versioned or suspended `PutObject` and `DeleteObject` | `UpdateItem`, `TransactWriteItems` |
 
 Analytical queries are range reads over projections that are fresh at their
 snapshot, so they need no class of their own.
@@ -281,7 +293,7 @@ Each supported dialect type embeds into `Value`:
 
 | Value kind | SQL | MongoDB | S3 | DynamoDB |
 |---|---|---|---|---|
-| `Int` | `BIGINT`, `INTEGER`, `SMALLINT`, `TIMESTAMPTZ`, `TIMESTAMP`, `DATE`, `TIME`, `JSONB` integer | `int32`, `int64` | size, part number, timestamps, version sequence | none |
+| `Int` | `BIGINT`, `INTEGER`, `SMALLINT`, `SERIAL`, `BIGSERIAL`, `TIMESTAMPTZ`, `TIMESTAMP`, `DATE`, `TIME`, `JSONB` integer | `int32`, `int64` | size, part number, timestamps, version sequence | none |
 | `Decimal` | finite `NUMERIC`, `JSONB` number | finite `decimal128` | none | `N` |
 | `Float` | `DOUBLE PRECISION`, `REAL` | `double` | none | none |
 | `Str` | `TEXT`, `VARCHAR`, enums, `JSON`, `JSONB` string | `string` | key, version and upload IDs, ETag, headers, checksums | `S` |
@@ -476,7 +488,9 @@ under MongoDB's `unique: true` or SQL `NULLS NOT DISTINCT`) encodes only the
 indexed fields and holds the primary key as its value, so a second row with
 the same key finds it taken. Every other index key ends with the row's
 primary key and holds `Null` or projected attributes. Lists, maps, intervals
-and `json` values cannot be keys.
+and `json` values cannot be key components (`table` datasets forbid them as
+key columns, while `documents` datasets flatten indexed documents and arrays
+into scalar component tuples).
 
 ## Physical Projections
 
