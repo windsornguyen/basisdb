@@ -165,6 +165,15 @@ jobs:
         run: lein check
         working-directory: tests/jepsen
         shell: bash
+      - name: Download TLC
+        run: curl -fsSL --create-dirs -o /tmp/tla/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+        shell: bash
+      - name: TLA+ models
+        env:
+          TLA2TOOLS_JAR: /tmp/tla/tla2tools.jar
+          TLA2TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+        run: ci/check-models.sh
+        shell: bash
   release:
     name: Release
     runs-on: ubuntu-24.04

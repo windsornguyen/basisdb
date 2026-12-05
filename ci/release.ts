@@ -39,6 +39,11 @@ const uploadArtifactV7 = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f47
 const downloadArtifactV8 = 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333';
 // Matches cargo-dist-version in dist-workspace.toml.
 const dist = 'cargo-dist@0.34.0';
+// Official TLA+ tools release checked by ci/check-models.sh.
+const tla2toolsUrl =
+  'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar';
+const tla2toolsSha256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
+const tla2toolsPath = '/tmp/tla/tla2tools.jar';
 
 function run(file: string, ...args: readonly string[]): WorkflowCommand {
   return command({file, args});
@@ -255,6 +260,15 @@ export const release = workflow({
         aptUpdate,
         aptInstall('leiningen'),
         {name: 'Check', run: run('lein', 'check'), 'working-directory': 'tests/jepsen'},
+        {
+          name: 'Download TLC',
+          run: run('curl', '-fsSL', '--create-dirs', '-o', tla2toolsPath, tla2toolsUrl),
+        },
+        {
+          name: 'TLA+ models',
+          env: {TLA2TOOLS_JAR: tla2toolsPath, TLA2TOOLS_SHA256: tla2toolsSha256},
+          run: run('ci/check-models.sh'),
+        },
       ],
     }),
     release: job({
