@@ -10,6 +10,7 @@
 
 mod bind;
 pub mod catalog;
+mod depth;
 mod error;
 pub mod kv;
 pub mod logical;
@@ -22,9 +23,11 @@ mod write;
 use basisdb_columnar::plan::Plan;
 use sqlparser::ast::Statement;
 use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
+use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::Tokenizer;
 
 pub use bind::{Lookup, bind};
+pub use depth::MAX_DEPTH;
 pub use error::SqlError;
 pub use lower::{LowerError, lower};
 pub use write::MAX_STATEMENT_ROWS;
@@ -47,8 +50,17 @@ impl Error {
     }
 }
 
+/// Parses `sql`, refusing a statement whose syntax tree could nest deeper
+/// than [`MAX_DEPTH`] before the parser builds it.
 pub fn parse(sql: &str) -> Result<Vec<Statement>, SqlError> {
-    Parser::parse_sql(&PostgreSqlDialect {}, sql).map_err(|e| SqlError::Syntax(e.to_string()))
+    let dialect = PostgreSqlDialect {};
+    let syntax = |e: ParserError| SqlError::Syntax(e.to_string());
+    let tokens =
+        Tokenizer::new(&dialect, sql).tokenize_with_location().map_err(|e| syntax(e.into()))?;
+    if depth::depth(&tokens) > MAX_DEPTH {
+        return Err(SqlError::TooDeep { limit: MAX_DEPTH });
+    }
+    Parser::new(&dialect).with_tokens_with_locations(tokens).parse_statements().map_err(syntax)
 }
 
 /// The table the benchmark queries in `tests/queries.sql` read.
