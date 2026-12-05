@@ -30,6 +30,7 @@ use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use sqlparser::ast::Statement;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 use crate::Error;
 use crate::kv::{Kv, KvError};
@@ -256,21 +257,28 @@ impl AuthSource for Verifier {
     }
 }
 
-/// Answers every connection on `listener` from `db` once it passes `login`,
-/// until accepting fails.
+/// Answers every connection on `listener` that holds one of `slots` from `db`
+/// once it passes `login`, until accepting fails.
 pub async fn serve<D: Catalog + Kv>(
     listener: TcpListener,
+    slots: Arc<Semaphore>,
     db: Arc<D>,
     login: Login,
 ) -> std::io::Result<()> {
     let handler = Arc::new(Handler::new(db, login));
     loop {
         let (socket, peer) = listener.accept().await?;
+        // Closing at accept keeps a flood of clients from holding descriptors the caller reserved.
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            tracing::debug!(%peer, "refused a SQL connection past the connection slots");
+            continue;
+        };
         let handler = Arc::clone(&handler);
         tokio::spawn(async move {
             if let Err(error) = pgwire::tokio::process_socket(socket, None, handler).await {
                 tracing::warn!(%peer, %error, "SQL connection failed");
             }
+            drop(slot);
         });
     }
 }

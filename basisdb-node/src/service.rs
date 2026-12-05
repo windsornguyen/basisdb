@@ -102,7 +102,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         config.tls.as_ref().map(|tls| tls.client_server.clone()),
     );
     let raft_listener = crate::tls::Secure::new(
-        Capped::with_slots(raft_listener, slots),
+        Capped::with_slots(raft_listener, slots.clone()),
         config.tls.as_ref().map(|tls| tls.peer_server.clone()),
     );
     let (stop, stopping) = watch::channel(());
@@ -127,8 +127,9 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
                 let Some(listener) = sql_listener else {
                     return Ok(());
                 };
+                let login = config.auth.sql_login();
                 tokio::select! {
-                    served = basisdb_sql::serve::serve(listener, api, config.auth.sql_login()) => {
+                    served = basisdb_sql::serve::serve(listener, slots, api, login) => {
                         served.context("serving SQL")
                     }
                     () = drained(stopping.clone()) => Ok(()),

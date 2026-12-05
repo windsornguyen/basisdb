@@ -14,12 +14,14 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::get;
 use axum::serve::Listener;
+use basisdb_sql::kv::Memory;
+use basisdb_sql::serve::Login;
 use hegel::TestCase;
 use hegel::generators as gs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use crate::listener::{Capped, Connection};
 
@@ -302,4 +304,51 @@ fn capped_axum_serve_keeps_serving_after_flood(tc: TestCase) {
         shutdown.notify_one();
         let _ = tokio::time::timeout(TIMEOUT, server).await;
     });
+}
+
+/// Invariant: SQL connections draw from the slots the HTTP listeners use, so
+/// together they hold no more descriptors than the cap. Witness: with the one
+/// slot held by an HTTP connection a SQL startup is closed unanswered, and once
+/// that connection closes the next SQL startup is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_sql_connections_share_the_descriptor_cap() -> anyhow::Result<()> {
+    let slots = Arc::new(Semaphore::new(1));
+    let http = TcpListener::bind("127.0.0.1:0").await?;
+    let http_addr = http.local_addr()?;
+    let mut capped = Capped::with_slots(http, slots.clone());
+    let sql = TcpListener::bind("127.0.0.1:0").await?;
+    let sql_addr = sql.local_addr()?;
+    let db = Arc::new(Memory::new());
+    let server = tokio::spawn(basisdb_sql::serve::serve(sql, slots, db, Login::Trust));
+
+    let _client = TcpStream::connect(http_addr).await?;
+    let (held, _) = tokio::time::timeout(TIMEOUT, capped.accept()).await?;
+    let refused = sql_startup(sql_addr).await?;
+    assert!(refused.is_empty(), "a SQL connection past the cap was answered: {refused:?}");
+
+    drop(held);
+    let answered = sql_startup(sql_addr).await?;
+    assert_eq!(Some(&b'R'), answered.first(), "a freed slot did not serve SQL: {answered:?}");
+    server.abort();
+    Ok(())
+}
+
+/// Send a Postgres startup and return the first byte of the reply, or nothing
+/// when the server closes the connection unanswered.
+async fn sql_startup(addr: std::net::SocketAddr) -> anyhow::Result<Vec<u8>> {
+    const PROTOCOL_3_0: u32 = 196_608;
+    let parameters = b"user\0anyone\0\0";
+    let mut startup = u32::try_from(8 + parameters.len())?.to_be_bytes().to_vec();
+    startup.extend(PROTOCOL_3_0.to_be_bytes());
+    startup.extend(parameters);
+    let mut stream = TcpStream::connect(addr).await?;
+    // A refused connection may be reset before the startup is written.
+    if stream.write_all(&startup).await.is_err() {
+        return Ok(Vec::new());
+    }
+    let mut reply = [0_u8; 1];
+    match tokio::time::timeout(TIMEOUT, stream.read(&mut reply)).await? {
+        Ok(read) => Ok(reply[..read].to_vec()),
+        Err(_) => Ok(Vec::new()),
+    }
 }
