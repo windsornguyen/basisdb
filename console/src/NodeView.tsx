@@ -6,7 +6,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { formatBytes } from './api'
 import type { StatusResponse } from './gen/basisdb/kv/v1/kv_pb'
-import { ErrorState, LoadingRows } from './ui'
+import { ErrorState, LoadingRows, TableCell } from './ui'
 import './cluster.css'
 
 const RangeTopology = lazy(() => import('./RangeTopology'))
@@ -77,20 +77,30 @@ export function NodeView({
         ))}
       {section === 'Ranges' && (
         <div className="cluster-table">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Range</th>
-                <th>Key interval</th>
-                <th>Local Raft status</th>
-                <th>Keys</th>
-                <th>Applied index</th>
+          <table className="data-table reflow-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col">
+                  Range
+                </th>
+                <th role="columnheader" scope="col">
+                  Key interval
+                </th>
+                <th role="columnheader" scope="col">
+                  Local status
+                </th>
+                <th role="columnheader" scope="col">
+                  Keys
+                </th>
+                <th role="columnheader" scope="col">
+                  Applied index
+                </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {status.ranges.map((item) => (
-                <tr key={item.rangeId.toString()}>
-                  <td>
+                <tr role="row" key={item.rangeId.toString()}>
+                  <TableCell label="Range">
                     <button
                       className="text-button"
                       onClick={() => {
@@ -100,16 +110,21 @@ export function NodeView({
                     >
                       {item.rangeId.toString()}
                     </button>
-                  </td>
-                  <td
+                  </TableCell>
+                  <TableCell
+                    label="Key interval"
                     className="mono"
                     title={`${boundary(item.startKey, 'Start')} to ${boundary(item.endKey, 'End')}`}
                   >
                     {boundary(item.startKey, 'Start')} to {boundary(item.endKey, 'End')}
-                  </td>
-                  <td>{item.mode}</td>
-                  <td className="mono">{item.keyCount.toLocaleString()}</td>
-                  <td className="mono">{item.appliedIndex.toLocaleString()}</td>
+                  </TableCell>
+                  <TableCell label="Local status">{item.mode}</TableCell>
+                  <TableCell label="Keys" className="mono">
+                    {item.keyCount.toLocaleString()}
+                  </TableCell>
+                  <TableCell label="Applied index" className="mono">
+                    {item.appliedIndex.toLocaleString()}
+                  </TableCell>
                 </tr>
               ))}
             </tbody>
@@ -130,22 +145,38 @@ export function NodeView({
             </div>
           </div>
           <div className="cluster-table">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Range</th>
-                  <th>Stored bytes</th>
-                  <th>Compaction watermark</th>
-                  <th>Snapshots installed</th>
+            <table className="data-table reflow-table" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">
+                    Range
+                  </th>
+                  <th role="columnheader" scope="col">
+                    Stored bytes
+                  </th>
+                  <th role="columnheader" scope="col">
+                    Compacted through
+                  </th>
+                  <th role="columnheader" scope="col">
+                    Snapshots
+                  </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {status.ranges.map((item) => (
-                  <tr key={item.rangeId.toString()}>
-                    <td className="mono">{item.rangeId.toString()}</td>
-                    <td className="mono">{formatBytes(item.storeBytes)}</td>
-                    <td className="mono">{item.compactionWatermark.toLocaleString()}</td>
-                    <td className="mono">{item.snapshotsInstalled.toLocaleString()}</td>
+                  <tr role="row" key={item.rangeId.toString()}>
+                    <TableCell label="Range" className="mono">
+                      {item.rangeId.toString()}
+                    </TableCell>
+                    <TableCell label="Stored bytes" className="mono">
+                      {formatBytes(item.storeBytes)}
+                    </TableCell>
+                    <TableCell label="Compacted through" className="mono">
+                      {item.compactionWatermark.toLocaleString()}
+                    </TableCell>
+                    <TableCell label="Snapshots" className="mono">
+                      {item.snapshotsInstalled.toLocaleString()}
+                    </TableCell>
                   </tr>
                 ))}
               </tbody>

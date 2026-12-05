@@ -46,7 +46,9 @@ shows up to 200 rows per result and preserves the exact text of each value.
 In a batch, earlier statements can take effect before a later statement fails.
 
 The table catalog lists typed tables and document tables available to SQL.
-Choose a table to see its columns and draft a bounded SELECT. Use the results
+On nodes that publish `GET /v1/tables`, choose a table to see its columns
+and draft a bounded SELECT. On older nodes, enter a known table name to draft
+the same query. Use the results
 to inspect the fields in ingested JSON documents.
 
 **Copy for agent** puts a dialect guide and the current editor text on the

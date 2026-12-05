@@ -65,7 +65,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .sidebar-search input { min-width: 0; border: 0; background: transparent; width: 100%; font-size: 11px; outline: none; }
 .namespace-list { padding: 0 10px; overflow: auto; flex: 1; min-height: 80px; }
 .namespace-list a { display: flex; align-items: center; min-height: 33px; padding: 6px 10px; gap: 9px; color: #a8acb7; font-size: 12px; border-radius: 4px; margin-bottom: 2px; }
-.namespace-list a > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.namespace-list a > span { min-width: 0; overflow-wrap: anywhere; }
 .namespace-list a > small { margin-left: auto; color: var(--muted); font-family: ui-monospace, monospace; font-size: 10px; }
 .namespace-list a[aria-current] { background: var(--selected); color: var(--basis-blue-light); }
 .sidebar-note { display: block; color: var(--muted); padding: 8px 10px; font-size: 11px; }
@@ -77,9 +77,9 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .workspace.with-inspector { margin-right: 380px; }
 .workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 30px 28px 22px; flex-shrink: 0; }
 .heading-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-h1 { margin: 0; font-size: 27px; font-weight: 620; line-height: 1.2; letter-spacing: -.035em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.heading-actions { display: flex; align-items: center; gap: 10px; }
-.button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 31px; padding: 0 10px; border: 1px solid #393c42; border-radius: 6px; background: var(--surface); font-size: 12px; white-space: nowrap; }
+h1 { margin: 0; font-size: 27px; font-weight: 620; line-height: 1.2; letter-spacing: -.035em; min-width: 0; overflow-wrap: anywhere; }
+.heading-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 31px; padding: 4px 10px; border: 1px solid #393c42; border-radius: 6px; background: var(--surface); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
 .button:not(:disabled):hover { background: #2b2e33; border-color: #555a63; }
 .button.primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 600; }
 .button.primary:not(:disabled):hover { background: var(--basis-yellow-deep); border-color: transparent; }
@@ -90,7 +90,7 @@ h1 { margin: 0; font-size: 27px; font-weight: 620; line-height: 1.2; letter-spac
 .mono { font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace; }
 .muted { color: var(--muted); }
 .error-state { display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: #261b1e; border-bottom: 1px solid #563039; color: #eca0ac; font-size: 12px; overflow-wrap: anywhere; }
-.error-state > span { flex: 1; }
+.error-state > span { flex: 1; min-width: 0; }
 .error-text { color: #e996a2; font-size: 12px; overflow-wrap: anywhere; }
 .text-button { background: transparent; border: 0; font-size: 11px; display: flex; align-items: center; gap: 7px; color: #a4c6b9; padding: 10px; }
 .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 15px; padding: 75px 20px; color: #666e7b; }
@@ -103,19 +103,20 @@ h1 { margin: 0; font-size: 27px; font-weight: 620; line-height: 1.2; letter-spac
 .inspector-body { padding: 22px 20px; flex: 1; overflow: auto; }
 .field { display: grid; gap: 9px; font-size: 11px; color: #a8adb6; margin-bottom: 20px; }
 .field input { width: 100%; background: #111316; border: 1px solid #363a42; border-radius: 4px; height: 34px; padding: 0 10px; font-family: ui-monospace, monospace; font-size: 12px; }
-.field input[readonly] { border-color: #2d3037; color: #acb3c0; }
+.record-address { margin: 0; }
+.record-address dd { margin: 0; color: var(--basis-dark-text); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px ui-monospace, monospace; }
 .record-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px 10px; margin: 24px 0; padding: 17px 0; border-block: 1px solid #2b2f35; }
 .record-meta > div:last-child { grid-column: 1 / -1; }
 .record-meta dt { font-size: 10px; color: #7c8491; margin-bottom: 7px; }
 .record-meta dd { font-size: 12px; font-family: ui-monospace, monospace; margin: 0; overflow-wrap: anywhere; }
-.value-heading { display: flex; align-items: center; gap: 8px; margin: 27px 0 10px; }
+.value-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 27px 0 10px; }
 .value-heading > span { font-size: 11px; color: #a8adb6; margin-right: auto; }
-.segmented { display: flex; padding: 2px; border: 1px solid #343941; border-radius: 4px; background: #121416; }
+.segmented { display: flex; flex-wrap: wrap; padding: 2px; border: 1px solid #343941; border-radius: 4px; background: #121416; }
 .segmented button { border: 0; color: #8e96a3; background: transparent; border-radius: 2px; min-height: 25px; padding: 0 6px; font-size: 10px; display: flex; align-items: center; gap: 4px; }
 .segmented button[aria-pressed=true] { background: #333941; color: #e3e7ed; }
 .value-editor { resize: vertical; width: 100%; min-height: 220px; max-height: 65dvh; padding: 13px; border: 1px solid #363b43; border-radius: 4px; background: #111315; font: 12px/1.8 ui-monospace, 'SFMono-Regular', Consolas, monospace; color: #b6d9cd; tab-size: 2; }
 .value-caption { display: flex; justify-content: space-between; font-size: 10px; color: #697381; margin-top: 8px; }
-.inspector-footer { display: flex; align-items: center; gap: 8px; padding: 14px 18px; border-top: 1px solid #343840; }
+.inspector-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 18px; border-top: 1px solid #343840; }
 .inspector-footer > span { flex: 1; }
 .delete-confirm { border: 1px solid #5a333b; border-radius: 4px; background: #2c1f23; padding: 14px; margin-top: 18px; font-size: 12px; }
 .delete-confirm p { overflow-wrap: anywhere; color: #c7a3aa; font-family: ui-monospace, monospace; }

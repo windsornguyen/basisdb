@@ -114,27 +114,40 @@ export function RecordPanel({
         </IconButton>
       </div>
       <div className="inspector-body">
-        <label className="field">
-          Namespace
-          <input
-            ref={nameRef}
-            value={targetNamespace}
-            readOnly={!creating}
-            disabled={locked}
-            placeholder="app"
-            onChange={(event) => setNamespace(event.target.value)}
-          />
-        </label>
-        <label className="field">
-          Key
-          <input
-            value={key}
-            readOnly={!creating}
-            disabled={locked}
-            placeholder="settings/default"
-            onChange={(event) => setKey(event.target.value)}
-          />
-        </label>
+        {creating ? (
+          <>
+            <label className="field">
+              Namespace
+              <input
+                ref={nameRef}
+                value={targetNamespace}
+                disabled={locked}
+                placeholder="app"
+                onChange={(event) => setNamespace(event.target.value)}
+              />
+            </label>
+            <label className="field">
+              Key
+              <input
+                value={key}
+                disabled={locked}
+                placeholder="settings/default"
+                onChange={(event) => setKey(event.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <dl className="record-address">
+            <div className="field">
+              <dt>Namespace</dt>
+              <dd>{targetNamespace}</dd>
+            </div>
+            <div className="field">
+              <dt>Key</dt>
+              <dd>{key}</dd>
+            </div>
+          </dl>
+        )}
         {!creating && base && (
           <dl className="record-meta">
             <div>

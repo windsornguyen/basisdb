@@ -5,22 +5,20 @@
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDownAZ, ArrowLeft, ArrowRight, KeyRound, Plus, Search } from 'lucide-react'
+import { ArrowDownAZ, ArrowLeft, ArrowRight, KeyRound, Search } from 'lucide-react'
 import { api, formatBytes } from './api'
-import { ErrorState, LoadingRows } from './ui'
+import { ErrorState, LoadingRows, TableCell } from './ui'
 
 export function DataView({
   namespace,
   count,
   selectedKey,
   onSelect,
-  onCreate,
 }: {
   namespace: string
   count?: bigint
   selectedKey?: string
   onSelect: (key: string) => void
-  onCreate: () => void
 }) {
   const [input, setInput] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -67,39 +65,47 @@ export function DataView({
         <LoadingRows />
       ) : (
         <div className="grid-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th className="row-number">#</th>
-                <th>
+          <table className="data-table records-table reflow-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="row-number">
+                  #
+                </th>
+                <th role="columnheader" scope="col">
                   <KeyRound size={13} />
                   Key
                 </th>
-                <th>
-                  Size <small>bytes</small>
+                <th role="columnheader" scope="col">
+                  Size
                 </th>
-                <th>
-                  Generation <small>u64</small>
+                <th role="columnheader" scope="col">
+                  Generation
                 </th>
-                <th>
-                  ETag <small>string</small>
+                <th role="columnheader" scope="col">
+                  ETag
                 </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {page.data?.entries.map((row, index) => (
-                <tr key={row.key} aria-selected={selectedKey === row.key}>
-                  <td className="row-number">{(cursors.length - 1) * limit + index + 1}</td>
-                  <td className="key-cell">
+                <tr role="row" key={row.key} aria-selected={selectedKey === row.key}>
+                  <td role="cell" className="row-number">
+                    {(cursors.length - 1) * limit + index + 1}
+                  </td>
+                  <TableCell className="key-cell">
                     <button onClick={() => onSelect(row.key)} title={row.key}>
                       {row.key}
                     </button>
-                  </td>
-                  <td className="mono muted">{formatBytes(row.size)}</td>
-                  <td className="mono">
+                  </TableCell>
+                  <TableCell label="Size" className="mono muted">
+                    {formatBytes(row.size)}
+                  </TableCell>
+                  <TableCell label="Generation" className="mono">
                     <span className="generation">{row.generation.toString()}</span>
-                  </td>
-                  <td className="mono muted">{row.etag}</td>
+                  </TableCell>
+                  <TableCell label="ETag" className="mono muted">
+                    {row.etag}
+                  </TableCell>
                 </tr>
               ))}
             </tbody>
@@ -108,10 +114,18 @@ export function DataView({
             <div className="empty-state">
               <KeyRound size={26} strokeWidth={1.4} />
               <h2>{prefix ? 'No matching keys' : 'No records yet'}</h2>
-              <button className="button" onClick={onCreate}>
-                <Plus size={14} />
-                New record
-              </button>
+              {prefix && (
+                <button
+                  className="button"
+                  onClick={() => {
+                    setInput('')
+                    setPrefix('')
+                    setCursors([''])
+                  }}
+                >
+                  Clear filter
+                </button>
+              )}
             </div>
           )}
         </div>

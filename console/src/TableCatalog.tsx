@@ -6,7 +6,7 @@
 import { useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Braces, Search, Table2 } from 'lucide-react'
-import type { SqlTable } from './api'
+import { CatalogNotPublished, type SqlTable } from './catalog'
 import { ErrorState } from './ui'
 
 export function TableCatalog({
@@ -22,12 +22,45 @@ export function TableCatalog({
   hasDraft: boolean
   disabled: boolean
   onSelect: (table: SqlTable) => void
-  onDraft: (table: SqlTable) => void
+  onDraft: (name: string) => void
 }) {
   const [filter, setFilter] = useState('')
   const tables = catalog.data?.filter((table) =>
     table.name.toLowerCase().includes(filter.toLowerCase()),
   )
+
+  if (catalog.isError) {
+    return (
+      <aside className="query-catalog" aria-label="Table catalog">
+        <h2>Tables</h2>
+        {catalog.error instanceof CatalogNotPublished ? (
+          <form
+            className="table-by-name"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (filter.trim() && !disabled) onDraft(filter)
+            }}
+          >
+            <p>{catalog.error.message} Enter a known table name to draft a query.</p>
+            <label className="sidebar-search">
+              <Table2 size={14} />
+              <input
+                aria-label="Table name"
+                placeholder="Table name"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            </label>
+            <button type="submit" className="button" disabled={disabled || !filter.trim()}>
+              {hasDraft ? 'Replace draft with SELECT' : 'Draft SELECT'}
+            </button>
+          </form>
+        ) : (
+          <ErrorState error={catalog.error} retry={() => void catalog.refetch()} />
+        )}
+      </aside>
+    )
+  }
 
   return (
     <aside className="query-catalog" aria-label="Table catalog">
@@ -42,7 +75,6 @@ export function TableCatalog({
         />
       </label>
       {catalog.isPending && <p role="status">Loading tables…</p>}
-      {catalog.isError && <ErrorState error={catalog.error} retry={() => void catalog.refetch()} />}
       {tables?.length === 0 && <p>{filter ? 'No matching tables' : 'No tables yet'}</p>}
       {tables && tables.length > 0 && (
         <ul className="catalog-tables">
@@ -78,7 +110,7 @@ export function TableCatalog({
             type="button"
             className="button"
             disabled={disabled}
-            onClick={() => onDraft(selected)}
+            onClick={() => onDraft(selected.name)}
           >
             {hasDraft ? 'Replace draft with SELECT' : 'Draft SELECT'}
           </button>

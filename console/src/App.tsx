@@ -26,7 +26,7 @@ import { DataView } from './DataView'
 import { NodeView } from './NodeView'
 import { QueryView } from './QueryView'
 import { RecordPanel } from './RecordPanel'
-import { ErrorState, IconButton } from './ui'
+import { ErrorState, IconButton, LoadingRows } from './ui'
 
 type Location = { view: 'data' | 'query' | 'node'; namespace: string }
 const viewNames = { data: 'Data', query: 'Query', node: 'Cluster' }
@@ -45,7 +45,6 @@ function link(view: Location['view'], namespace = '') {
 export function App() {
   const [route, setRoute] = useState(location)
   const [search, setSearch] = useState('')
-  const [sql, setSql] = useState('')
   const [mobileNav, setMobileNav] = useState(false)
   const [record, setRecord] = useState<{ namespace: string; key: string } | null>(null)
   const [creating, setCreating] = useState(false)
@@ -244,29 +243,28 @@ export function App() {
             )}
           </div>
         </div>
-        {route.view === 'data' ? (
+        <QueryView active={route.view === 'query'} />
+        {route.view === 'data' && (
           <>
             {namespaces.isError && (
               <ErrorState error={namespaces.error} retry={() => void namespaces.refetch()} />
             )}
-            <DataView
-              key={activeNamespace}
-              namespace={activeNamespace}
-              count={selected?.keyCount}
-              selectedKey={record?.namespace === activeNamespace ? record.key : undefined}
-              onSelect={(key) => {
-                setRecord({ namespace: activeNamespace, key })
-                setCreating(false)
-              }}
-              onCreate={() => {
-                setRecord(null)
-                setCreating(true)
-              }}
-            />
+            {!activeNamespace && namespaces.isPending && <LoadingRows />}
+            {(activeNamespace.length > 0 || namespaces.isSuccess) && (
+              <DataView
+                key={activeNamespace}
+                namespace={activeNamespace}
+                count={selected?.keyCount}
+                selectedKey={record?.namespace === activeNamespace ? record.key : undefined}
+                onSelect={(key) => {
+                  setRecord({ namespace: activeNamespace, key })
+                  setCreating(false)
+                }}
+              />
+            )}
           </>
-        ) : route.view === 'query' ? (
-          <QueryView sql={sql} setSql={setSql} />
-        ) : (
+        )}
+        {route.view === 'node' && (
           <NodeView status={status.data} error={status.error} loading={status.isPending} />
         )}
       </main>

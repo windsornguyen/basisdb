@@ -6,10 +6,10 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Clipboard, Database, Play } from 'lucide-react'
-import { listTables } from './api'
+import { listTables } from './catalog'
 import { TableCatalog } from './TableCatalog'
 import { sqlPath, type SqlReply, type SqlResult } from './sql'
-import { ErrorState } from './ui'
+import { ErrorState, TableCell } from './ui'
 import './query.css'
 
 const sqlDocs =
@@ -22,16 +22,29 @@ async function runSql(sql: string) {
     body: JSON.stringify({ sql }),
   })
   const reply = (await response.json()) as SqlReply
-  if ('error' in reply) throw new Error(reply.error)
+  if ('error' in reply) {
+    const message =
+      response.status === 422
+        ? `${reply.error} If you ran a batch, earlier statements may have committed.`
+        : reply.error
+    throw new Error(message)
+  }
   return reply.results
 }
 
-export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) => void }) {
+export function QueryView({ active }: { active: boolean }) {
+  const [sql, setSql] = useState('')
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const editor = useRef<HTMLTextAreaElement>(null)
   const [tableName, setTableName] = useState('')
-  const catalog = useQuery({ queryKey: ['tables'], queryFn: ({ signal }) => listTables(signal) })
-  const selected = catalog.data?.find((table) => table.name === tableName)
+  const catalog = useQuery({
+    queryKey: ['tables'],
+    queryFn: ({ signal }) => listTables(signal),
+    enabled: active,
+  })
+  const selected = catalog.isSuccess
+    ? catalog.data.find((table) => table.name === tableName)
+    : undefined
   const client = useQueryClient()
   const run = useMutation({
     mutationFn: runSql,
@@ -40,6 +53,7 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
       void client.invalidateQueries()
     },
   })
+  const singleResult = run.data?.length === 1 ? run.data[0] : undefined
   const enabled = import.meta.env.BASISDB_SQL_ENABLED
   const preview = import.meta.env.DEV && import.meta.env.MODE === 'preview'
   const canRun = enabled && !run.isPending && Boolean(sql.trim())
@@ -70,6 +84,8 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
     }
   }
 
+  if (!active) return null
+
   return (
     <div className="query-view">
       <TableCatalog
@@ -81,8 +97,8 @@ export function QueryView({ sql, setSql }: { sql: string; setSql: (sql: string) 
           setTableName(table.name)
           setCopy('idle')
         }}
-        onDraft={(table) => {
-          const identifier = '"' + table.name.replaceAll('"', '""') + '"'
+        onDraft={(name) => {
+          const identifier = '"' + name.replaceAll('"', '""') + '"'
           setSql(`SELECT *
 FROM ${identifier}
 LIMIT 20;`)
@@ -120,6 +136,7 @@ LIMIT 20;`)
           <div className="query-input">
             <textarea
               id="sql-draft"
+              rows={4}
               ref={editor}
               className="mono"
               placeholder="Write a query or draft a SELECT from Tables."
@@ -149,7 +166,10 @@ LIMIT 20;`)
         >
           <div className="query-results-heading">
             <h2 id="query-results-title">Results</h2>
-            {run.data && run.variables !== sql && <span>Previous run</span>}
+            {singleResult && <ResultSummary result={singleResult} />}
+            {(run.isError || run.isSuccess) && run.variables !== sql && (
+              <span className="previous-run">Previous run</span>
+            )}
           </div>
           {!enabled ? (
             <div className="query-empty">
@@ -171,7 +191,9 @@ LIMIT 20;`)
           ) : run.isError ? (
             <ErrorState error={run.error} />
           ) : run.data ? (
-            run.data.map((result, index) => <Result key={index} result={result} />)
+            run.data.map((result, index) => (
+              <Result key={index} result={result} showSummary={!singleResult} />
+            ))
           ) : (
             <div className="query-empty">
               <Database size={20} strokeWidth={1.5} />
@@ -184,18 +206,25 @@ LIMIT 20;`)
   )
 }
 
-function Result({ result }: { result: SqlResult }) {
+function ResultSummary({ result }: { result: SqlResult }) {
   const { columns, command, rows, rowCount } = result
-  const displayed = rows.length
-  const count = rowCount ?? 0
+  return (
+    <span className="result-summary" role="status">
+      {command || 'No statement'}
+      {rowCount !== null && ` · ${rowCount.toLocaleString()} ${rowCount === 1 ? 'row' : 'rows'}`}
+      {columns.length > 0 &&
+        rowCount !== null &&
+        rowCount > rows.length &&
+        ` · Showing first ${rows.length}`}
+    </span>
+  )
+}
 
+function Result({ result, showSummary }: { result: SqlResult; showSummary: boolean }) {
+  const { columns, rows } = result
   return (
     <div className="query-result">
-      <p role="status">
-        {command || 'No statement'}
-        {rowCount !== null && ` · ${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'}`}
-        {columns.length > 0 && count > displayed && ` · Showing first ${displayed}`}
-      </p>
+      {showSummary && <ResultSummary result={result} />}
       {columns.length > 0 && (
         <div
           className="query-result-scroll"
@@ -203,21 +232,29 @@ function Result({ result }: { result: SqlResult }) {
           role="region"
           aria-label="SQL result rows"
         >
-          <table className="query-result-table">
-            <thead>
-              <tr>
+          <table
+            className={
+              columns.length > 2 ? 'query-result-table reflow-table' : 'query-result-table'
+            }
+            role="table"
+            data-wide={columns.length > 8}
+          >
+            <thead role="rowgroup">
+              <tr role="row">
                 {columns.map((column, index) => (
-                  <th key={index} scope="col">
+                  <th role="columnheader" key={index} scope="col">
                     {column}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {rows.map((row, index) => (
-                <tr key={index}>
+                <tr role="row" key={index}>
                   {row.map((value, cell) => (
-                    <td key={cell}>{value === null ? <i>NULL</i> : value}</td>
+                    <TableCell key={cell} label={columns[cell]}>
+                      {value === null ? <i>NULL</i> : value}
+                    </TableCell>
                   ))}
                 </tr>
               ))}
