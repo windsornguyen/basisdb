@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
+use std::future::IntoFuture;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -11,9 +12,24 @@ use axum::routing::get;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::listener::Capped;
+use crate::listener::{Capped, Slots};
 
 const SLOTS: usize = 2;
+/// An open-file limit small enough that a test fills every client slot.
+const LIMIT: u64 = 16;
+const PEER_CONNECTIONS: usize = 2;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A connection holding a slot after one answered request, or `None` when the listener closed it.
+async fn hold(addr: std::net::SocketAddr) -> Result<Option<TcpStream>> {
+    let mut stream = TcpStream::connect(addr).await?;
+    if stream.write_all(b"GET / HTTP/1.1\r\nHost: node\r\n\r\n").await.is_err() {
+        return Ok(None);
+    }
+    let mut status = [0; 12];
+    let read = tokio::time::timeout(TIMEOUT, stream.read_exact(&mut status)).await?;
+    Ok(read.is_ok().then_some(stream))
+}
 
 async fn answers(addr: std::net::SocketAddr) -> Result<String> {
     let mut stream = TcpStream::connect(addr).await?;
@@ -53,5 +69,41 @@ async fn invariant_connections_past_the_cap_are_refused_not_fatal() -> Result<()
     drop(tokio::time::timeout(Duration::from_secs(5), slots.acquire()).await??);
     let served = answers(addr).await?;
     assert!(served.ends_with("ok"), "a freed slot was not reused: {served:?}");
+    Ok(())
+}
+
+/// The invariant: clients never hold the connections peers need, so no number
+/// of clients stops replication. The witness builds both listeners from one
+/// small limit as the node does, holds client connections until the client
+/// listener closes one, and a request to the peer listener is still served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invariant_clients_never_take_peer_slots() -> Result<()> {
+    let slots = Slots::within(LIMIT, PEER_CONNECTIONS)?;
+    let clients = TcpListener::bind("127.0.0.1:0").await?;
+    let peers = TcpListener::bind("127.0.0.1:0").await?;
+    let (client_addr, peer_addr) = (clients.local_addr()?, peers.local_addr()?);
+    let app = Router::new().route("/", get(|| async { "ok" }));
+    tokio::spawn(axum::serve(slots.clients(clients), app.clone()).into_future());
+    tokio::spawn(axum::serve(slots.peers(peers), app).into_future());
+
+    let mut held = Vec::new();
+    while let Some(stream) = hold(client_addr).await? {
+        held.push(stream);
+        assert!(held.len() <= usize::try_from(LIMIT)?, "clients passed the open-file limit");
+    }
+    let served = answers(peer_addr).await.unwrap_or_else(|error| error.to_string());
+    assert!(
+        served.ends_with("ok"),
+        "a peer was refused while {} clients held their slots: {served:?}",
+        held.len()
+    );
+    Ok(())
+}
+
+/// The invariant: a node whose limit leaves no client slot beside the peer
+/// reserve refuses to start rather than serve without one.
+#[test]
+fn invariant_no_client_slot_refuses_start() -> Result<()> {
+    assert!(Slots::within(LIMIT, usize::try_from(LIMIT)?).is_err());
     Ok(())
 }

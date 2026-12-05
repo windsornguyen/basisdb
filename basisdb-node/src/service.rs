@@ -34,7 +34,7 @@ use tracing::{info, instrument};
 use crate::command::{KvApplyResult, KvCommand, storage_error};
 use crate::config::NodeConfig;
 use crate::ingest::MAX_INGESTS_IN_FLIGHT;
-use crate::listener::{Capped, client_connections};
+use crate::listener::{connection_slots, peer_connections};
 use crate::range::{Range, Ranges};
 use crate::transport::raft_app;
 use crate::v1::{
@@ -68,7 +68,7 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
     let api = Arc::new(KvApi::new(ranges.clone()));
     let client_app = kv_app(api.clone());
     let raft_app = raft_app(ranges.clone());
-    let client_connections = client_connections()?;
+    let slots = connection_slots(peer_connections(config.peers.len(), ranges.iter().count()))?;
     let client_listener = TcpListener::bind(config.bind(config.client_addr))
         .await
         .with_context(|| format!("binding BasisDB KV API to {}", config.client_addr))?;
@@ -88,7 +88,8 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         member = %ranges.first().runtime.member(),
         ranges = ranges.iter().count(),
         client_addr = %config.client_addr,
-        client_connections,
+        connections = slots.all.available_permits(),
+        client_connections = slots.clients.available_permits(),
         raft_addr = %config.raft_addr,
         sql_addr = ?config.sql_addr,
         peer_count = config.peers.len(),
@@ -96,13 +97,12 @@ pub(crate) async fn launch(config: NodeConfig) -> Result<()> {
         "serving BasisDB KV API"
     );
 
-    let slots = Arc::new(Semaphore::new(client_connections));
     let client_listener = crate::tls::Secure::new(
-        Capped::with_slots(client_listener, slots.clone()),
+        slots.clients(client_listener),
         config.tls.as_ref().map(|tls| tls.client_server.clone()),
     );
     let raft_listener = crate::tls::Secure::new(
-        Capped::with_slots(raft_listener, slots),
+        slots.peers(raft_listener),
         config.tls.as_ref().map(|tls| tls.peer_server.clone()),
     );
     let (stop, stopping) = watch::channel(());

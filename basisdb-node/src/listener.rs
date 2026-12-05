@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
-//! Client connections hold at most the descriptors storage does not need, so
-//! a flood of clients is refused at accept and never leaves the WAL or a
-//! snapshot unable to open a file.
+//! Client connections hold at most the descriptors storage and peers do not
+//! need, so a flood of clients is refused at accept and never leaves the WAL
+//! or a snapshot unable to open a file, or a peer unable to connect.
 
 use std::io;
 use std::net::SocketAddr;
@@ -20,16 +20,19 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::debug;
 
+use crate::transport::MESSAGE_STREAMS;
+
 /// Descriptors kept for every range's WAL, snapshots, segments and peer streams,
 /// or half the limit when the limit is small.
 const STORAGE_DESCRIPTORS: u64 = 1024;
 
 #[derive(Debug, Error)]
 #[error(
-    "The open-file limit is {limit}, which leaves no descriptors for clients after those kept for storage. Raise it with `ulimit -n`."
+    "The open-file limit is {limit}, which leaves no descriptors for clients after those kept for storage and {peers} peer connections. Raise it with `ulimit -n`."
 )]
 pub(crate) struct NoClientDescriptors {
     limit: u64,
+    peers: usize,
 }
 
 /// Raise the soft open-file limit to the hard one, as far as the platform allows.
@@ -46,37 +49,79 @@ fn raise_limit() {
 #[cfg(not(target_os = "linux"))]
 fn raise_limit() {}
 
-/// How many client connections the node accepts at once.
-pub(crate) fn client_connections() -> Result<usize, NoClientDescriptors> {
-    raise_limit();
-    let limit = getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX);
-    let clients = limit.saturating_sub(STORAGE_DESCRIPTORS.min(limit / 2));
-    if clients == 0 {
-        return Err(NoClientDescriptors { limit });
-    }
-    Ok(usize::try_from(clients).unwrap_or(usize::MAX).min(Semaphore::MAX_PERMITS))
+/// The inbound connections `members` may hold on a node at once: each one's
+/// message streams and a snapshot transfer per range, twice over, since a
+/// member that reconnects dials before the node sees the old connection close.
+pub(crate) fn peer_connections(members: usize, ranges: usize) -> usize {
+    members.saturating_mul(MESSAGE_STREAMS + ranges).saturating_mul(2)
 }
 
-/// A listener that closes each connection past `connections` as it is accepted.
+/// The connection slots of both listeners under the process's open-file limit,
+/// keeping `peers` of them from clients.
+pub(crate) fn connection_slots(peers: usize) -> Result<Slots, NoClientDescriptors> {
+    raise_limit();
+    Slots::within(getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX), peers)
+}
+
+/// The connections the client and peer listeners may hold, out of one budget.
+pub(crate) struct Slots {
+    /// Every connection on either listener holds one, so together they stay within the budget.
+    pub(crate) all: Arc<Semaphore>,
+    /// Client connections also hold one of these, which number `peers` fewer
+    /// than the budget, so peers can always connect however many clients do.
+    pub(crate) clients: Arc<Semaphore>,
+}
+
+impl Slots {
+    /// Split the descriptors storage does not need under an open-file `limit`.
+    pub(crate) fn within(limit: u64, peers: usize) -> Result<Self, NoClientDescriptors> {
+        let budget = limit.saturating_sub(STORAGE_DESCRIPTORS.min(limit / 2));
+        let clients = budget.saturating_sub(u64::try_from(peers).unwrap_or(u64::MAX));
+        if clients == 0 {
+            return Err(NoClientDescriptors { limit, peers });
+        }
+        Ok(Self {
+            all: Arc::new(Semaphore::new(permits(budget))),
+            clients: Arc::new(Semaphore::new(permits(clients))),
+        })
+    }
+
+    /// The client listener, capped by both the client slots and the budget.
+    pub(crate) fn clients(&self, inner: TcpListener) -> Capped {
+        Capped::with_slots(inner, vec![self.clients.clone(), self.all.clone()])
+    }
+
+    /// The peer listener, capped by the budget alone.
+    pub(crate) fn peers(&self, inner: TcpListener) -> Capped {
+        Capped::with_slots(inner, vec![self.all.clone()])
+    }
+}
+
+fn permits(count: u64) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX).min(Semaphore::MAX_PERMITS)
+}
+
+/// A listener that closes each connection it cannot take a slot from every semaphore for.
 pub(crate) struct Capped {
     inner: TcpListener,
-    slots: Arc<Semaphore>,
+    slots: Vec<Arc<Semaphore>>,
 }
 
 impl Capped {
     #[cfg(test)]
     pub(crate) fn new(inner: TcpListener, connections: usize) -> Self {
-        Self::with_slots(inner, Arc::new(Semaphore::new(connections)))
+        Self::with_slots(inner, vec![Arc::new(Semaphore::new(connections))])
     }
 
-    pub(crate) fn with_slots(inner: TcpListener, slots: Arc<Semaphore>) -> Self {
+    fn with_slots(inner: TcpListener, slots: Vec<Arc<Semaphore>>) -> Self {
         Self { inner, slots }
     }
 
-    /// The connection slots, for a test to learn when a closed connection frees one.
+    /// The connection slots of a listener built by `new`, for a test to learn
+    /// when a closed connection frees one.
     #[cfg(test)]
     pub(crate) fn slots(&self) -> Arc<Semaphore> {
-        self.slots.clone()
+        self.slots[0].clone()
     }
 }
 
@@ -87,10 +132,11 @@ impl axum::serve::Listener for Capped {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             let (stream, addr) = axum::serve::Listener::accept(&mut self.inner).await;
-            if let Ok(slot) = self.slots.clone().try_acquire_owned() {
-                return (Connection { stream, _slot: slot }, addr);
+            let slots = self.slots.iter().map(|slots| slots.clone().try_acquire_owned().ok());
+            if let Some(slots) = slots.collect() {
+                return (Connection { stream, _slots: slots }, addr);
             }
-            debug!(%addr, "refused a client connection past the descriptor cap");
+            debug!(%addr, "refused a connection past the descriptor cap");
         }
     }
 
@@ -99,10 +145,10 @@ impl axum::serve::Listener for Capped {
     }
 }
 
-/// An accepted stream that frees its slot when it closes.
+/// An accepted stream that frees its slots when it closes.
 pub(crate) struct Connection {
     stream: TcpStream,
-    _slot: OwnedSemaphorePermit,
+    _slots: Vec<OwnedSemaphorePermit>,
 }
 
 impl AsyncRead for Connection {

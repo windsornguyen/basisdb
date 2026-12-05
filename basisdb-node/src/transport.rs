@@ -57,6 +57,8 @@ pub(crate) const MAX_IN_FLIGHT_PER_PEER: usize = 16;
 const MAX_QUEUED_MESSAGES: usize = 4096;
 /// Each connection carries one call: a peer's message stream, or one snapshot transfer.
 const CALLS_PER_CONNECTION: usize = 1;
+/// Message streams each peer keeps open to a node, one per lane.
+pub(crate) const MESSAGE_STREAMS: usize = 2;
 const MIN_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
