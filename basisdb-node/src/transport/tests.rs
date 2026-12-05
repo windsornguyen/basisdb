@@ -110,6 +110,60 @@ async fn invariant_peer_rpcs_refuse_bad_signatures() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Scenario: a sender without the cluster's key opens a snapshot transfer
+/// for a hosted range, sends one full chunk of data and holds the stream open.
+/// Witness: the node refuses it as unauthenticated while the stream is still
+/// open, and no path under its data directory appeared or changed length, so
+/// an unauthenticated sender cannot spend the node's disk.
+#[tokio::test]
+async fn invariant_unauthenticated_snapshots_write_nothing() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let (ranges, _, _) = Ranges::open_first(&lone_config(dir.path(), addr)?).await?;
+    let server = tokio::spawn(axum::serve(listener, raft_app(ranges)).into_future());
+    let before = disk(dir.path())?;
+
+    let header = format!("{{\"range\":1,\"from\":1,\"raft_addr\":\"{addr}\",\"term\":1}}\n");
+    let (chunks, mut body) = mpsc::channel(2);
+    chunks.send(SnapshotChunk { header: header.into_bytes(), ..Default::default() }).await?;
+    chunks.send(SnapshotChunk { data: vec![0; FORGED_BYTES], ..Default::default() }).await?;
+    let peer = client(addr, RAFT_RPC_TIMEOUT, None);
+    let mut call = tokio::spawn(async move {
+        let body = futures_util::stream::poll_fn(move |cx| body.poll_recv(cx));
+        peer.install_snapshot(body).await.err().map(|error| error.code)
+    });
+    let refused = timeout(REFUSAL_TIMEOUT, &mut call).await;
+    let after = disk(dir.path())?;
+
+    assert_eq!(before, after, "an unauthenticated snapshot stream wrote under the data directory");
+    assert_eq!(Some(ErrorCode::Unauthenticated), refused??);
+    drop(chunks);
+    server.abort();
+    Ok(())
+}
+
+/// One chunk of forged snapshot data, the size a sender reads at a time.
+const FORGED_BYTES: usize = 64 * 1024;
+/// Far longer than a local refusal takes, so only a receiver that waits for more input reaches it.
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Every path under `dir`, with each file's length, so a comparison sees any write.
+fn disk(dir: &std::path::Path) -> anyhow::Result<BTreeMap<std::path::PathBuf, u64>> {
+    let mut found = BTreeMap::new();
+    for entry in fs_err::read_dir(dir)? {
+        let entry = entry?;
+        let len = if entry.file_type()?.is_dir() {
+            found.extend(disk(&entry.path())?);
+            0
+        } else {
+            entry.metadata()?.len()
+        };
+        found.insert(entry.path(), len);
+    }
+    Ok(found)
+}
+
 /// Scenario: a peer holding the cluster's key sends envelopes whose advertised
 /// address is missing or is not an IP address and port. Witness: each is
 /// refused as an invalid argument, so no message from a sender this node
