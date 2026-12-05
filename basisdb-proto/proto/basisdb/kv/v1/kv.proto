@@ -236,7 +236,7 @@ message RangeResponse {
   // The revision the read was served at.
   uint64 revision = 1;
   repeated KeyValue kvs = 2;
-  // More keys exist past `limit`.
+  // More keys exist past `limit`, or past a transaction's result budget.
   bool more = 3;
   // Keys in the range at the revision.
   uint64 count = 4;

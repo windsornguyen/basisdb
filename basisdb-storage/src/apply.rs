@@ -14,7 +14,8 @@ use std::sync::atomic::Ordering;
 
 use basisdb_mvcc::txn::{check_refs, check_writes, needs_resolution, resolve_op};
 use basisdb_mvcc::{
-    Compare, Conflict, Event, Events, Mutation, Op, Response, Txn, TxnOutcome, Value,
+    Compare, Conflict, Event, Events, MAX_RESULT_BYTES, Mutation, Op, Response, Txn, TxnOutcome,
+    Value,
 };
 
 use crate::Revision;
@@ -79,8 +80,9 @@ impl Engine {
         };
         let mut responses = Vec::with_capacity(ops.len());
         let mut replies = replies.into_iter();
+        let mut budget = MAX_RESULT_BYTES;
         for op in ops {
-            let response = execute(&staged, op, version, &mut written).await?;
+            let response = execute(&staged, op, version, &mut written, &mut budget).await?;
             responses.push(replies.next().flatten().unwrap_or(response));
         }
         staging.copy_into(view.active());
@@ -142,6 +144,7 @@ async fn execute(
     op: Op,
     version: Revision,
     events: &mut Option<Vec<Event>>,
+    budget: &mut usize,
 ) -> Result<Response, Error> {
     match op {
         Op::Put { key, value } => {
@@ -170,7 +173,8 @@ async fn execute(
         | Op::PutRefPatched { .. } => unreachable!("operations were resolved"),
         Op::DeleteRange { keys } => delete(view, &Span::of(&keys), version, events).await,
         Op::Range { keys, limit } => {
-            Ok(Response::Range(view.scan(&Span::of(&keys), version, limit).await?))
+            let span = Span::of(&keys);
+            Ok(Response::Range(view.scan_within(&span, version, limit, budget).await?))
         }
     }
 }

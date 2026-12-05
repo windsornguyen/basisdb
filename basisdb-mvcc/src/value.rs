@@ -104,6 +104,11 @@ pub enum JsonError {
     Bytes,
 }
 
+/// What one value costs a result besides its data, near its width in memory.
+/// A constant and not `size_of`, so replicas of different builds cut a result
+/// at the same key.
+const NODE_BYTES: usize = 32;
+
 impl Value {
     /// The bytes of data the value carries, which a store counts against
     /// its size limit. Scalars count their in-memory width.
@@ -119,6 +124,21 @@ impl Value {
                 fields.iter().map(|(key, value)| key.len() + value.payload_bytes()).sum()
             }
         }
+    }
+
+    /// The bytes the value takes in a result. Every nested value pays
+    /// `NODE_BYTES`, so a document of many empty fields is not free.
+    pub fn result_bytes(&self) -> usize {
+        let held = match self {
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 0,
+            Value::Str(text) => text.len(),
+            Value::Bytes(bytes) => bytes.len(),
+            Value::List(items) => items.iter().map(Value::result_bytes).sum(),
+            Value::Map(fields) => {
+                fields.iter().map(|(key, value)| key.len() + value.result_bytes()).sum()
+            }
+        };
+        NODE_BYTES + held
     }
 
     pub fn get(&self, path: &[PathSeg]) -> Option<&Value> {

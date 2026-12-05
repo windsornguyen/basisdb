@@ -1657,7 +1657,7 @@ type RangeResponse struct {
 	// The revision the read was served at.
 	Revision uint64      `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
 	Kvs      []*KeyValue `protobuf:"bytes,2,rep,name=kvs,proto3" json:"kvs,omitempty"`
-	// More keys exist past `limit`.
+	// More keys exist past `limit`, or past a transaction's result budget.
 	More bool `protobuf:"varint,3,opt,name=more,proto3" json:"more,omitempty"`
 	// Keys in the range at the revision.
 	Count         uint64 `protobuf:"varint,4,opt,name=count,proto3" json:"count,omitempty"`

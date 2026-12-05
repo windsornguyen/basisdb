@@ -744,7 +744,7 @@ export type RangeResponse = Message<"basisdb.kv.v1.RangeResponse"> & {
   kvs: KeyValue[];
 
   /**
-   * More keys exist past `limit`.
+   * More keys exist past `limit`, or past a transaction's result budget.
    *
    * @generated from field: bool more = 3;
    */
