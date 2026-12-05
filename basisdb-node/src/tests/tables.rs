@@ -6,15 +6,19 @@
 use anyhow::{Result, bail};
 use basisdb_columnar::segment::Segment;
 use basisdb_mvcc::Value;
+use basisdb_proto::generated::basisdb::kv::v1::TxnRequest;
 use basisdb_sql::catalog::TableSchema;
 use basisdb_sql::kv::Kv;
 use basisdb_sql::serve::Catalog;
 use basisdb_sql::session::{Output, execute};
 use basisdb_sql::{SqlError, bind, parse};
+use connectrpc::ErrorCode;
 use tokio::sync::RwLock;
 
 use super::cluster::Cluster;
+use super::versioned::put;
 use super::{request, until, wait_for_cluster_leader};
+use crate::config::StoreConfig;
 use crate::ingest::MAX_INGEST_BYTES;
 use crate::range::RangeId;
 use crate::tables::{SEAL_ROWS, SegmentCache};
@@ -92,7 +96,7 @@ async fn invariant_ingested_rows_replicate_and_survive_snapshots() -> Result<()>
     let Some((_, restored)) = crate::snapshot::read(&snapshot)? else {
         bail!("the follower took no snapshot");
     };
-    assert_eq!(Some(ROWS), restored.tables.get("docs").map(Vec::len));
+    assert_eq!(Some(ROWS), restored.tables.get("docs").map(<[String]>::len));
     let restored = std::sync::Arc::new(RwLock::new(restored));
     let reopened = SegmentCache::new(cluster.configs[follower].for_range(RangeId(1)).tables_dir());
     let segments = reopened.scan("docs", &restored).await?;
@@ -144,6 +148,45 @@ async fn invariant_retried_ingest_applies_once() -> Result<()> {
     assert!(sessionless.1.contains("client_id"), "{}", sessionless.1);
     assert_eq!((200, "{\"rows\":6}".to_owned()), count().await?);
     Ok(())
+}
+
+/// The invariant: table rows count against `max_store_bytes` like keys and
+/// values, so the leader refuses an ingest that would pass the limit, and a
+/// put once ingested rows fill the store. The witness is 6,000 ingested bytes
+/// under an 8,192-byte limit: a 4,000-byte ingest and a 4,000-byte put are
+/// refused with 6,000 bytes used, the table keeps its rows, and Status reports them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invariant_full_store_refuses_ingests_and_puts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = StoreConfig { max_bytes: 8192, ..StoreConfig::default() };
+    let cluster = Cluster::start_with(dir.path(), 8192, store, &[]).await?;
+    let all = [0, 1, 2];
+    let client_id = register_session(&cluster, &all).await?;
+    let full = "database is full: 6000 of 8192 bytes";
+
+    let filled =
+        deliver(&cluster, &all, "POST", &ingest_path(client_id, 1), &documents(60)).await?;
+    assert_eq!(200, filled.1, "{}", filled.2);
+    let (leader, status, reply) =
+        deliver(&cluster, &all, "POST", &ingest_path(client_id, 2), &documents(40)).await?;
+    assert_eq!(429, status, "{reply}");
+    assert!(reply.contains("resource_exhausted") && reply.contains(full), "{reply}");
+    let more = TxnRequest { success: vec![put(b"full/b", &[2; 4000])], ..Default::default() };
+    let refused =
+        cluster.group(&all).call(|node| cluster.apis[node].txn_apply(more.clone())).await?;
+    let error = refused.expect_err("a put past the limit is refused");
+    assert_eq!(ErrorCode::ResourceExhausted, error.code, "{error:?}");
+    assert_eq!(Some(full), error.message.as_deref());
+
+    let (_, status, reply) = deliver(&cluster, &all, "GET", COUNT, "").await?;
+    assert_eq!((200, "{\"rows\":60}".to_owned()), (status, reply));
+    assert_eq!(6000, cluster.apis[leader].range_statuses().await?[0].store_bytes);
+    Ok(())
+}
+
+/// `rows` JSON documents of 100 bytes each, one per line.
+fn documents(rows: usize) -> String {
+    format!("{{\"p\":\"{}\"}}\n", "x".repeat(92)).repeat(rows)
 }
 
 /// `SELECT count(*)` on `table`, run as the node's SQL listener runs it.
@@ -205,7 +248,7 @@ async fn rows(cache: &SegmentCache, cluster: &Cluster, node: usize) -> Result<us
 
 async fn wait_for_rows(cluster: &Cluster, node: usize) -> Result<()> {
     until(&[&cluster.runtimes[node]], || async {
-        Ok(cluster.states[node].read().await.tables.get("docs").map_or(0, Vec::len) == ROWS)
+        Ok(cluster.states[node].read().await.tables.get("docs").map_or(0, <[String]>::len) == ROWS)
     })
     .await
 }

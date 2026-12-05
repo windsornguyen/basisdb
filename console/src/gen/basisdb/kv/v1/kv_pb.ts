@@ -372,14 +372,14 @@ export type StatusResponse = Message<"basisdb.kv.v1.StatusResponse"> & {
   keyCount: bigint;
 
   /**
-   * Key and value bytes of every version the store holds, history included.
+   * Key and value bytes of every version the store holds, history included, plus the bytes of every table row.
    *
    * @generated from field: uint64 store_bytes = 4;
    */
   storeBytes: bigint;
 
   /**
-   * The node's `[storage] max_store_bytes`. A leader refuses puts past it.
+   * The node's `[storage] max_store_bytes`. A leader refuses puts and ingests past it.
    *
    * @generated from field: uint64 limit_bytes = 5;
    */

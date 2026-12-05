@@ -373,11 +373,12 @@ $ curl -sS http://127.0.0.1:19090/basisdb.kv.v1.KvService/ListNamespaces \
 ### Status
 
 Returns this node's id, its Raft role (`leader`, `follower`, `candidate` or `precandidate`), its
-live key count, the key and value bytes of every version its store holds (`storeBytes`), and its
-`[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A leader refuses a write that would
-take `storeBytes` past `limitBytes`, so every node of a cluster should share one limit. Deletes and
-`Compact` are always admitted, so a full database can free space. It also reports the log index of
-the last entry the node applied (`appliedIndex`), the revision below which reads are refused as
+live key count, the key and value bytes of every version its store holds plus the bytes of every
+table row (`storeBytes`), and its `[storage] max_store_bytes` (`limitBytes`, 4 GiB by default). A
+leader refuses a put or ingest that would take `storeBytes` past `limitBytes`, so every node of a
+cluster should share one limit. Deletes and `Compact` are always admitted, so a full database can
+free space. Table rows cannot be deleted, so the space they hold is never freed. It also reports
+the log index of the last entry the node applied (`appliedIndex`), the revision below which reads are refused as
 compacted (`compactionWatermark`), how many snapshots the node installed from a leader since it
 started (`snapshotsInstalled`), and the milliseconds since it started (`uptimeMs`). `ranges` lists
 each range this node hosts with its span (`startKey` up to `endKey`, which the last range leaves
@@ -879,7 +880,7 @@ $ curl -sS http://127.0.0.1:19090/v1/tables/events/ingest \
 | `invalid_argument` | `client_id` or `sequence` is missing or 0, the session is unknown (`unknown client session`), the table name does not match, a line is not a JSON object, or the body is over 1 MiB or encodes to a log entry over the limit. |
 | `failed_precondition` | The node is not the leader. |
 | `aborted` | `sequence` is older than the session's latest (`stale client sequence`), or reuses it for a different body. |
-| `resource_exhausted` | Four ingests are already in flight on this node. |
+| `resource_exhausted` | Four ingests are already in flight on this node, or the body's lines would take the store past `max_store_bytes` (`database is full: <used> of <limit> bytes`). |
 | `unavailable` | The proposal did not commit in time. Retry with the same `client_id` and `sequence`. |
 
 ### Count
