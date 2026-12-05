@@ -17,20 +17,24 @@ import {
   RefreshCw,
   Search,
   Server,
+  SquareTerminal,
   Table2,
   X,
 } from 'lucide-react'
 import { api } from './api'
 import { DataView } from './DataView'
 import { NodeView } from './NodeView'
+import { QueryView } from './QueryView'
 import { RecordPanel } from './RecordPanel'
 import { ErrorState, IconButton } from './ui'
 
-type Location = { view: 'data' | 'node'; namespace: string }
+type Location = { view: 'data' | 'query' | 'node'; namespace: string }
+const viewNames = { data: 'Data', query: 'Query', node: 'Node' }
 function location(): Location {
   const params = new URLSearchParams(window.location.hash.slice(1))
+  const view = params.get('view')
   return {
-    view: params.get('view') === 'node' ? 'node' : 'data',
+    view: view === 'node' || view === 'query' ? view : 'data',
     namespace: params.get('namespace') ?? '',
   }
 }
@@ -41,6 +45,7 @@ function link(view: Location['view'], namespace = '') {
 export function App() {
   const [route, setRoute] = useState(location)
   const [search, setSearch] = useState('')
+  const [sql, setSql] = useState('')
   const [mobileNav, setMobileNav] = useState(false)
   const [record, setRecord] = useState<{ namespace: string; key: string } | null>(null)
   const [creating, setCreating] = useState(false)
@@ -95,12 +100,11 @@ export function App() {
         <div className="brand">
           <Database size={20} strokeWidth={1.6} />
           <strong>BasisDB</strong>
-          <span>console</span>
         </div>
         <div className="breadcrumbs">
           <span>Local</span>
           <ChevronRight size={13} />
-          <span>{route.view === 'data' ? 'Data' : 'Node'}</span>
+          <span>{viewNames[route.view]}</span>
           {route.view === 'data' && activeNamespace && (
             <>
               <ChevronRight size={13} />
@@ -127,15 +131,6 @@ export function App() {
       </header>
 
       <aside id="navigation" className={`sidebar ${mobileNav ? 'mobile-open' : ''}`}>
-        <div className="connection-block">
-          <span className="connection-icon">
-            <Database size={19} />
-          </span>
-          <div>
-            <strong>Local instance</strong>
-            <span>{preview ? 'Preview connection' : 'Default connection'}</span>
-          </div>
-        </div>
         <nav aria-label="Main navigation" className="main-nav">
           <a
             href={link('data', activeNamespace)}
@@ -144,70 +139,74 @@ export function App() {
             <Table2 size={16} />
             Data
           </a>
-          <a href={link('node')} aria-current={route.view === 'node' ? 'page' : undefined}>
+          <a
+            href={link('query', activeNamespace)}
+            aria-current={route.view === 'query' ? 'page' : undefined}
+          >
+            <SquareTerminal size={16} />
+            Query
+          </a>
+          <a
+            href={link('node', activeNamespace)}
+            aria-current={route.view === 'node' ? 'page' : undefined}
+          >
             <Server size={16} />
             Node
           </a>
         </nav>
-        <div className="sidebar-heading">
-          <span>Namespaces</span>
-          <IconButton
-            label="Create record in a namespace"
-            onClick={() => {
-              setCreating(true)
-              setRecord(null)
-              setMobileNav(false)
-            }}
-          >
-            <Plus size={14} />
-          </IconButton>
-        </div>
-        <label className="sidebar-search">
-          <Search size={14} />
-          <input
-            aria-label="Find namespace"
-            placeholder="Find namespace..."
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </label>
-        <nav className="namespace-list" aria-label="Namespaces">
-          {allNamespaces
-            .filter((ns) => ns.name.toLowerCase().includes(search.toLowerCase()))
-            .map((ns) => (
-              <a
-                key={ns.name}
-                href={link('data', ns.name)}
-                aria-current={
-                  activeNamespace === ns.name && route.view === 'data' ? 'page' : undefined
-                }
-              >
-                <KeyRound size={14} />
-                <span>{ns.name}</span>
-                <small>{ns.keyCount.toString()}</small>
-              </a>
-            ))}
-          {namespaces.isPending && <span className="sidebar-note">Loading namespaces...</span>}
-          {namespaces.isError && (
-            <span className="sidebar-note error-text">Namespaces unavailable</span>
-          )}
-          {namespaces.isSuccess && !allNamespaces.length && (
-            <span className="sidebar-note">No namespaces</span>
-          )}
-          {namespaces.hasNextPage && (
-            <button
-              className="text-button"
-              disabled={namespaces.isFetchingNextPage}
-              onClick={() => void namespaces.fetchNextPage()}
-            >
-              <ChevronDown size={14} />
-              Load more
-            </button>
-          )}
-        </nav>
+        {route.view === 'data' && (
+          <>
+            <div className="sidebar-heading">
+              <span>Namespaces</span>
+            </div>
+            <label className="sidebar-search">
+              <Search size={14} />
+              <input
+                aria-label="Find namespace"
+                placeholder="Find namespace..."
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <nav className="namespace-list" aria-label="Namespaces">
+              {allNamespaces
+                .filter((ns) => ns.name.toLowerCase().includes(search.toLowerCase()))
+                .map((ns) => (
+                  <a
+                    key={ns.name}
+                    href={link('data', ns.name)}
+                    aria-current={
+                      activeNamespace === ns.name && route.view === 'data' ? 'page' : undefined
+                    }
+                  >
+                    <KeyRound size={14} />
+                    <span>{ns.name}</span>
+                    <small>{ns.keyCount.toString()}</small>
+                  </a>
+                ))}
+              {namespaces.isPending && <span className="sidebar-note">Loading namespaces...</span>}
+              {namespaces.isError && (
+                <span className="sidebar-note error-text">Namespaces unavailable</span>
+              )}
+              {namespaces.isSuccess && !allNamespaces.length && (
+                <span className="sidebar-note">No namespaces</span>
+              )}
+              {namespaces.hasNextPage && (
+                <button
+                  className="text-button"
+                  disabled={namespaces.isFetchingNextPage}
+                  onClick={() => void namespaces.fetchNextPage()}
+                >
+                  <ChevronDown size={14} />
+                  Load more
+                </button>
+              )}
+            </nav>
+          </>
+        )}
         <div className="sidebar-footer">
           <a
-            href="https://github.com/dedalus-labs/basisdb/tree/main/spec"
+            href="https://github.com/dedalus-labs/basisdb/blob/main/docs/README.md"
             target="_blank"
             rel="noreferrer"
           >
@@ -215,23 +214,21 @@ export function App() {
             Documentation
             <ExternalLink size={12} />
           </a>
-          <span>
-            <i />
-            Open source · MIT
-          </span>
         </div>
       </aside>
 
       <main id="main" tabIndex={-1} className={`workspace ${hasPanel ? 'with-inspector' : ''}`}>
         <div className="workspace-heading">
           <div className="heading-title">
-            <span className="eyebrow">{route.view === 'data' ? 'Database' : 'Infrastructure'}</span>
-            <h1>{route.view === 'data' ? 'Data explorer' : 'Node'}</h1>
+            <h1>{route.view === 'data' ? activeNamespace || 'Data' : viewNames[route.view]}</h1>
+            {route.view === 'data' && <span className="tab-type">KV</span>}
           </div>
           <div className="heading-actions">
-            <IconButton label="Refresh data" onClick={refresh}>
-              <RefreshCw size={15} className={status.isFetching ? 'spinning' : ''} />
-            </IconButton>
+            {route.view !== 'query' && (
+              <IconButton label="Refresh data" onClick={refresh}>
+                <RefreshCw size={15} className={status.isFetching ? 'spinning' : ''} />
+              </IconButton>
+            )}
             {route.view === 'data' && (
               <button
                 className="button primary"
@@ -248,13 +245,6 @@ export function App() {
         </div>
         {route.view === 'data' ? (
           <>
-            <div className="resource-tabs">
-              <span className="resource-tab active">
-                <KeyRound size={14} />
-                {activeNamespace || 'Namespaces'}
-                <span className="tab-type">KV</span>
-              </span>
-            </div>
             {namespaces.isError && (
               <ErrorState error={namespaces.error} retry={() => void namespaces.refetch()} />
             )}
@@ -273,6 +263,8 @@ export function App() {
               }}
             />
           </>
+        ) : route.view === 'query' ? (
+          <QueryView sql={sql} setSql={setSql} />
         ) : (
           <NodeView status={status.data} error={status.error} loading={status.isPending} />
         )}
@@ -300,16 +292,6 @@ export function App() {
           <X />
         </button>
       )}
-      <footer className="statusbar">
-        <span>
-          <Database size={12} />
-          {preview ? 'Preview data' : 'Local connection'}
-        </span>
-        <span>
-          {status.data ? `Node ${status.data.nodeId} · ${status.data.mode}` : 'No node status'}
-        </span>
-        <span className="statusbar-end">BasisDB Console</span>
-      </footer>
     </div>
   )
 }
