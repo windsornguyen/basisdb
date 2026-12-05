@@ -47,7 +47,18 @@ impl Error {
     }
 }
 
+/// The most SQL text one query string may carry, however many statements it
+/// holds, the same as one ingest body.
+/// Tokenizing, parsing and binding hold trees hundreds of times the size of
+/// the text, so this bound, not the wire protocol's 1 GiB message limit, is
+/// what keeps one statement from exhausting the node's memory. No write needs
+/// more: its rows must fit one transaction of at most 256 KiB.
+pub const MAX_STATEMENT_BYTES: usize = 1 << 20;
+
 pub fn parse(sql: &str) -> Result<Vec<Statement>, SqlError> {
+    if sql.len() > MAX_STATEMENT_BYTES {
+        return Err(SqlError::StatementTooLarge { bytes: sql.len(), limit: MAX_STATEMENT_BYTES });
+    }
     Parser::parse_sql(&PostgreSqlDialect {}, sql).map_err(|e| SqlError::Syntax(e.to_string()))
 }
 

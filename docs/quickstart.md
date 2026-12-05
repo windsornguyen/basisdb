@@ -250,7 +250,8 @@ at that path. The text is rebuilt from the columns, so its object keys are
 sorted, and JSON nulls and empty objects are left out. `WHERE`, `ORDER BY` and
 `LIMIT` apply. Without `ORDER BY`, rows come in the order they were ingested.
 A query that would return more than 100,000 rows fails with SQLSTATE `54000`
-and asks for a `LIMIT`.
+and asks for a `LIMIT`. A query string over 1 MiB fails with SQLSTATE `54000`
+before it is parsed.
 
 ```bash
 psql -h 127.0.0.1 -p 5433 -c "select data ->> 'did' as did from events order by did limit 10"
