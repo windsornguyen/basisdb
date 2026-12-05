@@ -37,6 +37,10 @@ SELECT data ->> 'did' AS did FROM events LIMIT 5;
 At the `psql` prompt, `\watch 2` repeats the last query every two seconds.
 Press Ctrl+C to stop and `\q` to quit.
 
+On BasisDB, psql’s `\dt` and `\d` fail because they query the PostgreSQL system catalog.
+In another terminal, run `bdb tables` to list BasisDB tables or
+`bdb describe events` to see the columns and types in `events`.
+
 ## Use the console
 
 Start the console from a BasisDB checkout with Node.js 22.12 or later.
@@ -66,7 +70,7 @@ stored bytes, compaction watermarks and snapshots. In token mode, set
 
 ## Repeat a read outside the console
 
-Expand **API request** on a table, record, or cluster. **Copy as curl** copies
+Expand **API request** on a table, record, or cluster. **Copy as cURL** copies
 the command. **Copy for agent** adds what the request reads and how to check
 the response. In the SQL editor, **Copy for agent** includes a `psql` command
 for the current draft when SQL is enabled. Review the SQL before running it.

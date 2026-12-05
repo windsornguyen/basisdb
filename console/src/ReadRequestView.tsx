@@ -26,7 +26,7 @@ export function ReadRequestView({ request }: { request: ReadRequest }) {
       <pre>{request.command}</pre>
       <div>
         <button className="button" type="button" onClick={() => void copy(request.command)}>
-          Copy as curl
+          Copy as cURL
         </button>
         <button
           className="button"

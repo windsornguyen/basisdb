@@ -30,7 +30,7 @@ readonly HERE
 # Compose scoped to a project of its own, so cleanup removes only this run.
 readonly -a COMPOSE=(docker compose -p "basisdb-soak-$$" -f "$HERE/config/docker-compose.yaml")
 
-# The replicas, and the one whose curl reaches the others by service name.
+# The replicas, and the one that uses cURL to reach the others by service name.
 readonly -a REPLICAS=(node-1 node-2 node-3)
 readonly PROBE=node-1
 
@@ -96,7 +96,7 @@ key_count() {
 }
 
 # Write the never-reused key named $2 through the leader $1 and print the
-# Put's latency in microseconds. curl prints seconds with six decimals, so
+# Put's latency in microseconds. cURL prints seconds with six decimals, so
 # dropping the point leaves microseconds.
 put_latency_us() {
   local client request seconds
