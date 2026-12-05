@@ -7,12 +7,13 @@
 //!
 //! A node stores only the SHA-256 of each token. The admin token grants
 //! `AdminService`, the client token grants everything else, and neither
-//! grants the other's routes.
+//! grants the other's routes. A table reader grants one table's row read.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::middleware::Next;
@@ -32,7 +33,7 @@ const CONNECT_ROUTES: &str = "/basisdb.";
 const BEARER: &str = "bearer ";
 
 /// The SHA-256 of a bearer token, which is all a node keeps of it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TokenDigest([u8; DIGEST_BYTES]);
 
 /// A configured token digest is not exactly 32 hexadecimal bytes.
@@ -97,17 +98,33 @@ pub enum ClientAuth {
         client: TokenDigest,
         /// Grants `AdminService`, including `Rejoin`.
         admin: TokenDigest,
+        /// Each digest grants the row-read endpoint for its table.
+        readers: BTreeMap<String, TokenDigest>,
     },
 }
 
+#[derive(Clone, Copy)]
+enum Grant<'a> {
+    Client,
+    Admin,
+    ReadRows(&'a str),
+}
+
 impl ClientAuth {
-    fn check(&self, admin_route: bool, headers: &HeaderMap) -> Result<(), Denied> {
-        let Self::Token { client, admin } = self else {
+    fn check(&self, grant: Grant<'_>, headers: &HeaderMap) -> Result<(), Denied> {
+        let Self::Token { client, admin, readers } = self else {
             return Ok(());
         };
-        let expected = if admin_route { admin } else { client };
         let token = bearer(headers).ok_or(Denied::Missing)?;
-        if expected.matches(token) { Ok(()) } else { Err(Denied::Wrong) }
+        let granted = match grant {
+            Grant::Admin => admin.matches(token),
+            Grant::Client => client.matches(token),
+            Grant::ReadRows(name) => {
+                client.matches(token)
+                    || readers.get(name).is_some_and(|digest| digest.matches(token))
+            }
+        };
+        if granted { Ok(()) } else { Err(Denied::Wrong) }
     }
 
     /// How a SQL connection proves itself: the client token as its password.
@@ -159,11 +176,24 @@ pub(crate) async fn require_token(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    let admin_route = path.starts_with(ADMIN_ROUTES);
+    let grant = if path.starts_with(ADMIN_ROUTES) { Grant::Admin } else { Grant::Client };
     let connect = path.starts_with(CONNECT_ROUTES);
-    match auth.check(admin_route, request.headers()) {
+    match auth.check(grant, request.headers()) {
         Ok(()) => next.run(request).await,
         Err(denied) => denied.into_response(connect),
+    }
+}
+
+/// The router supplies the same decoded table name to authorization and execution.
+pub(crate) async fn require_table_reader(
+    State(auth): State<Arc<ClientAuth>>,
+    Path(name): Path<String>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match auth.check(Grant::ReadRows(&name), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(denied) => denied.into_response(false),
     }
 }
 

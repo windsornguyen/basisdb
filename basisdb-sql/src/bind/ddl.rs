@@ -16,9 +16,6 @@ use crate::catalog::{ColumnDesc, TableDesc};
 use crate::error::{SqlError, unsupported};
 use crate::logical::{Command, LType};
 
-/// The longest name Postgres keeps without truncating.
-const MAX_NAME: usize = 63;
-
 pub(super) fn create(create: &CreateTable) -> Result<Command, SqlError> {
     // Only the name and columns may differ from a plain CREATE TABLE.
     let plain =
@@ -85,10 +82,7 @@ pub(super) fn drop(statement: &Statement) -> Result<Command, SqlError> {
 /// A table name keys its rows, so it is limited to what needs no escaping.
 fn check_table_name(name: &ObjectName) -> Result<String, SqlError> {
     let name = object_name(name)?;
-    let mut chars = name.chars();
-    let first = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
-    let rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if !first || !rest || name.len() > MAX_NAME {
+    if !crate::catalog::valid_name(&name) {
         return Err(SqlError::InvalidName(name));
     }
     Ok(name)

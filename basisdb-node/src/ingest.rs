@@ -59,11 +59,44 @@ pub(crate) struct Count {
 pub(crate) async fn list(
     State(api): State<Arc<KvApi>>,
 ) -> Result<Json<Vec<CatalogTable>>, ConnectError> {
-    catalog::list(&*api).await.map(Json).map_err(|error| match error {
+    catalog::list(&*api).await.map(Json).map_err(table_error)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadRows {
+    limit: Option<u32>,
+}
+
+/// `GET /v1/tables/{name}/rows` reads at most 200 rows in SQL column order.
+pub(crate) async fn rows(
+    State(api): State<Arc<KvApi>>,
+    Path(name): Path<String>,
+    query: Result<Query<ReadRows>, QueryRejection>,
+) -> Result<Json<catalog::TableRows>, ConnectError> {
+    let Query(query) = query.map_err(|e| ConnectError::invalid_argument(e.body_text()))?;
+    let limit = query.limit.unwrap_or(catalog::DEFAULT_ROW_LIMIT);
+    if !(1..=catalog::MAX_ROW_LIMIT).contains(&limit) {
+        return Err(ConnectError::invalid_argument(format!(
+            "limit must be between 1 and {}",
+            catalog::MAX_ROW_LIMIT
+        )));
+    }
+    if !catalog::valid_name(&name) {
+        return Err(ConnectError::invalid_argument(
+            basisdb_sql::SqlError::InvalidName(name).to_string(),
+        ));
+    }
+    basisdb_sql::serve::read_table(&*api, &name, limit).await.map(Json).map_err(table_error)
+}
+
+fn table_error(error: ServeError) -> ConnectError {
+    match error {
         ServeError::Catalog(CatalogError::Unavailable(message))
         | ServeError::Kv(KvError::Unavailable(message)) => ConnectError::unavailable(message),
+        error if error.sqlstate() == "42P01" => ConnectError::not_found(error.to_string()),
         error => ConnectError::internal(error.to_string()),
-    })
+    }
 }
 
 /// `POST /v1/tables/{name}/ingest`: append the body's lines to the table.

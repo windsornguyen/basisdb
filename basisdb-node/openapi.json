@@ -1,0 +1,79 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BasisDB table reads",
+    "version": "1",
+    "description": "Read the SQL catalog and preview rows from a node. Token-mode nodes require a bearer token."
+  },
+  "security": [{ "bearerAuth": [] }, {}],
+  "paths": {
+    "/v1/tables": {
+      "get": {
+        "operationId": "listTables",
+        "summary": "List queryable tables and their SQL columns",
+        "description": "Use the client token in token mode. Table-specific reader tokens cannot list the catalog.",
+        "responses": {
+          "200": {
+            "description": "Tables in name order",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Table" } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/v1/tables/{name}/rows": {
+      "get": {
+        "operationId": "readTableRows",
+        "summary": "Read a bounded number of rows",
+        "parameters": [
+          { "in": "path", "name": "name", "required": true, "schema": { "type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$" } },
+          { "in": "query", "name": "limit", "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Columns and positional rows in PostgreSQL text format with SQL null represented by JSON null",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Rows" } } }
+          },
+          "400": { "description": "Invalid table name or query parameters" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "description": "Unknown table" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },
+    "schemas": {
+      "Table": {
+        "type": "object", "required": ["name", "kind", "columns"],
+        "properties": {
+          "name": { "type": "string" },
+          "kind": { "enum": ["rows", "documents"] },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object", "required": ["name", "data_type"],
+              "properties": { "name": { "type": "string" }, "data_type": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "Rows": {
+        "type": "object", "required": ["columns", "rows"],
+        "properties": {
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "rows": { "type": "array", "maxItems": 200, "items": { "type": "array", "items": { "type": ["string", "null"] } } }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": { "description": "A bearer token is required" },
+      "Forbidden": { "description": "The bearer token does not grant this read" },
+      "Unavailable": { "description": "The node cannot serve the read" }
+    }
+  }
+}

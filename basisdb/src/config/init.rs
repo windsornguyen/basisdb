@@ -112,6 +112,7 @@ pub(crate) fn write_cluster(cluster: &NewCluster, out: &Path) -> Result<Vec<Path
             auth: Some(AuthSection::Token {
                 client_token_sha256: client_digest.to_string(),
                 admin_token_sha256: admin_digest.to_string(),
+                table_read_token_sha256: std::collections::BTreeMap::new(),
                 // A rollback-mode node presents it to Rejoin on its peers.
                 admin_token: rollback.then(|| admin_token.clone()),
             }),

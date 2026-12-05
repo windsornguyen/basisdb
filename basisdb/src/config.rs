@@ -9,7 +9,7 @@ mod init;
 
 pub(crate) use init::{NewCluster, write_cluster};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
@@ -84,6 +84,8 @@ enum AuthSection {
     Token {
         client_token_sha256: String,
         admin_token_sha256: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        table_read_token_sha256: BTreeMap<String, String>,
         /// The plaintext admin token a rollback-mode node presents to `Rejoin`.
         admin_token: Option<String>,
     },
@@ -386,7 +388,12 @@ fn auth<'a>(
             )),
             None => Ok((ClientAuth::Open, None)),
         },
-        Some(AuthSection::Token { client_token_sha256, admin_token_sha256, admin_token }) => {
+        Some(AuthSection::Token {
+            client_token_sha256,
+            admin_token_sha256,
+            admin_token,
+            table_read_token_sha256,
+        }) => {
             let client = TokenDigest::from_hex(client_token_sha256)
                 .into_diagnostic()
                 .context("auth.client_token_sha256")?;
@@ -394,7 +401,23 @@ fn auth<'a>(
                 .into_diagnostic()
                 .context("auth.admin_token_sha256")?;
             let admin_token = rejoin_token(admin_token.as_deref(), admin, rollback)?;
-            Ok((ClientAuth::Token { client, admin }, admin_token))
+            let mut used = BTreeSet::from([client, admin]);
+            let mut readers = BTreeMap::new();
+            for (table, hex) in table_read_token_sha256 {
+                if !basisdb_sql::catalog::valid_name(table) {
+                    return Err(miette::miette!(
+                        "invalid table name {table:?} in auth.table_read_token_sha256"
+                    ));
+                }
+                let digest = TokenDigest::from_hex(hex)
+                    .into_diagnostic()
+                    .with_context(|| format!("auth.table_read_token_sha256.{table}"))?;
+                if !used.insert(digest) {
+                    return Err(miette::miette!("table {table} requires a distinct reader token"));
+                }
+                readers.insert(table.clone(), digest);
+            }
+            Ok((ClientAuth::Token { client, admin, readers }, admin_token))
         }
     }
 }
@@ -477,6 +500,29 @@ mod props;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each reader credential grants one table and no client or admin operations.
+    #[test]
+    fn invariant_reader_credentials_are_distinct_and_name_valid_tables() {
+        let client = TokenDigest::of(b"client");
+        let admin = TokenDigest::of(b"admin");
+        let reader = TokenDigest::of(b"reader");
+        let base = include_str!("../../basisdb.example.toml").replace(
+            "mode = \"none\"",
+            &format!("mode = \"token\"\nclient_token_sha256 = \"{client}\"\nadmin_token_sha256 = \"{admin}\""),
+        );
+        for (grants, valid) in [
+            (format!("orders = \"{reader}\""), true),
+            (format!("orders = \"{admin}\""), false),
+            (format!("orders = \"{client}\""), false),
+            (format!("orders = \"{reader}\"\nusers = \"{reader}\""), false),
+            (format!("\"bad/table\" = \"{reader}\""), false),
+            ("orders = \"bad digest\"".into(), false),
+        ] {
+            let config = format!("{base}\n[auth.table_read_token_sha256]\n{grants}\n");
+            assert_eq!(valid, parse_node_config(&config).is_ok(), "{grants}");
+        }
+    }
 
     #[test]
     fn reject_partial_tls_configuration() {
