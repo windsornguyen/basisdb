@@ -10,7 +10,7 @@ detects the platform, checks the archive's SHA-256, and puts `bdb` in `~/.cargo/
 
 <!-- x-release-please-start-version -->
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.4/basisdb-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.5/basisdb-installer.sh | sh
 ```
 <!-- x-release-please-end -->
 
@@ -23,7 +23,7 @@ To install by hand, download the archive for the platform, check it, and unpack 
 <!-- x-release-please-start-version -->
 ```sh
 target=x86_64-unknown-linux-gnu  # or aarch64-unknown-linux-gnu, aarch64-apple-darwin
-base=https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.4
+base=https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.5
 curl -LO "$base/basisdb-$target.tar.xz" -LO "$base/basisdb-$target.tar.xz.sha256"
 sha256sum -c "basisdb-$target.tar.xz.sha256"  # shasum -a 256 -c on macOS
 tar -xJf "basisdb-$target.tar.xz" && cd "basisdb-$target"
@@ -37,7 +37,7 @@ The archive holds `bdb`, its man pages in `man/`, and completion scripts for bas
 <!-- x-release-please-start-version -->
 ```console
 $ bdb --version
-bdb 0.1.0-alpha.4
+bdb 0.1.0-alpha.5
 ```
 <!-- x-release-please-end -->
 

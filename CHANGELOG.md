@@ -5,6 +5,68 @@ All notable changes to BasisDB will be documented in this file (or folder, in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.5](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.4...v0.1.0-alpha.5) (2026-12-05)
+
+
+### Features
+
+* **go:** support configured HTTP clients ([#131](https://github.com/dedalus-labs/basisdb/issues/131)) ([aa82197](https://github.com/dedalus-labs/basisdb/commit/aa821978323e1e394fdc1d4338119c0b9e97405f))
+* **mvcc:** compare nested fields in transactions ([#119](https://github.com/dedalus-labs/basisdb/issues/119)) ([6b9118e](https://github.com/dedalus-labs/basisdb/commit/6b9118ee72028cce76d441889aa4fff3f989cfa9))
+* **mvcc:** compute guarded JSON scalar updates ([#155](https://github.com/dedalus-labs/basisdb/issues/155)) ([039c9c3](https://github.com/dedalus-labs/basisdb/commit/039c9c3dd7d30f2330b50c079e874cb30acf7726))
+* **mvcc:** resolve transaction keys before writing ([#144](https://github.com/dedalus-labs/basisdb/issues/144)) ([591c8a2](https://github.com/dedalus-labs/basisdb/commit/591c8a2af90c12468c6263c6e6108b9b354969f4))
+* **node:** accept counter-derived keys in transactions ([#146](https://github.com/dedalus-labs/basisdb/issues/146)) ([83d8c74](https://github.com/dedalus-labs/basisdb/commit/83d8c74567a271a541c8a0044a46a791b81f539e))
+* **node:** accept guarded JSON update transactions ([#157](https://github.com/dedalus-labs/basisdb/issues/157)) ([0554a6b](https://github.com/dedalus-labs/basisdb/commit/0554a6b15f27e4cd9654e462c8b5ba48d1fb96df))
+* **node:** apply replicated commands to sorted runs ([#98](https://github.com/dedalus-labs/basisdb/issues/98)) ([3607c17](https://github.com/dedalus-labs/basisdb/commit/3607c17c6775488bdef4b9f8bed4f9f3f4638303))
+* **node:** authenticate and encrypt peer and client connections ([#133](https://github.com/dedalus-labs/basisdb/issues/133)) ([73092b1](https://github.com/dedalus-labs/basisdb/commit/73092b14892b90c338c0c129d51ff9897d552139))
+* **node:** collect shared runs behind protected snapshots ([#114](https://github.com/dedalus-labs/basisdb/issues/114)) ([a67ba5d](https://github.com/dedalus-labs/basisdb/commit/a67ba5d2c9e23347b34d4478cf6faf77c575825b))
+* **node:** configure mutual TLS identities and trust bundles ([#134](https://github.com/dedalus-labs/basisdb/issues/134)) ([3691663](https://github.com/dedalus-labs/basisdb/commit/3691663f2af6f312eda25284016a4703b60672d3))
+* **node:** encode sorted-run snapshot references ([#99](https://github.com/dedalus-labs/basisdb/issues/99)) ([56281c8](https://github.com/dedalus-labs/basisdb/commit/56281c820f93f89050a726c20f18d7134e693980))
+* **node:** recover sorted runs and replay the WAL ([#100](https://github.com/dedalus-labs/basisdb/issues/100)) ([fa3047d](https://github.com/dedalus-labs/basisdb/commit/fa3047dd006504864baf9f3a08a57c51d99785e8))
+* **node:** route reads through the sorted-run store ([#97](https://github.com/dedalus-labs/basisdb/issues/97)) ([5b27294](https://github.com/dedalus-labs/basisdb/commit/5b2729422c0d3807a97457ae8483abf6b3d0720b))
+* **node:** schedule expiration for time-ordered prefixes ([#112](https://github.com/dedalus-labs/basisdb/issues/112)) ([8f862aa](https://github.com/dedalus-labs/basisdb/commit/8f862aa42d81e206a7bd259a278d13fd14ca9bcd))
+* **node:** serve typed transaction values ([#125](https://github.com/dedalus-labs/basisdb/issues/125)) ([63e52bb](https://github.com/dedalus-labs/basisdb/commit/63e52bbabd7cc294ddc909362ec20af9de02993f))
+* **proto:** add numeric and byte typed values ([#122](https://github.com/dedalus-labs/basisdb/issues/122)) ([01899a2](https://github.com/dedalus-labs/basisdb/commit/01899a202b6c8ab9ce9a719a43a0437264914d57))
+* **proto:** add typed lists and maps ([#123](https://github.com/dedalus-labs/basisdb/issues/123)) ([0c736b2](https://github.com/dedalus-labs/basisdb/commit/0c736b2731e525e116776c5c012b83e9c93853ea))
+* **proto:** define checked counters and transaction key references ([#143](https://github.com/dedalus-labs/basisdb/issues/143)) ([3a63c58](https://github.com/dedalus-labs/basisdb/commit/3a63c58b7ddbcf13b8a84878061f6a64aed5e9aa))
+* **proto:** define document path segments ([#120](https://github.com/dedalus-labs/basisdb/issues/120)) ([49f4fe7](https://github.com/dedalus-labs/basisdb/commit/49f4fe79936ec21fdd30841ba8611cf874056ba4))
+* **proto:** define guarded JSON updates ([#152](https://github.com/dedalus-labs/basisdb/issues/152)) ([438e192](https://github.com/dedalus-labs/basisdb/commit/438e1921601649da0515c69aa453d50b0571350d))
+* **proto:** define null and boolean typed values ([#121](https://github.com/dedalus-labs/basisdb/issues/121)) ([5d46ed7](https://github.com/dedalus-labs/basisdb/commit/5d46ed7c3dd455d0cc092ac6bffacb905b03d5d0))
+* **proto:** define scalar JSON guard checks ([#151](https://github.com/dedalus-labs/basisdb/issues/151)) ([a3380a1](https://github.com/dedalus-labs/basisdb/commit/a3380a19c112922abc47ffcf5f6e2cb90d0cb379))
+* **proto:** define transaction value patches ([#153](https://github.com/dedalus-labs/basisdb/issues/153)) ([13a301a](https://github.com/dedalus-labs/basisdb/commit/13a301a9dd088d249fff5e21053fd95388a1f8c5))
+* **proto:** expose JSON update request fields ([#154](https://github.com/dedalus-labs/basisdb/issues/154)) ([cee619e](https://github.com/dedalus-labs/basisdb/commit/cee619e68b921f738c105b65ac6bc5bdd9eaef09))
+* **proto:** expose typed transaction fields ([#124](https://github.com/dedalus-labs/basisdb/issues/124)) ([7822f6e](https://github.com/dedalus-labs/basisdb/commit/7822f6e4a6c438c0635a2bc9b7547cd74628353c))
+* **sql:** measure conformance on the sqllogictest corpus ([#90](https://github.com/dedalus-labs/basisdb/issues/90)) ([0a32104](https://github.com/dedalus-labs/basisdb/commit/0a321047116940eecf65b5b7effcaa89bac82566))
+* **sql:** run typed SQL tables on the KV store ([#88](https://github.com/dedalus-labs/basisdb/issues/88)) ([c54c53d](https://github.com/dedalus-labs/basisdb/commit/c54c53d55cbeccc59e67916b931eabb87adb5b22))
+* **sql:** store rows and descriptions as typed maps ([#158](https://github.com/dedalus-labs/basisdb/issues/158)) ([0758bf9](https://github.com/dedalus-labs/basisdb/commit/0758bf959173a82e6b84605675becba0ee044cae))
+* **storage:** apply range tombstones without scanning values ([#111](https://github.com/dedalus-labs/basisdb/issues/111)) ([7269c3e](https://github.com/dedalus-labs/basisdb/commit/7269c3ea9a73432ec4b80236ae5081824ae029ba))
+* **storage:** commit checkpoint state with sorted runs ([#93](https://github.com/dedalus-labs/basisdb/issues/93)) ([94b971c](https://github.com/dedalus-labs/basisdb/commit/94b971c02335e72b4a485b92da469c7cc2518bb8))
+* **storage:** publish and restore shared run checkpoints ([#95](https://github.com/dedalus-labs/basisdb/issues/95)) ([f786ccc](https://github.com/dedalus-labs/basisdb/commit/f786ccc58bab3a1288035cfb40efadca91ef8d95))
+* **storage:** resolve JSON updates before committing writes ([#156](https://github.com/dedalus-labs/basisdb/issues/156)) ([208c8a6](https://github.com/dedalus-labs/basisdb/commit/208c8a66dc80c89ac78fddaad37c680bc9283e60))
+* **storage:** split flush into freeze, write and install ([#92](https://github.com/dedalus-labs/basisdb/issues/92)) ([a84250a](https://github.com/dedalus-labs/basisdb/commit/a84250a8d8bd0916ab653ee9ce86ffbfc6ee3021))
+
+
+### Bug Fixes
+
+* **ci:** require a test to name the whole property ([#207](https://github.com/dedalus-labs/basisdb/issues/207)) ([d2a3cfc](https://github.com/dedalus-labs/basisdb/commit/d2a3cfc94178fedcbe44d9f3acdef569d3697c40))
+* **docs:** bound local-mode closes for admitted transactions and Status ([#253](https://github.com/dedalus-labs/basisdb/issues/253)) ([ed3e0ed](https://github.com/dedalus-labs/basisdb/commit/ed3e0ed12f008f45144a69ee77ecdf3452c9b96c))
+* **mvcc:** compare floats against floats as numbers ([#150](https://github.com/dedalus-labs/basisdb/issues/150)) ([fa2d56f](https://github.com/dedalus-labs/basisdb/commit/fa2d56f4874faa80415f3265693c497a84e646f8))
+* **mvcc:** compare numeric fields by value ([#104](https://github.com/dedalus-labs/basisdb/issues/104)) ([5939709](https://github.com/dedalus-labs/basisdb/commit/5939709bbabd3d592f16f0e48b56e38f3a59dbdc))
+* **node:** admit deletes when ranges are over capacity ([9b4ebdd](https://github.com/dedalus-labs/basisdb/commit/9b4ebdd88b260d03b1a515ffff1fd9414b18fcb0))
+* **node:** admit deletes when ranges are over capacity ([97c2827](https://github.com/dedalus-labs/basisdb/commit/97c282791a86b6f9ca43856752961d3078a30993))
+* **node:** keep a catch-up tail of the log after each snapshot ([#128](https://github.com/dedalus-labs/basisdb/issues/128)) ([dbfad31](https://github.com/dedalus-labs/basisdb/commit/dbfad31bbdeb1dd96d629953b51733b4891bdb5d))
+* **node:** refuse field compares in SQL transactions ([#118](https://github.com/dedalus-labs/basisdb/issues/118)) ([e0731c7](https://github.com/dedalus-labs/basisdb/commit/e0731c7ef22b0e441f4f0e2193635828cc14a823))
+* **node:** refuse with unavailable once a disk error stops a range ([#250](https://github.com/dedalus-labs/basisdb/issues/250)) ([1e37ac0](https://github.com/dedalus-labs/basisdb/commit/1e37ac0869000c51406ae7d2d1b2bc031104155e))
+* **tests:** bound membership recovery reads ([#130](https://github.com/dedalus-labs/basisdb/issues/130)) ([d6b042a](https://github.com/dedalus-labs/basisdb/commit/d6b042a39d4eb5a20b0e6b924e809ce514ff6748))
+* **tests:** give Jepsen append warm-up a separate phase ([#159](https://github.com/dedalus-labs/basisdb/issues/159)) ([c5d9274](https://github.com/dedalus-labs/basisdb/commit/c5d92742d277a244975f0d1a8d4ae02c628b474b))
+* **tests:** route Jepsen calls to the owning range leader ([#139](https://github.com/dedalus-labs/basisdb/issues/139)) ([6751b47](https://github.com/dedalus-labs/basisdb/commit/6751b47f1ad5eabfa571a6016b78adb8b426306a))
+* **tests:** watch from the acknowledged liveness revision ([#101](https://github.com/dedalus-labs/basisdb/issues/101)) ([534f10f](https://github.com/dedalus-labs/basisdb/commit/534f10fc21ba9b408a1b2fc4afcc39f229e2b11c))
+
+
+### Performance
+
+* **columnar:** copy raw integers in fixed-width chunks ([#109](https://github.com/dedalus-labs/basisdb/issues/109)) ([33b4265](https://github.com/dedalus-labs/basisdb/commit/33b4265e67b3ecab3c2b108d6e6a5f8eeeb72ab8))
+* **columnar:** decode hot integer buffers without zstd ([#107](https://github.com/dedalus-labs/basisdb/issues/107)) ([1a07355](https://github.com/dedalus-labs/basisdb/commit/1a073554528582b19e877db9c11fbabfa80df12f))
+
 ## [0.1.0-alpha.4](https://github.com/dedalus-labs/basisdb/compare/v0.1.0-alpha.3...v0.1.0-alpha.4) (2026-12-01)
 
 

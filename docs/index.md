@@ -37,7 +37,7 @@ the same data model and the same transactions.
 
 <!-- x-release-please-start-version -->
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.4/basisdb-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dedalus-labs/basisdb/releases/download/v0.1.0-alpha.5/basisdb-installer.sh | sh
 ```
 <!-- x-release-please-end -->
 
